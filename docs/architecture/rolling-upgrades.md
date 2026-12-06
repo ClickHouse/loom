@@ -1554,12 +1554,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     leaves the marker for N's worker, which clears it once the request is gone. N-1's
     `knowledge.source.sync_now` answers without `starts_after`, which a client reads as
     empty, and its `/v1/admin/workers.status` rows carry no `max_pass_seconds`, where the
-    dashboard keeps three intervals as the bound. A namespace erasure of either build
+    dashboard keeps three intervals as the bound. A verified change notification writes
+    the same marker on N, and N keeps two more keys in the sync state,
+    `push_delivered_at` and `request_idle_at`. N-1 reads neither and keeps both: its
+    request writes merge into the state they read and its turn rewrites that state. A
+    notification that lands on an N-1 replica records its request with no marker, a turn
+    N-1 runs does not renew a request asked for again while it ran and does not move
+    `request_idle_at`, whose older value only ages, and N-1's push status answers without
+    `last_delivery_at`, which a client reads as empty. Each costs latency up to the next
+    pass, never a sync. A namespace erasure of either build
     purges the markers with the table's other rows. A rollback leaves markers no build
     reads; they cost nothing and N settles them when it serves again. No gate holds the
-    rollout. `tests/unit/test_knowledge_source_requests.py` and
-    `tests/unit/test_knowledge_source_sync.py` check N's side, and the mixed-version gate
-    does not check this rule.
+    rollout. `tests/unit/test_knowledge_source_requests.py`,
+    `tests/unit/test_knowledge_source_sync.py` and `tests/unit/test_source_push.py` check
+    N's side, and the mixed-version gate does not check this rule.
 
 97. **Team worker sources** (`knowledge_source_worker_team_reads_enabled`, no migration):
     with the setting on, N registers a `live` worker source with the
@@ -1629,6 +1637,78 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     reads none of them. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
     and `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the
     mixed-version gate does not check this rule.
+
+100. **A Worklist card in a saved Ask AI chat** (browser storage, no migration): the
+     dashboard keeps a signed-in person's chats, with the cards read in them, in the
+     browser's storage for 30 days from their last use, and every tab the browser has on
+     the deployment reads them, whichever build's bundle the tab runs. N's panel reads
+     `namespace.worklist` into a card and saves it with its chat. N-1's bundle knows no
+     such card: a tab on it that shows the chat (chosen under **History**, or open there
+     when a tab on N adds the card) looks the card's operation up in a role table that
+     does not hold it. Where the dashboard has read the person's role on the namespace,
+     that fails while the card is drawn and the tab shows the dashboard's error page;
+     **Reload** there starts with no chat open, and every other chat opens. With a `roles`
+     claim that reaches admin, or a role the dashboard cannot read, the card is drawn
+     under the title "Inventory" without the rows it read, and its **Read again** reads
+     nothing. This lasts for a tab on N-1's bundle during the rollout, and for every tab
+     after a rollback, until the chat is deleted under **History** (**Delete** in its
+     row's menu, which does not open it) or its 30 days end. N cannot change what N-1's
+     bundle does with a card it does not know. No gate holds the rollout.
+     `frontend/src/views/assistant/cards/WorklistCard.test.tsx` checks N's card, and the
+     mixed-version gate does not check this rule.
+
+101. **Knowledge reports** (`loom.knowledge_reports`, migration
+     `137_knowledge_reports.sql`): N-1's erasure saga has no step for the table. So while
+     any live replica, in every deployment sharing the database, has a schema version
+     below 137, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
+     `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
+     `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
+     again after the first N-1 replica serves
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
+     `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
+     does not.
+
+102. **A required regression suite** (`knowledge.suites.publish`, `memory.proposal_decide`,
+     migration 138): N stores whether a revision requires the suite's checks in
+     `loom.knowledge_suites.required` and refuses an acceptance of a covered key whose
+     checks are not satisfied. N-1 has no such check and accepts the key. So
+     `knowledge.suites.publish` with `required: true` answers 503 `OVERLOADED` until every
+     live replica of every deployment on the store runs migration 138, and while the
+     fleet cannot be read: a requirement is never stated while a replica would skip it. A
+     publish without the field or with `false` is not held by this gate. The column is
+     `Int8 DEFAULT -1`, and N-1 names its columns when it inserts a revision, so a
+     revision N-1 publishes states no requirement and the reads take the newest stated
+     value (`argMaxIf(required, revision, required >= 0)`): the suite keeps the
+     requirement it had. N-1 ignores `required` in a request and names it in
+     `ignored_args`, and its answers carry no `required`, which a client reads as its
+     signal that the requirement was not taken. After a rollback N-1 accepts unchecked
+     and the stored requirement applies again once N serves; nothing is turned off first.
+     A publish N-1 serves writes no `knowledge.suites.requirement` row: a key, a prefix
+     or a case it removes from a required suite is recorded only in the counts of its
+     `knowledge.suites.publish` row, and the requirement holds less once N serves.
+     `tests/unit/test_proposal_requirement.py` checks the gate, the constant against the
+     migration's file name and the read of a row N-1 wrote, and the mixed-version gate
+     does not check this rule.
+
+103. **A review brief's payload version** (`PAYLOAD_VERSION` in
+     `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
+     lower version on read and stores it under the same key; N-1 serves a brief of N's
+     higher version as it is, answering its verdict (where N-1 has one) by its own rules,
+     and never rewrites a row of its own version or higher, or one a newer build marked. So
+     a bump that adds a cause N-1 does not know ships N-1's reading of that cause first
+     (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief N-1's ingest writes
+     while both serve is of N-1's version, and N rebuilds it once. A build that cannot store
+     its brief writes the old one again with `rebuilt_for` set to its version, with the
+     replaced row's `version` column plus one, so any build stored later replaces it, and
+     neither build tries that row again until a higher version serves, whatever made the
+     build fail; a row whose marker could not be written is built again by the next read. A
+     rebuild's `version` is its host's clock: on a host whose clock runs behind the stale
+     row's writer by more than the time since that write, the stored rebuild loses to the
+     row, and reads build again until the clock passes it. Both builds read the same rows,
+     so a rollback leaves rebuilt briefs as newer rows N-1 serves as they are ([PR
+     history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

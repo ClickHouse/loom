@@ -1180,6 +1180,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/code.repos":
         return json({ repos: projectRows(codeRepos, body, "namespace") });
       case "/v1/skill.list":
+        // The built-in skills hold no draft: the Review queue's count of the drafts that
+        // wait is zero here.
+        if (body.open_draft_only) return json({ skills: [], total: 0, next_cursor: "" });
         return json({
           skills: ["loom", "loom-code", "loom-memory"].map((name) => ({
             namespace: "",
@@ -1190,6 +1193,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           total: 3,
           next_cursor: "",
         });
+      case "/v1/skill.usage":
+        // The built-in skills are no namespace's: the report names none.
+        return json({ window_days: 30, statement: "", skills: [] });
       case "/v1/knowledge.suites.list":
         return json({ suites: SUITES });
       case "/v1/knowledge.suites.get":

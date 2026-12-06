@@ -180,6 +180,11 @@ async def test_the_example_passes_against_a_live_server(
     # Nothing unreviewed was served as governed.
     assert passed["window_no_hit_governed"] and passed["window_reporter_blocked"]
     assert result["observations"]["approved_definition_served_during_review"] is False
+    # The report stage and the repeated report ran, and their checks passed.
+    exercised = [result["coverage"][name]["exercised"] for name in ("report", "repeated_report")]
+    assert exercised == [True, True] and result["stages"][3]["status"] == "passed"
+    assert passed["second_submit_returns_the_same_report"]
+    assert passed["resolve_before_publication_refused"]
     # One request id per call the stages sent.
     for entry in result["stages"]:
         if entry["status"] == "passed":
@@ -233,6 +238,101 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     ]
     passed = (await first.call("reporter", "run.get", run_id=runs["run_2"]["run_id"]))["run"]
     assert (passed["grade"], passed["memories_used"]) == ("pass", used)
+
+
+async def test_the_report_names_the_revision_read_and_the_revision_that_resolved_it(
+    example: ModuleType, first: Setup
+) -> None:
+    """The report as Loom holds it once the run ended, read by the reviewer and by its
+    reporter: the revision it was filed against, its evidence, who took it and the
+    published revision that resolved it. The queue holds it once."""
+    result = first.result
+    assert first.code == 0, [check for check in result["checks"] if not check["passed"]]
+    stages = {entry["stage"]: entry for entry in result["stages"]}
+    report_id = result["ids"]["report_id"]
+    run_1 = result["runs"]["run_1"]["run_id"]
+    published = stages["publication"]["revision"]["version"]
+    for who in ("reviewer", "reporter"):
+        got = (await first.call(who, "knowledge.reports.get", report_id=report_id))["report"]
+        assert (got["kind"], got["target_kind"]) == ("outdated", "memory"), who
+        assert got["target_key"] == example.DEFINITION_KEY, who
+        # The revision the reporter read: revision 1, as `memory.get` served its source row.
+        assert got["target_version_text"] == stages["report"]["revision"]["version"], who
+        assert got["target_version_text"] == stages["setup"]["revision"]["version"], who
+        assert got["problem"] == example.PROBLEM and got["run_id"] == run_1, who
+        assert got["evidence"] == [f"run:{run_1}", f"reflection:{run_1}"], who
+        assert (got["reporter"], got["assignee"]) == (SUBJECTS["reporter"], SUBJECTS["reviewer"])
+        # Resolved with the revision the correction's promotion published, which is not
+        # the reported one: the target changed.
+        assert (got["state"], got["resolution_revision"]) == ("resolved", published), who
+        assert got["target_changed"] is True and got["target_readable"] is True, who
+        # Filed, taken and resolved: the repeat and the refused resolution wrote no version.
+        assert got["version"] == 3, who
+    assert stages["report"]["handoff"] == {
+        "report_id": report_id,
+        "target": {
+            "kind": "memory",
+            "namespace": TEAM,
+            "key": example.DEFINITION_KEY,
+            "version": stages["report"]["revision"]["version"],
+        },
+    }
+    # The second submit filed no second report about the definition.
+    about = {"target_kind": "memory", "target_key": example.DEFINITION_KEY}
+    queue = (await first.call("reviewer", "knowledge.reports.list", **about))["reports"]
+    assert [(r["report_id"], r["state"]) for r in queue] == [(report_id, "resolved")]
+    # Only its reporter and an administrator read a report, and only an administrator
+    # reads the queue or changes a report: the curator holds `writer`.
+    hidden = await first.call("curator", "knowledge.reports.get", report_id=report_id)
+    assert hidden["found"] is False
+    reopen = {"report_id": report_id, "action": "reopen", "reason": "Not an administrator."}
+    for op, body in (("knowledge.reports.list", {}), ("knowledge.reports.update", reopen)):
+        refused = await first.send("curator", op, **body)
+        assert refused.status_code == 403, f"{op}: {refused.text}"
+        assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    after = (await first.call("reviewer", "knowledge.reports.get", report_id=report_id))["report"]
+    assert (after["state"], after["version"]) == ("resolved", 3)
+
+
+async def test_a_resolution_names_a_revision_newer_than_the_reported_one(first: Setup) -> None:
+    """What `knowledge.reports.update` checks for `resolve`, on a row of its own: the
+    refusal the example reads while the row is unchanged, and the limit the guide
+    names, that a newer revision resolves a report whether or not it was promoted."""
+    key = "note/a-reported-note"
+    row = {"agent": "-", "memory_key": key}
+    await first.call("reviewer", "memory.set", **row, value={"note": "The first text."})
+    read = await first.call("reporter", "memory.get", **row)
+    reported = read["version_text"]
+    filing = {"kind": "incorrect", "target_kind": "memory", "target_key": key}
+    filing.update(target_version=reported, target_sha256=read["content_sha256"])
+    filed = await first.call(
+        "reporter", "knowledge.reports.submit", agent="-", problem="The note is wrong.", **filing
+    )
+    resolve = {"report_id": filed["report_id"], "action": "resolve"}
+
+    async def refusal(revision: str) -> str:
+        got = await first.send(
+            "reviewer", "knowledge.reports.update", **resolve, resolution_revision=revision
+        )
+        assert got.status_code == 422, got.text
+        assert got.json()["detail"]["code"] == "VALIDATION_FAILED"
+        return str(got.json()["detail"]["message"])
+
+    said = await refusal(reported)
+    assert said == f"the target has no revision newer than reported revision {reported}"
+    unchanged = await first.call("reviewer", "knowledge.reports.get", report_id=filed["report_id"])
+    assert (unchanged["report"]["state"], unchanged["report"]["version"]) == ("open", 1)
+
+    # A writer's edit, which nobody reviewed or promoted, is a newer revision: a
+    # resolution must name it, and one that does is accepted.
+    await first.call("curator", "memory.set", **row, value={"note": "The second text."})
+    edited = (await first.call("reviewer", "memory.get", **row))["version_text"]
+    assert int(edited) > int(reported)
+    assert await refusal(reported) == f"readers are served revision {edited}, not {reported}"
+    done = await first.call(
+        "reviewer", "knowledge.reports.update", **resolve, resolution_revision=edited
+    )
+    assert (done["state"], done["version"]) == ("resolved", 2)
 
 
 async def test_the_fresh_run_is_served_the_published_revision(

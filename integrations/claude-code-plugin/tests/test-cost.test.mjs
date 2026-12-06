@@ -30,12 +30,13 @@ const REPO = repoIdentity(ORIGIN).id;
 const KEY = `repo:${REPO}/test-cost/pytest`;
 
 /** A result file as pytest writes it in the family the option sets, which
- *  names each case's file: one suite of `tests` cases that took `time`. */
-function report({ tests, time, file = FILE, failures = 0, skipped = 0 }) {
+ *  names each case's file and, in `classname`, the test file's module and what
+ *  holds the case in it: one suite of `tests` cases that took `time`. */
+function report({ tests, time, file = FILE, classname = "tests.test_big", failures = 0, skipped = 0 }) {
   return (
     `<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" ` +
     `failures="${failures}" skipped="${skipped}" tests="${tests}" time="${time}" timestamp="2000-01-01T00:00:00" hostname="h">` +
-    `<testcase classname="tests.test_big" name="test_case[0]" file="${file}" line="3" time="0.001" />` +
+    `<testcase classname="${classname}" name="test_case[0]" file="${file}" line="3" time="0.001" />` +
     `</testsuite></testsuites>`
   );
 }
@@ -53,7 +54,15 @@ const BOTH = `In the repository tagged repo:${REPO}, a whole run of ${FILE} coll
 // --- the parts ----------------------------------------------------------------
 
 test("the head of a report gives the run's case count and its seconds", () => {
-  const whole = { tests: 8000, seconds: 140, time: 140.2, failed: 0, skipped: 0, file: FILE };
+  const whole = {
+    tests: 8000,
+    seconds: 140,
+    time: 140.2,
+    failed: 0,
+    skipped: 0,
+    file: FILE,
+    classname: "tests.test_big",
+  };
   assert.deepEqual(runCost(WHOLE.slice(0, 4096)), whole);
   assert.deepEqual(runCost(report({ tests: 3, time: "0.4", failures: 2, skipped: 1 })), {
     tests: 3,
@@ -62,10 +71,23 @@ test("the head of a report gives the run's case count and its seconds", () => {
     failed: 2,
     skipped: 1,
     file: FILE,
+    classname: "tests.test_big",
+  });
+  // A case of a data-driven suite: the data file it was read from, and its class in the test file.
+  const driven = report({
+    tests: 8000,
+    time: "140.2",
+    file: "tests/data/parse.test",
+    classname: "tests.test_big.Suite.parse.test",
+  });
+  assert.deepEqual(runCost(driven), {
+    ...whole,
+    file: "tests/data/parse.test",
+    classname: "tests.test_big.Suite.parse.test",
   });
   // A head cut inside the first case still holds the suite's totals.
   const cut = WHOLE.slice(0, WHOLE.indexOf("<testcase") + 20);
-  assert.deepEqual(runCost(cut), { ...whole, file: "" });
+  assert.deepEqual(runCost(cut), { ...whole, file: "", classname: "" });
   // No suite, a suite's tag that does not end, no case, no time.
   for (const head of [
     "",
@@ -95,6 +117,7 @@ test("a report over the read bound is read for its head", { skip: WINDOWS }, (t)
       failed: 0,
       skipped: 0,
       file: FILE,
+      classname: "tests.test_big",
     });
   });
 });
@@ -109,6 +132,7 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
     failed: null,
     skipped: null,
     values: [],
+    afterSetUpOnly: true,
   };
   for (const command of [
     `pytest ${FILE}`,
@@ -120,6 +144,8 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
     // What sets the shell up may stand before it.
     `source .venv/bin/activate && export PYTHONPATH=src; pytest ${FILE}`,
     `. .venv/bin/activate; pytest ${FILE} -q`,
+    // The word `cd` at the end of a value is no move before a separator.
+    `export OUT=/media/cd; pytest ${FILE}`,
     // What reads the run's output may follow it.
     `pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt; echo exit=$?`,
   ]) {
@@ -184,6 +210,103 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
   }
 });
 
+test("a run that follows commands which name no test runner is a file run", () => {
+  const whole = {
+    path: FILE,
+    dir: "",
+    whole: true,
+    seconds: null,
+    cases: null,
+    failed: null,
+    skipped: null,
+    values: [],
+    afterSetUpOnly: false,
+  };
+  // An edit by an inline script, as a session writes one before it checks the edit.
+  const edit = [
+    "python - <<'E'",
+    "p='src/parser.py'",
+    "s=open(p).read()",
+    's=s.replace("""    return prefix\n""","""    return prefix or ""\n""",1)',
+    "open(p,'w').write(s)",
+    "E",
+  ].join("\n");
+  for (const command of [
+    `${edit}\ngit diff --stat; sed -n 170,200p src/parser.py; python -m pytest -q -n4 ${FILE} 2>&1 | tail -5`,
+    `${edit}\npython -m pytest -q -n8 ${FILE} 2>&1 | tail -4`,
+    `git stash -q; python /tmp/t.py | tail -2; git stash pop -q; python /tmp/t.py | tail -2; python -m pytest -q ${FILE} 2>&1 | tail -4`,
+    `cat >> src/parser.py <<'E'\nclass Finder:\n    found = False\nE\ntimeout 590 python -m pytest -q ${FILE}`,
+    `git checkout src/parser.py; sed -i 's/a/b/' src/parser.py; echo 'x = 1' >> /tmp/t.py; pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt`,
+    `rm /tmp/ex.py; pytest ${FILE}`,
+    // A build tool with no test target among its words.
+    `make install; pytest ${FILE}`,
+    // The run starts whatever a command before it returned, an `||` list too.
+    `git stash pop -q || true; pytest ${FILE}`,
+    `git diff --quiet || git stash -q\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
+    // A quote or a parenthesis left open in a script's own text is not the
+    // shell's, and the run's own quotes close.
+    `python - <<'E'\nprint("it's (")\nE\npytest ${FILE} -q | grep "passed"`,
+    // A `set` with no `-e` among its flags ends no shell, and neither does
+    // the word in a script's text.
+    `set -u; sed -i 's/a/b/' src/parser.py; pytest ${FILE}`,
+    `python - <<'E'\n# set the per-file limit\nE\npytest ${FILE}`,
+    // An inline script piped into a reader: the pipe ends on the script's own line.
+    `python - <<'E' 2>&1 | tail -2\nprint(1 << 4 | 1)\nE\npytest ${FILE}`,
+    // `&>` and `|&` send the run's output on and `&&` waits on the run: none puts it in the background.
+    `git diff --stat; pytest ${FILE} -q &> /tmp/out.txt; tail -5 /tmp/out.txt`,
+    `git diff --stat; python -m pytest -q ${FILE} |& tail -5`,
+    `git diff --stat; pytest ${FILE} -q && echo passed`,
+  ]) {
+    assert.deepEqual(fileRun(command), whole, command);
+  }
+  // A run put in the background after set-up alone is a file run: no command before it prints a last line.
+  assert.deepEqual(fileRun(`export A=1; pytest ${FILE} > /tmp/out.txt 2>&1 &`), { ...whole, afterSetUpOnly: true });
+  // The folder of the one `cd`, and a run filtered with -k.
+  assert.deepEqual(fileRun(`cd pkg && git stash -q; pytest ${FILE} -k parse`), { ...whole, dir: "pkg", whole: false });
+  // A `cd` that starts the command is the shell's own, whatever stands between it and the run, and
+  // so is one among set-up alone.
+  assert.deepEqual(fileRun(`cd pkg && ${edit}\npython -m pytest -q ${FILE} 2>&1 | tail -5`), { ...whole, dir: "pkg" });
+  assert.deepEqual(fileRun(`export A=1; cd pkg && pytest ${FILE}`), { ...whole, dir: "pkg", afterSetUpOnly: true });
+  // The text between that `cd` and the run is not read for a parenthesis: an edit holds its own.
+  assert.deepEqual(fileRun(`cd pkg && sed -i 's/)$/, None)/' src/parser.py; pytest ${FILE}`), { ...whole, dir: "pkg" });
+  // The last line of the output is the run's where the run ended in the call,
+  // under one that a command before the run printed.
+  assert.equal(fileRun(`${edit}\npython -m pytest -q ${FILE} 2>&1 | tail -3`, WHOLE_OUTPUT).seconds, 140.21);
+  const shown = fileRun(`tail -5 /tmp/out.txt; pytest ${FILE} -q`, `8145 passed in 152.44s (0:02:32)\n${WHOLE_OUTPUT}`);
+  assert.deepEqual([shown.seconds, shown.cases], [140.21, 8000]);
+  // A comment between a command and the run joins the two in no way: the shell reads past it.
+  assert.deepEqual(fileRun(`git diff --stat\n# check the edit\npytest ${FILE}`), whole);
+  assert.deepEqual(fileRun(`git diff --stat; # check the edit\npytest ${FILE}`), whole);
+  // A comment line alone above the run is read as a command that is no set-up.
+  assert.deepEqual(fileRun(`# check the parser\npytest ${FILE}`), whole);
+  // A `#` inside a word starts no comment, and one after a quote of the
+  // run's line may be an argument's: an edit that inserts a comment.
+  assert.deepEqual(fileRun(`grep -c '^#' src/parser.py; echo $#; pytest ${FILE}`), whole);
+  const inserts = "sed -i '5a\\        # Keep the prefix.\\n        self.count = 0' src/parser.py";
+  assert.deepEqual(fileRun(`cd pkg; ${inserts}; git diff --stat; python -m pytest -q -n4 ${FILE} 2>&1 | tail -5`), {
+    ...whole,
+    dir: "pkg",
+  });
+  // A long text before the run is read in time linear in its length: without
+  // that, 80,000 blank lines cost seconds of CPU. Each filler stands after a
+  // command that is no set-up, so the text is read as commands that start no
+  // run: back from the run over the separators and the comments, and forward
+  // for a `set`. It stands straight before the run, and before a command
+  // between the two, which a search from each of its characters would reach.
+  const before = process.cpuUsage();
+  assert.deepEqual(fileRun(`${"x = 1\n".repeat(20000)}pytest ${FILE}`), whole);
+  for (const filler of ["\n", " \n", " ", "; ", "set ", "# \n", "#", "<< "]) {
+    for (const last of ["", "git diff --stat\n"]) {
+      const command = `git status\n${filler.repeat(80000)}\n${last}pytest ${FILE}`;
+      assert.deepEqual(fileRun(command), whole, JSON.stringify([filler, last]));
+    }
+  }
+  assert.equal(fileRun(`git status\n${"& ".repeat(80000)}\npytest ${FILE}`), null);
+  // And from the command's start, for the folder of a `cd`.
+  for (const filler of ["\n", " \n", "cd a\n"]) fileRun(`${filler.repeat(80000)}pytest ${FILE}`);
+  assert.ok(process.cpuUsage(before).user < 2e6);
+});
+
 test("a command with two pytest runs, two paths, another selection or no run of its own is no file run", () => {
   for (const command of [
     `pytest ${FILE} -q; pytest ${FILE} -k parse`,
@@ -225,12 +348,38 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `cd a && cd b && pytest ${FILE}`,
     `pushd pkg && pytest ${FILE}`,
     `(cd pkg && make build); pytest ${FILE}`,
+    ` (cd pkg; git stash -q)\npytest ${FILE}`,
     `cd "$PKG" && pytest ${FILE}`,
+    // A `cd` with no folder goes to the home folder, and the word on the next line is no folder.
+    `cd; pytest ${FILE}`,
+    `sed -i 's/a/b/' src/parser.py; cd; pytest ${FILE}`,
+    `cd\npython -m pytest ${FILE}`,
+    // So does one after a shell keyword or a word the shell runs `cd` under.
+    `if [ -d pkg ]; then cd\nfi\npytest ${FILE}`,
+    `[ -d pkg ] || { cd\n}\npytest ${FILE}`,
+    `builtin cd; pytest ${FILE}`,
+    `command cd\npytest ${FILE}`,
+    // The word before a line's end is a move wherever it stands, and `\cd` is `cd`.
+    `\\cd\npytest ${FILE}`,
+    `\\cd; pytest ${FILE}`,
+    `export OUT=/media/cd\npytest ${FILE}`,
+    // After a command that is no set-up, the word anywhere but at the command's start may be a move
+    // by another spelling.
+    `"cd"; pytest ${FILE}`,
+    `git diff --stat; 'cd'\npytest ${FILE}`,
+    `ls /media/cd; pytest ${FILE}`,
+    `git diff --stat; popd; pytest ${FILE}`,
     // A folder that is not written plainly: its name is cut at a space, or is an option.
     `cd "/work/My Projects/app" && pytest ${FILE}`,
     `cd /work/My\\ Projects/app && pytest ${FILE}`,
     `cd 'My Projects' && pytest ${FILE}`,
     `cd -P pkg && pytest ${FILE}`,
+    // Nor is a `cd` that does not start the command, where a command that is no set-up stands before
+    // the run: it may be the text of a heredoc or of a quoted argument, which the shell does not run.
+    `cat > run.sh <<'E'\ncd pkg\nE\npytest ${FILE}`,
+    `bash -c 'make build; cd pkg; ls'; pytest ${FILE}`,
+    `export NOTE="built; cd pkg; ran"; pytest ${FILE}`,
+    `sed -i 's/a/b/' src/parser.py; cd pkg; pytest ${FILE}`,
     // A runner started after the run writes the result file and prints the last line.
     `pytest ${FILE} -q && make test`,
     `pytest ${FILE} -q 2>&1 | tail -3; tox`,
@@ -245,11 +394,82 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `make build && pytest ${FILE} -q`,
     `export OUT=$(make test); pytest ${FILE}`,
     `export OUT=\`make test\`; pytest ${FILE}`,
+    // So may one that names a test runner, or pytest, among commands that start none.
+    `git diff --stat; make test; pytest ${FILE}`,
+    `tox -e lint; pytest ${FILE}`,
+    `./run_tests.sh; pytest ${FILE} -q`,
+    `python -c "import pytest; pytest.main(['tests'])"; python -m pytest ${FILE}`,
+    `pip install -U pytest; pytest ${FILE}`,
+    `rm -rf .pytest_cache; pytest ${FILE}`,
+    // A build tool's test target after a target of a verb's name is a runner here too.
+    `make install test; pytest ${FILE}`,
+    `make install testall; pytest ${FILE}`,
+    `gradle install test; pytest ${FILE}`,
+    // So is `test` after no letter inside a word and before a lower-case letter, which `RUNNER` does not read.
+    `make run-testsuite; pytest ${FILE}`,
+    `go build ./internal/testutil/...; pytest ${FILE}`,
+    `npm run build:testdata; pytest ${FILE}`,
+    `npm install test-utils; pytest ${FILE}`,
+    // The run may not start where `&&` or `||` joins it to a command that is no set-up, and after `&`
+    // or a pipe that command runs beside it: on the run's line or at the end of the line before it,
+    // with or without a comment between them.
+    `python /tmp/edit.py && pytest ${FILE}`,
+    `python /tmp/edit.py || pytest ${FILE}`,
+    `git diff --stat &&\npytest ${FILE}`,
+    `python /tmp/edit.py ||\npytest ${FILE}`,
+    `git diff --stat &&\n# check the edit\npytest ${FILE}`,
+    `python /tmp/edit.py ||\n  # check the edit\n\npytest ${FILE}`,
+    `git diff --stat && # check the edit\npytest ${FILE}`,
+    `cat /tmp/names.txt |\n# the names\npytest ${FILE}`,
+    `cat /tmp/names.txt | pytest ${FILE}`,
+    `sleep 600 & pytest ${FILE}`,
+    `sleep 600 &\npytest ${FILE}`,
+    `git stash -q; ( pytest ${FILE})`,
+    `git stash -q; (\npytest ${FILE})`,
+    // A run put in the background after a command that is no set-up, alone or with what reads its
+    // output: its call returns before it ends, so a last line the output shows is another run's.
+    `tail -5 /tmp/out.txt; python -m pytest -q ${FILE} > /tmp/out2.txt 2>&1 &`,
+    `./check.sh; pytest ${FILE} &`,
+    `git diff --stat; pytest ${FILE} 2>&1 | tail -5 &`,
+    `git diff --stat; pytest ${FILE} > /tmp/out.txt 2>&1 & echo started`,
+    // A set-up command after another command joins the run like any other: the run may not start.
+    `sed -i 's/a/b/' src/parser.py; cd pkg && pytest ${FILE}`,
+    `tail -5 /tmp/out.txt; source .venv/bin/activate && pytest ${FILE}`,
+    // An operator on the line that opens a heredoc joins the run to that command: the last line
+    // before the run is the heredoc's end.
+    `git apply <<'P' &&\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1 +1 @@\n-a\n+b\nP\npytest ${FILE}`,
+    `python - <<E ||\nimport sys\nsys.exit(1)\nE\npytest ${FILE}`,
+    `cat <<E | # the names\ntests\nE\npytest ${FILE}`,
+    `git apply <<'P' &&\n-a\n+b\nP\n# check the edit\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
+    // So does one at the end of a line that starts with `#`, which may end a quoted argument.
+    `git commit -qm "parser: keep the prefix\n#12" &&\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
+    // Or in a group that waits on an earlier command, or in a shell that a failed command ends.
+    `python /tmp/edit.py && (git diff --stat; pytest ${FILE})`,
+    `set -e\npython /tmp/edit.py\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
+    `set -o errexit; python /tmp/edit.py; pytest ${FILE}`,
+    `set -u -e\npython /tmp/edit.py\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
+    `set -o pipefail -e; python /tmp/edit.py; pytest ${FILE}`,
+    `if ! python /tmp/edit.py; then exit 1; fi; pytest ${FILE}`,
+    // Text in a quoted argument is no run.
+    `git commit -qm "parser: keep the prefix; python -m pytest ${FILE}"`,
+    // Nor is the text of a comment, or of a word that holds an escaped `;`.
+    `git diff --stat # then; pytest ${FILE}`,
+    `git diff --stat;# then; pytest ${FILE}`,
+    `# then; pytest ${FILE}`,
+    `git diff --stat\n  # then; pytest ${FILE}`,
+    `echo done\\; pytest ${FILE}`,
+    `echo "source .venv/bin/activate; pytest ${FILE}" > check.sh`,
+    `echo 'git diff --stat; pytest ${FILE}' >> notes.txt`,
     // Quotes are not read: a `|` or a parenthesis in one ends the run's part there.
     `pytest ${FILE} -q 2>&1 | grep -E "passed|failed"`,
     `pytest ${FILE} -k "parse and (empty or nested)" -q`,
     // Run elsewhere, or not run.
     `docker exec app pytest ${FILE}`,
+    // What follows `ssh`, `docker`, `podman` or `kubectl` anywhere before the run may run elsewhere.
+    `docker compose up -d db; pytest ${FILE}`,
+    `podman build -q .; pytest ${FILE}`,
+    `ssh build 'make assets'; pytest ${FILE}`,
+    `export NOTE="see kubectl logs"; pytest ${FILE}`,
     `echo "pytest ${FILE}"`,
     `grep -rn pytest ${FILE}`,
     "make test",
@@ -548,6 +768,207 @@ test("an earlier short run's report is not that of a later short run that wrote 
   });
 });
 
+test("a report whose first case names a data file is the run's when the case's class is under the run's file", {
+  skip: WINDOWS,
+}, (t) => {
+  inTmp(t, (cwd, file) => {
+    const note = (classname, source = "tests/data/parse.test") => {
+      const xml = report({ tests: 8000, time: "140.2", file: source, classname });
+      noteCommand(SESSION, { command: WHOLE_COMMAND, output: WHOLE_OUTPUT, report: read(xml), cwd });
+    };
+    // A class of another module, of a module that only starts with the file's
+    // name, of the file's name under another folder, and no class.
+    for (const classname of [
+      "tests.test_other.Suite.parse.test",
+      "tests.test_bigger.Suite.parse.test",
+      "tests.test_big_more",
+      "other.test_big.Suite.parse.test",
+      "Suite.parse.test",
+      "",
+    ]) {
+      note(classname);
+      assert.equal(runs()?.files, undefined, classname);
+    }
+    // A case pytest collected from a data file has that file's path as its
+    // class: it is not the test file's, from pytest's root at the checkout
+    // or at the folder, nor under a folder with a dot in its name.
+    for (const source of [
+      "tests/test_big/cases.yaml",
+      "tests/test_big.yaml",
+      "tests/test_big",
+      "test_big/cases.yaml",
+      "tests.test_big/cases.yaml",
+    ]) {
+      note(source.replaceAll("/", "."), source);
+      assert.equal(runs()?.files, undefined, source);
+    }
+    // Nor is it a pending run's: the run stays pending.
+    noteCommand(SESSION, { command: `pytest ${FILE} -q`, output: STARTED, report: null, cwd });
+    const collected = report({
+      tests: 9000,
+      time: "300.1",
+      file: "tests/test_big/cases.yaml",
+      classname: "tests.test_big.cases.yaml",
+    });
+    noteCommand(SESSION, { command: "pgrep -f pytest", output: "", report: read(collected), cwd });
+    assert.equal(runs().files, undefined);
+    assert.equal(runs().pending.file, file);
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+    // A case in a Python file is that file's, whatever its class: one a class
+    // of this file's module takes from another file is not counted.
+    note("tests.test_big.Suite", "tests/test_other.py");
+    assert.equal(runs()?.files, undefined);
+    // The class is named from pytest's root, a folder at or above the file's.
+    for (const classname of ["tests.test_big.Suite.parse.test", "tests.test_big", "test_big.Suite.parse.test"]) {
+      note(classname);
+      assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } }, classname);
+      fs.rmSync(sessionStatePath("test-cost", SESSION));
+    }
+    // So is a case read from a folder whose name starts with the file's.
+    note("tests.test_big.Suite.parse.test", "tests/test_big_cases/parse.test");
+    assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } });
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+    // A pending run's report, read with a later command, is told the same way.
+    noteCommand(SESSION, { command: `pytest ${FILE} -q`, output: STARTED, report: null, cwd });
+    const driven = report({
+      tests: 8000,
+      time: "140.2",
+      file: "tests/data/parse.test",
+      classname: "tests.test_big.Suite.parse.test",
+    });
+    noteCommand(SESSION, { command: "pgrep -f pytest", output: "", report: read(driven), cwd });
+    assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } });
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+    // A folder of the test file's name beside it is a package, and a test
+    // file in it has its classes under the same module: the report is not
+    // the run's, read with the run's command or while the run is pending.
+    fs.mkdirSync(path.join(cwd, "tests/test_big"));
+    note("tests.test_big.test_inner.Suite.parse.test");
+    assert.equal(runs()?.files, undefined);
+    noteCommand(SESSION, { command: `pytest ${FILE} -q`, output: STARTED, report: null, cwd });
+    const inner = report({
+      tests: 9000,
+      time: "300.1",
+      file: "tests/data/parse.test",
+      classname: "tests.test_big.test_inner.Suite.parse.test",
+    });
+    noteCommand(SESSION, { command: "pgrep -f pytest", output: "", report: read(inner), cwd });
+    assert.equal(runs().files, undefined);
+    assert.equal(runs().pending.file, file);
+  });
+});
+
+/** Holds `Date.now` still for the test and returns the function that moves it
+ *  on by seconds. Node 18's mock timers cannot hold the clock. */
+const heldClock = (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  return (seconds) => {
+    now += seconds * 1000;
+  };
+};
+
+test("a run after other commands in its shell call is counted with the report it wrote in that call", {
+  skip: WINDOWS,
+}, (t) => {
+  // The clock stands still, so a report is as old at the hook as the test writes it.
+  heldClock(t);
+  inTmp(t, (cwd, file) => {
+    const note = (command, output, xml, after) =>
+      noteCommand(SESSION, { command, output, report: read(xml, after), cwd });
+    const edited = `sed -i 's/a/b/' src/parser.py; git diff --stat; python -m pytest -q -n4 ${FILE} 2>&1 | tail -5`;
+    // The run ended in its call: it wrote the report a moment before the call's hook read it.
+    note(edited, WHOLE_OUTPUT, WHOLE, -300);
+    assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } });
+    // 10 s before the hook is still that moment, and a millisecond more is not.
+    note(edited, "8000 passed in 150.00s", report({ tests: 8000, time: "150.0" }), -10000);
+    assert.deepEqual(runs().files[file].whole, { tests: 8000, seconds: 150 });
+    note(edited, "8000 passed in 160.00s", report({ tests: 8000, time: "160.0" }), -10001);
+    assert.deepEqual(runs().files[file].whole, { tests: 8000, seconds: 150 });
+    // A command before the run printed the last line of an earlier run: the
+    // run's own line is the one under it, and its report holds that line's numbers.
+    note(
+      `tail -5 /tmp/out.txt; python -m pytest -q ${FILE} 2>&1 | tail -5`,
+      "8145 passed in 152.44s (0:02:32)\n8000 passed in 170.00s (0:02:50)",
+      report({ tests: 8000, time: "170.0" }),
+      -300,
+    );
+    assert.deepEqual(runs().files[file].whole, { tests: 8000, seconds: 170 });
+    // A run that outlives its call is the session's pending run.
+    note(edited, " src/parser.py | 2 +-", null);
+    assert.deepEqual(runs().pending, { file, whole: true });
+  });
+});
+
+test("a report written before a command's own run could end is not the command's, where a command before the run may have printed its summary", {
+  skip: WINDOWS,
+}, (t) => {
+  const later = heldClock(t);
+  inTmp(t, (cwd, file) => {
+    const note = (command, output, xml, after) =>
+      noteCommand(SESSION, { command, output, report: read(xml, after), cwd });
+    const stored = () => runs()?.files;
+    const SMALL = "tests/test_small.py";
+    fs.writeFileSync(path.join(cwd, SMALL), "");
+    // The command reads the output an earlier run saved, then starts a run of
+    // the file that outlives the call: its output shows the earlier run's last line.
+    const again = `tail -5 /tmp/out.txt; python -m pytest -q ${FILE} 2>&1 | tail -5`;
+
+    // A run of two paths is put in the background: pytest begins it after its
+    // call returned, and it ends 153 s later. The next command returns at its
+    // timeout, 280 s after that call: the report was written 127 s before.
+    note(`python -m pytest -q ${FILE} ${SMALL} > /tmp/out.txt 2>&1`, STARTED, null);
+    later(280);
+    note(again, "8145 passed in 152.44s (0:02:32)", report({ tests: 8145, time: "152.4" }), -127000);
+    assert.equal(stored(), undefined);
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+
+    // The earlier run was a selection of the file, started with workers, whose
+    // last line counts no deselected case. Its call returned at the timeout
+    // with pytest 118 s into the run, which ended 32 s later: the report is
+    // the pending run's.
+    note(`python -m pytest -q -n4 ${FILE} -k parse > /tmp/out.txt 2>&1`, "", null);
+    later(160);
+    note(again, "404 passed in 150.00s (0:02:30)", report({ tests: 404, time: "150.0" }), -128000);
+    assert.deepEqual(runs(), { files: { [file]: { filtered: [[404, 150]] } } });
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+
+    // A suite that a recipe ran left its report unread: no hook is loaded for
+    // a command that names no test runner.
+    note(again, "9000 passed in 300.12s", report({ tests: 9000, time: "300.1" }), -125000);
+    assert.deepEqual(runs(), {});
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+
+    // The command puts its own run in the background and returns at once: the
+    // last line it shows and the report read with it are the earlier run's,
+    // however shortly before the hook that run wrote it. A script's suite
+    // leaves both the same way.
+    for (const command of [
+      `tail -5 /tmp/out.txt; python -m pytest -q ${FILE} > /tmp/out2.txt 2>&1 &`,
+      `./check.sh; pytest ${FILE} &`,
+    ]) {
+      note(command, "8145 passed in 152.44s (0:02:32)", report({ tests: 8145, time: "152.4" }), -3000);
+      assert.equal(runs(), null, command);
+    }
+
+    // A command that is the run alone prints no line but its own: its report
+    // counts however long before the hook it was written, and whatever shell
+    // call of the session returned while the run was in its call. So does the
+    // report of a run after set-up alone, which is taken as the command's own.
+    note("git status --short", "", null);
+    later(100);
+    note(WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, -130000);
+    assert.deepEqual(stored(), { [file]: { whole: { tests: 8000, seconds: 140 } } });
+    note(
+      `cd tests && source ../env.sh; pytest test_big.py -q`,
+      "8000 passed in 160.00s",
+      report({ tests: 8000, time: "160.0" }),
+      -130000,
+    );
+    assert.deepEqual(stored(), { [file]: { whole: { tests: 8000, seconds: 160 } } });
+  });
+});
+
 test("a command that is no file run, or names a file that is not there, leaves no state", {
   skip: WINDOWS,
 }, (t) => {
@@ -566,6 +987,9 @@ test("a command that is no file run, or names a file that is not there, leaves n
     note(`cd elsewhere && pytest ${FILE.replace("big", "gone")} -q`, WHOLE_OUTPUT);
     // A run in a folder whose name the command quotes is not the session folder's file of that path.
     note(`cd "/elsewhere/My Projects/app" && pytest ${FILE} -q`, WHOLE_OUTPUT);
+    // A run the shell never starts is no pending run: its `;` is in a comment, or escaped.
+    note(`git diff --stat # then; pytest ${FILE}`, " src/parser.py | 2 +-");
+    note(`echo done\\; pytest ${FILE}`, `done; pytest ${FILE}`);
     assert.equal(runs(), null);
   });
 });
@@ -978,6 +1402,54 @@ test("a slow whole run and a filtered one are noted, and the session's end store
   assert.equal(server.sent("memory.get").length, 1);
 });
 
+test("a whole run of a data-driven file that follows an edit in its shell call is stored at the session's end", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await ask(box);
+  // The first case names the data file it was read from, and its class the test file's module.
+  const xml = report({
+    tests: 8000,
+    time: "140.2",
+    file: "tests/data/parse.test",
+    classname: "tests.test_big.Suite.parse.test",
+  });
+  const command = `sed -i 's/a/b/' src/parser.py; git diff --stat; python -m pytest -q -n4 ${FILE} 2>&1 | tail -5`;
+  // The run wrote the report as its call returned. The file's time is set a
+  // minute ahead: on a loaded machine this test's hook starts seconds later.
+  written(box.report, xml, 60000);
+  await afterCommand(box, command, ` src/parser.py | 2 +-\n${WHOLE_OUTPUT}`);
+  assert.deepEqual(readJsonFile(box.runs, null), { files: { [box.file]: { whole: { tests: 8000, seconds: 140 } } } });
+  await endSession(box);
+  await arrived(server, box, "memory.set");
+  assert.equal(server.sent("memory.set")[0].body.value, claim(REPO, { path: FILE, tests: 8000, seconds: 140 }));
+});
+
+test("the report of a run that a command naming no test runner started is not a later command's", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await ask(box);
+  // A recipe runs the suite and saves its output: 9,000 cases in 300 s, the
+  // first of them in the file. Its command names no test runner, so the
+  // report's hook is not loaded for it and the report stays unread.
+  const suite = report({ tests: 9000, time: "300.1" });
+  await afterCommand(box, "just check 2>&1 | tee /tmp/out.txt", "9000 passed in 300.12s", suite);
+  assert.equal(fs.existsSync(box.runs), false);
+  // The next command prints the saved last line and starts a run of the file
+  // that outlives the call: the report read with it is the suite's, written
+  // 130 s before.
+  written(box.report, suite, -130000);
+  const again = `tail -5 /tmp/out.txt; python -m pytest -q ${FILE} 2>&1 | tail -5`;
+  await afterCommand(box, again, "9000 passed in 300.12s");
+  assert.deepEqual(readJsonFile(box.runs, null), {});
+  await endSession(box);
+  await settled(box);
+  assert.deepEqual(server.sent("memory.set"), []);
+});
+
 test("a session whose prompts read no row stores nothing", { skip: WINDOWS }, async (t) => {
   const server = await loom(t);
   const box = sandbox(t, server);
@@ -1060,7 +1532,7 @@ test("the launcher at an agent's SessionEnd reads the pending run's report and e
   assert.equal(fs.existsSync(box.runs), false);
 });
 
-test("nothing is stored for a whole run under 60 s or of one case, a command of two runs, two paths or a command before the run, or with session memory off", {
+test("nothing is stored for a whole run under 60 s or of one case, a command of two runs, two paths or a test runner before the run, or with session memory off", {
   skip: WINDOWS,
 }, async (t) => {
   const server = await loom(t);

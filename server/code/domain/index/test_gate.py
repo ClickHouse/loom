@@ -102,9 +102,13 @@ def is_test_path(path: str) -> bool:
     tests/, test/ or spec/, or a test-named file. Fixture and data files under tests/
     count too — a changed fixture is still something to re-run against."""
     p = (path or "").strip().lstrip("./")
-    if not p:
-        return False
-    return bool(_TEST_DIR_RE.search(p) or _TEST_FILE_RE.search(p))
+    return bool(p) and (bool(_TEST_DIR_RE.search(p)) or is_test_named(p))
+
+
+def is_test_named(path: str) -> bool:
+    """A file whose own name marks it a test (test_x.py, x_test.go, XTest.java,
+    gtest_x.cpp), as against a fixture that is a test path only by its directory."""
+    return bool(_TEST_FILE_RE.search((path or "").strip().lstrip("./")))
 
 
 def _stem(path: str) -> str:
@@ -186,8 +190,8 @@ def run_command_for(test_path: str, overrides_json: str = "") -> tuple[str, bool
             groups = {f"g{i}": g or "" for i, g in enumerate(m.groups(), start=1)}
             try:
                 return tpl.format(**ctx, **groups), False
-            except (KeyError, IndexError):
-                continue
+            except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+                continue  # a template that does not format (a field it lacks, a stray brace)
     return "", True
 
 

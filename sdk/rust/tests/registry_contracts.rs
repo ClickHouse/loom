@@ -806,6 +806,11 @@ fn memory_search_trace_log() {
         serde_json::from_str("{\"rows\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["empty_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.search_trace_log:empty_reason"
+    );
 }
 #[test]
 fn memory_exposure_summary() {
@@ -4274,6 +4279,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:access_rule"
     );
     assert_eq!(
+        encoded["permission_evidence"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:permission_evidence"
+    );
+    assert_eq!(
         encoded["worker_subject"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:worker_subject"
@@ -4823,6 +4833,11 @@ fn knowledge_source_push_configure() {
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "knowledge.source.push_configure:expires_at"
     );
+    assert_eq!(
+        encoded["last_delivery_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.push_configure:last_delivery_at"
+    );
 }
 #[test]
 fn knowledge_source_push_status() {
@@ -4884,6 +4899,11 @@ fn knowledge_source_push_status() {
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "knowledge.source.push_status:expires_at"
     );
+    assert_eq!(
+        encoded["last_delivery_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.push_status:last_delivery_at"
+    );
 }
 #[test]
 fn knowledge_source_push_confirm() {
@@ -4943,6 +4963,11 @@ fn knowledge_source_push_confirm() {
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "knowledge.source.push_confirm:expires_at"
     );
+    assert_eq!(
+        encoded["last_delivery_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.push_confirm:last_delivery_at"
+    );
 }
 #[test]
 fn knowledge_gaps_list() {
@@ -4983,6 +5008,81 @@ fn knowledge_gaps_draft() {
     assert!(encoded.is_object());
     let value: clickhouse_loom::KnowledgeGapsDraftOutput =
         serde_json::from_str("{\"candidate_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_reports_submit() {
+    let value: clickhouse_loom::KnowledgeReportsSubmitInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"kind\":\"missing\",\"problem\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsSubmitOutput =
+        serde_json::from_str("{\"report_id\":\"sample\",\"state\":\"open\",\"version\":1}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_reports_get() {
+    let value: clickhouse_loom::KnowledgeReportsGetInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"report_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsGetOutput =
+        serde_json::from_str("{\"found\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["report"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.reports.get:report"
+    );
+}
+#[test]
+fn knowledge_reports_list() {
+    let value: clickhouse_loom::KnowledgeReportsListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsListOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["reports"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.reports.list:reports"
+    );
+}
+#[test]
+fn knowledge_reports_update() {
+    let value: clickhouse_loom::KnowledgeReportsUpdateInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"report_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsUpdateOutput =
+        serde_json::from_str("{\"report_id\":\"sample\",\"state\":\"open\",\"version\":1}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_reports_evidence() {
+    let value: clickhouse_loom::KnowledgeReportsEvidenceInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"report_id\":\"sample\",\"evidence\":[]}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsEvidenceOutput =
+        serde_json::from_str("{\"report_id\":\"sample\",\"state\":\"open\",\"version\":1}")
+            .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }
@@ -10673,6 +10773,11 @@ fn code_symbol_history() {
         "code.symbol_history:summary"
     );
     assert_eq!(
+        encoded["regression_prs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.symbol_history:regression_prs"
+    );
+    assert_eq!(
         encoded["tracker_namespace"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.symbol_history:tracker_namespace"
@@ -14049,6 +14154,22 @@ fn skill_decide() {
     );
 }
 #[test]
+fn skill_usage() {
+    let value: clickhouse_loom::SkillUsageInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillUsageOutput =
+        serde_json::from_str("{\"window_days\":1,\"statement\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["skills"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.usage:skills"
+    );
+}
+#[test]
 fn stewardship_assign() {
     let value: clickhouse_loom::StewardshipAssignInput = serde_json::from_str(
         "{\"org\":\"sample\",\"namespace\":\"sample\",\"target_kind\":\"memory\"}",
@@ -14152,6 +14273,11 @@ fn knowledge_suites_publish() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.suites.publish:conflict"
     );
+    assert_eq!(
+        encoded["required"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.suites.publish:required"
+    );
 }
 #[test]
 fn knowledge_suites_get() {
@@ -14198,6 +14324,11 @@ fn knowledge_suites_get() {
         encoded["drafts"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.suites.get:drafts"
+    );
+    assert_eq!(
+        encoded["required"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.suites.get:required"
     );
 }
 #[test]
@@ -14268,6 +14399,11 @@ fn knowledge_suites_results() {
         encoded["revision"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.suites.results:revision"
+    );
+    assert_eq!(
+        encoded["required"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.suites.results:required"
     );
     assert_eq!(
         encoded["state"],

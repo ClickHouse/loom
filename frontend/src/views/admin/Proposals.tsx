@@ -35,7 +35,8 @@ import { MetaList, MetaRow } from "../../components/ui/Meta";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { TableSkeleton } from "../../components/Skeleton";
-import { ProposalChecks } from "./ProposalChecks";
+import type { SuiteResults } from "../../api/suiteResults";
+import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 
 const HEADERS = [
@@ -127,6 +128,8 @@ export function ProposalsPanel() {
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
+  // What the review's Suite checks panel read, and the content hash it read it for.
+  const [checksRead, setChecksRead] = useState<{ results: SuiteResults | null; sha: string } | null>(null);
   // The key under review as of the latest render, for a read that answers after it opened.
   const reviewKey = useRef<string | null>(null);
   reviewKey.current = review?.proposal.memory_key ?? null;
@@ -153,6 +156,9 @@ export function ProposalsPanel() {
     focusPanel.current = fromAddress;
     setNotice(null);
     setReason("");
+    // What the review before this one read holds no accept here: this review's own panel
+    // reports again when it is drawn.
+    setChecksRead(null);
     setReview({ proposal });
     setViewParam("key", proposal.memory_key);
     const read = await readProposal(scope, proposal);
@@ -302,6 +308,11 @@ export function ProposalsPanel() {
   }, [rows]);
   const shared = review !== null && (perKey.get(review.proposal.memory_key) ?? 0) > 1 ? SHARED_KEY : null;
   const rejectReason = decideReason ?? shared;
+  // A required suite whose results, read for the text under review, are not satisfied:
+  // the server refuses that accept. Before the read answers, and when it fails, Accept
+  // stays available and the server decides.
+  const unmet = review?.row?.content_sha256 === checksRead?.sha ? requiredHold(checksRead?.results ?? null) : null;
+  const checksReason = unmet ? `A required suite's checks are not satisfied: ${unmet}` : null;
   const unread = !review?.row || !!review.error;
 
   // A batch names each row by the hash served with it, so it takes the rows the caller can
@@ -401,6 +412,7 @@ export function ProposalsPanel() {
             memoryKey={review.proposal.memory_key}
             contentSha256={review.row.content_sha256}
             checks={review.proposal.checks}
+            onResults={(results, sha) => setChecksRead({ results, sha })}
           />
         )}
         <div className="mt-4">
@@ -426,7 +438,7 @@ export function ProposalsPanel() {
               Reject
             </Button>
           </Unavailable>
-          <Unavailable reason={acceptReason ?? shared}>
+          <Unavailable reason={acceptReason ?? shared ?? checksReason}>
             <Button htmlType="button" disabled={busy || unread} onClick={() => void decide("accept")}>
               Accept reviewed fact
             </Button>
@@ -755,6 +767,7 @@ const UNDECIDED = new Map([
   ["not_independent", "You proposed this. Another administrator accepts it."],
   ["proposer_unknown", "No proposer is recorded, so it cannot be accepted. Reject it and propose it again."],
   ["value_refused", "An earlier deletion refuses this text. Delete the proposal."],
+  ["checks_required", "A required suite's checks are not satisfied for this text."],
 ]);
 
 /** Why `proposal` was left undecided: the words of its result's code, or the server's

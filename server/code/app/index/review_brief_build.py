@@ -985,6 +985,35 @@ def _history_name(name: str, path: str) -> str:
     return form if carried else name
 
 
+# `_tracker_gate`: a tracker the brief may carry rows of, one it may not, and an
+# unread classification (closed too, and the brief is not stored, so the next read
+# builds it again)
+TRACKER_OPEN, TRACKER_CLOSED, TRACKER_UNREAD = "open", "closed", "unread"
+
+
+async def _tracker_gate(org: str, ns: str, results: list[Any]) -> str:
+    """Whether the brief may carry the rows of the tracker namespaces the history records
+    may rest on: the one bound to the code namespace now (a record whose tracker side
+    raised names none) and each one a record says it read (the binding may have moved
+    since). A stored brief is read by every viewer of the code namespace, so as for the
+    `qa` section, a restricted tracker's rows never enter it."""
+    from server.auth.directory import ClassificationUnavailable
+    from server.identity.app.namespace_classification import is_restricted
+    from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
+
+    await refresh_overrides()  # the links as of the refresh interval, branches included
+    trackers = {tracker_namespace_for(org, ns)} | {
+        str(r.get("tracker_namespace") or "") for r in results if not isinstance(r, BaseException)
+    }
+    for tracker in sorted(trackers - {""}):
+        try:
+            if await is_restricted(org, tracker):
+                return TRACKER_CLOSED
+        except ClassificationUnavailable:
+            return TRACKER_UNREAD
+    return TRACKER_OPEN
+
+
 async def _history_section(
     call: CallOp, inp: BriefInputs, defs: list[tuple[str, str]]
 ) -> dict[str, Any]:
@@ -1013,6 +1042,15 @@ async def _history_section(
     causes: list[str] = []
     unavailable = 0
     left = 0  # functions an op refused to read: a cap
+    # a name that resolved to another file's definition reads as unknown
+    results = [
+        {"verdict": "unknown"}
+        if isinstance(r, dict) and str((r.get("symbol") or {}).get("path") or "") not in ("", path)
+        else r
+        for (_, path), r in zip(defs, results, strict=True)
+    ]
+    listed = any(not isinstance(r, BaseException) and r.get("regression_prs") for r in results)
+    gate = await _tracker_gate(inp.org, inp.ns, results) if listed else TRACKER_OPEN
     for (name, path), res in zip(defs, results, strict=True):
         if isinstance(res, BaseException):
             if refused(res):
@@ -1021,26 +1059,27 @@ async def _history_section(
                 degradations.partial("code.review_brief", "symbol_history_failed", res)
                 causes.append(failure_cause("symbol_history", res))
             continue
-        resolved = str((res.get("symbol") or {}).get("path") or "")
-        if resolved and resolved != path:
-            res = {"verdict": "unknown"}
         s = dict(res.get("summary") or {})
-        rows.append(
-            {
-                "qualified_name": name,
-                "path": path,
-                "verdict": str(res.get("verdict") or "unknown"),
-                "prs_total": int(s.get("prs_total") or 0),
-                "fix_prs": int(s.get("fix_prs") or 0),
-                "named_fix_prs": int(s.get("named_fix_prs") or 0),
-                "reverts": int(s.get("reverts") or 0),
-                "caused_issues": len(list(s.get("caused_issues") or [])),
-                "open_issues_naming": int(s.get("open_issues_naming") or 0),
-                "last_touched": str(s.get("last_touched") or ""),
-                "tracker": not bool(res.get("tracker_unavailable"))
-                and bool(res.get("tracker_namespace")),
-            }
-        )
+        row: dict[str, Any] = {
+            "qualified_name": name,
+            "path": path,
+            "verdict": str(res.get("verdict") or "unknown"),
+            "prs_total": int(s.get("prs_total") or 0),
+            "fix_prs": int(s.get("fix_prs") or 0),
+            "named_fix_prs": int(s.get("named_fix_prs") or 0),
+            "reverts": int(s.get("reverts") or 0),
+            "caused_issues": len(list(s.get("caused_issues") or [])),
+            "open_issues_naming": int(s.get("open_issues_naming") or 0),
+            "last_touched": str(s.get("last_touched") or ""),
+            "tracker": not bool(res.get("tracker_unavailable"))
+            and bool(res.get("tracker_namespace")),
+        }
+        prs = list(res.get("regression_prs") or []) if gate == TRACKER_OPEN else []
+        if prs:
+            # the PRs behind the counts that make `regressions` (the op names none on a
+            # row without them), each with its title and the test files it changed
+            row["regression_prs"] = prs
+        rows.append(row)
         # the tracker is bound and its read failed: the issues it traces are unread
         unavailable += bool(res.get("tracker_unavailable"))
     rows.sort(
@@ -1057,7 +1096,9 @@ async def _history_section(
         epistemic="lower_bound",
         causes=causes,
         rows=rows,
-        failed=causes,  # every cause here is a read that raised
+        # every cause here is a read that raised; an unread tracker classification decides
+        # no verdict, so it keeps the brief unstored without being a cause
+        failed=[*causes, *(["tracker_classification_unread"] if gate == TRACKER_UNREAD else [])],
         note="touch is file-level unless `qa` is true on the row; every count is a floor",
     )
     _cut(out, NOT_READ, left)

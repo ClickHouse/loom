@@ -45,6 +45,7 @@ import {
   sourceFormProblems,
   sourceFormTouched,
   sourceLinks,
+  syncRequestWords,
   type AccessRule,
   type KnowledgeSource,
   type KnowledgeSourceCheckResult,
@@ -136,14 +137,21 @@ export interface SourceDestination {
   hint: string;
   /** Reads the audience again and compares it with `stamp`. */
   confirm: () => Promise<AudienceConfirmed>;
+  /** The pick an add was sent to and has not answered, which the dialog sets for that long:
+   *  whether it holds a source is not known. Null with none. */
+  adding: { current: string | null };
+  /** Shown in place of the form, with no Check or Add: whether this deployment adds
+   *  sources is still read, or it adds none. */
+  closed?: ReactNode;
 }
 
 type AddSourceProps = DialogProps & {
   label: string;
   /** What the copy calls the place the source is added to. */
   noun: PlaceNoun;
-  /** With a `destination`, also where the source was added. */
-  onAdded: (name: string, to?: { namespace: string; title: string }) => void;
+  /** `to`: with a `destination`, where the source was added. `shared`: the stored source's
+   *  answer says everyone who can see that place reads the copies. */
+  onAdded: (name: string, to: { namespace: string; title: string } | undefined, shared: boolean) => void;
   allowShared?: boolean;
   /** The person picks where the copies go; without it the place is fixed to `namespace`. */
   destination?: SourceDestination;
@@ -185,7 +193,9 @@ function SourceRegistration({
       : f;
   });
   const connected = form.credentialMode === "connected";
-  const account = useSourceAccount(org, form.kind === "recording" ? null : form.kind, connected);
+  const closed = destination?.closed ?? null;
+  // No form, so no account to read for it.
+  const account = useSourceAccount(org, form.kind === "recording" ? null : form.kind, connected && closed === null);
   // The rule is kept with the check that answered it: null when the server stated none.
   const [checked, setChecked] = useState<{
     fingerprint: string;
@@ -310,6 +320,8 @@ function SourceRegistration({
           return;
         }
       }
+      // Sent from here: until it answers, whether this pick holds a source is not known.
+      if (!dryRun && destination) destination.adding.current = namespace;
       const out = await addKnowledgeSource({ org, namespace }, form, dryRun);
       if (!current()) return;
       if (dryRun && currentFingerprint.current !== fingerprint) {
@@ -318,8 +330,8 @@ function SourceRegistration({
       }
       if (dryRun) setChecked({ fingerprint, probe: out.probe, rule: out.access_rule ?? null });
       else {
-        if (destination) onAdded(out.name, { namespace, title: destination.title });
-        else onAdded(out.name);
+        const shared = out.access_rule?.reader_policy === "collection_wide";
+        onAdded(out.name, destination ? { namespace, title: destination.title } : undefined, shared);
         onOpenChange(false);
       }
     } catch (e) {
@@ -333,10 +345,25 @@ function SourceRegistration({
       setError(humanizeError(e));
     } finally {
       running.current = false;
+      if (!dryRun && destination) destination.adding.current = null;
       if (previewRequest.current === controller) previewRequest.current = null;
       if (mounted.current) setBusy(null);
     }
   };
+
+  // The same frame as the form, so the dialog stays open, with its opener, when the form shows.
+  if (closed !== null)
+    return (
+      <DialogFrame
+        open={open}
+        onOpenChange={onOpenChange}
+        width={560}
+        title="Add a document source"
+        footer={<CancelButton label="Close" />}
+      >
+        {closed}
+      </DialogFrame>
+    );
 
   return (
     <DialogFrame
@@ -515,8 +542,14 @@ export function SyncNowDialog({
   org,
   namespace,
   name,
+  assigned = false,
   onRequested,
-}: DialogProps & { name: string; onRequested: () => void }) {
+}: DialogProps & {
+  name: string;
+  /** A worker subject syncs the source. */
+  assigned?: boolean;
+  onRequested: () => void;
+}) {
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -525,12 +558,7 @@ export function SyncNowDialog({
     setError(null);
     try {
       const out = await syncKnowledgeSourceNow({ org, namespace }, name, full);
-      toast(
-        out.enabled
-          ? `Sync requested: ${name} is synced next`
-          : `Sync requested; sync is off on this deployment, so it waits until it is on`,
-        "ok",
-      );
+      toast(syncRequestWords(out, assigned), "ok");
       onRequested();
       onOpenChange(false);
     } catch (e) {

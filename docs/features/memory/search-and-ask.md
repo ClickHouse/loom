@@ -322,7 +322,9 @@ With `LOOM_SEARCH_TRACE_LOG_ENABLED=true`, every search appends a row to
 `loom.search_trace_log` (keys and scores returned, abstain, risk, latency, run id,
 calling op), kept 180 days and read with `memory.search_trace_log`. The query text is
 stored only when the namespace consents to text capture. A non-admin sees only its own
-rows. `run.get` uses this log to report which keys a run recalled.
+rows, and an empty answer names its reason in `empty_reason` (`log_off`: the deployment
+does not record searches; `own_rows_only`: only the caller's own searches are listed).
+`run.get` uses this log to report which keys a run recalled.
 
 ## `memory.ask`
 

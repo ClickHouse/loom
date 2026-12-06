@@ -4438,6 +4438,147 @@
               }
              ]
             },
+            "sync-now": {
+             "prog": "loom knowledge source sync-now",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_sync_now"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "name",
+                "full"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source's documents live in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The source's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--full"
+               ],
+               "dest": "full",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "List every document, not only those changed since the last sync",
+               "metavar": null
+              }
+             ]
+            },
             "assign": {
              "prog": "loom knowledge source assign",
              "usage": null,
@@ -6328,6 +6469,7 @@
             "list": "loom knowledge source list",
             "add": "loom knowledge source add",
             "update": "loom knowledge source update",
+            "sync-now": "loom knowledge source sync-now",
             "assign": "loom knowledge source assign",
             "remove": "loom knowledge source remove",
             "worker-profiles": "loom knowledge source worker-profiles",
@@ -6354,6 +6496,11 @@
              "dest": "update",
              "help": "Add and remove a source's items or change its file kinds, the added items probed with the stored credential (knowledge.source.update).",
              "metavar": "update"
+            },
+            {
+             "dest": "sync-now",
+             "help": "Record a request to sync a source and print when its turn starts; nothing is fetched on the request (knowledge.source.sync_now).",
+             "metavar": "sync-now"
             },
             {
              "dest": "assign",
@@ -9370,6 +9517,310 @@
          "dest": "list",
          "help": "Every granted scope row, by SQL user.",
          "metavar": "list"
+        }
+       ]
+      }
+     ]
+    },
+    "instance": {
+     "prog": "loom instance",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "subcommand"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "subcommand",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "export": {
+         "prog": "loom instance export",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.instance:_cmd_export"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "orgs",
+            "namespaces",
+            "out"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "orgs",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "An org to export (repeat)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespaces",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Export only this namespace, with the accounts that own it or hold grants on it (repeat; default: every memory namespace of the orgs)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--out"
+           ],
+           "dest": "out",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "A new or empty directory",
+           "metavar": null
+          }
+         ]
+        },
+        "import": {
+         "prog": "loom instance import",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": false,
+          "func": "server.cli.instance:_cmd_import"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "bundle",
+            "map",
+            "expect_plan",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--bundle"
+           ],
+           "dest": "bundle",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "The bundle directory",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--map"
+           ],
+           "dest": "map",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "The YAML map of orgs, namespaces and subjects",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--expect-plan"
+           ],
+           "dest": "expect_plan",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The digest the dry run printed: --apply refuses a plan that changed since",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "write the plan (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "export": "loom instance export",
+        "import": "loom instance import"
+       },
+       "choices_help": [
+        {
+         "dest": "export",
+         "help": "Write the selected orgs' namespaces, accounts, grants, memories and documents into a new bundle directory. Reads only.",
+         "metavar": "export"
+        },
+        {
+         "dest": "import",
+         "help": "Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it.",
+         "metavar": "import"
         }
        ]
       }
@@ -19245,6 +19696,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "proposals": {
+     "prog": "loom proposals",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -19265,6 +19740,7 @@
     "provider-lock": "loom provider-lock",
     "export-analytics": "loom export-analytics",
     "sql-access": "loom sql-access",
+    "instance": "loom instance",
     "reembed": "loom reembed",
     "reextract": "loom reextract",
     "deploy-delta": "loom deploy-delta",
@@ -19320,7 +19796,8 @@
     "pointers": "loom pointers",
     "curator": "loom curator",
     "skill": "loom skill",
-    "copy-rule": "loom copy-rule"
+    "copy-rule": "loom copy-rule",
+    "proposals": "loom proposals"
    },
    "choices_help": [
     {
@@ -19407,6 +19884,11 @@
      "dest": "sql-access",
      "help": "Make, rescope or drop a ClickHouse user that reads a tenant's memory, conversations and request ledger through the sql_v1_* views.",
      "metavar": "sql-access"
+    },
+    {
+     "dest": "instance",
+     "help": "Move orgs between deployments: export a bundle on the source, import it on the target by a reviewed plan.",
+     "metavar": "instance"
     },
     {
      "dest": "reembed",
@@ -19680,13 +20162,18 @@
     },
     {
      "dest": "skill",
-     "help": "List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, and write a published skill to a folder (`loom skill --help`).",
+     "help": "List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, and report which revisions were fetched (`loom skill --help`).",
      "metavar": "skill"
     },
     {
      "dest": "copy-rule",
      "help": "Preview a namespace's copy rule, or run it to propose each new match (`loom copy-rule --help`).",
      "metavar": "copy-rule"
+    },
+    {
+     "dest": "proposals",
+     "help": "List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`).",
+     "metavar": "proposals"
     }
    ]
   }

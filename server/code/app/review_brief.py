@@ -1,8 +1,9 @@
-"""code.review_brief handler: a point read of the brief the ingest step built for a merged
-PR; on a miss, build it from the ledger and the mirror, store it, serve it. A PR the ledger
-never saw is built from the merge commit the mirror's first-parent chain names for it
-(`source: built_from_mirror`, `ledger: absent`), and the on-demand store is the caller's
-`store` flag — never for a measurement consumer.
+"""code.review_brief handler: a point read of the brief the ingest step built for a merged PR;
+on a miss, or for a brief stored at an older payload version (`_rebuild`), build it from the
+ledger and the mirror, store it, serve it. A PR the ledger never saw is built from the merge
+commit the read or the stored row names, else the one the mirror's first-parent chain names
+for the PR number (`source: built_from_mirror`, `ledger: absent`), and the on-demand store
+is the caller's `store` flag — never for a measurement consumer.
 
 A merged PR is briefed only when the namespace's indexed head contains it: the ledger and
 stored-brief reads carry the head bound, and a merge commit the mirror names is asked of
@@ -245,7 +246,8 @@ async def _payload_for(
     store: bool,
 ) -> tuple[dict[str, Any] | None, Source]:
     """(payload, source): the point read — keyed (pr_number, merge_sha), or
-    (pr_number, head) for an open PR — then the build on a miss."""
+    (pr_number, head) for an open PR — then the build on a miss or of a brief stored at an
+    older payload version."""
     with code_span("review_brief.point_read") as sp:
         try:
             if is_open and not head_sha:
@@ -269,34 +271,147 @@ async def _payload_for(
         if payload is not None and not is_open:
             if not await _stored_inside_head(repo, org, ns, payload):
                 payload = None  # stored while the head held the merge; it no longer does
+
+    if payload is not None and int(payload.get("v") or 0) < rb.PAYLOAD_VERSION:
+        if not is_open and payload.get("overlay"):
+            # an open PR's brief the merged read found by its number: only the open read
+            # builds it
+            return _stale_served(payload, "an open PR's brief read as merged")
+        sha = head_sha if is_open else str(payload.get("merge_sha") or "")
+        return await _rebuild(repo, org, ns, payload, sha, is_open=is_open, store=store)
     if payload is not None:
         return payload, "precomputed"
     with code_span("review_brief.build") as sp:
-        if is_open:
-            payload = (
-                await _build_open(
-                    repo,
-                    org,
-                    ns,
-                    pr_number=pr_number,
-                    head_sha=head_sha,
-                    store=store,
-                )
-                if head_sha
-                else None
-            )
-            source: Source = "built" if payload is not None else "missing"
-        else:
-            payload, source = await _build_on_miss(
+        payload, source = await _build_at(
+            repo,
+            org,
+            ns,
+            is_open=is_open,
+            pr_number=pr_number,
+            sha=head_sha if is_open else merge_sha,
+            store=store,
+        )
+        span_attrs(sp, results=int(payload is not None))
+    return payload, source
+
+
+async def _build_at(
+    repo: CodeRepo, org: str, ns: str, *, is_open: bool, pr_number: int, sha: str, store: bool
+) -> tuple[dict[str, Any] | None, Source]:
+    """The brief built afresh at `sha`: an open PR's head, or the merge commit."""
+    if not is_open:
+        return await _build_on_miss(repo, org, ns, pr_number=pr_number, merge_sha=sha, store=store)
+    built = (
+        await _build_open(repo, org, ns, pr_number=pr_number, head_sha=sha, store=store)
+        if sha
+        else None
+    )
+    return built, "built" if built is not None else "missing"
+
+
+# What a stored brief of an older payload version records of the one build that tried to
+# replace it: the version that build was of, and the notes of why its brief was not stored.
+REBUILT_FOR = "rebuilt_for"
+REBUILD_NOTES = "rebuild_notes"
+REBUILD_FAILED = "rebuild failed"
+
+
+async def _rebuild(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    stale: dict[str, Any],
+    sha: str,
+    *,
+    is_open: bool,
+    store: bool,
+) -> tuple[dict[str, Any], Source]:
+    """Build a stored brief of an older payload version again at `sha`, its row's key (an
+    open PR's head or the merge commit), and store it in its place, at most once per row
+    and version; docs/features/code-index/history-and-prs.md says when the stored one is
+    served instead."""
+    from server.code.domain.index.repos import repo_for_namespace
+
+    pr_number = int(stale.get("pr_number") or 0)
+    if int(stale.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION:
+        return _stale_served(stale, REBUILD_FAILED, stale.get(REBUILD_NOTES))
+    if not store:
+        return _stale_served(stale, "not stored by this read")
+    git_dir = await present_dir(repo_for_namespace(org, ns))
+    if not git_dir:
+        return _stale_served(stale, "no mirror on this host")
+    gap = "" if is_open else await _merge_gap(git_dir, sha)
+    if gap:  # no build and no marker: a read once a mirror holds the merge builds it
+        return _stale_served(stale, gap)
+    with code_span("review_brief.rebuild") as sp, degradations.scoped() as own:
+        try:
+            fresh, source = await _build_at(
                 repo,
                 org,
                 ns,
+                is_open=is_open,
                 pr_number=pr_number,
-                merge_sha=merge_sha,
-                store=store,
+                sha=sha,
+                store=True,
             )
-        span_attrs(sp, results=int(payload is not None))
-    return payload, source
+        except Exception as e:  # noqa: BLE001 — a rebuild that raises serves the stored brief
+            logger.warning("code.review_brief: rebuild at %s raised: %s", sha[:12], e)
+            degradations.partial("code.review_brief", "brief_missing", e)
+            fresh = None
+        span_attrs(sp, results=int(fresh is not None))
+        notes = degradations.current() or [
+            "code.review_brief: " + ("brief_unstored" if fresh is not None else "brief_missing")
+        ]
+    if fresh is not None and fresh.get("stored", True):
+        degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
+        return fresh, source
+    try:
+        row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
+        if row is None:
+            return _stale_served(stale, REBUILD_FAILED, notes)  # deleted while the build ran
+        latest = json.loads(str(row.get("payload") or "{}"))
+        if int(latest.get("v") or 0) >= rb.PAYLOAD_VERSION:
+            return latest, "precomputed"  # another replica stored the rebuilt brief
+        if int(latest.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION:
+            # a build of this or a newer version marked it meanwhile
+            return _stale_served(latest, REBUILD_FAILED, latest.get(REBUILD_NOTES))
+        stale = latest
+        marked = review_brief_build.brief_row(
+            org, ns, {**latest, REBUILT_FOR: rb.PAYLOAD_VERSION, REBUILD_NOTES: notes}
+        )
+        # The row it replaces keeps its key and build time (an open PR's payload names no
+        # merge commit), and its version plus one, below any build's, which is stamped with
+        # the time it is stored: a rebuild another replica stores after this read wins.
+        marked["merge_sha"] = sha_text(row["merge_sha"])
+        marked["built_at"] = row["built_at"]
+        marked["version"] = int(row["version"]) + 1
+        await repo.insert_rows("code_review_briefs", [marked])
+    except Exception as e:  # noqa: BLE001 — unmarked, the next read builds it again
+        logger.warning("code.review_brief: rebuild of PR %s not recorded: %s", pr_number, e)
+    return _stale_served(stale, REBUILD_FAILED, notes)
+
+
+async def _merge_gap(git_dir: str, sha: str) -> str:
+    """Why this host's mirror cannot build at merge commit `sha`; "" when it holds it."""
+    from server.code.app.index import gitrepo
+
+    try:
+        held = await gitrepo.holds_commit(git_dir, sha)
+    except (gitrepo.GitError, OSError) as e:  # git unreadable or unstarted: the stored brief
+        logger.info("code.review_brief: mirror %s unread for %s: %s", git_dir, sha[:12], e)
+        return "mirror unreadable"
+    return "" if held else "merge not on this host's mirror"
+
+
+def _stale_served(
+    stale: dict[str, Any], cause: str, notes: Any = None
+) -> tuple[dict[str, Any], Source]:
+    """The stored brief, served with why it was not rebuilt and then the notes of the build
+    that tried, each listed as it was. The stale note goes first: notes are capped, and a
+    build that filled the cap must not hide that the brief is stale."""
+    degradations.partial("code.review_brief", "stale_brief_served", cause)
+    degradations.restore(notes or [])
+    return stale, "precomputed"
 
 
 async def _stored_inside_head(repo: CodeRepo, org: str, ns: str, payload: dict[str, Any]) -> bool:
@@ -473,7 +588,7 @@ async def _build_open(
     try:
         if img is None:
             files = await gitrepo.diff_name_only(cfg.git_dir, base, head_sha)
-        return await review_brief_build.build_for_open(
+        payload = await review_brief_build.build_for_open(
             repo,
             org,
             ns,
@@ -489,6 +604,9 @@ async def _build_open(
             author=author,
             diff=diff,
         )
+        if not store:  # the build sets `stored` only for a store it was asked for
+            payload["stored"] = False
+        return payload
     except Exception as e:  # noqa: BLE001 — a miss that cannot build is a miss
         logger.warning("code.review_brief: open build failed for PR %s: %s", pr_number, e)
         degradations.partial("code.review_brief", "brief_missing", e)
@@ -507,8 +625,10 @@ async def _build_on_miss(
     """The brief for a PR the ingest never briefed (older than the feature,
     or merged while it was off): the ledger's title / file list / merge
     commit and the mirror's diff, through the same builder. Without a
-    ledger row (the PR predates the backfill horizon) the merge commit, title and files come
-    from the mirror's first-parent chain and the reviewers from the tracker record.
+    ledger row (the PR predates the backfill horizon) the files, and the title when the
+    tracker record has none, come from the mirror at the named merge commit, else at the
+    merge its first-parent chain names for the PR number, and the reviewers from the
+    tracker record.
     (None, "missing") when neither names the PR inside the indexed head, or the namespace
     has no mirror."""
     from server.code.domain.index.repos import repo_for_namespace
@@ -552,21 +672,29 @@ async def _build_on_miss(
 async def _mirror_facts(
     repo: CodeRepo, org: str, ns: str, cfg: Any, *, pr_number: int, merge_sha: str
 ) -> dict[str, Any] | None:
-    """The merge commit the mirror names for the PR (or the PR the merge
-    commit names); None on a miss, a merge the indexed head does not contain (the
-    mirror's branch runs ahead of an index of an older commit), a git failure (a miss,
-    logged) or no mirror here."""
+    """The facts of the named merge commit, or of the merge the mirror names for the PR
+    when no commit is named; None on a miss, a commit whose subject names another PR than
+    the one asked for, a merge the indexed head does not contain (the mirror's branch runs
+    ahead of an index of an older commit), a git failure (a miss, logged) or no mirror
+    here."""
     git_dir, gap = await history_dir(cfg)
     if gap:
         logger.info("code.review_brief: mirror lookup for PR %s skipped: %s", pr_number, gap)
         return None
     try:
-        if pr_number:
+        if merge_sha:  # a named commit is the exact key; a PR number is looked up by subject
+            facts = await review_brief_sources.mirror_commit_facts(git_dir, merge_sha)
+            if facts and pr_number and int(facts["pr_number"]) != pr_number:
+                logger.info(
+                    "code.review_brief: %s names another PR than %s", merge_sha[:12], pr_number
+                )
+                return None
+            if facts:
+                facts["named_commit"] = True  # disclosed: not placed on the first-parent chain
+        else:
             facts = await review_brief_sources.mirror_merge_facts(
                 git_dir, cfg.git_branch, pr_number
             )
-        else:
-            facts = await review_brief_sources.mirror_commit_facts(git_dir, merge_sha)
         if facts and not await history_bound.holds(repo, org, ns, git_dir, str(facts["merge_sha"])):
             return None
         return facts

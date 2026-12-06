@@ -98,6 +98,11 @@ export interface KnowledgeSourceDocument {
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
+  /** Whether the read check holds a current listing of the provider's permissions, as the
+   *  server answers a connected source's owner: "fresh", "stale" or "unknown". "" to anyone
+   *  else and for any other source; absent from an older server. A later server may send a
+   *  code this dashboard does not know; `evidenceWords` words each. */
+  permission_evidence?: string;
 }
 
 export interface KnowledgeSourceList {
@@ -151,10 +156,30 @@ export interface KnowledgeSourceRemoveResult {
 
 export interface KnowledgeSourceSyncNowResult {
   name: string;
+  /** Whether this deployment runs the sync worker; always true for an assigned source. */
   enabled: boolean;
+  /** The earliest time the source's turn starts, which it does within a minute of it; ""
+   *  when the request waits for the sync worker's next pass. Absent from an older server. */
+  starts_after?: string;
 }
 
 export const SYNC_OFF = "Sync is off on this deployment: sources are stored and checked, but nothing pulls from them.";
+
+/** When the turn a recorded sync request asked for starts. `assigned`: a worker subject
+ *  syncs the source, so its next check starts the turn. No time, or one that does not
+ *  parse, is a request that waits for the sync worker's pass. */
+export function syncRequestWords(
+  out: Pick<KnowledgeSourceSyncNowResult, "enabled" | "starts_after">,
+  assigned = false,
+): string {
+  if (!out.enabled) return "Requested. Sync is off on this deployment: nothing runs until it is on.";
+  if (assigned) return "Requested. Its worker starts it at its next check.";
+  const at = parseChTime(out.starts_after);
+  if (!at) return "Requested. It starts at the next scheduled pass.";
+  return at.getTime() <= Date.now()
+    ? "Sync starts within a minute"
+    : `Sync starts at ${listTimeTitle(out.starts_after)}`;
+}
 
 /** What the copy calls the place a source lives on; a collection is never a namespace. */
 export type PlaceNoun = "repository" | "namespace" | "collection";
@@ -252,6 +277,43 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
           ? "Only the files selected are imported."
           : "",
   };
+}
+
+/** A source's Permissions row: a warning badge, "" for none, and its sentence. */
+export interface EvidenceWords {
+  badge: string;
+  text: string;
+}
+
+/** Whether the read check holds a current listing of the provider's permissions for a
+ *  connected source whose copies those permissions decide, in words; null for any other
+ *  source, which has no such state. The server answers the state to the source's owner
+ *  alone. A code this dashboard does not know reads as one that could not be read, never
+ *  as current. */
+export function evidenceWords(
+  detail: Pick<
+    KnowledgeSourceDetail,
+    "credential_mode" | "access_rule" | "owned_by_caller" | "permission_evidence" | "sync"
+  >,
+): EvidenceWords | null {
+  if (detail.credential_mode !== "connected" || !PERMISSION_POLICIES.includes(detail.access_rule?.reader_policy ?? ""))
+    return null;
+  switch (detail.permission_evidence ?? "") {
+    case "":
+      return { badge: "", text: detail.owned_by_caller ? "Not stated for now." : "Shown to the source's owner." };
+    case "fresh":
+      return { badge: "", text: "Current." };
+    case "stale":
+      // No listing exists before the first sync ends: the source is new, not out of date.
+      return detail.sync.last_synced_at
+        ? {
+            badge: "Not current",
+            text: "Nobody can read these copies now: no current listing of the provider's permissions vouches for them. Sync now, on the source's row, starts one.",
+          }
+        : { badge: "", text: "Not listed yet. Nobody can read the copies until the first sync completes." };
+    default:
+      return { badge: "", text: "Could not be read. Open the source again in a moment." };
+  }
 }
 
 /** Each kind by the store it reads, as the add form names it; a recording keeps its generic

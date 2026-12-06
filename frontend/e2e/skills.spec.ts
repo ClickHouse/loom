@@ -84,6 +84,12 @@ async function installSkills(
             },
           ]
         : [];
+    // The Review queue's count of the drafts that wait: the namespace's skill, while its
+    // draft is open, and no built-in one.
+    if (body(route).open_draft_only) {
+      const waiting = rows.filter((row) => "open_draft" in row);
+      return json(route, { skills: waiting, total: waiting.length, next_cursor: "", namespaces_skipped: [] });
+    }
     return json(route, { skills: [...rows, builtin], total: rows.length + 1, next_cursor: "", namespaces_skipped: [] });
   });
   await page.route("**/v1/skill.check", (route) =>
@@ -371,7 +377,7 @@ test("a second administrator publishes the draft its author cannot, and a viewer
   await expect(listing.getByTestId("skill-listing-line")).toHaveText(LINE);
   await expect(decision(viewer)).toHaveCount(0);
   const tabs = viewer.getByRole("tablist", { name: "Skill sections" });
-  await expect(tabs.getByRole("tab")).toHaveText(["Files", "Get it"]);
+  await expect(tabs.getByRole("tab")).toHaveText(["Files", "Fetches", "Get it"]);
   // The published skill's page says how a client that reads a folder gets it: the command
   // names the server that served the page, and this skill.
   await tabs.getByRole("tab", { name: "Get it" }).click();
@@ -460,7 +466,7 @@ for (const width of [1400, 375]) {
       expect(await violations(page)).toEqual([]);
 
       const tabs = page.getByRole("tablist", { name: "Skill sections" });
-      await expect(tabs.getByRole("tab")).toHaveText(["Files", "Checks", "History"]);
+      await expect(tabs.getByRole("tab")).toHaveText(["Files", "Checks", "History", "Fetches"]);
       await tabs.getByRole("tab", { name: "Checks" }).click();
       await expect(page.getByText("Nothing to look at.")).toBeVisible();
       expect(await violations(page)).toEqual([]);

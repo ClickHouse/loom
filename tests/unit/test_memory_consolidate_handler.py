@@ -567,6 +567,85 @@ async def test_consolidate_results_follow_cluster_order_not_completion_order(
     assert [r.canonical_key for r in out.consolidated] == started
 
 
+# --- a preview costs the model calls of a merge and leaves no run ------
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_asks_the_model_per_cluster_and_records_no_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the op's description and its `dry_run` field say. A preview that skips the
+    model call, writes a memory row or records a consolidation run fails here, and so
+    does either text when it stops saying what a preview costs and leaves."""
+    from server.memory import store as _mr
+    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
+
+    def _rows() -> list[dict[str, Any]]:
+        cat = {"entities": ["mog"]}
+        food, name = "44444444-4444-4444-4444-444444444444", "33333333-3333-3333-3333-333333333333"
+        return [
+            *_two_row_cluster(),
+            _cand("cat_food", food, age_days=2, emb=[0, 1.0, 0, 0], **cat),
+            _cand("cat_name", name, age_days=9, emb=[0, 0.99, 0.01, 0], **cat),
+        ]
+
+    class _Asked(_LLM):
+        """Merges the dog cluster and answers the cat cluster with no JSON object."""
+
+        def __init__(self) -> None:
+            super().__init__("")
+            self.asked: list[str] = []
+
+        async def complete(self, system, user, max_tokens=256):
+            dog = "dog_name" in user
+            self.asked.append("dog" if dog else "cat")
+            merged = {"canonical_key": "dog", "canonical_value": "Bowie eats Acana kibble."}
+            self.text = json.dumps(merged) if dog else "Sorry, I cannot merge these."
+            return await super().complete(system, user, max_tokens)
+
+    async def _no_emb_tomb(*a, **k):  # the stub answers every read with the cluster rows
+        return 0
+
+    monkeypatch.setattr(_mr, "tombstone_embeddings_for_key", _no_emb_tomb)
+
+    # A merging call first: the stub records the rows and the runs a preview must not leave.
+    llm = _Asked()
+    merging = _CH(_rows())
+    _wire(monkeypatch, merging, llm)
+    written = await handle_memory_consolidate(_input())
+    assert sorted(llm.asked) == ["cat", "dog"]
+    assert len(written.consolidated) == 1 and written.clusters_failed == 1
+    assert {"loom.memory", "loom.consolidation_runs"} <= {table for table, _ in merging.inserts}
+    runs = [r for t, rows in merging.inserts if t == "loom.consolidation_runs" for r in rows]
+    assert sorted(r["status"] for r in runs) == ["failed", "written"]
+
+    llm = _Asked()
+    preview = _CH(_rows())
+    _wire(monkeypatch, preview, llm)
+    out = await handle_memory_consolidate(_input(dry_run=True))
+    # one model call per cluster, the cluster the merge fails on included, and its tokens
+    assert sorted(llm.asked) == ["cat", "dog"]
+    assert (out.tokens_in, out.tokens_out) == (22, 14)
+    assert out.clusters_found == 2 and out.clusters_failed == 1
+    assert [(r.canonical_key, r.merged_keys) for r in out.consolidated] == [
+        ("dog", ["dog_name", "dog_food"])
+    ]
+    # no canonical row, no tombstone, and no run for the merged cluster or the failed one
+    assert preview.inserts == [] and preview.executes == []
+
+    texts = {
+        "description": TOOL_DESCRIPTIONS["memory.consolidate"],
+        "dry_run": MemoryConsolidateInput.model_fields["dry_run"].description or "",
+    }
+    for name, text in texts.items():
+        assert "one model call per cluster" in text, (name, text)
+        assert "no consolidation run" in text, (name, text)
+        # the op's audit row is left by a preview too
+        assert "no record" not in text and "writes nothing" not in text, (name, text)
+    # the description ties the cost to the preview; the field is about the preview already
+    assert "also under `dry_run`" in texts["description"]
+
+
 def test_canonical_row_inherits_the_most_sensitive_source() -> None:
     """A 'medium' source (an email) merged into a canonical row must not come
     out unlabelled — the label rides with the content it describes."""

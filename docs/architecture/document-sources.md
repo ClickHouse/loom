@@ -85,13 +85,17 @@ written. A turn that completes clears the request it read at its start, compared
 equality, so a request recorded during the turn has another stamp and waits for the
 next turn. A call that records none leaves the request the turn read, and the turn
 clears it: a `sync_now` without `full` or `loom knowledge sync --full` over a waiting
-full request, and a provider notification over any waiting request.
+full request, and a provider notification over any waiting request. A notification
+that arrives while a turn runs on the request is the exception: the turn leaves a new
+request in place of the one it clears
+([from a delivery to a turn](source-push.md#from-a-delivery-to-a-turn)).
 
 **A request's turn starts without the poll pass.** The request is `requested_at`; what
 starts its turn early is a marker, a `knowledge_source_request:<name>` row of
 `code_index_state` in the source's namespace whose value is `pending` or empty
-(`server/knowledge/store/source_requests.py`). `sync_now` and an `update` that asks for
-a full sync write it under the sources lease (`sources.start_soon`), only for a source
+(`server/knowledge/store/source_requests.py`). `sync_now`, an `update` that asks for a
+full sync and a verified change notification write it under the sources lease
+(`sources.start_soon`), only for a source
 shown to every reader of its namespace whose last turn ended `ok`, in an active
 namespace with no erasure open; `sync_now` answers the earliest start as `starts_after`.
 The `knowledge_source_requests` worker scans the pending markers of every org every 60
@@ -104,13 +108,15 @@ settles the marker under the sources lease (`source_sync._prompt_start`):
 | What the read finds                                                     | Marker  | Turn                             |
 | ----------------------------------------------------------------------- | ------- | -------------------------------- |
 | An erasure open on the namespace                                        | kept    | none; tried again after the gap  |
-| The last turn finished less than the gap ago                            | kept    | none; tried again when it passed |
+| The last turn finished less than the gap ago, or a hold is in force     | kept    | none; tried again when it passed |
 | No source, one not shown to every reader, or an inactive namespace      | cleared | none                             |
 | No request, or a last turn that did not end `ok`                        | cleared | none                             |
 | A request on a served source whose last turn ended `ok`, the gap passed | cleared | the poll pass's turn             |
 
 The gap is `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` after `last_synced_at`. The
-turn is the poll pass's (`_sync_one`), recorded under the request worker's name, so a
+hold is one sync interval after a turn that served a request and found nothing to
+write; `sync_now`, `update` and `loom knowledge sync --full` end it
+([the hold](source-push.md#from-a-delivery-to-a-turn)). The turn is the poll pass's (`_sync_one`), recorded under the request worker's name, so a
 source's state, counts and documents are what a poll turn writes; it mines nothing, and
 the poll pass mines what it wrote. All such turns of a process handle
 `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` documents per sync interval, so a
@@ -1028,7 +1034,16 @@ same code for any cause. The exceptions are these:
      The stored argument map keeps only numeric statement/read/injection work fields.
      Result identifiers, document tags, argument digests and error prose are omitted.
 3. A connected source's per-item and per-file codes and `too_many_documents`, to its
-   owner, and its listing age, to its owner as a code (fresh or stale).
+   owner, and its listing state, to its owner as a code, which
+   `knowledge.source.inspect` answers in `permission_evidence`: `fresh` (the read check
+   holds a current listing for the source), `stale` (it holds none, so it admits nobody
+   to the copies) or `unknown` (the state could not be read). `stale` is defined by its
+   effect and is one code for any cause: no complete listing inside the stale bound, no
+   single live mirror, or the owner's connection not confirmed for the request.
+   `unknown` depends on no row of the mirror, since every failed read answers it alike.
+   Without it a failed read would answer `stale`, which claims that a sync brings the
+   listing back, or `fresh`, which fails open. The code goes to the owner while their
+   standing on the source holds, and to no other reader.
 4. A platform admin's view of a mirror's sources (every mirrored source's status, the
    probe's sampled items and their codes, and the oldest listing start), its sync and
    spend, and its erasure counts, as codes and counts, through `loom doctor`,
@@ -1601,8 +1616,8 @@ timing exclusion. A listing that does not finish goes on from its cursor in the 
 pass, and until it completes the source's listing row keeps its older start, so a large
 source needs a stale bound longer than the time to list it all. `inspect` and `loom
 doctor` report each source's oldest listing start, a mirrored source's to a platform
-admin only (its connected owner sees fresh or stale). A stopped sync hides every
-mirrored document once the stale bound passes.
+admin only (its connected owner reads the listing state as a code, exception 3). A
+stopped sync hides every mirrored document once the stale bound passes.
 
 A crawl lists each eligible person's files with that person's access and publishes only
 when every listing is complete: each copy keeps the file's own permission list, and a copy
@@ -1740,7 +1755,10 @@ requests. That design has to answer what this page found:
   it. Any other viewer sees a mirrored source's kind and, for a connected one, its owner
   as "a connected account", not its items, `config` or `created_by`; its error text
   carries codes only, for every viewer. `list`, `inspect` and `add` answer `access_rule`,
-  the codes for who reads the source's copies. `knowledge.source.worker_assign` assigns
+  the codes for who reads the source's copies. `inspect` answers a connected source's
+  owner its listing state in `permission_evidence` (exception 3), read from the plan the
+  request already prepared, after the titles; every other source and caller gets `""`,
+  which confirms nothing. `knowledge.source.worker_assign` assigns
   a source to a worker subject
   ([assigned sources](#a-source-a-worker-syncs-for-an-agent)). Python and TypeScript
   SDKs are regenerated.
@@ -1749,7 +1767,8 @@ requests. That design has to answer what this page found:
   `loom connect gdrive|notion|linear`,
   `loom connection list|disconnect`, `loom knowledge mirror erase --all` ([restores and
   rollback](#rolling-upgrades)), and `loom doctor`'s line for the oldest listing start
-  of each mirrored source (for a platform admin; a connected owner sees fresh or stale).
+  of each mirrored source (for a platform admin; a connected owner reads the listing
+  state as a code with `loom call knowledge.source.inspect`).
 - **Dashboard.** The Library's Sources section: paste many links, a preview of what each
   resolves to and which could not be read, Check, Add, edit items, who reads a source's
   copies in the words of its `access_rule` (Add waits for a check that states one), and
@@ -1757,10 +1776,16 @@ requests. That design has to answer what this page found:
   the destination among the place in view and the collections the person writes, says
   who can see the pick from `grants.list` on it and on each collection above it, sends
   every call to the pick, and reads that audience again before Add, adding nothing when
-  it changed or could not be read. It calls `collection.list`, `grants.list`,
-  `knowledge.source.list` and `knowledge.source.add` only, and each is authorized on the
-  place it names. Settings → Connected
-  accounts: connect, see, disconnect. The repository card keeps its own sources.
+  it changed or could not be read. A person's own Library, which holds no source, opens
+  the dialog with no pick, after one `knowledge.source.list` on that place for whether
+  the deployment adds sources. The dialog's New collection sends `collection.create` and
+  picks what it answers; the first `grants.list` and `knowledge.source.list` on that
+  collection are read again while they are refused or name no grant. It calls
+  `collection.list`, `collection.create`, `grants.list`, `knowledge.source.list` and
+  `knowledge.source.add` only, and each is authorized on the place it names. Settings → Connected
+  accounts: connect, see, disconnect. The repository card keeps its own sources. A
+  connected source's details word its listing state in a Permissions row, to its owner
+  alone; any other reader is told the owner sees it.
 - **Agents.** Every op reaches an agent through `loom_op`. The mentor reference gains a
   line: handed a store link and asked to bring it in, call `knowledge.source.update`
   with `links` on the caller's connected source for that store, or `add` one; with no
@@ -2252,6 +2277,9 @@ Each implementing pull request lists its own; these pin the model:
       person's marked request, finding its spend and work only as the fold and the mask
       allow.
     - A mirrored source's document counts shown to nobody but a platform admin.
+    - A connected source's listing state answered to its owner in standing and to no
+      other reader, `unknown` and never `fresh` from a plan that was unread or failed,
+      and read with no statement beyond the plan's.
     - `knowledge.reads` after an admitted reader's `knowledge.get` of a mirrored address
       not naming it, nor a namespace document's address read in the same marked
       request.

@@ -171,6 +171,22 @@ the PRs of its files (every file that defines a name), newest first; a `numbers`
 answers in one page of up to `limit` PRs and refuses `offset`.
 `code.symbol_history` narrows this to one function's regression history: the PRs that
 touched its span, their linked issues and reverts, and the review comments inside it.
+Its `regression_prs` names up to three PRs behind the summary's `named_fix_prs`,
+`reverts` and `caused_issues`, read from the whole window whatever `limit` serves. Each
+carries its title as the one-line cause, its merge date and `kinds` (`fix`, `revert`,
+`caused_issue` with the issue numbers). A fix says `fix_by`: `title` when its title says
+fix, crash, regression and the like, or `linked_issue` when it is counted only for closing
+an issue, which a feature or performance PR does too. A PR behind more of the counts comes
+first, then every entry before a `linked_issue` fix, then a fix before a revert before a
+PR issues trace back to, then the newest. When the PR changed test files, `test_gate` holds
+the `code.test_gate` arguments (`org`, `namespace`, `files`) that list how to run up to
+four of them in the namespace the history was read from: first those `code.test_gate` has
+a run recipe for (its built-in ones and `code_test_gate_run_templates`), then files named
+as tests, then fixtures that are tests only by their directory, with one file of each run
+command (such as one suite's directory) before a second of it. They are the paths the
+ledger lists for the PR, so one it deleted or a later PR renamed may be gone. The record
+is the PR ledger's; a test file is one `code.test_gate` counts as a test (a test
+directory, or a test file name in the languages it lists).
 
 `code.blame_range` takes a `path`, a line range (at most 400 lines) and a window as
 release versions (`from_version`, `to_version`) or commit shas. It combines the PR
@@ -203,6 +219,13 @@ record by its file and name (`path:symbol`), so a name many files define, such a
 `path:symbol` form does not parse, such as a path without an extension or with `[`, or a
 name such as `(anonymous namespace)::f`, reads the bare name, as does a form past the
 op's 300-character name bound; a record of another file's definition is `unknown`.
+A row whose counts make the section `regressions` carries that record's `regression_prs`,
+so the brief names the earlier fixes, reverts and culprit PRs with their test files; a
+brief stored by an earlier build has the counts without it. When a tracker namespace a
+record may rest on, the one bound to the code namespace or the one the record says it
+read, is restricted, the brief carries the counts without `regression_prs`, as it leaves
+that tracker out of its `qa` section. When its classification cannot be read, the brief
+leaves them out too and is not stored, so the next read builds it again.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
@@ -242,7 +265,8 @@ values are tried in this order:
     spent, or a parse could not run here), whose parse of a file raised or ran past its
     limits, or that parsed another head than the one the brief's diff is read at (a push
     between the two reads, `head moved` in `overlay_note`);
-  - `brief:v<n>` for a brief stored at an older payload version.
+  - `brief:v<n>` for a brief stored at an older payload version, built by rules that
+    have changed since, when the read cannot rebuild it (see below).
 - `no_source_change`: every changed path is a test, a document, configuration, a file
   the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
   index; a file a lane parser reads for its symbols (C++, Python, shell, TypeScript, Go,
@@ -270,27 +294,53 @@ values are tried in this order:
 - `""`: no brief was found (`source` is `missing`).
 
 The brief caps its fan-out: coverage claims for the first six touched functions and four
-settings, regression records for the first six touched definitions (a name in two files is
-two), facts for the first eight settings, and the first 30 touched functions. Each cap that
-leaves a subject out is a cause of its section, so the verdict stays `unsettled`; so is a
-subject an op refuses to read, such as a compiler-tier name past a field's 300 characters,
-since every build refuses it the same way. The paths section stores its first 200 changed
-paths as rows; its `rows_total`, verdict and causes count every changed path. The
-`rationale` section is never stored, so a read that does not serve it (the trivial tier, or
-`sections` without it) answers `gaps`, `unsettled` with `rationale:not_requested`, or
-`no_source_change`: `covered_no_gaps` needs `rationale` in `sections` (or `sections` empty)
-on the standard or full tier. A brief one of whose reads raised is served and not stored,
-and the next read builds it again (the test home and the tests to run first are advice: a
-read of one that raised or was refused decides no verdict, though one that raised still
-keeps the brief unstored); so is an open PR's brief built without its diff, or from an
-overlay that was off (`overlay:error` when git could not read its diff), left a changed file
-unreached when its parse time was spent or its parse could not run here, or parsed another
-head. A parse of a file that raised or ran past its limits does the same on every build of
-that file, at an open PR's head and at a merged PR's parent alike, so that brief is stored,
-`unsettled`: `code.impact` names `new_side_unread` for the file, and an open PR's
-`overlay_note` counts it. A stored brief is served as it was built: one of an older payload
-version (`v` in the payload) records no cap or failed read, so its verdict is `gaps` or
-`unsettled`.
+settings, regression records for the first six touched definitions (a name in two files
+is two), facts for the first eight settings, and the first 30 touched functions. Each
+cap that leaves a subject out is a cause of its section, so the verdict stays
+`unsettled`; so is a subject an op refuses to read, such as a compiler-tier name past a
+field's 300 characters, since every build refuses it the same way. The paths section
+stores its first 200 changed paths as rows; its `rows_total`, verdict and causes count
+every changed path. The `rationale` section is never stored, so a read that does not
+serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled` with
+`rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs `rationale` in
+`sections` (or `sections` empty) on the standard or full tier. A brief one of whose
+reads raised is served and not stored, and the next read builds it again (the test home
+and the tests to run first are advice: a read of one that raised or was refused decides no
+verdict, though one that raised still keeps the brief unstored); so is an open PR's brief built without its diff,
+or from an overlay that was off (`overlay:error` when git could not read its diff), left
+a changed file unreached when its parse time was spent or its parse could not run here,
+or parsed another head. A parse of a file that raised or ran past its limits does the
+same on every build of that file, at an open PR's head and at a merged PR's parent
+alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
+the file, and an open PR's `overlay_note` counts it. A build that replaces a brief of an
+older version is tried once (below).
+
+A change to what a brief stores or how its verdict reads it raises the payload version
+(`v` in the payload). A stored brief of the current version is served as it was built.
+A read of a brief of an older version builds it again, a merged PR's from its own merge
+commit and an open PR's at the same head, and stores the new brief in its place
+(`source` names the build); a read after that serves it as stored. The old brief is
+served instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, and `degraded`
+names `code.review_brief: stale_brief_served` with the reason. That happens when:
+
+- the read does not store (`store: false`, a measurement consumer, a posted diff);
+- the host has no mirror of the repository, its mirror does not hold the merge commit
+  or git cannot read it; a later read builds the brief once a mirror holds the merge;
+- an open PR's brief is found by its number on a merged read;
+- the build raised, found nothing (a merge commit whose subject names another PR
+  included) or was not stored.
+
+In the last case `degraded` lists `stale_brief_served (rebuild failed)`, then the
+build's notes. The stored row records the version that tried and those notes, and a
+later read by a build that has this rule, of the same or a lower version, serves it with
+the same notes and without a build. That holds whatever the cause, a passing failure on
+one host (a timed-out read, a git call that failed) included: the cost stays at one
+build per stored row and version, and the old brief answers until a build of a higher
+version tries again. Only a row whose marker could not be written is built again by the
+next read.
+
+A brief stored at a newer version than the serving build's, during a rolling upgrade,
+is served as it is.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
 head (at the merge commit when the ingest builds a merged PR's brief, before it moves

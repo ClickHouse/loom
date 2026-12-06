@@ -75,10 +75,13 @@ from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
 
-# The payload's shape. A stored brief is served as it was built, and one of a lower
-# version does not record its fan-out caps or the reads that raised, so its verdict
-# cannot settle (`brief_verdict`).
-PAYLOAD_VERSION = 2
+# The version of the rules a brief is built and answered by. Bump it in the change that
+# alters what a build stores (a section, a row field, a cap, a cause) or what
+# `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
+# builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
+# a brief of this version by its own rules, so a new cause ships its reading there first
+# (rolling-upgrades rule 103).
+PAYLOAD_VERSION = 4
 
 SECTION_ORDER: tuple[str, ...] = (
     "paths",
@@ -730,7 +733,7 @@ def brief_verdict(
       (`symbols:ungraphed:<n>`), a changed file whose row records an index error
       (`symbols:index_error:<n>`), an open PR's overlay that was off
       (`overlay:<reason>`) or partial (`overlay:partial`), a brief stored at an older
-      payload `version`, which records no cap or failed read (`brief:v<n>`);
+      payload `version`, built by rules that have changed since (`brief:v<n>`);
     - `no_source_change`: every changed path is a test, a document, configuration or
       outside the index;
     - `unsettled`, when a check did not run in full, did not decide or rests on a

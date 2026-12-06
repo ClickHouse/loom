@@ -663,6 +663,7 @@ class _Calls:
                     "open_issues_naming": 0,
                     "last_touched": "2026-09-01",
                 },
+                "regression_prs": [{"pr_number": 117000, "kinds": ["fix"]}] if named else [],
                 "tracker_namespace": "",
                 "tracker_unavailable": False,
             }
@@ -889,6 +890,9 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     assert secs["history"]["verdict"] == "regressions"
     assert secs["history"]["rows"][0]["qualified_name"] == "DB::MergeTreeData::loadDataParts"
     assert secs["history"]["rows"][0]["named_fix_prs"] == 1
+    # the row that makes `regressions` names the PRs behind its counts; a clean one does not
+    assert secs["history"]["rows"][0]["regression_prs"] == [{"pr_number": 117000, "kinds": ["fix"]}]
+    assert "regression_prs" not in secs["history"]["rows"][1]
     assert {r["qualified_name"] for r in secs["history"]["rows"]} == {
         "DB::MergeTreeData::loadDataParts",
         "DB::Settings::dump",
@@ -3395,6 +3399,7 @@ async def test_rationale_reads_source_paths_first_and_the_rows_its_settings_allo
     test_path, src_path = "tests/queries/0_stateless/03999_x.sql", "src/Core/Settings.cpp"
     paths = [{"path": test_path, "class": "test"}, {"path": src_path, "class": "src"}]
     payload = {
+        "v": rb.PAYLOAD_VERSION,
         "pr_number": 117354,
         "merge_sha": SHA,
         "sections": {"paths": rb.section(rb.SERVED, verdict="src", rows=paths)},
@@ -3517,7 +3522,9 @@ async def test_a_stored_path_list_that_may_be_cut_is_never_clear(
         },
     }
     wired["repo"] = _HandlerRepo(stored={"payload": json.dumps(payload)})
-    out = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=117354))
+    # a read that does not store serves an older version's stored brief as it is
+    out = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=117354, store=False))
+    assert out.source == "precomputed"
     sec = out.sections["rationale"]
     assert sec["rows"][0]["verdict"] == "clear" and sec["verdict"] == verdict
     assert sec["causes"] == (["paths_maybe_cut"] if verdict == "unknown" else [])
@@ -3555,6 +3562,7 @@ async def test_rationale_is_unknown_when_the_brief_stores_no_changed_path(
     monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns)
     monkeypatch.setattr(code_plane_reads, "decisions_for_paths", _decisions)
     payload = {
+        "v": rb.PAYLOAD_VERSION,
         "pr_number": 117354,
         "merge_sha": SHA,
         "sections": {"paths": rb.section(rb.SERVED, verdict="no_paths", rows=[])},
@@ -3880,3 +3888,104 @@ async def test_a_mirror_built_brief_whose_tracker_read_failed_names_it_and_is_se
         assert degradations.current() == ["code.review_brief: reviewers_unread (TimeoutError)"]
     assert payload["provenance"]["tracker"] == rb.FAILED
     assert payload["stored"] is False and repo.inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bound", "read", "closed"),
+    [
+        ("open", "", False),
+        ("restricted", "", True),  # the record's tracker side raised: the binding decides
+        ("unclassified", "", True),
+        ("open", "restricted", True),  # the binding moved off the tracker the record read
+        ("restricted", "open", True),
+        ("open", "open", False),
+    ],
+)
+async def test_history_rows_name_no_pr_a_restricted_tracker_read(
+    monkeypatch: pytest.MonkeyPatch, bound: str, read: str, closed: bool
+) -> None:
+    """A stored brief is read by every viewer of the code namespace, so a record that may
+    rest on a restricted tracker (or one whose classification is unread), the bound one
+    or the one the record says it read, names no PR in it, as that tracker stays out of
+    its `qa` section."""
+    import server.identity.app.namespace_classification as nc
+    import server.tracker.app.binding as binding_mod
+    from server.auth.directory import ClassificationUnavailable
+
+    async def is_restricted(org: str, ns: str) -> bool:
+        if ns == "unclassified":
+            raise ClassificationUnavailable("directory unread")
+        return ns == "restricted"
+
+    async def refresh() -> None:
+        return None
+
+    monkeypatch.setattr(nc, "is_restricted", is_restricted)
+    monkeypatch.setattr(binding_mod, "refresh_overrides", refresh)
+    monkeypatch.setattr(binding_mod, "tracker_namespace_for", lambda org, ns: bound)
+    evidence = [
+        {"pr_number": 3, "kinds": ["fix", "caused_issue"], "caused_issues": [9]},
+        {"pr_number": 2, "kinds": ["revert"]},
+    ]
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "verdict": "history",
+            "symbol": {"path": "app/counter.py"},
+            "summary": {"named_fix_prs": 1, "reverts": 1, "caused_issues": [9]},
+            "regression_prs": evidence,
+            "tracker_namespace": read,
+        }
+
+    hist = await review_brief_build._history_section(
+        call, _inputs(), [("app.counter::bump", "app/counter.py")]
+    )
+    # the counts and the verdict stand either way
+    assert hist["verdict"] == "regressions" and hist["rows"][0]["named_fix_prs"] == 1
+    if closed:
+        # a tracker match or link may be all a fix entry rests on: none is copied
+        assert "regression_prs" not in hist["rows"][0]
+    else:
+        assert hist["rows"][0]["regression_prs"] == evidence
+    # an unread classification keeps the brief unstored, deciding no verdict
+    unread = "unclassified" in (bound, read)
+    assert rb.failed_reads({"history": hist}) == (
+        ["history:tracker_classification_unread"] if unread else []
+    )
+    assert hist["causes"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_record_of_another_file_reads_no_tracker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A record whose symbol is another file's is discarded, so its tracker does not keep
+    the brief unstored."""
+    import server.identity.app.namespace_classification as nc
+    import server.tracker.app.binding as binding_mod
+    from server.auth.directory import ClassificationUnavailable
+
+    async def is_restricted(org: str, ns: str) -> bool:
+        raise ClassificationUnavailable("directory unread")
+
+    async def refresh() -> None:
+        return None
+
+    monkeypatch.setattr(nc, "is_restricted", is_restricted)
+    monkeypatch.setattr(binding_mod, "refresh_overrides", refresh)
+    monkeypatch.setattr(binding_mod, "tracker_namespace_for", lambda org, ns: "qa")
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "verdict": "history",
+            "symbol": {"path": "app/other.py"},
+            "summary": {"named_fix_prs": 1},
+            "regression_prs": [{"pr_number": 3, "kinds": ["fix"]}],
+            "tracker_namespace": "qa",
+        }
+
+    hist = await review_brief_build._history_section(
+        call, _inputs(), [("app.counter::bump", "app/counter.py")]
+    )
+    assert hist["rows"][0]["verdict"] == "unknown"
+    assert "regression_prs" not in hist["rows"][0]
+    assert rb.failed_reads({"history": hist}) == []
