@@ -7,10 +7,17 @@ from typing import Any
 from server.core.repo_base import _CHClient, _default_client
 
 
-async def has_live_capture_credentials(
+async def has_captured_credentials(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> bool:
-    """Whether a valid captured writer token can still write to this namespace."""
+    """Whether this namespace has ever issued a captured writer credential.
+
+    The namespace's general conflict policy stays at ``manual_review`` after
+    issuance: a rollback resolver does not understand capture provenance and
+    must continue to see the conservative policy. Revocation and expiry do not
+    remove that rollback fence because an older replica can retain a token
+    until it refreshes its revocation snapshot.
+    """
     ch = ch or _default_client()
     row: dict[str, Any] | None = await ch.query_one(
         """
@@ -19,8 +26,6 @@ async def has_live_capture_credentials(
         WHERE org = {org:String}
           AND has(namespaces, {ns:String})
           AND client IN ('claude-code', 'codex')
-          AND revoked_at IS NULL
-          AND (expires_at IS NULL OR expires_at > now())
         """,
         params={"org": org, "ns": namespace},
     )

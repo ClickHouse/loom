@@ -201,9 +201,11 @@ trusted origin cannot use this policy. The [captured-conflict simulation](./capt
 reports a deterministic workload model and its limits.
 
 Issuing a captured credential requires the namespace's `default_conflict_policy` to be
-`manual_review`, and that policy stays in place while a captured writer credential is active
-or captured rows remain live. This keeps a rollback build, which does not read `capture_origin`,
-from automatically retiring those rows.
+`manual_review`. Once issued, that policy remains in place, including after credential
+revocation or expiry. Old replicas can retain a token until their revocation snapshot refreshes,
+and a rollback build does not read `capture_origin`; keeping the general policy at
+`manual_review` prevents its resolver and inline `newest_wins` path from retiring captured rows.
+The captured credential's name and service-account record stay reserved to preserve this fence.
 
 It also re-checks pairs flagged before it judged them, so a false flag is cleared once (a
 definition's flags excepted: it is never judged, only its dead flags released).

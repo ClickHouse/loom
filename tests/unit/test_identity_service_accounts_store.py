@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from server.identity.store.service_accounts import has_live_capture_credentials
+from server.identity.store.service_accounts import has_captured_credentials
 
 
 class StubCH:
@@ -20,14 +20,14 @@ class StubCH:
 
 
 @pytest.mark.asyncio
-async def test_live_capture_credential_probe_is_scoped_and_ignores_revoked_tokens() -> None:
+async def test_capture_credential_probe_keeps_the_rollback_fence_after_revocation() -> None:
     ch = StubCH({"n": 1})
 
-    assert await has_live_capture_credentials("o", "n", ch=ch)
+    assert await has_captured_credentials("o", "n", ch=ch)
     sql, params = ch.calls[0]
     assert "FROM loom.service_accounts FINAL" in sql
     assert "has(namespaces, {ns:String})" in sql
     assert "client IN ('claude-code', 'codex')" in sql
-    assert "revoked_at IS NULL" in sql
-    assert "expires_at > now()" in sql
+    assert "revoked_at IS NULL" not in sql
+    assert "expires_at > now()" not in sql
     assert params == {"org": "o", "ns": "n"}

@@ -468,13 +468,13 @@ async def handle_namespace_register(
             has_rows = await conflicts_repo.has_live_captured_rows(
                 input.org, input.namespace, ch=ch
             )
-            has_credentials = await service_accounts_repo.has_live_capture_credentials(
+            has_credentials = await service_accounts_repo.has_captured_credentials(
                 input.org, input.namespace, ch=ch
             )
             if has_rows or has_credentials:
                 raise ValidationError(
-                    "default_conflict_policy must remain manual_review while captured rows or "
-                    "capture credentials are live"
+                    "default_conflict_policy must remain manual_review after captured rows or "
+                    "capture credentials exist"
                 )
         refuse_curator_mode(row)
         with identity_write():

@@ -147,15 +147,19 @@ async def _no_async_claim() -> AsyncIterator[None]:
 
 
 async def _name_holder(org: str, name: str) -> str | None:
-    """Who made the token, not yet revoked or expired, that holds `name` in
-    `org`; None when it is free. A new row would replace its row, leaving it
-    live and listed nowhere. Read under the name's claim, as of every write."""
+    """Who made a token that holds `name` in `org`; None when it is free.
+
+    Capture credential names stay reserved so replacing their service-account
+    row cannot remove the durable namespace rollback fence. Read under the
+    name's claim, as of every write.
+    """
     from server.core.ch import get_client
 
     row = await get_client().query_one(
         "SELECT created_by FROM loom.service_accounts FINAL WHERE org = {org:String} "
-        "AND name = {name:String} AND revoked_at IS NULL "
-        "AND (expires_at IS NULL OR expires_at > now()) LIMIT 1",
+        "AND name = {name:String} AND ("
+        "(revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())) "
+        "OR client IN ('claude-code', 'codex')) LIMIT 1",
         params={"org": org, "name": name},
     )
     return str(row["created_by"]) if row is not None else None
@@ -177,12 +181,12 @@ def token_name(raw: object, default: str = "") -> str:
 
 
 async def refuse_taken_name(org: str, name: str, subject: str) -> None:
-    """409 when a live token holds `name` in `org`. Called under the name's claim."""
+    """409 when a live token or a reserved capture credential holds the name."""
     holder = await _name_holder(org, name)
     if holder is not None:
         # Names are one per org; whose token holds one is not the caller's to learn.
         yours = await me_callers.made_by_caller(org, subject, holder)
-        taken = f"your token {name!r} is live" if yours else "that name is in use"
+        taken = f"your token name {name!r} is unavailable" if yours else "that name is in use"
         raise HTTPException(
             status_code=409,
             detail={"code": "TOKEN_NAME_TAKEN", "message": f"{taken}; choose another name"},
@@ -691,19 +695,20 @@ async def me_service_accounts_revoke(
                 },
             )
 
-        # Revoke the token before recording the account as revoked. Namespace policy
-        # changes check active capture credentials, so this order keeps the policy fence
-        # closed until the token is unusable on every replica.
+        # Revoke the token before recording the account as revoked. The capture
+        # credential record and its namespace's rollback fence remain in place.
         now = row["revoked_at"] or naive_utc_now_seconds()
-        if not row["revoked_at"]:
-            from server.auth.revocation import revoke
+        from server.auth.revocation import revoke
 
-            await revoke(
-                str(row["sa_subject"]),
-                expires_at=row.get("expires_at"),
-                reason=f"service_account.revoke name={name}",
-                revoked_by=subject,
-            )
+        # Reapply on retries: a prior request may have persisted the account row
+        # while another replica still has a stale revocation snapshot.
+        await revoke(
+            str(row["sa_subject"]),
+            expires_at=row.get("expires_at"),
+            reason=f"service_account.revoke name={name}",
+            revoked_by=subject,
+        )
+        if not row["revoked_at"]:
             with identity_write():
                 await ch.insert(
                     "loom.service_accounts",
