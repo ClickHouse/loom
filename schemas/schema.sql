@@ -1308,7 +1308,9 @@ CREATE TABLE IF NOT EXISTS loom.conflict_allowlist
     `allowed_at` DateTime DEFAULT now(),
     `allowed_by` String DEFAULT '',
     `reason` String DEFAULT '',
-    `tombstoned_at` Nullable(DateTime)
+    `tombstoned_at` Nullable(DateTime),
+    `content_sha256_a` String DEFAULT '',
+    `content_sha256_b` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(allowed_at)
 ORDER BY (org, namespace, memory_key_a, memory_key_b)

@@ -151,8 +151,17 @@ These are HTTP, SDK (`agent.conflicts.*`) and dashboard operations, not MCP tool
 | `contract` | The chosen row is wrong: it is tombstoned and its peers return to `active`.                                           |
 | `allow`    | Both are distinct: every row returns to `active` and each key pair goes on the allowlist (`loom.conflict_allowlist`). |
 
-`reason` and `resolved_by` go to the audit trail. A resolve's tombstones are ordinary
-tombstones: `memory.restore` revives them within 14 days.
+`reason` goes to the audit trail, with `resolved_by` on a `revise` and a `contract`. An
+`allow` is recorded under the caller's token: the pair's `allowed_by` is the token's
+actor, and a `resolved_by` in the request is ignored and named in `ignored_args`. A
+resolve's tombstones are ordinary tombstones: `memory.restore` revives them within 14
+days.
+
+An `allow` whose `peer_id` names a memory the row is not in conflict with is a decision
+that two definitions of one name both apply
+([definitions that differ](../../concepts/identities-and-namespaces.md#definitions-that-differ)).
+It takes the two definitions' content hashes as `approved_sha256` and
+`peer_approved_sha256`, records the pair with both hashes and changes no row's status.
 
 ```python
 from loom import Agent

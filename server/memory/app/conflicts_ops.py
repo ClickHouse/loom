@@ -30,7 +30,7 @@ from server.memory.api.models_conflicts import (
     _ConflictRevisionSuggestion,
     _ConflictRow,
 )
-from server.memory.app import webhooks
+from server.memory.app import definition_allow, webhooks
 from server.observability import degradations
 from server.operations.read_projection import project_rows
 from server.settings import settings
@@ -299,13 +299,17 @@ async def handle_conflicts_resolve(
     revise:   the chosen memory wins. Peers become tombstoned.
     contract: the chosen memory is wrong. It becomes tombstoned;
               peers restored to active.
-    allow:    both are legitimately distinct. Flip ALL back to active.
+    allow:    both are legitimately distinct. Flip ALL back to active. With a peer the
+              memory is not in conflict with, two definitions that both apply
+              (`definition_allow`).
     """
     from server.memory.store import conflicts as conflicts_repo
 
     now = naive_utc_now()
     reason = (input.reason or "")[:512]
-    by = (input.resolved_by or "")[:128]
+    # An allow is recorded under the token's actor, whatever name the body carries.
+    allow = input.decision == "allow"
+    by = definition_allow.allowed_by() if allow else (input.resolved_by or "")[:128]
     audit_note = f"resolve:{input.decision}:{reason}:{by}"
 
     # Look up the target + its conflict_with set; the resolve fans
@@ -318,8 +322,11 @@ async def handle_conflicts_resolve(
         return unresolved
     all_peers = list(target.conflict_with)
     if input.peer_id and input.peer_id not in all_peers:
-        # A stale or foreign peer id must not widen the resolve to every peer.
-        return unresolved
+        # A stale or foreign peer id must not widen the resolve to every peer. An allow
+        # of two rows no conflict marks is a decision about two definitions.
+        if not allow:
+            return unresolved
+        return await definition_allow.allow_definitions(input, input.peer_id, now=now) or unresolved
     peers = await _live_peers(input, [input.peer_id] if input.peer_id else all_peers)
     if peers is None:
         return unresolved
@@ -373,6 +380,7 @@ async def handle_conflicts_resolve(
         affected_memory_ids=affected,
         resolved_at=now,
         total=total,
+        ignored_args=definition_allow.unused_args(input),
     )
 
 

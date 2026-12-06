@@ -2285,6 +2285,8 @@ export interface ConflictsResolveInput {
   peer_id?: string | null;
   reason?: string;
   resolved_by?: string;
+  approved_sha256?: string;
+  peer_approved_sha256?: string;
 }
 
 export interface ConflictsResolveOutput {
@@ -2293,6 +2295,7 @@ export interface ConflictsResolveOutput {
   affected_memory_ids: string[];
   resolved_at?: string | null;
   total?: number | null;
+  ignored_args?: string[];
 }
 
 export interface ConnectionDisconnectInput {
@@ -6898,7 +6901,8 @@ export interface MemoryDefinitionsDisputesInput {
 export interface DefinitionDispute {
   names: string[];
   claims: DefinitionClaim[];
-  state?: "suspected" | "alternatives";
+  state?: "suspected" | "alternatives" | "allowed";
+  exceptions?: DefinitionException[];
 }
 
 export interface DefinitionClaim {
@@ -6910,6 +6914,15 @@ export interface DefinitionClaim {
   aliases?: string[];
   body?: string | null;
   applies_to?: Record<string, string>;
+}
+
+export interface DefinitionException {
+  memory_key_a: string;
+  memory_key_b: string;
+  allowed_at: string; // date-time
+  allowed_by: string;
+  reason: string;
+  current: boolean;
 }
 
 export interface MemoryDefinitionsDisputesOutput {
