@@ -15822,6 +15822,8 @@ pub struct CodeSymbolHistoryOutput {
     pub open_issues_naming: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_symbol_history_output_summary")]
     pub summary: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_code_symbol_history_output_regression_prs")]
+    pub regression_prs: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_symbol_history_output_tracker_namespace")]
     pub tracker_namespace: String,
     #[serde(default = "default_code_symbol_history_output_tracker_unavailable")]
@@ -70663,6 +70665,10 @@ fn default_code_symbol_history_output_open_issues_naming(
 }
 fn default_code_symbol_history_output_summary() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_symbol_history_output_regression_prs(
+) -> Vec<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_symbol_history_output_tracker_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")

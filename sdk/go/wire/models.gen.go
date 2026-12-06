@@ -2464,6 +2464,7 @@ type CodeSymbolHistoryOutput struct {
 	ReviewComments     *[]map[string]json.RawMessage `json:"review_comments,omitempty"`
 	OpenIssuesNaming   *[]map[string]json.RawMessage `json:"open_issues_naming,omitempty"`
 	Summary            *map[string]json.RawMessage   `json:"summary,omitempty"`
+	RegressionPrs      *[]map[string]json.RawMessage `json:"regression_prs,omitempty"`
 	TrackerNamespace   *string                       `json:"tracker_namespace,omitempty"`
 	TrackerUnavailable *bool                         `json:"tracker_unavailable,omitempty"`
 	TraceRunID         *string                       `json:"trace_run_id,omitempty"`
