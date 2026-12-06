@@ -562,7 +562,9 @@ class SitemapReader:
                 items = self._items(entries[at : at + PAGE_ITEMS], rules, seen)
                 at += PAGE_ITEMS
                 capped = listed + len(items) >= self._config.max_pages
-                items = items[: self._config.max_pages - listed]
+                # A checkpoint's count may be above `max_pages`: that leaves room for
+                # no page, and a negative bound would name all but the last few.
+                items = items[: max(0, self._config.max_pages - listed)]
                 listed += len(items)
                 ended = at >= len(entries)
                 if capped or (ended and index == len(files) - 1):

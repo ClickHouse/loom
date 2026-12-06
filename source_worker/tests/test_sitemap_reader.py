@@ -337,6 +337,22 @@ async def test_a_cut_or_empty_sitemap_is_never_complete(monkeypatch: pytest.Monk
     assert (report.listing, report.retired, loom.retired) == ("complete", 1, ["/guide/old"])
 
 
+@pytest.mark.parametrize("count", [40, 45, 139, 10**9])
+@pytest.mark.parametrize("entry", [0, 100])
+async def test_a_checkpoint_at_or_past_max_pages_lists_nothing(entry: int, count: int) -> None:
+    """Fails when a call that starts from a checkpoint whose count is at or above the
+    profile's `max_pages` names a page, is complete or leaves a page to list."""
+    site = _guide(150)
+    checkpoint = json.dumps({"file": 0, "entry": entry, "listed": count})
+
+    pages = await _pages(site.reader(profile(max_pages=40)), checkpoint)
+
+    assert pages == [Page([], [], "", False)]
+    # A count below the bound leaves the room that is left.
+    below = json.dumps({"file": 0, "entry": entry, "listed": 37})
+    assert len(_ids(await _pages(site.reader(profile(max_pages=40)), below))) == 3
+
+
 async def test_a_page_with_an_unchanged_lastmod_is_not_fetched() -> None:
     """Fails when a turn requests a page whose copy has the listed `<lastmod>`, does
     not upload the page whose `<lastmod>` moved, or uploads a page without a
