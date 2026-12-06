@@ -576,6 +576,65 @@ def test_new_without_a_receiver_constructs_the_enclosing_class() -> None:
     assert [(n, k) for _l, n, k in sites] == [("Cart", "new")] * 3
 
 
+def test_new_in_a_singleton_definition_constructs_the_constant_it_is_defined_on() -> None:
+    src = b"""class Outer
+  def self.build
+    new
+  end
+
+  def Item.make
+    new
+    self.new(1)
+  end
+
+  def item.make
+    new
+  end
+
+  class << Part
+    def made
+      self.new
+    end
+  end
+
+  class << self
+    def again
+      new
+    end
+  end
+
+  def top
+    new
+  end
+end
+
+def Lone.make
+  new
+end
+
+class << Solo
+  def made
+    self.new
+  end
+end
+
+def self.main_only
+  new
+end
+"""
+    sites = [(line, n) for line, n, k in reference_sites(parse_ruby("o.rb", src)) if k == "new"]
+    assert sites == [
+        (3, "Outer"),
+        (7, "Item"),
+        (8, "Item"),
+        (17, "Part"),
+        (23, "Outer"),
+        (28, "Outer"),
+        (33, "Lone"),
+        (38, "Solo"),
+    ]
+
+
 def test_call_sites_bind_same_file_first_then_repository_unique() -> None:
     cart = parse_ruby("shop/cart.rb", CART)
     payment = parse_ruby("shop/payment.rb", PAYMENT)

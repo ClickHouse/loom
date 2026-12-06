@@ -553,8 +553,20 @@ class _Sites:
             for part in (node.child_by_field_name("name"), node.child_by_field_name("object")):
                 if part is not None:
                     self.skip.add(part.id)
+            if t == "singleton_method":
+                owner = self._singleton_owner(node.child_by_field_name("object"), owner)
             return node.id, owner
+        elif t == "singleton_class":
+            return scope, self._singleton_owner(node.child_by_field_name("value"), owner)
         return scope, owner
+
+    def _singleton_owner(self, target: Any, owner: str) -> str:
+        """The class `new` constructs inside `def X.m` or `class << X`: X, nothing for any
+        object that is no constant, and the enclosing class for `self`."""
+        if target is None or target.type == "self":
+            return owner
+        parts = _const_parts(target, self.source)[0]
+        return parts[-1] if parts else ""
 
     def _collect(self, node: Any, scope: int, names: set[str] | None = None) -> None:
         """Every identifier under `node` is a local variable of the scope, and so is the key
