@@ -414,14 +414,18 @@ tests `code.test_gate` lists for the PR's diff, in its order, so every test that
 `must_run` comes before a lead and the strongest evidence comes first. Files that share a
 run command are one test, and a file with no run command joins the first test that holds a
 file of its directory and name up to the first dot (a case's expected output beside its
-script); files with different run commands are never one test. A test of several files lists
-them in `test_paths`. Each test carries its run command and the gate's `why`, `evidence` and
-`must_run` for its first file. The brief reads the gate's first 200 rows. `left_out` counts
-the test files the gate holds under none of the five, and `must_run_left_out` how many of
-them say `must_run`. A file past those 200 rows and a lead the gate cut are counted whatever
-their run command, and the gate's count of cut leads is a lower bound; `code.test_gate`
-lists them. The row is advice no verdict rests on: a read of the gate that raised keeps the
-brief unstored, and a gate that holds no test leaves the row out.
+script); files with different run commands are never one test. A test of several files names
+its first five in `test_paths` and counts them in `test_paths_total`. Each test carries its
+run command and the gate's `why`, `evidence` and `must_run` for its first file. The brief
+reads the gate's first 200 rows. `left_out` counts the test files the gate holds under none
+of the five, and `must_run_left_out` how many of them say `must_run`. A file past those 200
+rows and a lead the gate cut are counted whatever their run command, and the gate's count of
+cut leads is a lower bound. `code.test_gate` lists up to 200 rows and counts the leads it
+cuts. The row says `cut: true` when the gate read a cut change (the first 50 files, or the
+first 200,000 characters of the diff) or held more rows than it returned: its counts are
+then of what it read. The row is advice no verdict rests on: a read of the gate that raised
+keeps the brief unstored, and a refused read or a gate that holds no test leaves the row
+out.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier

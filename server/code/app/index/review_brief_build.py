@@ -867,7 +867,14 @@ async def _run_first_row(
         must_run_total=int(gate.get("must_run_total") or 0),
         tests_unnamed=unnamed,
     )
-    return {"kind": "run_first", **picked}, []
+    # the gate read a cut change, or held more rows than it returned: the counts are of
+    # what it read
+    cut = (
+        len(paths) > IMPACT_SEED_FILES
+        or len(diff) > MAX_DIFF_CHARS
+        or bool(gate.get("tests_capped"))
+    )
+    return {"kind": "run_first", **picked, **({"cut": True} if cut else {})}, []
 
 
 async def _settings_section(

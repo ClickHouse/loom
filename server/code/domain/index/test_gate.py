@@ -285,6 +285,8 @@ def _test_groups(tests: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 
 # not a setting: code.test_gate's `limit` maximum, the rows the brief groups
 GATE_ROWS = 200
+# Paths a listed test names in `test_paths`: one run command can hold a whole directory.
+_PATHS_SHOWN = 5
 
 
 def run_first(
@@ -297,7 +299,8 @@ def run_first(
 ) -> dict[str, Any]:
     """The first `limit` tests of a gate's `tests` rows (`_test_groups`), in the gate's
     order: every `must_run` row first, the strongest evidence first. A test carries its
-    first row's path, `why`, `evidence` and `must_run`, and its run command. `left_out`
+    first row's path, `why`, `evidence` and `must_run`, and its run command; a test of
+    several files names the first `_PATHS_SHOWN` and counts them all. `left_out`
     counts the gate's test files under no listed test, and `must_run_left_out` those of
     them that say `must_run`; `tests_total`, `must_run_total` and `tests_unnamed` are the
     gate's counts of the rows `tests` was cut from. A row past `tests` and a lead the gate
@@ -313,7 +316,14 @@ def run_first(
                 "why": rows[0]["why"],
                 "evidence": rows[0].get("evidence") or "",
                 "must_run": bool(rows[0].get("must_run")),
-                **({"test_paths": [r["test_path"] for r in rows]} if len(rows) > 1 else {}),
+                **(
+                    {
+                        "test_paths": [r["test_path"] for r in rows[:_PATHS_SHOWN]],
+                        "test_paths_total": len(rows),
+                    }
+                    if len(rows) > 1
+                    else {}
+                ),
             }
             for rows in listed
         ],

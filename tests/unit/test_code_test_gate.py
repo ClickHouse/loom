@@ -252,6 +252,7 @@ def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
     ]
     # the expected output's test is run by its script's command
     assert out["tests"][0]["test_paths"] == ["tests/cases/a.expected", "tests/cases/a.sh"]
+    assert out["tests"][0]["test_paths_total"] == 2
     assert out["tests"][0]["run"] == "sh tests/cases/a.sh" and not out["tests"][0]["run_unknown"]
     assert out["tests"][2]["run"] == "go test ./pkg/store/" and out["tests"][2]["test_paths"] == [
         "pkg/store/store_test.go",
@@ -287,6 +288,19 @@ def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
     pkg = [_gate_row(f"pkg/a/f{i}_test.go", "changed_test", True) for i in range(3)]
     past = tg.run_first(pkg, tests_total=5, must_run_total=5, tests_unnamed=0)
     assert len(past["tests"]) == 1 and past["left_out"] == 2 and past["must_run_left_out"] == 2
+    # command-less files of one name with no test of a command are one test of their own
+    pair = [
+        _gate_row("tests/cases/c.in", "test_map", False),
+        _gate_row("tests/cases/c.out", "test_map", False),
+    ]
+    alone = tg.run_first(pair, tests_total=2, must_run_total=0, tests_unnamed=0)["tests"]
+    assert [(t["test_paths"], t["run_unknown"]) for t in alone] == [
+        (["tests/cases/c.in", "tests/cases/c.out"], True)
+    ]
+    # a test of many files names the first five and counts them all
+    many = [_gate_row(f"pkg/b/f{i}_test.go", "coverage", True) for i in range(7)]
+    one_test = tg.run_first(many, tests_total=7, must_run_total=7, tests_unnamed=0)["tests"]
+    assert len(one_test[0]["test_paths"]) == 5 and one_test[0]["test_paths_total"] == 7
     # two tests of one name with different commands stay two
     pair = [
         _gate_row("web/a.test.ts", "coverage", True),

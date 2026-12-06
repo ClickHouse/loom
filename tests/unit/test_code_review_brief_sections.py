@@ -584,6 +584,8 @@ class _Calls:
                 "epistemic": "lower_bound",
             }
         if op == "code.test_gate":
+            # the gate's shape: the must_run row first, four leads, six more cut
+            lead = {"why": "test_map", "evidence": "test map", "run_unknown": False}
             return {
                 "tests": [
                     {
@@ -595,17 +597,25 @@ class _Calls:
                         "must_run": True,
                     },
                     {
-                        "test_path": "tests/integration/test_parts/__init__.py",
-                        "why": "test_map",
-                        "evidence": "test map (pr_cooccurrence), confidence 0.70",
+                        **lead,
+                        "test_path": "tests/integration/test_parts/configs/parts.xml",
                         "run": "pytest tests/integration/test_parts",
-                        "run_unknown": False,
                         "must_run": False,
                     },
+                    *(
+                        {
+                            **lead,
+                            "test_path": f"tests/unit/test_{n}.py",
+                            "run": f"pytest tests/unit/test_{n}.py",
+                            "must_run": False,
+                        }
+                        for n in ("a", "b", "c")
+                    ),
                 ],
-                "tests_total": 2,
+                "tests_total": 5,
                 "must_run_total": 1,
                 "tests_unnamed": 6,
+                "tests_capped": False,
             }
         if op == "code.test_home":
             return {
@@ -808,25 +818,28 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     # tests: the tests to run first, a claim per symbol and per setting, then the home;
     # Settings::dump is uncovered
     first = secs["tests"]["rows"][0]
-    assert first == {
-        "kind": "run_first",
-        "tests": [
-            {
-                "test_path": "tests/integration/test_parts/test.py",
-                "run": "pytest tests/integration/test_parts",
-                "run_unknown": False,
-                "why": "static_call",
-                "evidence": "test_load reaches the change in 1 hop(s)",
-                "must_run": True,
-                "test_paths": [
-                    "tests/integration/test_parts/test.py",
-                    "tests/integration/test_parts/__init__.py",
-                ],
-            }
+    assert first["kind"] == "run_first" and "cut" not in first
+    # the integration test's config is under its test: four tests, the six cut leads left out
+    assert [t["test_path"] for t in first["tests"]] == [
+        "tests/integration/test_parts/test.py",
+        "tests/unit/test_a.py",
+        "tests/unit/test_b.py",
+        "tests/unit/test_c.py",
+    ]
+    assert first["tests"][0] == {
+        "test_path": "tests/integration/test_parts/test.py",
+        "run": "pytest tests/integration/test_parts",
+        "run_unknown": False,
+        "why": "static_call",
+        "evidence": "test_load reaches the change in 1 hop(s)",
+        "must_run": True,
+        "test_paths": [
+            "tests/integration/test_parts/test.py",
+            "tests/integration/test_parts/configs/parts.xml",
         ],
-        "left_out": 6,
-        "must_run_left_out": 0,
+        "test_paths_total": 2,
     }
+    assert first["left_out"] == 6 and first["must_run_left_out"] == 0
     gate_body = next(b for op, b in calls.calls if op == "code.test_gate")
     # read from the merge commit, which the index holds, as impact reads it
     assert (
@@ -1102,6 +1115,11 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     # the gate reads the diff it is handed (an open PR's as written) and all its rows
     body = next(b for op, b in calls.calls if op == "code.test_gate")
     assert body["diff"] == diff and body["limit"] == 200
+    assert "cut" not in out["rows"][0]
+    # a change past the gate's file cap is read cut, and the row says so
+    wide = [f"tests/unit/test_{i}.py" for i in range(51)]
+    cut = await review_brief_build._tests_section(calls, inp, [], [], [], paths=wide, diff=diff)
+    assert cut["rows"][0]["cut"] is True
 
 
 @pytest.mark.asyncio
