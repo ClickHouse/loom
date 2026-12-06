@@ -209,8 +209,9 @@ class _Copy:
         copied = _at(self.entry.get("copied_at"))
         refused = _at(self.entry.get(_REFUSED_AT))
         if refused is not None and copied is not None and refused <= copied:
-            # Written since the refusal: this build clears `refused_at` on every write it
-            # makes, so only an older build's write, which keeps the entry, leaves it.
+            # Read since the refusal: this build clears `refused_at` on every write it
+            # makes, so only an older build's read, which moves `copied_at` and keeps the
+            # entry, leaves it.
             refused = None
         if not self.named and refused is None:
             return True
