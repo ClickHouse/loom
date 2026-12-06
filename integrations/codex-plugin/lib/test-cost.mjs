@@ -53,8 +53,8 @@ const CALL_TIMEOUT_SECONDS = 120;
 // does not: a run that outlived its call has the report's count only.
 const MAX_SKIPPED_SHARE = 0.1;
 // How long before its shell call's hook a run that ended in the call wrote
-// its report: pytest writes it as its last step, and the hook starts when
-// the call returns.
+// its report: pytest writes it at the session's end, before it prints its
+// summary, and the hook starts when the call returns.
 const OWN_REPORT_MS = 10_000;
 const MAX_PATH = 160;
 // The files whose runs a session's state holds, and the filtered runs of each.
@@ -180,12 +180,13 @@ function settle(state, report) {
  * writes no report, and the one read after it is an earlier run's. The
  * seconds alone do not tell two short runs apart. Nor does the summary where
  * a command before the run printed it (`run.afterSetUpOnly` is false): one
- * that reads the output an earlier run saved (`tail -5 out.txt; pytest <file>`) shows
- * that run's last line, and where its own run outlives the call, the report
- * read is that run's too. That report was written before the command's own
- * run began, and a run that ended in the call writes its report as the call
- * returns: the report of such a command is its own only when it was written
- * no more than `OWN_REPORT_MS` before this read. A report that a command
+ * that reads the output an earlier run saved (`tail -5 out.txt; pytest
+ * <file>`) shows that run's last line, and where its own run outlives the
+ * call, the report read is that run's too. That report was written before
+ * the command's own run began, and a run that ended in the call wrote its
+ * report at its session's end, before it printed the summary: the report of
+ * such a command is its own only when it was written no more than
+ * `OWN_REPORT_MS` before this read. A report that a command
  * before the run wrote within that time is not told apart from the run's,
  * nor is one an earlier run wrote that shortly before the call returned. Any
  * other report is the pending run's when it is of that run's file and its

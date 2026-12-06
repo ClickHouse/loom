@@ -1820,7 +1820,8 @@ file an earlier run left. Nor does the summary line where a command before the r
 printed it: `tail -5 out.txt; pytest tests/test_big.py` shows the summary of the run
 that wrote `out.txt`, and where its own run outlives the call, the result file read with
 it is that earlier run's. That file was written before the command's own run began,
-and a run that ended in its call writes the file as the call returns. So where other
+and a run that ended in its call wrote the file at its session's end, before pytest
+printed the summary. So where other
 commands than `cd`, `export`, `source` and `.` stand before the run (a comment line
 counts as one), the result file is the command's only when it was written no more than
 10 s before the hook read it. A command that is the run alone prints no summary line but
@@ -1929,8 +1930,8 @@ What it does not do:
 - a run that outlives its shell call is noted when it began before that call returned: a
   run put in the background at once, before pytest began, is not;
 - a run that other commands stand before is not counted where its result file was
-  written more than 10 s before the hook read it, as by a pytest whose process ends that
-  long after it wrote the file;
+  written more than 10 s before the hook read it, as by a pytest that takes that long
+  to print its summary and end after it wrote the file;
 - a command before the run that starts pytest under no runner's name, such as a script
   of the repository, is not told apart from an edit. Its result file and summary line
   are counted as the run's where the script ended within 10 s of the call's return and

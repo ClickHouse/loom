@@ -1569,7 +1569,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     wrote `out.txt`, and where its own run outlives the call, the report
     read with it is that earlier run's too. That report was written
     before the command's own run began, and a run that ended in its call
-    writes the report as the call returns. So for a run that a command
+    wrote the report at its session's end, before pytest printed the
+    summary. So for a run that a command
     which is no set-up stands before, or a comment line, which is read
     as one, the report is the command's only when it was written no more
     than 10 s before the hook read it (`OWN_REPORT_MS` in
