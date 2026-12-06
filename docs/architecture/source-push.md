@@ -79,11 +79,11 @@ the `knowledge_source_requests` worker, as `knowledge.source.sync_now` does
 (`request_sync` in `server/knowledge/app/source_push.py`, `start_soon` in
 `server/knowledge/app/sources.py`). What it costs depends on what it finds:
 
-| The delivery finds                                                           | It reads                             | It writes                                                                  |
-| ---------------------------------------------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------- |
-| The source's marker reads `pending`                                          | The setup, the source and the marker | Nothing                                                                    |
-| No request waits                                                             | The same, then the sync state        | One state row with `requested_at` and `push_delivered_at`, then the marker |
-| A request waits with no marker: a turn runs on it, or it is left to the pass | The same, then the sync state        | The marker only, where `start_soon` writes one                             |
+| The delivery finds                                                           | It reads                                                               | It writes                                                                  |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| The source's marker reads `pending`                                          | The setup, the source, its namespace, the open erasures and the marker | Nothing                                                                    |
+| No request waits                                                             | The same, then the sync state                                          | One state row with `requested_at` and `push_delivered_at`, then the marker |
+| A request waits with no marker: a turn runs on it, or it is left to the pass | The same, then the sync state                                          | The marker only, where `start_soon` writes one                             |
 
 The first row is the path of a burst. It is answered before the namespace's sources
 lease, because it writes nothing: a lease taken per delivery would queue the deliveries
