@@ -4304,6 +4304,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:max_documents"
     );
     assert_eq!(
+        encoded["uri_prefix"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:uri_prefix"
+    );
+    assert_eq!(
         encoded["worker"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:worker"
