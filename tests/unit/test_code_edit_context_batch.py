@@ -491,3 +491,30 @@ def test_a_dropped_test_link_read_leaves_no_degradation(owner_has_examples):
     timed_out = [n for n in notes if "(TimeoutError)" in n]
     expected = [] if owner_has_examples else ["code_index: enrichment_skipped (TimeoutError)"]
     assert timed_out == expected
+
+
+def test_a_line_and_a_name_with_the_same_rows_keep_each_its_own_read():
+    """A `path:line` reads the definitions nested at the line as its context, a name as
+    alternatives: the two read apart even when they reach the same rows."""
+    from server.code.app.symbol import symbol as h
+
+    outer = {**_row("run", "jobs.publish::publish", "jobs/publish.py"), "end_line": 40}
+    inner = {**_row("cb", "jobs.publish::callback", "jobs/publish.py"), "start_line": 20}
+    inner["end_line"] = 25
+    repo = _Repo([outer, inner])
+
+    async def at_lines(r, org, ns, locations):
+        return {loc: [dict(inner), dict(outer)] for loc in locations}
+
+    async def resolve(r, org, ns, *, symbol_id, name):
+        return [dict(inner), dict(outer)]
+
+    with (
+        patch.object(h, "symbols_at_locations", new=at_lines),
+        patch.object(h, "_resolve_symbols", new=resolve),
+    ):
+        out = _edit(repo, names=["jobs/publish.py:22", "callback"])
+    assert [(t.name, t.status) for t in out.edit_targets] == [
+        ("jobs/publish.py:22", "resolved"),
+        ("callback", "ambiguous"),
+    ]

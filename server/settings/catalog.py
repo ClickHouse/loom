@@ -6559,10 +6559,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.symbol": 250,
     # The definition's body and its examples and lessons, then its owning type and test
     # links side by side; each enrichment read stops at `code_enrich_timeout_s` (0.5 s).
-    # Measured in process on a large C++ repository, two runs of 77 single `path:line`
-    # names: p50 391-443 ms, p99 1,105-1,196 ms. Calls located by `clues`, the
-    # `declaration_batch` shape included, take this budget unmeasured.
-    "code.edit_context": 1200,
+    # Measured in process on a large C++ repository with `include_lessons=false`, two runs
+    # of 77 calls naming one `path:line` as `name`: p50 359-407 ms, p99 938-972 ms. Calls
+    # with lessons, and calls located by `clues` (the `declaration_batch` shape included),
+    # take this budget unmeasured.
+    "code.edit_context": 1000,
     # symbol resolve + two loom reads gathered + items + up to three
     # bounded tracker reads (300 ms each, two gathered)
     "code.symbol_history": 1800,
@@ -7187,8 +7188,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 # shape (`server.observability.budget_shape`) is held to that shape's budget.
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "named_batch": up to eight `names` read side by side, one read per definition they
-    # resolve to; two runs of 40 batches of a merged pull request's changed lines measured
-    # p50 841-925 ms, p99 1,307-1,534 ms.
+    # resolve to; four runs of 40 batches of a merged pull request's changed lines, with
+    # `include_lessons=false`, measured p50 750-925 ms, p99 1,307-1,534 ms.
     "code.edit_context": {"named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
