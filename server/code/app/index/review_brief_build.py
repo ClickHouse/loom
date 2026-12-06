@@ -64,6 +64,7 @@ from server.code.app.index.review_brief import (
 )
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
+from server.code.domain.index.conventions import parse_unified_diff
 from server.code.domain.index.epistemic import (
     CAUSE_NEW_SIDE_FAILED,
     CAUSE_TRUNCATED,
@@ -865,18 +866,19 @@ async def _run_first_row(
             return None, []
         degradations.partial("code.review_brief", "test_gate_failed", e)
         return None, [failure_cause("test_gate", e)]
-    deleted = set(whole_files(inp.diff))
+    deleted = _deleted_paths(inp.diff)
     every = list(gate.get("tests") or [])
     tests = [t for t in every if t.get("test_path") not in deleted]
-    # a gate can list none and still count the leads it cut (file neighbours it could not
-    # tell apart): the row then names no test and counts them
-    unnamed = int(gate.get("tests_unnamed") or 0)
-    if not (tests or unnamed):
-        return None, []
     gone = [t for t in every if t.get("test_path") in deleted]
+    total = int(gate.get("tests_total") or 0) - len(gone)
+    # a gate can list none (or only deleted files) and still count tests past its rows or
+    # the leads it cut: the row then names no test and counts them
+    unnamed = int(gate.get("tests_unnamed") or 0)
+    if not (tests or unnamed or total):
+        return None, []
     picked = run_first(
         tests,
-        tests_total=int(gate.get("tests_total") or 0) - len(gone),
+        tests_total=total,
         must_run_total=int(gate.get("must_run_total") or 0)
         - sum(1 for t in gone if t.get("must_run")),
         tests_unnamed=unnamed,
@@ -890,6 +892,13 @@ async def _run_first_row(
         or bool(gate.get("tests_capped"))
     )
     return {"kind": "run_first", **picked, **({"cut": True} if cut else {})}, []
+
+
+def _deleted_paths(diff: str) -> set[str]:
+    """The paths of the files a git diff deletes: a `+++ /dev/null` side, or a `deleted
+    file mode` line for a deletion git prints with no sides (a binary or an empty file)."""
+    marked = {p for p, f in parse_unified_diff(diff).files.items() if f.status == "D"}
+    return marked | set(whole_files(diff))
 
 
 async def _settings_section(

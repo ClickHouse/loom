@@ -1166,6 +1166,26 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     row = sec["rows"][0]
     assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
     assert row["left_out"] == 6 and row["must_run_left_out"] == 0
+    # git prints a deleted binary or empty file with no sides, only `deleted file mode`
+    bare = "diff --git a/tests/unit/test_x.py b/tests/unit/test_x.py\ndeleted file mode 100644\n"
+    sec = await review_brief_build._tests_section(
+        with_deleted, dataclasses.replace(inp, diff=bare), [], [], [], paths=[], diff=diff
+    )
+    assert "tests/unit/test_x.py" not in [t["test_path"] for t in sec["rows"][0]["tests"]]
+
+    # rows that are all deleted files still leave the gate's other tests counted
+    async def only_deleted(op: str, body: dict[str, Any]) -> Any:
+        out = await calls(op, body)
+        gone = {"test_path": "tests/unit/test_x.py", "why": "changed_test", "must_run": True}
+        extra = {"tests_total": 4, "must_run_total": 2, "tests_unnamed": 0, "tests_capped": True}
+        return {**out, "tests": [gone], **extra}
+
+    sec = await review_brief_build._tests_section(
+        only_deleted, dataclasses.replace(inp, diff=deleting), [], [], [], paths=[], diff=diff
+    )
+    row = sec["rows"][0]
+    assert row["tests"] == [] and row["left_out"] == 3 and row["must_run_left_out"] == 1
+    assert row["cut"] is True
 
     # a gate that names no test but counts the leads it cut gives a row of the count
     async def unnamed_only(op: str, body: dict[str, Any]) -> Any:
