@@ -64,7 +64,7 @@ test.describe("375 px", () => {
     expect(fills.tab).toBe(fills.want);
   });
 
-  test("the More sheet's current tile stands off the tiles around it", async ({ page }) => {
+  test("the More sheet's current tile is lighter than the tiles around it", async ({ page }) => {
     await open(page, "/skills");
     await page.locator(".workspace-mobile-nav").getByRole("button", { name: "More" }).click();
     const ratio = await page.getByRole("dialog").evaluate((sheet) => {
@@ -82,7 +82,7 @@ test.describe("375 px", () => {
       };
       const current = luminance(sheet.querySelector("a[aria-current='page']") as Element);
       const rest = luminance(sheet.querySelector("nav a:not([aria-current])") as Element);
-      return (Math.max(current, rest) + 0.05) / (Math.min(current, rest) + 0.05);
+      return (current + 0.05) / (rest + 0.05);
     });
     expect(ratio).toBeGreaterThanOrEqual(1.1);
   });
