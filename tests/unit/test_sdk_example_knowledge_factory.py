@@ -753,10 +753,8 @@ async def test_coverage_has_one_source_and_qualified_follows_the_gating_entries(
     checked = {check["stage"] for check in result["checks"]}
     for name, entry in kf.COVERAGE.items():
         if entry["kind"] == "stage":
-            assert name in staged
-            assert (name in checked) == entry["exercised"]
-            status = stage(result, name)["status"]
-            assert (status == "not_exercised") == (not entry["exercised"])
+            # Every stage runs, so its entry reads exercised and it holds checks.
+            assert entry["exercised"] and name in staged and name in checked
         if not entry["exercised"]:
             assert entry["needs"]
     assert "control_unaffected_by_the_correction" in checks(result)
@@ -1757,7 +1755,7 @@ async def test_a_write_answered_by_a_page_is_not_accepted_and_not_sent_again(
     assert stage(result, stopped)["detail"] == f"{what}: INVALID_RESPONSE"
     assert len(server.ops(op)) == call and not server.ops("run.grade")
     later = kf.STAGES[kf.STAGES.index(stopped) + 1 :]
-    assert {stage(result, name)["status"] for name in later} <= {"not_run", "not_exercised"}
+    assert {stage(result, name)["status"] for name in later} <= {"not_run"}
 
 
 async def test_the_grade_is_sent_once_after_the_run_closed(
@@ -1796,7 +1794,9 @@ async def test_a_positive_read_is_repeated_until_it_shows_the_write(
 # revision 1, 2 the personal request, 3 the candidate and 5 the amendment.
 # `memory.promote` 1 is the first publication, 3 the reporter's refused one and 5 the
 # approval of the amended text. `memory.proposal_decide` 2 rejects and 3 accepts.
-# `run.complete` 1 closes run 1 and `run.grade` 2 grades run 2.
+# `run.complete` 1 closes run 1 and `run.grade` 2 grades run 2. The two
+# `knowledge.reports.get` reads have no row: Loom reads a report with sequential
+# consistency, so the read shows the last acknowledged change without a wait.
 REGISTER, SET = "namespace.register", "memory.set"
 PROMOTE, DECIDE = "memory.promote", "memory.proposal_decide"
 SUBMIT, UPDATE = "knowledge.reports.submit", "knowledge.reports.update"
@@ -2500,7 +2500,7 @@ async def test_a_403_that_is_not_looms_is_no_role_refusal(
     assert (exit_code, stage(result, stopped)["detail"]) == (code, said)
     assert {c["name"]: c["detail"] for c in result["checks"] if not c["passed"]} == failed
     later = kf.STAGES[kf.STAGES.index(stopped) + 1 :]
-    assert {stage(result, name)["status"] for name in later} <= {"not_run", "not_exercised"}
+    assert {stage(result, name)["status"] for name in later} <= {"not_run"}
 
 
 async def test_a_probe_miss_calls_admitted_only_a_call_that_was_not_refused(
@@ -2566,9 +2566,7 @@ async def test_cleanup_after_a_stop_at_each_stage(
     monkeypatch: pytest.MonkeyPatch,
     stopped: str,
 ) -> None:
-    assert [
-        name for name in kf.STAGES if kf.COVERAGE.get(name, {"exercised": True})["exercised"]
-    ] == STOPS
+    assert list(kf.STAGES) == STOPS
 
     async def stop(self: Any) -> None:
         raise kf.Stop("failed", "stopped by the test")

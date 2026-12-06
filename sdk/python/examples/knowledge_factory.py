@@ -178,9 +178,9 @@ def _entry(kind: str, exercised: bool, gates: bool = True, **more: Any) -> dict[
     return {"kind": kind, "exercised": exercised, "gates_qualified": gates, **more}
 
 
-# What this version exercises: the one source for the result's `coverage`, for the
-# stages rendered as `not_exercised` and for `qualified`. An entry is switched to
-# exercised by the change that adds its calls and checks, never at run time.
+# What this version exercises: the one source for the result's `coverage` and for
+# `qualified`. An entry is switched to exercised by the change that adds its calls and
+# checks, never at run time.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", True),
     "report": _entry("stage", True),
@@ -444,11 +444,6 @@ def copy_version(found: dict[str, Any], approved: dict[str, Any]) -> str:
 
 
 def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
-    stages = []
-    for name in STAGES:
-        entry = COVERAGE.get(name, {"exercised": True})
-        stage = {"stage": name, "status": "not_run" if entry["exercised"] else "not_exercised"}
-        stages.append(stage if entry["exercised"] else {**stage, "needs": entry["needs"]})
     return {
         "mode": MODE,
         "status": "running",
@@ -462,7 +457,7 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
             "reporter_namespace": args.reporter_namespace,
             "subjects": {},
         },
-        "stages": stages,
+        "stages": [{"stage": name, "status": "not_run"} for name in STAGES],
         "runs": {},
         "links": [],
         "observations": {},
@@ -1234,6 +1229,8 @@ class Factory:
             **named,
         )
         self.unrevised("resolve_before_publication_refused", early, read["version"])
+        # Not repeated, here or in `evidence`: Loom reads a report with sequential
+        # consistency, so the read shows the last acknowledged change without a wait.
         got = (await self.call(REVIEWER, "knowledge.reports.get", **named)).get("report") or {}
         target = {"kind": got.get("target_kind"), "namespace": self.team}
         target.update(key=got.get("target_key"), version=got.get("target_version_text"))
@@ -1542,8 +1539,8 @@ class Factory:
     # ---- stage 8: evidence ---------------------------------------------------------------
 
     async def evidence(self) -> None:
-        """Read back, as the reporter, what Loom holds for each run and for the source
-        of the correction, and label every link between the stages."""
+        """Read back, as the reporter, what Loom holds for each run, for the source of
+        the correction and for the report, and label every link between the stages."""
         want = [DEFINITION_KEY, PROCEDURE_KEY]
         for name, run in self.result["runs"].items():
             grade = self.fixture["expected.json"]["runs"][name]["grade"]
@@ -1616,9 +1613,6 @@ class Factory:
         try:
             for name in STAGES:
                 entry = self.entry(name)
-                if entry["status"] == "not_exercised":
-                    say(f"{name}: not exercised (needs {entry['needs']})")
-                    continue
                 self.stage = name
                 await self.run_stage(name, entry)
                 # After preflight, so before the first write, and after every stage:
