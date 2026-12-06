@@ -65,6 +65,15 @@ describe("takeInviteLink", () => {
     expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
   });
 
+  it.each(["team_alpha", "TeamAlpha", "proj.v2"])(
+    "keeps a link to %s, a name the server registers though the create dialog refuses it",
+    (namespace) => {
+      history.replaceState(null, "", `/spaces#invite=s3cret&org=dev&namespace=${namespace}`);
+      expect(takeInviteLink()).toEqual({ secret: "s3cret", org: "dev", namespace });
+      expect(keptInviteLink()).toEqual({ secret: "s3cret", org: "dev", namespace });
+    },
+  );
+
   it("does not offer a kept link whose org or namespace is a sentence", () => {
     for (const [org, namespace] of [
       ["Call the help desk", "alerts"],

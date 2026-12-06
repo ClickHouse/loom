@@ -1,5 +1,3 @@
-import { NAMESPACE_NAME } from "./namespace";
-
 // An invitation link (`/spaces#invite=<secret>&org=…&namespace=…`), taken out of the address
 // into this tab's session by Namespaces in your org, which offers to accept it. A password
 // sign-in reloads the page, fragment and all; single sign-on makes no link.
@@ -17,9 +15,10 @@ export interface InviteLink {
 let held: InviteLink | null = null;
 
 // The card prints the link's namespace and org before the server has read it, so a link
-// is kept only when they read as names, not sentences: a namespace as the server takes
-// one, an org with no whitespace.
-const named = (org: string, namespace: string) => NAMESPACE_NAME.test(namespace) && /^\S+$/.test(org);
+// is kept only when they read as names, not sentences: no whitespace, and a namespace of
+// at most the 128 characters the server takes. The server registers names the create
+// dialog refuses (`team_alpha`), so no stricter pattern applies.
+const named = (org: string, namespace: string) => /^\S+$/.test(org) && /^\S{1,128}$/.test(namespace);
 
 /** Take an invitation link out of the address into this tab's session, and return it. */
 export function takeInviteLink(): InviteLink | null {
