@@ -162,6 +162,16 @@ def test_discover_reads_the_last_timestamp_from_the_tail(tmp_path: Path) -> None
     assert f.ended_at == datetime(2026, 10, 4, 8, tzinfo=UTC)
 
 
+def test_a_last_line_longer_than_the_tail_read_ends_at_the_file_time(tmp_path: Path) -> None:
+    rows: list[dict[str, Any]] = [
+        {"type": "session_meta", "timestamp": "2026-10-01T00:00:00Z", "payload": {"id": "s"}},
+        {"type": "event_msg", "timestamp": "2026-10-02T00:00:00Z", "payload": {"x": "y" * 70_000}},
+    ]
+    _write_jsonl(tmp_path / ".codex" / "sessions" / "s.jsonl", rows)
+    [f] = _find(tmp_path)
+    assert f.ended_at == datetime.fromtimestamp(_OLD_MTIME, tz=UTC)
+
+
 def test_discover_sanitizes_control_chars(tmp_path: Path) -> None:
     _write_jsonl(
         tmp_path / ".codex" / "sessions" / "2026" / "10" / "03" / "s.jsonl",
@@ -245,8 +255,9 @@ def test_session_turn_timestamps_are_monotonic(tmp_path: Path) -> None:
 
 def test_turn_text_matches_what_the_plugin_captures(tmp_path: Path) -> None:
     """The plugin's contentText and toolImageTurn: trimmed blocks, image
-    placeholders, one placeholder per tool turn's images. Client-written rows,
-    subagent turns and tag-opened user text are not the user's conversation."""
+    placeholders, one placeholder per tool turn's images. Hook feedback, subagent
+    turns and tag-opened user text are not the user's conversation; a slash
+    command's body the client wrote (`isMeta`) is."""
     base = {"sessionId": "s-parity", "cwd": "/tmp/parity", "timestamp": "2026-10-01T10:00:00Z"}
 
     def user(uuid: str, content: Any, **extra: Any) -> dict[str, Any]:
@@ -273,6 +284,7 @@ def test_turn_text_matches_what_the_plugin_captures(tmp_path: Path) -> None:
             ),
             user("side", "subagent prompt", isSidechain=True),
             user("meta", "Stop hook feedback: fix lint", isMeta=True),
+            user("skill", "Review the diff for regressions", isMeta=True),
             user("caveat", "<local-command-caveat>Caveat: ...</local-command-caveat>"),
             user("bash", "<bash-stdout>ls output</bash-stdout>"),
             user("lt", "< 10ms p99 target"),
@@ -284,6 +296,7 @@ def test_turn_text_matches_what_the_plugin_captures(tmp_path: Path) -> None:
     assert [(t.msg_id, t.role, t.content) for t in sess.turns] == [
         ("img", "user", "look at this\n[image: image/png]"),
         ("tool", "tool", "[image: 2 image results returned by a tool]"),
+        ("skill", "user", "Review the diff for regressions"),
         ("lt", "user", "< 10ms p99 target"),
     ]
 
@@ -311,28 +324,56 @@ def test_codex_agents_md_injection_is_not_a_user_turn(tmp_path: Path) -> None:
 
 
 class _FakeServer:
-    """The ops a local import calls, with the state that decides what it does."""
+    """The ops a local import calls, answering from what it stored, as the server does."""
 
     def __init__(self) -> None:
+        self.calls: list[str] = []
         self.imports: list[dict[str, Any]] = []
         self.extracts: list[dict[str, Any]] = []
-        self.thread_counts: dict[str, int] = {}  # agent ("*" for every agent) -> msg_count
+        self.status_requests: list[dict[str, Any]] = []
+        self.stored: dict[str, list[str]] = {}  # agent -> msg_ids stored, oldest first
         self.queued: list[dict[str, Any]] = []
-        self.import_reply: dict[str, Any] = {"stored": True, "reason": ""}
+        self.import_reason = ""  # "deleted" or "logging_disabled" refuses every turn
         self.fail_extract = False
 
     def urlopen(self, req: Any, timeout: float = 15) -> Any:
         op = req.full_url.rsplit("/v1/", 1)[1]
         body = json.loads(req.data.decode("utf-8")) if req.data else {}
+        self.calls.append(op)
         if op == "ops.capabilities":
             return _resp({"ops": [{"name": "conversation.import"}]})
         if op == "conversation.get":
-            return _resp({"found": True, "msg_count": self.thread_counts.get(body["agent"], 0)})
+            agent = body["agent"]
+            ids = (
+                [i for ids in self.stored.values() for i in ids]
+                if agent == "*"
+                else self.stored.get(agent, [])
+            )
+            out: dict[str, Any] = {"found": bool(ids), "msg_count": len(ids)}
+            if body.get("include_messages") and ids:
+                out["messages"] = [{"msg_id": ids[-1]}]
+            return _resp(out)
         if op == "conversation.import":
             self.imports.append(body)
-            return _resp({"msg_id": body["msg_id"], **self.import_reply})
+            if self.import_reason:
+                return _resp({"stored": False, "reason": self.import_reason})
+            mine = self.stored.setdefault(body["agent"], [])
+            if body["msg_id"] in mine:
+                return _resp({"stored": True, "reason": "duplicate"})
+            mine.append(body["msg_id"])
+            return _resp({"stored": True, "reason": ""})
         if op == "memory.extraction_status":
-            return _resp({"batches": self.queued})
+            self.status_requests.append(body)
+            return _resp(
+                {
+                    "batches": [
+                        b
+                        for b in self.queued
+                        if body.get("agent", "*") in ("*", b["agent"])
+                        and b["session_id"] == body["session_id"]
+                    ]
+                }
+            )
         if op == "memory.set_from_messages":
             if self.fail_extract:
                 raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
@@ -343,6 +384,8 @@ class _FakeServer:
 
 def _resp(payload: dict[str, Any]) -> Any:
     class _Resp:
+        status = 200
+
         def read(self) -> bytes:
             return json.dumps(payload).encode("utf-8")
 
@@ -370,7 +413,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, *extra: str) -> int:
     return cli_main()
 
 
-def test_local_import_redacts_and_queues_extraction_once_per_session(
+def test_local_import_redacts_and_queues_extraction_before_the_last_turn(
     tmp_path: Path,
     server: _FakeServer,
     monkeypatch: pytest.MonkeyPatch,
@@ -386,6 +429,9 @@ def test_local_import_redacts_and_queues_extraction_once_per_session(
     assert "/tmp/my-app" in out and "/tmp/codex-repo" not in out
     assert "ingested 2 turns from 1 session(s)" in out
     assert [b["msg_id"] for b in server.imports] == ["u-2", "a-1"]
+    # The last turn lands only once the session's extraction is queued.
+    tail = [c for c in server.calls if c in ("conversation.import", "memory.set_from_messages")]
+    assert tail == ["conversation.import", "memory.set_from_messages", "conversation.import"]
     assert all(b["source_class"] == "imported" for b in server.imports)
     assert all(b["thread_id"] == "sess-claude-1" for b in server.imports)
     assert all(b["ts"].startswith("2026-10-01T10:00") for b in server.imports)
@@ -397,16 +443,31 @@ def test_local_import_redacts_and_queues_extraction_once_per_session(
     assert ext["observation_date"] == "2026-10-01"
     assert ext["extra_tags"] == ["source:claude-code", "import:local-session", "project:my-app"]
     assert all(secret not in m["content"] for m in ext["messages"])
+    # The queue is read across agents, so a batch the plugin queued counts too.
+    assert server.status_requests == [
+        {
+            "org": "dev",
+            "namespace": "team/app",
+            "agent": "*",
+            "session_id": "sess-claude-1",
+            "limit": 50,
+        }
+    ]
 
-    # A rerun: the turns are this agent's already and the batch is queued.
-    server.imports.clear()
-    server.extracts.clear()
-    server.thread_counts = {"*": 2, "ingest-cli": 2}
-    server.import_reply = {"stored": True, "reason": "duplicate"}
-    server.queued = [{"session_id": "sess-claude-1", "status": "done"}]
+
+def test_a_finished_session_is_not_extracted_again_after_its_batch_expired(
+    tmp_path: Path,
+    server: _FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _claude_fixture(tmp_path)
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
+    server.queued = []  # the queue keeps a batch for 30 days only
     assert _run(monkeypatch, "--yes") == 0
     assert "ingested 0 turns from 0 session(s)" in capsys.readouterr().out
-    assert server.extracts == []
+    assert len(server.extracts) == 1
 
 
 def test_a_rerun_after_a_failed_extraction_queues_it(
@@ -418,15 +479,12 @@ def test_a_rerun_after_a_failed_extraction_queues_it(
     _claude_fixture(tmp_path)
     server.fail_extract = True
     assert _run(monkeypatch, "--yes") == 6
-    assert len(server.imports) == 2
+    assert server.stored == {"ingest-cli": ["u-2"]}  # the last turn waits
 
-    # Every turn is a duplicate now, and no batch is queued for the session.
     server.fail_extract = False
-    server.thread_counts = {"*": 2, "ingest-cli": 2}
-    server.import_reply = {"stored": True, "reason": "duplicate"}
-    server.queued = [{"session_id": "sess-claude-1", "status": "failed"}]
     assert _run(monkeypatch, "--yes") == 0
     assert len(server.extracts) == 1
+    assert server.stored == {"ingest-cli": ["u-2", "a-1"]}
     assert "1 queued for extraction" in capsys.readouterr().out
 
 
@@ -439,10 +497,22 @@ def test_a_session_another_agent_logged_is_skipped(
     """The plugin logged the session under its own agent and extracted it at its
     end: the import writes no second copy and pays for no second extraction."""
     _claude_fixture(tmp_path)
-    server.thread_counts = {"*": 5, "ingest-cli": 0}
+    server.stored = {"claude-code": ["u-2", "a-1"]}
     assert _run(monkeypatch, "--yes") == 0
     assert "1 already captured by another agent" in capsys.readouterr().out
     assert server.imports == []
+    assert server.extracts == []
+
+
+def test_a_session_the_plugin_extracted_without_recording_is_not_extracted_again(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With recording off the plugin logs no turns but still queues the session's
+    extraction under its own agent."""
+    _claude_fixture(tmp_path)
+    server.queued = [{"agent": "claude-code", "session_id": "sess-claude-1", "status": "done"}]
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.stored == {"ingest-cli": ["u-2", "a-1"]}
     assert server.extracts == []
 
 
@@ -453,7 +523,7 @@ def test_a_session_past_retention_is_not_extracted(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _claude_fixture(tmp_path)
-    server.import_reply = {"stored": False, "reason": "deleted"}
+    server.import_reason = "deleted"
     assert _run(monkeypatch, "--yes") == 0
     assert "2 turns skipped" in capsys.readouterr().out
     assert server.extracts == []
@@ -466,7 +536,7 @@ def test_recording_off_stops_the_import(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _claude_fixture(tmp_path)
-    server.import_reply = {"stored": False, "reason": "logging_disabled"}
+    server.import_reason = "logging_disabled"
     assert _run(monkeypatch, "--yes") == 0
     assert "recording is disabled on team/app" in capsys.readouterr().out
     assert len(server.imports) == 1

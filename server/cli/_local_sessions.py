@@ -29,9 +29,15 @@ SessionSource = Literal["claude-code", "codex"]
 
 # A user turn that opens with a tag is client-injected (`<system-reminder>`,
 # `<command-name>`, `<bash-stdout>`, `<local-command-caveat>`, Codex's
-# `<environment_context>`), not something the user typed. Text such as
-# "< 10ms p99" is not a tag and stays.
+# `<environment_context>`), not something the user typed. The plugins' live
+# capture drops any user text that starts with `<`; an import keeps text such as
+# "< 10ms p99", which is no tag.
 _HARNESS_TAG_RE = re.compile(r"^<[A-Za-z][\w-]*(?:\s[^>]*)?>")
+# A row the client wrote itself (`isMeta`) carrying a hook's feedback, which the
+# user did not say. Other `isMeta` rows, such as the body of a slash command or a
+# skill the user invoked, stay: one can be the session's only prompt.
+_HOOK_FEEDBACK_RE = re.compile(r"^[\w:]+ hook feedback:")
+_IMAGE_LINE_RE = re.compile(r"^\[image: .*\]$")
 # Codex injects the repository's AGENTS.md as a user message.
 _CODEX_AGENTS_MD_PREFIX = "# AGENTS.md instructions for"
 # A file written this recently may be a session still running; the plugin
@@ -247,7 +253,8 @@ def _session_file(
         path=path,
         size_bytes=size,
         started_at=first or last or mtime,
-        ended_at=last or first or mtime,
+        # A last line longer than the tail read holds no whole timestamp.
+        ended_at=last or mtime or first,
         modified_at=mtime,
     )
 
@@ -295,9 +302,8 @@ def scan_codex_file(path: Path) -> SessionFile:
 
 def _claude_turn(obj: dict[str, Any], session_id: str, idx: int) -> ExportTurn | None:
     otype = obj.get("type")
-    # A subagent's own turns and rows the client wrote itself (hook feedback,
-    # injected context) are not the conversation the user had.
-    if otype not in ("user", "assistant") or obj.get("isSidechain") or obj.get("isMeta"):
+    # A subagent's own turns are not the conversation the user had.
+    if otype not in ("user", "assistant") or obj.get("isSidechain"):
         return None
     msg = obj.get("message")
     if not isinstance(msg, dict):
@@ -320,6 +326,8 @@ def _claude_turn(obj: dict[str, Any], session_id: str, idx: int) -> ExportTurn |
             )
         text = _content_text(raw_content).strip()
         if not text or _is_harness_text(text):
+            return None
+        if obj.get("isMeta") and _HOOK_FEEDBACK_RE.match(text):
             return None
         return ExportTurn(
             msg_id=_turn_msg_id(uuid, session_id, idx, "user", text),
@@ -516,6 +524,13 @@ def build_extraction_messages(
     said = [t for t in session.turns if t.role in ("user", "assistant")][-200:]
     if len(said) < 2:
         return []
+    # The plugins' `textBytes`: what was said, before any cut, without image lines.
+    said_bytes = sum(
+        len("\n".join(ln for ln in t.content.split("\n") if not _IMAGE_LINE_RE.match(ln)).encode())
+        for t in said
+    )
+    if said_bytes < 40:
+        return []
     msgs: list[dict[str, str]] = []
     for t in said:
         text = redact_fn(t.content, 6000) if redact_fn is not None else t.content[:6000]
@@ -530,7 +545,5 @@ def build_extraction_messages(
         start += 1
     msgs = msgs[start:]
     if len(msgs) < 2 or not any(m["role"] == "user" for m in msgs):
-        return []
-    if sum(len(m["content"].encode("utf-8")) for m in msgs) < 40:
         return []
     return msgs

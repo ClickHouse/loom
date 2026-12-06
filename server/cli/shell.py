@@ -8,7 +8,7 @@ import argparse
 import hashlib
 import sys
 import urllib.error
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -24,7 +24,7 @@ from server.cli._client import (
 from server.cli._paths import write_private
 
 if TYPE_CHECKING:
-    from server.cli._local_sessions import SessionFile
+    from server.cli._local_sessions import LocalSession, SessionFile
     from server.cli._transcript_exports import ExportTurn
 
 
@@ -318,7 +318,6 @@ def _select_export_conversations(
 
 def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
     """Read a Claude or ChatGPT `.zip` export, select conversations, redact, and append."""
-
     from server.cli._transcript_exports import (
         read_export_zip,
         sanitize_display_title,
@@ -389,7 +388,9 @@ class _ImportTally:
     """What `_import_turns` did across the threads of one command."""
 
     written: int = 0
+    # Turns not written: duplicates of stored ones, or past retention.
     skipped: int = 0
+    duplicates: int = 0
     logging_disabled: bool = False
 
 
@@ -444,40 +445,12 @@ def _import_turns(
             tally.skipped += 1
         elif reason == "duplicate":
             tally.skipped += 1
+            tally.duplicates += 1
         else:
             tally.written += 1
         if idx % 30 == 29:
             time.sleep(0.5)
     return 0
-
-
-def _post_op(
-    base: str, headers: dict[str, str], op: str, body: dict[str, Any], what: str
-) -> tuple[int, dict[str, Any]]:
-    """POST `body` to `/v1/{op}`; `(0, response)` or `(exit code, {})` after printing why."""
-    import json as _json
-    import urllib.request
-
-    req = urllib.request.Request(
-        f"{base}/v1/{op}", data=_json.dumps(body).encode("utf-8"), headers=headers, method="POST"
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as e:
-        print(f"ERROR: {what} failed: {_http_error_line(e)}", file=sys.stderr)
-        return 6, {}
-    except urllib.error.URLError as e:
-        print(f"ERROR: {what}: network error: {e}", file=sys.stderr)
-        return 7, {}
-    except OSError as e:  # a read timeout or a dropped connection after connect
-        print(f"ERROR: {what}: no answer from {base} ({type(e).__name__}: {e})", file=sys.stderr)
-        return 1, {}
-    try:
-        parsed = _json.loads(raw or b"{}")
-    except _json.JSONDecodeError:
-        parsed = {}
-    return 0, parsed if isinstance(parsed, dict) else {}
 
 
 def _confirm_local_import(files: list[SessionFile], extract_count: int, yes: bool) -> int:
@@ -522,24 +495,65 @@ class _LocalRun:
     extracted: int = 0
 
 
-def _thread_msg_count(run: _LocalRun, thread_id: str, agent: str) -> tuple[int, int]:
-    code, resp = _post_op(
-        run.base,
-        run.headers,
+def _post_op(
+    run: _LocalRun, op: str, body: dict[str, Any], what: str
+) -> tuple[int, dict[str, Any]]:
+    """`post_op` with its status turned into an exit code: `(0, response)`, or
+    6 for an error answer and 7 for no answer, after printing why."""
+    from server.cli._client import post_op
+
+    status, out = post_op(run.base, op, body, run.token, timeout=15)
+    if 200 <= status < 300:
+        return 0, out
+    detail = out.get("detail")
+    print(f"ERROR: {what} failed: {status or 'no answer'} {detail}", file=sys.stderr)
+    return (6 if status else 7), {}
+
+
+def _thread_state(run: _LocalRun, thread_id: str, last_msg_id: str) -> tuple[int, int, int, bool]:
+    """`(exit code, turns under every agent, turns under this agent, whether this
+    agent's newest stored turn is `last_msg_id`)`."""
+    code, every = _post_op(
+        run,
         "conversation.get",
-        {**run.identity, "agent": agent, "thread_id": thread_id},
+        {**run.identity, "agent": "*", "thread_id": thread_id},
         f"reading thread {thread_id}",
     )
-    return code, int(resp.get("msg_count") or 0)
+    if code != 0:
+        return code, 0, 0, False
+    code, own = _post_op(
+        run,
+        "conversation.get",
+        {
+            **run.identity,
+            "thread_id": thread_id,
+            "include_messages": True,
+            "order": "desc",
+            "limit": 1,
+        },
+        f"reading thread {thread_id}",
+    )
+    raw = own.get("messages")
+    newest: list[Any] = raw if isinstance(raw, list) else []
+    last_stored = (
+        bool(newest) and isinstance(newest[0], dict) and newest[0].get("msg_id") == last_msg_id
+    )
+    return code, int(every.get("msg_count") or 0), int(own.get("msg_count") or 0), last_stored
 
 
 def _extraction_queued(run: _LocalRun, session_id: str) -> tuple[int, bool]:
-    """Whether a batch for `session_id` is already queued or done (a failed one is not)."""
+    """Whether any agent's batch for `session_id` is queued or done (a failed one is
+    not). The queue keeps a batch for 30 days, so this guards the recent ones only."""
     code, resp = _post_op(
-        run.base,
-        run.headers,
+        run,
         "memory.extraction_status",
-        {**run.identity, "session_id": session_id, "limit": 50},
+        {
+            "org": run.identity["org"],
+            "namespace": run.identity["namespace"],
+            "agent": "*",
+            "session_id": session_id,
+            "limit": 50,
+        },
         f"reading extraction status of {session_id}",
     )
     raw = resp.get("batches")
@@ -548,15 +562,22 @@ def _extraction_queued(run: _LocalRun, session_id: str) -> tuple[int, bool]:
 
 
 def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
-    """Import one session's turns, then queue its extraction once per session."""
-    from server.cli._local_sessions import build_extraction_messages, load_session
+    """Import one session's turns and queue its extraction once.
+
+    The session's last turn is written only after its extraction is queued, so a
+    stored last turn records that the session was handled: a rerun after a failed
+    POST finds it missing and queues the extraction, and a rerun of a finished
+    session queues nothing, however long after.
+    """
+    from server.cli._local_sessions import load_session
     from server.cli._transcript_exports import redact_head
 
+    sess = load_session(file)
+    if sess is None:
+        return 0
     thread_id = run.thread_override or file.session_id
-    code, every = _thread_msg_count(run, thread_id, "*")
-    if code != 0:
-        return code
-    code, own = _thread_msg_count(run, thread_id, run.identity["agent"])
+    *head, last = sess.turns
+    code, every, own, last_stored = _thread_state(run, thread_id, last.msg_id)
     if code != 0:
         return code
     if every > own:
@@ -564,35 +585,51 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
         # it at its end: a second copy would only pay for the same facts again.
         run.captured += 1
         return 0
-    sess = load_session(file)
-    if sess is None:
-        return 0
-    before = run.tally.written
-    code = _import_turns(
-        sess.turns,
-        base=run.base,
-        headers=run.headers,
-        identity=run.identity,
-        thread_id=thread_id,
-        token=run.token,
-        tally=run.tally,
-    )
+
+    def write(turns: list[ExportTurn]) -> int:
+        return _import_turns(
+            turns,
+            base=run.base,
+            headers=run.headers,
+            identity=run.identity,
+            thread_id=thread_id,
+            token=run.token,
+            tally=run.tally,
+        )
+
+    before = (run.tally.written, run.tally.duplicates)
+    code = write(head)
     if code != 0 or run.tally.logging_disabled:
         return code
-    if run.tally.written > before:
+    new_head = run.tally.written - before[0]
+    # Some of the session is stored: not every turn was past retention.
+    live = new_head > 0 or run.tally.duplicates > before[1] or own > 0
+    if live and (new_head > 0 or not last_stored):
+        code = _queue_extraction(
+            run, sess, thread_id, lambda s, m: redact_head(s, m, token=run.token)
+        )
+        if code != 0:
+            return code  # the last turn stays unwritten, so a rerun queues it
+    code = write([last])
+    if run.tally.written > before[0]:
         run.sessions_written += 1
-    elif own == 0:
-        return 0  # nothing stored: every turn was past retention or refused
-    msgs = build_extraction_messages(sess, lambda s, m: redact_head(s, m, token=run.token))
+    return code
+
+
+def _queue_extraction(
+    run: _LocalRun, sess: LocalSession, thread_id: str, redact: Callable[[str, int], str]
+) -> int:
+    from server.cli._local_sessions import build_extraction_messages
+
+    msgs = build_extraction_messages(sess, redact)
     if not msgs:
         return 0
-    # Decided per session, not per run, so a rerun after a failed POST still queues it.
     code, queued = _extraction_queued(run, thread_id)
     if code != 0 or queued:
         return code
+    file = sess.file
     code, _ = _post_op(
-        run.base,
-        run.headers,
+        run,
         "memory.set_from_messages",
         {
             **run.identity,
