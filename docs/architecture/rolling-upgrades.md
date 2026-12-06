@@ -1714,8 +1714,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and a brief N builds then with a line placed on nothing is not stored; the first read
      once placement runs builds it. N places a file's lines during its re-extraction only
      by a progress record N wrote (the last path healed and the language families
-     healed); a record N-1 writes names neither, so N holds every file until its own next
-     pass writes one, and N-1 continues N's re-extraction at the index N records. A
+     healed). A record N-1 writes names neither: N holds every file and starts the heal
+     again at the first path, so the path it records covers no file N-1's index skipped.
+     When N-1 and N run the same extractor stamp, N-1 continues N's heal at the index N
+     records; when they do not, each build restarts the heal onto its own stamp. A
      build that cannot store its brief writes the old one again with `rebuilt_for` set to
      its version, with the replaced row's `version` column plus one, so any build stored
      later replaces it, and neither build tries that row again until a higher version

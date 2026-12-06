@@ -1298,6 +1298,30 @@ async def test_a_rebuild_waits_for_the_heal_to_pass_the_files_of_the_pr(
 
 
 @pytest.mark.asyncio
+async def test_a_brief_that_lists_part_of_its_paths_waits_for_the_namespace(
+    demo: dict[str, Any],
+) -> None:
+    """A stored brief that lists only the first of its changed paths says nothing of the
+    rest: its rebuild waits until the namespace converges, though the heal passed every
+    path it lists, and builds nothing meanwhile."""
+    from server.code.app.symbol import impact
+
+    repo = demo["repo"]
+    stale = await _stale_row(demo)
+    payload = json.loads(stale["payload"])
+    payload["sections"]["paths"]["rows_total"] = 500
+    repo.stored = {**stale, "payload": json.dumps(payload)}
+    builds = len(demo["mirror"])
+    repo.symbol_stamp = "an older parser"
+    heal = {"target": extractor_stamp(), "stages": ["symbol"], "languages": ["python"]}
+    repo.stamp_detail = json.dumps({**heal, "through": "greeter/zz.py"})
+    impact._SYMBOL_STAGE_CACHE.clear()
+    out, notes = await _read()
+    assert notes == [f"code.review_brief: stale_brief_served ({h.PLACEMENT_PENDING})"]
+    assert repo.inserted == [] and len(demo["mirror"]) == builds
+
+
+@pytest.mark.asyncio
 async def test_a_rebuild_with_re_extraction_off_builds_and_stores(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

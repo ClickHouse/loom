@@ -1087,6 +1087,24 @@ def test_a_compiler_row_is_matched_by_the_parser_signature_of_its_definition(
         assert sorted(r["qualified_name"] for r in got.rows) == placed
 
 
+def test_no_line_is_placed_on_the_rows_of_a_held_file(tmp_path: Path) -> None:
+    """A file in `held` (its rows may be an older parser's) places no line of its own and
+    lends its rows to no other file's line: a prototype of the header is placed only
+    while the source that defines it is not held, and stays a change otherwise."""
+    path = "src/ui/widget.h"
+    after = WIDGET_H.replace("int w);", "int w = 1);")
+    *_, diff = _commits(tmp_path, path, WIDGET_H, after)
+    _, _, changes = _parse_unified_diff_full(diff)
+    for held, placed in (
+        ((), ["ui::Widget", "ui::Widget::resize"]),
+        (("src/ui/widget.cpp",), []),
+        ((path,), []),
+    ):
+        got = place_lines(_widget_rows(), changes, new_side={path: []}, held=held)
+        assert sorted(r["qualified_name"] for r in got.rows) == placed, held
+        assert bool(got.unmapped) == bool(held), held
+
+
 def test_a_prototype_in_a_class_with_no_row_is_not_placed_on_a_free_function(
     tmp_path: Path,
 ) -> None:
@@ -1472,7 +1490,7 @@ def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path)
         rows = _rows(path, WIDGET_H)
         seeds, gate, unmapped = touched_by_diff(rows, changes, new_side={path: []})
         names = ([r["qualified_name"] for r in seeds], [r["qualified_name"] for r in gate])
-        assert (*names, bool(unmapped)) == want, case
+        assert (*names, unmapped) == want, case
     # the class of one name in two files, whose rows share an id: each is a seed
     other = "src/ui/other.h"
     after = WIDGET_H.replace("    int w = 0;\n", "    int w = 0;\n    int h = 0;\n")
@@ -1482,7 +1500,7 @@ def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path)
     _, _, changes = _parse_unified_diff_full(diff)
     rows = [*_rows(path, WIDGET_H), *_rows(other, WIDGET_H)]
     seeds, _, unmapped = touched_by_diff(rows, changes, new_side={path: [], other: []})
-    assert (sorted(r["path"] for r in seeds), unmapped) == ([other, path], set())
+    assert (sorted(r["path"] for r in seeds), unmapped) == ([other, path], False)
 
 
 @pytest.mark.parametrize(

@@ -736,17 +736,17 @@ def touched_by_diff(
     placing: bool = True,
     held: Collection[str] = (),
     signatures: dict[str, str] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     """(the definitions a diff touches, which seed code.impact's walk and are the subjects
     of its claims; the ones code.test_gate reads, every class a changed line of a body
-    sits in included, as code.test_gate reads them itself; the files with a changed line
+    sits in included, as code.test_gate reads them itself; whether a changed line is
     placed on no definition). A function is touched by a line it holds
     (`_touched_rows_for_diff`), a class or a function by a member line or a C++
     prototype placed on it (`place_lines`); a class that holds only lines that stay
     changes in no definition is the test gate's alone. A `struct` row is read by
     `place_lines` alone, and so are the functions an open PR adds (`added`). With
     `placing` off (the rows of the diff's files were not all read) no line is placed, and
-    none of a file in `held`. `signatures` are `place_lines`'."""
+    none of a file in `held` or on its rows. `signatures` are `place_lines`'."""
     rows = [r for r in definitions if str(r.get("kind")) != "struct"]
     gate, _, _ = _touched_rows_for_diff(rows, changes, new_side=new_side)
     placement = place_lines(
@@ -770,7 +770,7 @@ def touched_by_diff(
         for r in placement.rows
         if (str(r["path"]), str(r["symbol_id"])) not in in_gate
     ]
-    return sorted(seeds, key=_touched_rank), gate, set(placement.unmapped)
+    return sorted(seeds, key=_touched_rank), gate, bool(placement.unmapped)
 
 
 class Placement(NamedTuple):
@@ -853,15 +853,19 @@ def place_lines(
     A prototype is placed by its parameter types, read off a row's `signature`, or off
     the parser tier's of the same definition (`signatures`, by the parser row's id in the
     row's `tier_ids`): a compiler-tier row's signature names no parameter. With `placing`
-    off no line is placed this way, and none of a file in `held`."""
+    off no line is placed this way, and none of a file in `held` or on its rows."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
         into = structs if str(r.get("kind")) == "struct" else by_path
         into.setdefault(str(r["path"]), []).append(r)
+    # a held file's rows place no line, of its own or of another file
     functions = _Functions(
-        [*(r for rs in by_path.values() for r in rs), *(added_functions or [])],
-        [r for rs in structs.values() for r in rs],
+        [
+            *(r for p, rs in by_path.items() if p not in held for r in rs),
+            *(added_functions or []),
+        ],
+        [r for p, rs in structs.items() if p not in held for r in rs],
         signatures or {},
     )
     out: dict[str, list[tuple[int, int, Side]]] = {}

@@ -245,13 +245,15 @@ def _stage_of(state: dict[str, Any]) -> SymbolStage:
 
 async def placement_held(repo: CodeRepo, org: str, ns: str, paths: list[str]) -> bool:
     """Whether `code.impact` may place no line of a change to `paths` now and a later call
-    may: one of them is a source file whose rows may not be the running parser's
-    (`SymbolStage.current`), or with no path the namespace has not converged, and
-    `code_extractor_rechunk_enabled` is on (`placement_pending`)."""
+    may: one of them is a source file the index reads whose rows may not be the running
+    parser's (`SymbolStage.current`), or with no path the namespace has not converged,
+    and `code_extractor_rechunk_enabled` is on (`placement_pending`)."""
     stage = await _symbol_stage(repo, org, ns)
     if not paths:
         return not stage.converged and settings.code_extractor_rechunk_enabled
-    return bool(_held(stage, paths)) and settings.code_extractor_rechunk_enabled
+    prefixes = _indexed_prefixes(org, ns)
+    read = [p for p in paths if not prefixes or p.startswith(prefixes)]
+    return bool(_held(stage, read)) and settings.code_extractor_rechunk_enabled
 
 
 def _held(stage: SymbolStage, paths: Iterable[str]) -> set[str]:
@@ -361,7 +363,8 @@ async def _diff_seeds(
     # functions are then a floor
     if unmapped:
         causes.append(CAUSE_UNMAPPED)
-        if unmapped & held_paths and settings.code_extractor_rechunk_enabled:
+        # a held file's rows are read for no line, its own or another file's prototype
+        if held_paths and settings.code_extractor_rechunk_enabled:
             causes.append(CAUSE_PLACEMENT_PENDING)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.
@@ -373,10 +376,10 @@ async def _diff_seeds(
     symbol_rows = [r for r in definitions if str(r.get("kind")) != "class"]
     if added_rows:
         # a prototype placed on an added function names it already
-        held = {(str(r["path"]), str(r["symbol_id"])) for r in touched_rows}
+        touched = {(str(r["path"]), str(r["symbol_id"])) for r in touched_rows}
         touched_rows = [
             *touched_rows,
-            *(r for r in added_rows if (str(r["path"]), str(r["symbol_id"])) not in held),
+            *(r for r in added_rows if (str(r["path"]), str(r["symbol_id"])) not in touched),
         ]
         seed_ids = list(dict.fromkeys([*seed_ids, *(str(r["symbol_id"]) for r in added_rows)]))
         symbol_rows = [*symbol_rows, *(s.row() for s in overlay.symbols)]

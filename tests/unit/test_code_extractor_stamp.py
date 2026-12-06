@@ -611,15 +611,18 @@ def test_a_namespace_at_the_combined_stamp_without_stage_keys_heals_every_stage(
     assert batches == [] and repo.writes == []
 
 
-def test_a_migration_without_stage_keys_continues_at_its_cursor_with_every_stage() -> None:
-    """A re-chunk mid-way with no stage keys is not restarted and not
-    narrowed: nothing recorded says which stage moved."""
+def test_a_migration_without_stage_keys_heals_every_stage() -> None:
+    """A re-chunk mid-way with no stage keys is not narrowed: nothing recorded says which
+    stage moved. Its progress names no last path, so it goes on from the first one."""
     repo = _Repo(
         ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp"],
         _state("s0", {"target": "s1", "cursor": 2, "total": 4}),
     )
-    batches, _ = _run(repo, stamp="s1", per_pass=2)
-    assert batches == [(["src/c.cpp", "src/d.cpp"], frozenset(STAGES))]
+    batches, _ = _run(repo, stamp="s1", per_pass=2, passes=2)
+    assert batches == [
+        (["src/a.cpp", "src/b.cpp"], frozenset(STAGES)),
+        (["src/c.cpp", "src/d.cpp"], frozenset(STAGES)),
+    ]
     assert repo.state["extractor_stamp"]["value"] == "s1"
     assert repo.stage_values() == CUR, "completion records the stage keys"
 
@@ -671,7 +674,7 @@ def test_a_chunker_only_move_heals_the_chunk_stage_only() -> None:
 def test_a_heal_goes_on_after_the_last_path_it_healed() -> None:
     """A file deleted before the heal's place moves no path past it unhealed: each pass
     starts after the path the last one healed through, which code.impact places the lines
-    of a file up to."""
+    of a file up to; a progress record that names no such path starts over."""
     repo = _Repo(
         ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp", "src/e.cpp"],
         _state("s1", stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
@@ -682,13 +685,17 @@ def test_a_heal_goes_on_after_the_last_path_it_healed() -> None:
     batches, _ = _run(repo, stamp="s2", per_pass=2)
     assert batches == [(["src/c.cpp", "src/d.cpp"], frozenset({"chunk"}))]
     assert repo.stamp_writes()[-1][2]["through"] == "src/d.cpp"
-    # a detail an older build wrote names no path: the heal goes on at its index
+    # a detail an older build wrote names no path, and its index may have skipped one
+    # (here `src/b.cpp`, after a deletion): the heal starts again at the first path, so
+    # the path it records covers no file it did not heal
+    repo.paths = ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp", "src/e.cpp"]
     repo.state["extractor_stamp"]["detail"] = json.dumps(
-        {"target": "s2", "cursor": 3, "total": 4, "stages": ["chunk"]}
+        {"target": "s2", "cursor": 2, "total": 5, "stages": ["chunk"], "identical": 9}
     )
     batches, _ = _run(repo, stamp="s2", per_pass=2)
-    assert batches == [(["src/e.cpp"], frozenset({"chunk"}))]
-    assert repo.state["extractor_stamp"]["value"] == "s2"
+    assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset({"chunk"}))]
+    last = repo.stamp_writes()[-1][2]
+    assert (last["through"], last["cursor"], last["identical"]) == ("src/b.cpp", 2, 1)
 
 
 def test_an_edge_move_heals_chunk_edge_and_guard_and_a_parse_move_heals_everything() -> None:

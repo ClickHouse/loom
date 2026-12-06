@@ -404,8 +404,14 @@ async def _rebuild(
 
 
 def _brief_paths(payload: dict[str, Any]) -> list[str]:
-    """The changed paths a stored brief lists: the first `PATHS_ROWS` of them."""
-    rows = ((payload.get("sections") or {}).get("paths") or {}).get("rows") or []
+    """The changed paths a stored brief lists; none when they may be cut (the first
+    `PATHS_ROWS` of `rows_total`, or impact's list in a brief of payload version 1), so
+    the namespace's state decides."""
+    paths_sec = (payload.get("sections") or {}).get("paths") or {}
+    rows = paths_sec.get("rows") or []
+    cut = len(rows) < int(paths_sec.get("rows_total") or 0)
+    if cut or (int(payload.get("v") or 0) < 2 and len(rows) >= rb.SEED_FILES):
+        return []
     return [str(r["path"]) for r in rows if r.get("path")]
 
 
