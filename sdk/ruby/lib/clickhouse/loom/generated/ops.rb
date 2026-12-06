@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 430
+      OP_COUNT = 431
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -387,6 +387,7 @@ module ClickHouse
         "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[org namespace name kind include_files path revision history].freeze, %w[org namespace name].freeze),
         "skill.list" => OpSpec.new("skill.list", "skill", "list", true, true, "viewer", "experimental", %w[org namespace namespace_scope kind state open_draft_only query limit cursor count_only].freeze, %w[org namespace].freeze),
         "skill.save" => OpSpec.new("skill.save", "skill", "save", true, false, "writer", "experimental", %w[org namespace files expected_revision note source source_class].freeze, %w[org namespace files].freeze),
+        "skill.usage" => OpSpec.new("skill.usage", "skill", "usage", true, true, "viewer", "experimental", %w[org namespace name days by_subject].freeze, %w[org namespace].freeze),
         "stewardship.assign" => OpSpec.new("stewardship.assign", "stewardship", "assign", true, false, "admin", "experimental", %w[org namespace target_kind target_key agent steward review_every_days].freeze, %w[org namespace target_kind].freeze),
         "stewardship.get" => OpSpec.new("stewardship.get", "stewardship", "get", true, true, "viewer", "experimental", %w[org namespace target_kind target_key agent].freeze, %w[org namespace target_kind].freeze),
         "stewardship.list" => OpSpec.new("stewardship.list", "stewardship", "list", true, true, "viewer", "experimental", %w[org namespace state problems_only mine limit fields].freeze, %w[org namespace].freeze),
@@ -3008,6 +3009,13 @@ module ClickHouse
         # Required: org, namespace, files.
         def save(body = nil, request_options: nil, **fields)
           call_op("skill.save", body, fields, request_options)
+        end
+
+        # `skill.usage` (viewer, read-only, experimental).
+        # Report which revisions of a namespace's skills were fetched, and which skills
+        # Required: org, namespace.
+        def usage(body = nil, request_options: nil, **fields)
+          call_op("skill.usage", body, fields, request_options)
         end
       end
 

@@ -88,7 +88,7 @@ CODEC_FILES = (
     "lib/python3.12/site-packages/asyncpg/protocol/protocol.cpython-312-aarch64-linux-gnu.so",
     "lib/python3.12/site-packages/asyncpg/protocol/record.cpython-312-aarch64-linux-gnu.so",
 )
-CODEC_VERSIONS = {"clickhouse-connect": "1.9.0", "asyncpg": "0.32.0"}
+CODEC_VERSIONS = {"clickhouse-connect": "1.13.0", "asyncpg": "0.32.0"}
 
 
 class Refused(RuntimeError):

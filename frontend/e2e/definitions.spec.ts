@@ -26,6 +26,7 @@ const DISPUTES = {
           term: "Active user",
           aliases: ["AU"],
           body: "Signed in during the last 30 days.",
+          applies_to: { team: "Growth" },
         },
         {
           memory_key: "definition/active-user-finance",
@@ -35,6 +36,7 @@ const DISPUTES = {
           term: "active user",
           aliases: ["au"],
           body: LONG_BODY,
+          applies_to: {},
         },
         {
           memory_key: "definition/active-user-legacy-dashboard-with-a-long-key-that-must-wrap",
@@ -44,8 +46,10 @@ const DISPUTES = {
           term: "Active User",
           aliases: ["AU"],
           body: null,
+          applies_to: {},
         },
       ],
+      state: "suspected",
     },
   ],
   compared: 7,
@@ -144,6 +148,10 @@ for (const width of [1400, 375]) {
     await expect(dispute.getByRole("listitem")).toHaveCount(3);
     await expect(dispute.getByRole("button", { name: /^Open definition\// })).toHaveCount(3);
     await expect(dispute.getByText("It has no text field, so it is compared by its whole value.")).toBeVisible();
+    // One side says which team it is for: the name still needs review.
+    await expect(dispute.getByText("Needs review", { exact: true })).toBeVisible();
+    await expect(dispute.getByText("Applies to: team Growth", { exact: true })).toBeVisible();
+    await expect(dispute.getByText("Applies to: not declared", { exact: true })).toHaveCount(2);
     // The long text is cut until asked for.
     await expect(dispute.getByText("Test accounts are left out.", { exact: false })).toHaveCount(0);
     const all = dispute.getByRole("button", { name: "Show all", exact: true });

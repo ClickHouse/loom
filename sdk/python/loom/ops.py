@@ -414,6 +414,7 @@ OpName = Literal[
     "skill.get",
     "skill.list",
     "skill.save",
+    "skill.usage",
     "stewardship.assign",
     "stewardship.get",
     "stewardship.list",
@@ -847,6 +848,7 @@ OP_NAMES: tuple[str, ...] = (
     "skill.get",
     "skill.list",
     "skill.save",
+    "skill.usage",
     "stewardship.assign",
     "stewardship.get",
     "stewardship.list",
@@ -5404,6 +5406,18 @@ OPS: dict[str, OpSpec] = {
         600,
         True,
         False,
+    ),
+    "skill.usage": OpSpec(
+        "skill.usage",
+        "SkillUsageInput",
+        "SkillUsageBody",
+        "SkillUsageOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
+        False,
+        True,
     ),
     "stewardship.assign": OpSpec(
         "stewardship.assign",
@@ -10487,6 +10501,15 @@ class CuratorLastPass(TypedDict, total=False):
     model: NotRequired[str]
     llm_calls: NotRequired[int]
     spend_usd: NotRequired[float]
+    questions: NotRequired[list["CuratorQuestionCount"]]
+
+
+class CuratorQuestionCount(TypedDict, total=False):
+    "How many of the questions people keep asking a pass decided one way."
+
+    code: Required[str]
+    title: Required[str]
+    count: Required[int]
 
 
 class CuratorSetup(TypedDict, total=False):
@@ -16022,6 +16045,7 @@ class MemoryDefinitionsDisputesOutput(TypedDict, total=False):
 class DefinitionDispute(TypedDict, total=False):
     names: Required[list[str]]
     claims: Required[list["DefinitionClaim"]]
+    state: NotRequired[Literal["suspected", "alternatives"]]
 
 
 class DefinitionClaim(TypedDict, total=False):
@@ -16034,6 +16058,7 @@ class DefinitionClaim(TypedDict, total=False):
     term: Required[str]
     aliases: NotRequired[list[str]]
     body: NotRequired[Optional[str]]
+    applies_to: NotRequired[dict[str, str]]
 
 
 class MemoryDefinitionsListInput(TypedDict, total=False):
@@ -22691,6 +22716,61 @@ class SkillSaveOutput(TypedDict, total=False):
 class SkillCurrent(TypedDict, total=False):
     revision: Required[int]
     content_sha256: Required[str]
+
+
+class SkillUsageInput(TypedDict, total=False):
+    "Report which revisions of a namespace's skills were fetched, and which skills"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: NotRequired[str]
+    days: NotRequired[int]
+    by_subject: NotRequired[bool]
+
+
+class SkillUsageBody(TypedDict, total=False):
+    "Report which revisions of a namespace's skills were fetched, and which skills"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    days: NotRequired[int]
+    by_subject: NotRequired[bool]
+
+
+class SkillUsageOutput(TypedDict, total=False):
+    window_days: Required[int]
+    statement: Required[str]
+    skills: NotRequired[list["SkillUsage"]]
+
+
+class SkillUsage(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    published_revision: NotRequired[int]
+    published_at: NotRequired[Optional[str]]
+    fetches: NotRequired[list["SkillFetches"]]
+    stale: NotRequired[list[str]]
+    statement: NotRequired[str]
+    subjects: NotRequired[list["SkillFetchSubject"]]
+
+
+class SkillFetches(TypedDict, total=False):
+    revision: Required[int]
+    content_sha256: Required[str]
+    sessions: NotRequired[int]
+    subjects: NotRequired[int]
+    last_at: NotRequired[Optional[str]]
+    inspector_fetches: NotRequired[int]
+
+
+class SkillFetchSubject(TypedDict, total=False):
+    subject: Required[str]
+    revision: Required[int]
+    transport: Required[str]
+    consumer: Required[str]
+    first_at: Required[str]  # date-time as ISO-8601 text
+    last_at: Required[str]  # date-time as ISO-8601 text
 
 
 class StewardshipAssignInput(TypedDict, total=False):

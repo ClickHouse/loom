@@ -27,7 +27,7 @@ from server.identity.domain.read_scope import (
     read_filters_bound,
     scope_and,
 )
-from tests.analyzer.cases._common import AGENT, NS, ORG, SMALL_VEC, rows_by_substring
+from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 
 # An org admin's scope as `resolve_org_scope` builds it: a hidden restricted namespace, no
@@ -1082,9 +1082,10 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     namespaces, the `delete` rows and last deciding acts a pack's listing folds, one
     skill's acts, and the text of one revision; and what `skill.delete` issues: the
     check for its unfinished removal and the removal of one revision's rows and of a
-    whole skill's."""
+    whole skill's; and the acts of one namespace's skills that `skill.usage` folds."""
     from server.identity.store import skills as skills_repo
 
+    await skills_repo.usage_acts(ORG, NS, ch=ch)
     await skills_repo.namespace_acts(ORG, [NS, "n2"], ch=ch)
     await skills_repo.last_acts_but(
         ORG, [NS, "n2"], ("save", "reject", "delete"), every=("delete",), ch=ch
@@ -1096,6 +1097,18 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, "deploy-notes", 4, revision=2, acts=("save", "publish", "reject"), ch=ch
     )
     await skills_repo.remove_below(ORG, NS, "deploy-notes", 4, ch=ch)
+
+
+async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The request ledger's answered `skill.get` rows of one published hash, which
+    `skill.usage` counts."""
+    from datetime import datetime
+
+    from server.identity.store import skill_fetches
+
+    await skill_fetches.fetch_groups(
+        ORG, NS, datetime(2030, 1, 1), {"0" * 64: datetime(2030, 1, 2)}, 10_001, ch=ch
+    )
 
 
 async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1366,6 +1379,37 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await learnings.delete_candidate_through(ORG, NS, _UUID, 1)
 
 
+async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """What the curator's question walk reads beside the gap draft's statements: the
+    latest gap build, whether the namespace holds a shared document, and the three
+    search legs over the chunks written for no one user."""
+    from server.knowledge.app.search import (
+        HybridSearchQuery,
+        hybrid_search,
+        keys_search,
+        lexical_search,
+    )
+    from server.knowledge.store import documents, gaps
+
+    await gaps.latest_gaps(ORG, NS, limit=20, ch=ch)
+    await documents.shared_document_exists(ORG, NS, ch=ch)
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+        keys=["refund"],
+        shared_only=True,
+    )
+    await hybrid_search(query, ch=ch)
+    await lexical_search(query, ch=ch)
+    await keys_search(query, ch=ch)
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the read that says which origin runs still exist."""
@@ -1449,6 +1493,14 @@ def cases() -> list[Case]:
             {},
         )
     )
+    out.append(
+        Case(
+            "curator_question_reads",
+            "server.knowledge.store.documents",
+            _curator_question_reads,
+            {},
+        )
+    )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(
         Case(
@@ -1491,6 +1543,7 @@ def cases() -> list[Case]:
         Case("namespace_in_use", "server.identity.store.namespace_census", _namespace_in_use, {})
     )
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
+    out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
     out.append(

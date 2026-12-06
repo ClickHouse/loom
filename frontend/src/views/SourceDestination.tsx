@@ -131,7 +131,8 @@ export function AddSourceToDestination({
   admin: boolean;
   destinations: SourceDestinations;
   onOpenChange: (open: boolean) => void;
-  onAdded: (name: string, to: { namespace: string; title: string }) => void;
+  /** `shared`: everyone who can see `to` reads the source's copies. */
+  onAdded: (name: string, to: { namespace: string; title: string }, shared: boolean) => void;
 }) {
   const subject = useStore((s) => s.whoami?.subject ?? "");
   const { collections } = destinations;
@@ -528,10 +529,10 @@ export function AddSourceToDestination({
         noun={openedNoun ?? "collection"}
         destination={destination}
         onOpenChange={onOpenChange}
-        onAdded={(name, to) => {
+        onAdded={(name, to, shared) => {
           if (!to) return;
           addedTo.current = to.namespace;
-          onAdded(name, to);
+          onAdded(name, to, shared);
         }}
       />
       {/* Mounted per open, at the top level: its own Create is the only thing that makes one. */}

@@ -2917,6 +2917,13 @@ export interface CuratorLastPass {
   model?: string;
   llm_calls?: number;
   spend_usd?: number;
+  questions?: CuratorQuestionCount[];
+}
+
+export interface CuratorQuestionCount {
+  code: string;
+  title: string;
+  count: number;
 }
 
 export interface CuratorSetup {
@@ -6950,6 +6957,7 @@ export interface MemoryDefinitionsDisputesInput {
 export interface DefinitionDispute {
   names: string[];
   claims: DefinitionClaim[];
+  state?: "suspected" | "alternatives";
 }
 
 export interface DefinitionClaim {
@@ -6960,6 +6968,7 @@ export interface DefinitionClaim {
   term: string;
   aliases?: string[];
   body?: string | null;
+  applies_to?: Record<string, string>;
 }
 
 export interface MemoryDefinitionsDisputesOutput {
@@ -11447,6 +11456,49 @@ export interface SkillSaveOutput {
   current?: SkillCurrent | null;
 }
 
+export interface SkillUsageInput {
+  org: string;
+  namespace: string;
+  name?: string;
+  days?: number;
+  by_subject?: boolean;
+}
+
+export interface SkillUsage {
+  namespace: string;
+  name: string;
+  published_revision?: number;
+  published_at?: string | null;
+  fetches?: SkillFetches[];
+  stale?: string[];
+  statement?: string;
+  subjects?: SkillFetchSubject[];
+}
+
+export interface SkillFetches {
+  revision: number;
+  content_sha256: string;
+  sessions?: number;
+  subjects?: number;
+  last_at?: string | null;
+  inspector_fetches?: number;
+}
+
+export interface SkillFetchSubject {
+  subject: string;
+  revision: number;
+  transport: string;
+  consumer: string;
+  first_at: string; // date-time
+  last_at: string; // date-time
+}
+
+export interface SkillUsageOutput {
+  window_days: number;
+  statement: string;
+  skills?: SkillUsage[];
+}
+
 export interface StewardshipAssignInput {
   org: string;
   namespace: string;
@@ -12833,6 +12885,7 @@ export type OpName =
   | "skill.get"
   | "skill.list"
   | "skill.save"
+  | "skill.usage"
   | "stewardship.assign"
   | "stewardship.get"
   | "stewardship.list"
@@ -13266,6 +13319,7 @@ export interface OpMap {
   "skill.get": { input: SkillGetInput; output: SkillGetOutput };
   "skill.list": { input: SkillListInput; output: SkillListOutput };
   "skill.save": { input: SkillSaveInput; output: SkillSaveOutput };
+  "skill.usage": { input: SkillUsageInput; output: SkillUsageOutput };
   "stewardship.assign": { input: StewardshipAssignInput; output: StewardshipAssignOutput };
   "stewardship.get": { input: StewardshipGetInput; output: StewardshipGetOutput };
   "stewardship.list": { input: StewardshipListInput; output: StewardshipListOutput };
@@ -13699,6 +13753,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "skill.save", group: "skill", method: "save", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false },
+  { name: "skill.usage", group: "skill", method: "usage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "stewardship.get", group: "stewardship", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "stewardship.list", group: "stewardship", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
@@ -13760,4 +13815,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 430;
+export const GENERATED_OP_COUNT = 431;

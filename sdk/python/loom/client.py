@@ -3560,6 +3560,12 @@ class SkillOps:
         """`skill.save`."""
         return cast("_ops.SkillSaveOutput", await self._agent.call("skill.save", body, **options))
 
+    async def usage(
+        self, body: _ops.SkillUsageBody | None = None, /, **options: Any
+    ) -> _ops.SkillUsageOutput:
+        """`skill.usage`."""
+        return cast("_ops.SkillUsageOutput", await self._agent.call("skill.usage", body, **options))
+
 
 class StewardshipOps:
     """The `stewardship.*` operations."""

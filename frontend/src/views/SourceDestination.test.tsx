@@ -292,7 +292,7 @@ describe("the add-source dialog's destination", () => {
     expect(await axeViolations(document.body)).toEqual([]);
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-research", title: "Research" }),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-research", title: "Research" }, true),
     );
     expect(sentTo()).toEqual([
       ["col-research", true],
@@ -388,7 +388,9 @@ describe("the add-source dialog's destination", () => {
     // A parent the check found unread is the same audience at Add: that Add goes through.
     await check();
     await userEvent.click(addButton());
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-notes", title: "Notes" }));
+    await waitFor(() =>
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-notes", title: "Notes" }, true),
+    );
   });
 
   it("a collection inside a shared one shows the parent's readers", async () => {
@@ -545,7 +547,7 @@ describe("the add-source dialog's destination", () => {
     await fill();
     await check();
     await userEvent.click(addButton());
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "docs", title: "docs" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "docs", title: "docs" }, true));
     expect(sentTo()).toEqual([
       ["docs", true],
       ["docs", false],
@@ -632,7 +634,7 @@ describe("the add-source dialog from a person's own Library", () => {
     expect(addButton()).toBeEnabled();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-team", title: "Team library" }),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-team", title: "Team library" }, true),
     );
     expect(toast).not.toHaveBeenCalled();
   });
@@ -692,7 +694,9 @@ describe("the add-source dialog from a person's own Library", () => {
     // The creator administers it: a shared credential is theirs to choose.
     expect(screen.getByRole("radio", { name: "Shared credential" })).toBeEnabled();
     await userEvent.click(addButton());
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }));
+    await waitFor(() =>
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true),
+    );
     expect(sentTo()).toEqual([
       ["col-plans", true],
       ["col-plans", false],
@@ -815,7 +819,9 @@ describe("the add-source dialog from a person's own Library", () => {
     }
     await check();
     await userEvent.click(addButton());
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }));
+    await waitFor(() =>
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true),
+    );
     expect(screen.queryByText(/changed since the check/)).toBeNull();
   });
 

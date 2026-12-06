@@ -1690,7 +1690,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      migration's file name and the read of a row N-1 wrote, and the mixed-version gate
      does not check this rule.
 
-103. **Namespace invitations** (`loom.namespace_invites`, migration
+103. **A review brief's payload version** (`PAYLOAD_VERSION` in
+     `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
+     lower version on read and stores it under the same key; N-1 serves a brief of N's
+     higher version as it is, answering its verdict (where N-1 has one) by its own rules,
+     and never rewrites a row of its own version or higher, or one a newer build marked. So
+     a bump that adds a cause N-1 does not know ships N-1's reading of that cause first
+     (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief N-1's ingest writes
+     while both serve is of N-1's version, and N rebuilds it once. A build that cannot store
+     its brief writes the old one again with `rebuilt_for` set to its version, with the
+     replaced row's `version` column plus one, so any build stored later replaces it, and
+     neither build tries that row again until a higher version serves, whatever made the
+     build fail; a row whose marker could not be written is built again by the next read. A
+     rebuild's `version` is its host's clock: on a host whose clock runs behind the stale
+     row's writer by more than the time since that write, the stored rebuild loses to the
+     row, and reads build again until the clock passes it. Both builds read the same rows,
+     so a rollback leaves rebuilt briefs as newer rows N-1 serves as they are ([PR
+     history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
+     gate does not check this rule.
+
+104. **Namespace invitations** (`loom.namespace_invites`, migration
      `139_namespace_invites.sql`): N-1 serves none of `grants.invite`,
      `grants.list_invites`, `grants.cancel_invite` and `grants.accept_invite`, and
      answers one routed to it as an unknown operation. N's dashboard sends a person's

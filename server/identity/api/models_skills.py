@@ -493,3 +493,101 @@ class SkillDecideOutput(BaseModel):
     revision_state: RevisionState = ""
     # The served revision's number after the call; 0 when none is served.
     published_revision: int = 0
+
+
+class SkillUsageInput(BaseModel):
+    """Report which revisions of a namespace's skills were fetched, and which skills
+    are stale.
+
+    A fetch is an answered `skill.get` the request ledger holds for a revision that is
+    or was published; a read by the dashboard, the assistant or a command that shows a
+    skill is counted apart. Every count is a lower bound, and `statement` says what the
+    report cannot see: a copy pulled to a folder is read without a fetch, and no count
+    says what a session did with the text. The caller is answered the skills
+    `skill.list` lists to it; a name it cannot list answers `skills: []`."""
+
+    org: str
+    namespace: str
+    # The skill to report; empty (the default) reports every skill of the namespace
+    # the caller can list.
+    name: str = Field(default="", max_length=512)
+    # How many days back fetches are counted, 1 to 90; default 30.
+    days: int = Field(default=30, ge=1, le=90)
+    # Fill `subjects` with who fetched each revision; needs admin on the namespace,
+    # else 403. Default false.
+    by_subject: bool = False
+
+
+class SkillFetches(BaseModel):
+    # The revision fetched. The ledger keeps the hash a read answered: of two published
+    # revisions with one hash, the higher number.
+    revision: int
+    # The hash of that revision's files.
+    content_sha256: str
+    # How many sessions fetched it, at least. A fetch that named no session counts in
+    # `subjects` only.
+    sessions: int = 0
+    # How many principals fetched it, at least.
+    subjects: int = 0
+    # When it was last fetched; None when only inspectors read it.
+    last_at: datetime | None = None
+    # How many reads of it the dashboard, the assistant and a command that shows a skill
+    # made: looks, counted in neither `sessions` nor `subjects`.
+    inspector_fetches: int = 0
+
+
+class SkillFetchSubject(BaseModel):
+    # The token subject that read the revision; empty when sign-in is off.
+    subject: str
+    # The revision read.
+    revision: int
+    # `mcp` or `http` (the command, an SDK or a job).
+    transport: str
+    # The consumer the reads named; `loom-ui`, `loom-assistant` and `loom-cli-inspect`
+    # are looks, which `fetches` counts apart.
+    consumer: str
+    # The first and the last read in the window.
+    first_at: datetime
+    last_at: datetime
+
+
+class SkillUsage(BaseModel):
+    # The namespace that holds the skill.
+    namespace: str
+    # The skill's name.
+    name: str
+    # The served revision's number; 0 when none is served.
+    published_revision: int = 0
+    # When the served revision was published; None when none is served.
+    published_at: datetime | None = None
+    # One entry for each revision that is or was published and was read in the window,
+    # highest revision first. A revision that was never published has none.
+    fetches: list[SkillFetches] = Field(default_factory=list)
+    # What needs attention, each proven by rows the skill holds: `draft_waiting` (the
+    # open draft has waited more than 14 days; answered to a caller who may write to
+    # the namespace) and `unknown_operation` (the published revision names an operation
+    # this build does not serve). A later build may answer a code not named here. A
+    # skill nobody fetched has no code for that.
+    stale: list[str] = Field(default_factory=list)
+    # The counts in words: a sentence for each fetched revision, or that the skill was
+    # not fetched in the window (when the ledger read was cut, for a skill with a
+    # revision that is or was published, that no fetch is among the rows read), then a
+    # sentence for each code of `stale`.
+    statement: str = ""
+    # With `by_subject`, who read each revision: one entry a principal, revision,
+    # transport and consumer, highest revision first.
+    subjects: list[SkillFetchSubject] = Field(default_factory=list)
+
+
+class SkillUsageOutput(BaseModel):
+    # The days the counts cover: `days`, or the days the request ledger is kept when
+    # that is fewer.
+    window_days: int
+    # What every count means and what the report cannot see: the counts are lower
+    # bounds, which sessions were shown a listing is not recorded, how many of the
+    # namespace's skills a listing can carry and in what order, and whether the window
+    # or the ledger read was cut.
+    statement: str
+    # The namespace's skills the caller can list, by name; with `name`, that skill
+    # alone, and none when the caller cannot list it.
+    skills: list[SkillUsage] = Field(default_factory=list)

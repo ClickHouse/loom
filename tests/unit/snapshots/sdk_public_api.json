@@ -1931,6 +1931,10 @@
             "save": [
               "body",
               "options"
+            ],
+            "usage": [
+              "body",
+              "options"
             ]
           }
         },
