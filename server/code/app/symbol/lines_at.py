@@ -24,8 +24,8 @@ from server.code.domain.lines_since import Hunk, hunks, placed
 from server.core.errors import ValidationError
 
 _OP = "code.edit_context"
-# deleted, or its type changed (a regular file, symlink or submodule became another):
-# no two texts to place lines between
+# deleted, or its type changed (a regular file or symlink became another type, such as
+# a submodule): no two texts to place lines between
 _GONE = ("D", "T")
 # The hunks of one file's diff read to place its lines; a cut list cannot place them.
 # not a setting: a bound on one git read, not a tunable

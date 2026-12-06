@@ -1097,9 +1097,9 @@ _AT_LATER = {
 }
 
 
-def _two_commit_mirror(monkeypatch, tmp_path, first=_AT_FILES) -> tuple[str, str]:
-    """(old, head): a repository whose head adds `_AT_LATER` to `first`, served as the
-    namespace's mirror."""
+def _two_commit_mirror(monkeypatch, tmp_path, first=_AT_FILES, later=_AT_LATER) -> tuple[str, str]:
+    """(old, head): a repository whose head applies `later` to `first` (a None source
+    removes the file), served as the namespace's mirror."""
     import subprocess
 
     from server.code.app import at_commit
@@ -1122,8 +1122,11 @@ def _two_commit_mirror(monkeypatch, tmp_path, first=_AT_FILES) -> tuple[str, str
     git("config", "user.email", "t@example.invalid")
     git("config", "user.name", "t")
     commits = []
-    for batch in (first, _AT_LATER):
+    for batch in (first, later):
         for path, source in batch.items():
+            if source is None:
+                (wt / path).unlink()
+                continue
             (wt / path).parent.mkdir(parents=True, exist_ok=True)
             (wt / path).write_bytes(source)
         git("add", ".")
@@ -1234,6 +1237,53 @@ async def test_tests_for_at_an_older_commit_leaves_out_a_test_added_after_it(
     assert [t["path"] for t in out.tests] == ["tests/test_views.py"]
     assert "changed_since_at" not in out.tests[0]
     assert out.total == 1 and out.at_commit == {"sha": old, "head": head, "dropped": 1}
+
+
+_JOBS = b"def first():\n    return 1\n\n\ndef second():\n    return 2\n"
+
+
+async def test_edit_context_reads_names_at_an_older_commit_at_the_head(
+    code_env, monkeypatch, tmp_path
+) -> None:
+    """Since the older commit the file was renamed and two lines were added at its top:
+    a line and a symbol named at the commit answer the head's definitions, under the
+    caller's names, and the block lists where the head reads them."""
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    renamed = {"src/jobs.py": None, "src/tasks.py": b"import os\n\n" + _JOBS}
+    old, head = _two_commit_mirror(monkeypatch, tmp_path, {"src/jobs.py": _JOBS}, renamed)
+    await _ingest(repo, org, ns, source=renamed["src/tasks.py"], sha=head, path="src/tasks.py")
+    await repo.set_state(org, ns, "git_head", head)
+    names = ["src/jobs.py:6", "src/jobs.py:first"]
+    query = CodeEditContextInput(
+        org=org, namespace=ns, names=names, at_commit=old, include_lessons=False
+    )
+
+    out = await handle_code_edit_context(query)
+    assert [(t.name, t.status) for t in out.edit_targets] == [
+        (names[0], "resolved"),
+        (names[1], "resolved"),
+    ]
+    bodies = [out.definitions[t.definition_indices[0]].body.strip() for t in out.edit_targets]
+    assert bodies == ["def second():\n    return 2", "def first():\n    return 1"]
+    wire = out.model_dump(mode="json")
+    assert wire["at_commit"] == {
+        "sha": old,
+        "head": head,
+        "names": [
+            {"name": names[0], "at_head": "src/tasks.py:8", "changed_since_at": False},
+            {"name": names[1], "at_head": "src/tasks.py:first", "changed_since_at": False},
+        ],
+    }
+    now = await handle_code_edit_context(query.model_copy(update={"at_commit": ""}))
+    assert [t.status for t in now.edit_targets] == ["not_found", "not_found"]
+    assert "at_commit" not in now.model_dump(mode="json")
 
 
 async def test_the_lead_at_an_older_commit_leaves_out_a_caller_and_test_added_after_it(
