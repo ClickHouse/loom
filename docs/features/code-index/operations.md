@@ -808,9 +808,10 @@ macro that declares a class, its destructor and its test body on one line, as Go
 the gate reads where the parser tier holds each of its direct uses of a touched definition
 (a call, a fixture use, a read or a write). The test is a teardown only when a parser-tier
 teardown holds every such use, the innermost test or teardown holding a use deciding (a
-function nested in a body is that body's). A use inside a definition that is no teardown
-(the test body) is that definition's, and the row's `evidence` names it; a use no
-parser-tier row holds keeps the compiler tier's attribution, and the test stays a test.
+function nested in a teardown or in a parser `test` definition, as a C++ test macro's body
+is, is that one's). A use inside a definition that is no teardown (the test body) is that
+definition's, and the row's `evidence` names it; a use no parser-tier row holds keeps the
+compiler tier's attribution, and the test stays a test.
 
 A review brief names the first five `must_run` tests of this list, one per test, in its
 `tests` section's `run_first` row, and counts the `must_run` and the other test files it

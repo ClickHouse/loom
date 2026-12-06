@@ -58,7 +58,13 @@ from tests.unit.test_code_test_gate import intel as intel  # the handler tests t
     ],
 )
 def test_a_teardown_is_known_by_its_languages_rule(name: str, teardown: bool) -> None:
-    assert tg.is_teardown(name) is teardown
+    assert tg.is_teardown(name, "test/cache.test.ts") is teardown
+
+
+def test_a_javascript_hook_name_is_a_teardown_in_a_javascript_file_alone() -> None:
+    assert tg.is_teardown("cache::afterEach", "src/cache.spec.js")
+    assert not tg.is_teardown("after", "tests/test_cache.py")
+    assert not tg.is_teardown("cache::afterAll", "cache_test.go")
 
 
 def test_only_a_test_that_uses_the_change_itself_says_must_run() -> None:
@@ -117,9 +123,12 @@ class _TeardownRepo(_Repo):
         super().__init__()
         self.map_rows = []
         self.parser: list[dict[str, Any]] = []
+        self.compiled: list[dict[str, Any]] = []
         self.parser_reads: list[list[str]] = []
 
     async def functions_for_paths(self, org, ns, paths, *, kinds=(), source_only=False, **kw):
+        if not source_only and kw.get("with_revision"):
+            return [r for r in self.compiled if r["path"] in paths]
         if not source_only:
             return await super().functions_for_paths(org, ns, paths, kinds=kinds, **kw)
         self.parser_reads.append(sorted(paths))
@@ -400,3 +409,23 @@ def test_of_two_parser_rows_of_one_span_holding_a_line_the_later_one_holds_it() 
     ]
     assert _owner_for_test(rows, 15)["qualified_name"] == "A::b"
     assert _owner_for_test(rows, 30) is None
+
+
+async def test_a_parse_at_another_revision_than_the_compiler_tiers_places_no_line(intel) -> None:
+    """A test file the parser tier holds at another revision than the compiler tier keeps
+    the compiler tier's attribution: its lines may fall in other definitions there."""
+    repo = _TeardownRepo()
+    path = "src/tests/gtest_moved.cpp"
+    repo.callers = {"sA": [_at(_edge("d1", "sA", "Moved_x_Test::~Moved_x_Test", path), 4)]}
+    repo.parser = [
+        {**_parser("p1", "Moved::TearDown", path, 2, 6, "function"), "extent_commit": "c2"}
+    ]
+    repo.compiled = [
+        {**_sym("d1", "Moved_x_Test::~Moved_x_Test", path, 4, 4), "extent_commit": "c1"}
+    ]
+    [row] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
+    assert row["must_run"] is True
+    assert row["evidence"].startswith("Moved_x_Test::~Moved_x_Test ")
+    repo.compiled = [{**repo.compiled[0], "extent_commit": "c2"}]
+    [same] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
+    assert same["must_run"] is False

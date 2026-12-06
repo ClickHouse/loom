@@ -211,11 +211,11 @@ class CodeTestGateOutput(BaseModel):
     # for a `static_call` row whose test reaches the change only through another definition
     # (a test helper, a longer chain, a call of an enclosing function, which need not run
     # the nested one, an override or a subclass, as a test double is) or a teardown (a
-    # destructor, `__del__`, an xUnit teardown hook), for the other `stem_partner` rows, and
-    # for `test_map` and `file_neighbor` rows: those may not run the changed code. With
-    # `at_commit` older than the head, a row the index derives whose file differs between
-    # that commit and the head carries `changed_since_at: true`; a `changed_test` row is the
-    # caller's own and carries none.
+    # destructor, `__del__`, a test framework's teardown hook: `is_teardown`), for the other
+    # `stem_partner` rows, and for `test_map` and `file_neighbor` rows: those may not run
+    # the changed code. With `at_commit` older than the head, a row the index derives whose
+    # file differs between that commit and the head carries `changed_since_at: true`; a
+    # `changed_test` row is the caller's own and carries none.
     tests: list[dict[str, Any]] = Field(default_factory=list)
     # Touched source definitions a coverage run measured unexecuted, at a commit the index
     # verified: {qualified_name, path, start_line, commit}. Empty without such a run. The

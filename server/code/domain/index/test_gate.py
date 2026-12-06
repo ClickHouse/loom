@@ -30,18 +30,18 @@ definition other tests call or take as a fixture: such a helper (a `conftest.py`
 builder) is support, and a file whose only use of the change is a helper is a lead
 (`use_nodes`). No path tells a helper from a test, so a helper whose callers the walk does
 not read (at its last hop, or past a hop's row limit) reads as a test, and a test another
-test calls as a helper. A teardown (`is_teardown`: a destructor, an xUnit teardown hook)
-runs after every test of its class to clean up: its use of the change is cleanup no test
-checks (a setup's use builds what the tests check) and points at no one test to run first. A
-row that is neither a lead nor a stem partner, or that is the named file, says `must_run`:
-those rows come first and are the tests to run first. At most `SHORT_LIST` leads are named,
-the strongest first, beside every row of another kind, and `tests_unnamed` counts the rest.
-Test-map rows are ranked by what ties the test to the edited file (`_map_class`): a
-co-change, then a name, then a coverage run alone, so a suite every function's file maps to
-falls behind the tests that name the file. The cut never falls between neighbours the order
-cannot tell apart: seven files that each call one definition of the file name none. A chain
-links a test to a touched definition, so chains of one strength are cut by path: a change a
-chain links a test to always names one.
+test calls as a helper. A teardown (`is_teardown`: a destructor, a test framework's teardown
+hook) runs after every test of its class to clean up: its use of the change is cleanup no
+test checks (a setup's use builds what the tests check) and points at no one test to run
+first. A row that is neither a lead nor a stem partner, or that is the named file, says
+`must_run`: those rows come first and are the tests to run first. At most `SHORT_LIST` leads
+are named, the strongest first, beside every row of another kind, and `tests_unnamed` counts
+the rest. Test-map rows are ranked by what ties the test to the edited file (`_map_class`):
+a co-change, then a name, then a coverage run alone, so a suite every function's file maps
+to falls behind the tests that name the file. The cut never falls between neighbours the
+order cannot tell apart: seven files that each call one definition of the file name none. A
+chain links a test to a touched definition, so chains of one strength are cut by path: a
+change a chain links a test to always names one.
 
 A static graph cannot prove that no test runs a definition: tests reach code through
 fixtures, string dispatch and public entry points the graph holds no edge for. So only a
@@ -122,23 +122,26 @@ _TEARDOWN_RE = re.compile(
     r"|teardown_(method|function|class|module|file|suite)|aftertest",
     re.IGNORECASE,
 )
-# a JavaScript test runner's hooks, as the extractor names them: in their own case, since
-# `After` is a fake clock's method elsewhere
+# a JavaScript test runner's hooks, as the extractor names them, in a JavaScript or
+# TypeScript file and in their own case: elsewhere `after` is a helper's name
 _JS_TEARDOWN_RE = re.compile(r"after|afterEach|afterAll")
+_JS_EXTS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
 
 
-def is_teardown(qualified_name: str) -> bool:
+def is_teardown(qualified_name: str, path: str = "") -> bool:
     """Whether a definition tears an object or a test down, by its whole name: a C++
     destructor (`~Name`), Python's `__del__`, and the teardown hooks of the test frameworks
     the extractors index, case aside: `teardown` or `tear_down`, prefixed `async` or
     `oneTime` or not, and suffixed `Class`, `Module`, `Test`, `TestSuite`, `TestCase`,
     `Suite`, `SubTest` or `AfterClass` or not (unittest, JUnit 3, GoogleTest, testify,
     shunit2), `teardown_` and `method`, `function`, `class`, `module`, `file` or `suite`
-    (pytest, bats) or testify's `AfterTest`; and, in their own case, a JavaScript test
-    runner's `after`, `afterEach` and `afterAll`. A teardown known by an annotation or a
-    trait alone (JUnit's `@AfterEach`, Rust's `Drop`) has no name to match."""
+    (pytest, bats) or testify's `AfterTest`; and, in a JavaScript or TypeScript `path` and
+    in their own case, a test runner's `after`, `afterEach` and `afterAll`. A teardown known
+    by an annotation or a trait alone (JUnit's `@AfterEach`, Rust's `Drop`) has no name to
+    match."""
     name = re.split(r"::|\.", qualified_name or "")[-1]
-    return bool(_TEARDOWN_RE.fullmatch(name) or _JS_TEARDOWN_RE.fullmatch(name))
+    js = (path or "").lower().endswith(_JS_EXTS)
+    return bool(_TEARDOWN_RE.fullmatch(name) or (js and _JS_TEARDOWN_RE.fullmatch(name)))
 
 
 def _stem(path: str) -> str:

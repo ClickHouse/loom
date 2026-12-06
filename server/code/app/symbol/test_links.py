@@ -226,7 +226,11 @@ async def _walk(
                 if node.get("via") == "enclosing":
                     del node["via"]  # it uses a touched definition itself too
             # a teardown is decided by the direct uses alone, as `must_run` is
-            if direct and is_test_path(node["path"]) and is_teardown(node["qualified_name"]):
+            if (
+                direct
+                and is_test_path(node["path"])
+                and is_teardown(node["qualified_name"], node["path"])
+            ):
                 teardown_lines.setdefault(sid, set()).add(int(r.get("line") or 0))
             if kind in _CALL_EDGE_KINDS and to in impacted and to != sid:
                 callees = node.setdefault("callees", [])
@@ -254,19 +258,32 @@ async def _teardowns(
     calls given to the destructor. The parser tier knows where each body ends: a node says
     `teardown` only when a parser-tier teardown (`_tears_down`) holds every one of its uses,
     the innermost test or teardown that holds a use deciding (`_owner_for_test`: a function
-    nested in a body is that body's). A use the parser tier holds in a definition that is no
-    teardown is that definition's, which the node names in `caller`; a use no parser row
-    read holds (a file the parser tier lacks, a read the store cut, a file past the first
-    200) keeps the compiler tier's attribution, and the node stays a test."""
+    nested in a parser `test` definition, a C++ test macro's body, or in a teardown is that
+    one's). A use the parser tier holds in a definition that is no teardown is that
+    definition's, which the node names in `caller`; a use no parser row read holds (a file
+    the parser tier lacks or holds at another revision than the compiler tier, a read the
+    store cut, a file past the first 200) keeps the compiler tier's attribution, and the
+    node stays a test."""
     if not lines:
         return
     paths = sorted({str(impacted[sid]["path"]) for sid in lines})
-    rows = await repo.functions_for_paths(
-        org, ns, paths, kinds=(*FUNCTION_KINDS, "test"), source_only=True, per_statement=200
+    kinds = (*FUNCTION_KINDS, "test")
+    rows, compiled = await asyncio.gather(
+        repo.functions_for_paths(
+            org, ns, paths, kinds=kinds, source_only=True, per_statement=200, with_revision=True
+        ),
+        repo.functions_for_paths(
+            org, ns, paths, kinds=kinds, per_statement=200, with_revision=True
+        ),
     )
+    # a parse of another revision than the compiler tier's places the edges' lines in other
+    # definitions: such a file keeps the compiler tier's attribution
+    parsed_at, compiled_at = _revisions(rows), _revisions(r for r in compiled if not _parsed(r))
     by_path: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
-        by_path.setdefault(str(row["path"]), []).append(row)
+        path = str(row["path"])
+        if compiled_at.get(path, parsed_at[path]) == parsed_at[path]:
+            by_path.setdefault(path, []).append(row)
     for sid, at in lines.items():
         node = impacted[sid]
         held = [_owner_for_test(by_path.get(str(node["path"]), []), line) for line in sorted(at)]
@@ -278,10 +295,26 @@ async def _teardowns(
             node["caller"] = str(caller["qualified_name"])
 
 
+def _parsed(row: dict[str, Any]) -> bool:
+    return str(row.get("tier") or "") == "treesitter"
+
+
+def _revisions(rows: Any) -> dict[str, set[str]]:
+    """The revisions each path's rows were indexed at."""
+    out: dict[str, set[str]] = {}
+    for row in rows:
+        out.setdefault(str(row["path"]), set()).add(
+            str(row.get("extent_commit") or "").rstrip("\0")
+        )
+    return out
+
+
 def _tears_down(row: dict[str, Any]) -> bool:
     """Whether a parser-tier definition is a teardown: a test (`TEST(Pool, TearDown)`) is
     none whatever its name."""
-    return str(row.get("kind")) != "test" and is_teardown(str(row["qualified_name"]))
+    return str(row.get("kind")) != "test" and is_teardown(
+        str(row["qualified_name"]), str(row["path"])
+    )
 
 
 def _owner_for_test(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
