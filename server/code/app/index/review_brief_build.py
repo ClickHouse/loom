@@ -868,7 +868,7 @@ async def _run_first_row(
             {
                 "org": inp.org,
                 "namespace": inp.ns,
-                "files": paths[:IMPACT_SEED_FILES],  # code.test_gate's cap too
+                "files": paths[:IMPACT_SEED_FILES],
                 "diff": diff[:MAX_DIFF_CHARS],
                 "limit": GATE_ROWS,
             },

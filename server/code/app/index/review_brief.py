@@ -131,8 +131,8 @@ MAX_SETTINGS = 8
 MAX_COVERAGE_SETTINGS = 4
 MAX_BLAME_RANGES = 5
 MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's and CodeTestGateInput.diff's cap
-# The changed files the brief's impact read seeds from.
-# not a setting: CodeImpactInput.files' max_length
+# The changed files the brief's impact and test-gate reads seed from.
+# not a setting: CodeImpactInput.files' and CodeTestGateInput.files' max_length
 IMPACT_SEED_FILES = 50
 # The rows of code.test_gate the tests to run first are picked from.
 # not a setting: CodeTestGateInput.limit's maximum
