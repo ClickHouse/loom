@@ -6,9 +6,9 @@ and cross-links them via `conflict_with`. `resolve` decisions:
   - contract: chosen memory is wrong; tombstone it, restore peer(s)
   - allow:    both legitimate; reactivate both + allowlist the pair
 
-`allow` with a `peer_id` the memory is not in conflict with is a decision about two
-definitions of one name: both apply, and the pair is allowlisted with the content hash
-each one served, so an edit to either reopens their dispute.
+`allow` with a `peer_id` the memory does not list in `conflict_with` is a decision about
+two definitions of one name: both apply, and the pair is allowlisted with the content
+hash each one served, so an edit to either reopens their dispute.
 """
 
 from __future__ import annotations
@@ -85,13 +85,15 @@ class ConflictsResolveInput(BaseModel):
     # the peers; `allow` reactivates all and allowlists each key pair.
     decision: ResolveDecision
     # Optional: scope the resolve to one specific peer (revise against
-    # just that one). If unset, the resolve fans out across all peers
-    # in conflict_with. With `allow`, a peer the memory is not in conflict with makes the
-    # call a decision that two definitions both apply: both are live definitions saved for
-    # the whole namespace under a `definition/` key, they share a name and their texts
-    # differ (the claims of one `memory.definitions.disputes` dispute). It needs the admin
-    # role on `namespace` and a `reason`, changes no memory, and allowlists the pair with
-    # both content hashes, so the dispute reads `allowed` until either definition is edited.
+    # just that one), which must be flagged too. If unset, the resolve fans
+    # out across the flagged peers in conflict_with. An `allow` whose `peer_id` the
+    # memory does not list in conflict_with settles no conflict: it is a decision that
+    # two definitions both apply. The two must be live definitions saved for the whole
+    # namespace under a `definition/` key that share a name and differ in text (the
+    # claims of one `memory.definitions.disputes` dispute), or the call is refused by
+    # name. It needs the admin role on `namespace` and a `reason`, changes no memory, and
+    # allowlists the pair with both content hashes, so the dispute reads `allowed` until
+    # either definition is edited.
     peer_id: str | None = None
     # Why; appended to tombstoned rows' `source_trace` and stored on allowlist rows
     # (first 512 characters). Required for an allow of two definitions.
@@ -112,8 +114,13 @@ class ConflictsResolveInput(BaseModel):
 
 
 class ConflictsResolveOutput(BaseModel):
-    # False when the memory or the named peer is unknown, or the memory is not in
-    # `namespace`; nothing was written then. A peer not in `namespace` is left as it is.
+    # False when the memory or the peer named in `peer_id` is unknown, is not in
+    # `namespace`, or is not one side of an unresolved conflict (a memory that is not
+    # flagged, or a proposal awaiting review), also when a row the resolve would write
+    # stopped being one while the call ran; no memory was written then. Without
+    # `peer_id`, a peer that is not flagged or not in `namespace` is left as it is.
+    # An allow of two definitions is true once the pair is recorded, and false, as for
+    # an unknown memory, when the caller lacks the admin role on `namespace`.
     resolved: bool
     # The decision, echoed.
     decision: ResolveDecision

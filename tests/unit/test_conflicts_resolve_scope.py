@@ -1,6 +1,7 @@
 """conflicts.resolve acts only on rows of the body's namespace.
 
-The transport authorizes ADMIN on the body's `namespace`, and a conflict is
+The transport admits the ADMIN of the body's `namespace`, or the agent that owns
+it, and a conflict is
 surfaced within one namespace, so every row the resolve reads, tombstones,
 re-activates or pairs in the allowlist is read and written there. A target
 elsewhere reads like an unknown id: resolved=False, nothing written; a peer
@@ -11,7 +12,8 @@ conflict_with answers resolved=False rather than widening to every peer.
 
 An allow whose `peer_id` is outside the target's conflict_with is a decision about two
 definitions of one name: it changes no memory and allowlists the pair with the content
-hash of each, in key order, under the token's actor.
+hash of each, in key order, under the token's actor. It checks the admin role itself:
+the agent that owns the namespace settles its conflicts and records no such decision.
 
 The repository is faked as one table keyed by memory_id.
 """
@@ -35,7 +37,6 @@ from server.memory.api.models_conflicts import ConflictsResolveInput
 from server.memory.app import conflicts_ops as h
 from server.memory.app import definition_allow
 from server.memory.store import MemoryRow
-from server.memory.store.conflicts import ConflictTarget
 
 T_OWN, P_OWN, P_OWN2 = (f"1111111{i}-1111-1111-1111-111111111111" for i in range(3))
 T_FOREIGN, P_FOREIGN = (f"2222222{i}-2222-2222-2222-222222222222" for i in range(2))
@@ -46,13 +47,19 @@ D_EARLY, D_LATE, D_OTHER, D_AGENT = (f"6666666{i}-6666-6666-6666-666666666666" f
 THIRTY = {"term": "Active user", "body": "Signed in during the last 30 days."}
 NINETY = {"term": "active  USER", "body": "Signed in during the last 90 days."}
 CHURN = {"term": "Churn", "body": "Cancelled."}
+# The own namespace of agent `a` of the workload trust `fleet`, and the same two
+# definitions of "active user" in it.
+HOME = "fleet-a"
+H_EARLY, H_LATE = (f"7777777{i}-7777-7777-7777-777777777777" for i in range(2))
 
 
-def _definition(memory_id: str, key: str, value: Any, *, agent: str = "-") -> dict[str, Any]:
+def _definition(
+    memory_id: str, key: str, value: Any, *, agent: str = "-", namespace: str = "a"
+) -> dict[str, Any]:
     head = MemoryRow(
         memory_id=memory_id,
         org="acme",
-        namespace="a",
+        namespace=namespace,
         agent=agent,
         user_id="-",
         session_id="-",
@@ -65,7 +72,7 @@ def _definition(memory_id: str, key: str, value: Any, *, agent: str = "-") -> di
         created_at=datetime(2026, 9, 12, tzinfo=UTC),
         expires_at=None,
     )
-    return {"namespace": "a", "key": key, "conflict_with": [], "status": "active", "head": head}
+    return {"namespace": namespace, "key": key, "conflict_with": [], "head": head}
 
 
 @dataclass
@@ -75,7 +82,7 @@ class _Table:
     activated: list[str] = field(default_factory=list)
     allowlisted: list[dict[str, Any]] = field(default_factory=list)
     count_reads_consistent: list[bool] = field(default_factory=list)
-    # Deleted in the authority, while ClickHouse's copy still reads live.
+    # The authority holds no live head for these.
     deleted: set[str] = field(default_factory=set)
     # The lowest schema version a live replica runs.
     fleet: int = definition_allow.ALLOW_MIGRATION
@@ -100,36 +107,20 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
             D_LATE: _definition(D_LATE, "definition/active-user-finance", NINETY),
             D_OTHER: _definition(D_OTHER, "definition/churn", CHURN),
             D_AGENT: _definition(D_AGENT, "definition/active-user-bot", NINETY, agent="bot"),
+            H_EARLY: _definition(H_EARLY, "definition/zz-active-user", THIRTY, namespace=HOME),
+            H_LATE: _definition(H_LATE, "definition/active-user-finance", NINETY, namespace=HOME),
         }
     )
-
-    async def _lookup(org: str, namespace: str, memory_id: str, **_: Any) -> ConflictTarget | None:
-        row = t.rows.get(memory_id)
-        if row is None or namespace != row["namespace"]:
-            return None
-        return ConflictTarget.from_row(
-            {
-                "memory_id": memory_id,
-                "conflict_with": row["conflict_with"],
-                "status": row.get("status", "conflicted"),
-                "namespace": row["namespace"],
-            }
-        )
 
     def _in(namespace: str, ids: list[str]) -> list[str]:
         return [i for i in ids if i in t.rows and t.rows[i]["namespace"] == namespace]
 
-    async def _tombstone(
-        org: str, ids: list[str], *_: Any, namespace: str, **__: Any
+    async def _settle(
+        org: str, *, namespace: str, tombstone: list[str], activate: list[str], **_: Any
     ) -> list[dict[str, Any]]:
-        t.tombstoned.extend(_in(namespace, ids))
-        return []
-
-    async def _activate(org: str, ids: list[str], *, namespace: str, **_: Any) -> None:
-        t.activated.extend(_in(namespace, ids))
-
-    async def _keys(org: str, ids: list[str], *, namespace: str, **_: Any) -> dict[str, str]:
-        return {i: t.rows[i]["key"] for i in _in(namespace, ids)}
+        t.tombstoned.extend(_in(namespace, tombstone))
+        t.activated.extend(_in(namespace, activate))
+        return [{"memory_id": i} for i in _in(namespace, tombstone)]
 
     async def _count(org: str, namespace: str, **_: Any) -> tuple[int, int]:
         t.count_reads_consistent.append(sequential_reads_active())
@@ -149,8 +140,16 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         if row is None or namespace not in (None, row["namespace"]) or memory_id in t.deleted:
             return None
         if "head" in row:
+            # A definition: no conflict marks it unless a case flags its head.
             t.head_reads.append(how)
-        return row.get("head") or SimpleNamespace(namespace=row["namespace"])
+            return row["head"]
+        return SimpleNamespace(
+            memory_id=memory_id,
+            memory_key=row["key"],
+            namespace=row["namespace"],
+            status="conflicted",
+            conflict_with=row["conflict_with"],
+        )
 
     async def _fleet_at(_ch: Any, migration: int) -> bool:
         return t.fleet >= migration
@@ -158,10 +157,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     monkeypatch.setattr("server.memory.store.get_by_id", _get_by_id)
     monkeypatch.setattr("server.auth.machines.fleet_at", _fleet_at)
     monkeypatch.setattr(definition_allow, "get_client", lambda: None)
-    monkeypatch.setattr(repo, "lookup_target", _lookup)
-    monkeypatch.setattr(repo, "tombstone_ids", _tombstone)
-    monkeypatch.setattr(repo, "mark_active_by_ids", _activate)
-    monkeypatch.setattr(repo, "lookup_keys_for_ids", _keys)
+    monkeypatch.setattr(repo, "settle", _settle)
     monkeypatch.setattr(repo, "allowlist_insert", _allow)
     monkeypatch.setattr(repo, "count_review", _count)
     h.reset_conflicts_count_cache()
@@ -186,12 +182,14 @@ def admin_of_a() -> Iterator[None]:
         set_current_auth(None)
 
 
-def _resolve(memory_id: str, decision: str, peer_id: str | None = None, **more: Any) -> Any:
+def _resolve(
+    memory_id: str, decision: str, peer_id: str | None = None, *, namespace: str = "a", **more: Any
+) -> Any:
     body = {"reason": "checked", "resolved_by": "ops", **more}
     return h.handle_conflicts_resolve(
         ConflictsResolveInput(
             org="acme",
-            namespace="a",
+            namespace=namespace,
             memory_id=memory_id,
             decision=decision,  # type: ignore[arg-type]
             peer_id=peer_id,
@@ -351,7 +349,7 @@ async def test_a_count_that_fails_after_the_writes_still_answers_the_applied_res
 async def test_a_target_the_authority_deleted_resolves_nothing(
     table: _Table, admin_of_a: None
 ) -> None:
-    """ClickHouse's copy may not hold the authority's delete of the target yet."""
+    """The authority's head decides, whatever a copy that trails it still holds."""
     table.deleted.add(T_OWN)
     out = await _resolve(T_OWN, "revise")
     assert out.resolved is False and table.tombstoned == [] and table.activated == []
@@ -375,8 +373,9 @@ async def test_allow_records_both_hashes_for_two_definitions_of_one_name(
     assert {row["content_sha256_a"], row["content_sha256_b"]} == {_sha(THIRTY), _sha(NINETY)}
     assert row["reason"] == "finance counts a longer window"
     assert row["allowed_at"] == out.resolved_at
-    # Each head feeds the hash check: read past a lagging replica, over the whole namespace.
-    assert [r["strong"] for r in table.head_reads] == [True, True]
+    # Each head feeds the hash check: read past a lagging replica. The handler reads the
+    # target to see that it names no such peer, and the decision reads both rows itself.
+    assert [(r["strong"], r["fresh"]) for r in table.head_reads] == [(True, True)] * 3
 
 
 async def test_allow_refuses_two_definitions_that_share_no_name(
@@ -518,7 +517,8 @@ async def test_a_caller_below_admin_of_the_namespace_reads_an_unknown_memory(
         out = await _allow_both()
     finally:
         set_current_auth(None)
-    assert out.resolved is False and table.allowlisted == [] and table.head_reads == []
+    # The handler read the target; the decision read no definition for this caller.
+    assert out.resolved is False and table.allowlisted == [] and len(table.head_reads) == 1
 
 
 async def test_an_allow_waits_for_every_replica_to_read_the_hashes(
