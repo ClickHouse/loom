@@ -213,9 +213,9 @@ def _parse_unified_diff_full(
     """(ranges, header_names, changes): per path, the NEW-side line ranges, the function
     names git put in the hunk headers (`@@ … @@ <context>`), and each hunk's OLD-side
     changed lines. `old_paths`, when given, gets each file's old path (its `--- ` header,
-    `/dev/null` for an added or a copied file) under the new one. A hunk sent without its lines (the
-    coding-agent hooks send headers only, from a zero-context diff) changes what its
-    header's old range says: `-12,3` replaces lines 12 to 14, `-12,0` inserts after line
+    `/dev/null` for an added or a copied file) under the new one. A hunk sent without its
+    lines (the coding-agent hooks send headers only, from a zero-context diff) changes what
+    its header's old range says: `-12,3` replaces lines 12 to 14, `-12,0` inserts after line
     12. With context lines in a headers-only diff the range includes them."""
     ranges: dict[str, list[tuple[int, int]]] = {}
     names: dict[str, set[str]] = {}

@@ -596,7 +596,7 @@ Before editing, read source, tests and notes.
 | `names` | `list[str]` | *(computed)* | Exact names or locations. |
 | `include_related_source` | `bool` | `True` | Set false after reading extra bodies. |
 | `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at, such as a merged PR's merge commit: each is answered at the indexed head, its file through renames and its line through the changes since (`at_commit` on the… |
-| `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines is named `path:line` on the diff's old side, its old path and lines, the revision the index holds or `at_commit` (a merged PR's diff with its merge base)… |
+| `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines is named `path:line` by the file's old path and line, on the revision the index holds or at `at_commit` (for a merged PR's diff, its merge base), and the… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -75,12 +75,12 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
         json_schema_extra=MCP_HIDDEN,
     )
     # A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines
-    # is named `path:line` on the diff's old side, its old path and lines, the revision the
-    # index holds or `at_commit` (a merged PR's diff with its merge base), and the first
-    # eight names are read as `names`; the rest are listed in `names_not_read`. A file it
-    # adds, copies or deletes names no line, nor does a file the index reads no definitions
-    # from (docs, plain config) or a path a `path:line` name cannot spell. Not with `name`,
-    # `names` or `clues`.
+    # is named `path:line` by the file's old path and line, on the revision the index holds
+    # or at `at_commit` (for a merged PR's diff, its merge base), and the first eight names
+    # are read as `names`; the rest are listed in `names_not_read`. A file it adds, copies
+    # or deletes names no line, nor does a file the index reads no definitions from (docs,
+    # plain config) or a path a `path:line` name cannot spell. Not with `name`, `names` or
+    # `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
 
 

@@ -786,11 +786,18 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
     if input.name or input.names or input.clues:
         raise ValidationError("code.edit_context diff cannot be combined with name, names or clues")
     org, ns = resolve_code_identity(input.org, input.namespace)
-    names = await _source_lines(CodeRepo(), org, ns, changed_line_names(input.diff))
+    changed = changed_line_names(input.diff)
+    if not changed:
+        raise ValidationError(
+            "code.edit_context diff changes no line of a file it keeps: it only adds, copies or "
+            "deletes files, or it is not a unified diff with file headers (--- a/path, "
+            "+++ b/path) and hunks"
+        )
+    names = await _source_lines(CodeRepo(), org, ns, changed)
     if not names:
         raise ValidationError(
-            "code.edit_context diff changes no line of a source file it keeps: send a unified "
-            "diff with its file headers (--- a/path, +++ b/path) and hunks"
+            "code.edit_context diff changes only files the index reads no definitions from "
+            "(docs, plain config or a language it does not parse)"
         )
     try:
         asked = CodeEditContextInput.model_validate(

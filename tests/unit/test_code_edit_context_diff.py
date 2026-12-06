@@ -106,8 +106,11 @@ def test_a_diff_is_sent_alone(other) -> None:
 def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
     deleted = "--- a/gone.py\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x = 1\n"
     for diff in (deleted, "not a diff"):
-        with pytest.raises(ValidationError, match="changes no line of a source file it keeps"):
+        with pytest.raises(ValidationError, match="changes no line of a file it keeps"):
             run_edit_context(EditRepo([]), diff=diff)
+    docs = "--- a/docs/a.md\n+++ b/docs/a.md\n@@ -3 +3 @@\n-x\n+y\n"
+    with pytest.raises(ValidationError, match="changes only files the index reads no definit"):
+        run_edit_context(EditRepo([]), diff=docs)
 
 
 def test_a_path_longer_than_a_name_is_refused_by_its_name() -> None:
