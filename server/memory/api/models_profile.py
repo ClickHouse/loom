@@ -32,8 +32,9 @@ class ProfileSetInput(_Identity):
     value: str
     # The section's size cap, measured on the JSON-encoded value; a longer value is a 422.
     char_limit: int = DEFAULT_CHAR_LIMIT
-    # Where the section came from; a trace starting with `memory.delete_version:` is
-    # refused (that op's tombstone marker). A worker that folds facts with an LLM
+    # Where the section came from; a trace starting with `memory.delete_version:` or
+    # `copy_rule:` is refused (markers only the server writes). A worker that folds
+    # facts with an LLM
     # writes "profile.fold:<label>:<memory ids>" so provenance classes the row `derived`;
     # a client writing a persona leaves it empty (`asserted`).
     source_trace: str = ""

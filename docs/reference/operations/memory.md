@@ -489,7 +489,7 @@ List the namespace's copy rules by id, or the one named.
 
 ## `memory.copy_rule.run`
 
-Preview what a copy rule would propose, memory by memory; nothing is written.
+Evaluate a copy rule memory by memory: a preview that writes nothing, or with `dry_run: false` a run that proposes each new match.
 
 `POST /v1/memory.copy_rule.run` · MCP `loom_memory_copy_rule_run` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
@@ -499,6 +499,8 @@ Preview what a copy rule would propose, memory by memory; nothing is written.
 | `namespace` | `str` | required | The destination: the namespace that keeps the rule. |
 | `rule_id` | `str` | required | The rule to evaluate; an id the namespace does not hold, or a deleted rule, answers 404. |
 | `limit` | `int` | `100` | The most rows in the answer, 1 to 1000, default 100; the counts cover every memory evaluated, whatever the limit. |
+| `dry_run` | `bool` | `True` | True previews. |
+| `revision` | `int \| None` | `None` | The rule's revision the caller previewed, required when `dry_run` is false: a run of a rule that changed since answers 409. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -506,14 +508,18 @@ Preview what a copy rule would propose, memory by memory; nothing is written.
 | `revision` | `int` | The revision of the rule's conditions that was evaluated. |
 | `from_namespace` | `str` | The namespace the rule reads. |
 | `conditions_sha256` | `str` | The sha256 of the stored conditions that were evaluated. |
-| `matched` | `int` | Source memories the conditions select that the caller reads, at most 1000; the four counts below add up to it. |
-| `would_apply` | `int` | Memories a run would propose. |
-| `noop` | `int` | Memories whose copy the destination holds and a run leaves as it is. |
+| `matched` | `int` | Source memories the conditions select that the caller reads, at most 1000. |
+| `would_apply` | `int` | Memories a run would propose; 0 in the answer of a run that wrote. |
+| `noop` | `int` | Memories whose copy the destination holds, or that wait for room under the rule's bound of 25 undecided proposals, and that a run leaves as they are. |
 | `refused` | `int` | Memories a run does not copy. |
 | `already_copied` | `int` | Memories whose copy the destination already holds with the same content, in any status but `proposed` or `rejected`; counted here and left out of `rows`. |
 | `truncated` | `bool` | True when more than 1000 memories matched: the first 1000 by key, agent and session were evaluated. |
 | `reasons` | `dict[str, int]` | How many memories each `reason` names. |
-| `rows` | `list[CopyRuleRow]` | The evaluated memories that are not already copied, ordered by key, agent and session, at most `limit`. |
+| `rows` | `list[CopyRuleRow]` | The evaluated memories that are not already copied, ordered by key, agent and session, then the copies whose source stopped matching, by key; at most `limit`. |
+| `dry_run` | `bool` | False when the call wrote proposals; true for a preview. |
+| `applied` | `int` | Proposals this call wrote. |
+| `failed` | `int` | Memories whose write failed; the next run tries them again. |
+| `pending` | `int` | The rule's undecided proposals the destination held when the call read it; a run's `applied` are not among them. |
 
 ## `memory.copy_rule.set`
 
@@ -1568,7 +1574,7 @@ WHAT: Save a standing fact and protect it.
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:` is refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:` or `copy_rule:` is refused. |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |
@@ -2243,7 +2249,7 @@ Save a fact to Loom — shared across every AI tool the user runs; native memory
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:` is refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:` or `copy_rule:` is refused. |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |

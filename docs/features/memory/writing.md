@@ -354,6 +354,12 @@ each. A run in the proposal's namespace counts toward its trial when it names th
 proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
 
+A copy rule's run writes proposals too: each memory the rule newly selects is stored in the
+rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whose
+`source_trace` is `copy_rule:<rule_id>@<revision>`. It is listed and decided like any
+other proposal, and the owner cannot accept it. See
+[copy rules](../namespaces-and-sharing.md#run-a-rule).
+
 `memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
 after its commit, and the `memory.set` of a key with no live row can answer before that: its
 proposal is listed once it is published

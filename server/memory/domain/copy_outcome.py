@@ -22,7 +22,9 @@ from server.memory.domain.trust import hash_is_set
 Exclusion = Literal[
     "pending_review", "not_served", "sensitive", "redacted", "type_not_copied", "is_a_copy"
 ]
-Status = Literal["would_apply", "noop", "refused", "already_copied"]
+# `applied` and `failed` are a real run's: the proposal it wrote, and a write that
+# failed and the next run tries again.
+Status = Literal["would_apply", "noop", "refused", "already_copied", "applied", "failed"]
 
 # The identity a copy is written under: the namespace's own row, of no agent, user or
 # session.
@@ -31,7 +33,7 @@ _COPY_IDENTITY = ("-", "-", "-")
 
 class Outcome(NamedTuple):
     status: Status
-    # Why a `noop` or `refused` memory is not written; blank otherwise.
+    # Why a `noop`, `refused` or `failed` memory is not written; blank otherwise.
     reason: str
     # The id of this source's copy in the destination, a deleted one included; blank
     # when the destination holds none.

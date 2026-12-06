@@ -521,7 +521,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.consolidate`](operations/memory.md#memoryconsolidate) | Periodic consolidation pass — merges fragmented memories about the same subject that slip past hash-dedup and extraction-time dedup. | writer | write | yes | yes |
 | [`memory.copy_rule.delete`](operations/memory.md#memorycopy_ruledelete) | Delete a copy rule. | writer | idempotent | no | yes |
 | [`memory.copy_rule.list`](operations/memory.md#memorycopy_rulelist) | List the namespace's copy rules by id, or the one named. | viewer | read | no |  |
-| [`memory.copy_rule.run`](operations/memory.md#memorycopy_rulerun) | Preview what a copy rule would propose, memory by memory; nothing is written. | writer | write | no | yes |
+| [`memory.copy_rule.run`](operations/memory.md#memorycopy_rulerun) | Evaluate a copy rule memory by memory: a preview that writes nothing, or with `dry_run: false` a run that proposes each new match. | writer | write | no | yes |
 | [`memory.copy_rule.set`](operations/memory.md#memorycopy_ruleset) | Save a copy rule in the namespace it writes into; a field left out stores its default. | writer | idempotent | no | yes |
 | [`memory.copy_to`](operations/memory.md#memorycopy_to) | Self-service copy of a memory into another namespace. | writer | write | no | yes |
 | [`memory.cross_promote`](operations/memory.md#memorycross_promote) | Cross-namespace promotion with provenance. | viewer | write | no | yes |
