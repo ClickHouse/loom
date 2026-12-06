@@ -290,15 +290,15 @@ A snapshot is not a deployment backup; see
 
 ## Stewardship
 
-A shared memory can have a steward: the account or group that answers for it, and an
-interval in days at which it is reviewed. A namespace admin assigns one, a person who
-can write the namespace records a review of the content they read, and every viewer
-reads who maintains what. A state says whether a memory's review is current; it changes
-nothing about how the memory is served, ranked or expired.
+A shared memory or a document can have a steward: the account or group that answers for
+it, and an interval in days at which it is reviewed. A namespace admin assigns one, a
+person who can write the namespace records a review of the content they read, and every
+viewer reads who maintains what. A state says whether an item's review is current; it
+changes nothing about how the memory or the document is served, ranked or expired.
 
 | Operation            | Role   | Answers                                                                             |
 | -------------------- | ------ | ----------------------------------------------------------------------------------- |
-| `stewardship.assign` | admin  | Name the steward and the interval of a shared memory, or the namespace's fallback.  |
+| `stewardship.assign` | admin  | Name the steward and the interval of a memory or a document, or the fallback.       |
 | `stewardship.review` | writer | Record a person's review of the content they read. It changes no value.             |
 | `stewardship.list`   | viewer | The namespace's items under stewardship, those needing attention first, and counts. |
 | `stewardship.get`    | viewer | One target's assignment, state and newest reviews.                                  |
@@ -315,21 +315,35 @@ caller's own agent on a call that leaves `agent` out, which names another row, a
 assignment of a key that agent does not hold answers 404. The namespace target is one
 row whatever `agent` the call carries.
 
+A document target is `target_kind=document` with the document's `source_uri` as
+`target_key`; `agent` is not read. It names a document of the namespace itself, the kind
+every reader of the namespace sees. A document that belongs to one user takes no steward
+and answers 404, as a missing one does. A copy of a
+[connected source](../knowledge.md#document-sources) takes no steward either and answers
+the same 404: `knowledge.list` shows it among the namespace's documents, and Loom stores
+it apart from them.
+
+```bash
+loom call stewardship.assign namespace=<ns> target_kind=document \
+  target_key=handbook/refunds.md steward=ana@example.com review_every_days:=90
+```
+
 A steward is a Loom account that holds a direct grant of writer or above on the
 namespace, or `group:<id>` of a live group with a member. A role carried only by a token
 is not a grant: give the account one with `grants.create` first. `target_kind=namespace`
 names the fallback steward, a person who answers for every item whose own steward cannot
 act. The interval is 30 to 730 days; `review_every_days:=0` ends stewardship of the
-item. A namespace holds at most 500 items under stewardship.
+item. A namespace holds at most 500 items under stewardship, memories and documents
+together.
 
 Each item carries a `state`, the first of these that holds, and a `problem` when its
 steward cannot act:
 
 | `state`                | Meaning                                                     |
 | ---------------------- | ----------------------------------------------------------- |
-| `missing`              | The memory has no head a steward can review.                |
+| `missing`              | The item has no content a steward can review.               |
 | `never_reviewed`       | Nobody has reviewed it.                                     |
-| `out_of_date`          | The memory changed after its newest review.                 |
+| `out_of_date`          | The content changed after its newest review.                |
 | `correction_requested` | The newest review asked for a correction.                   |
 | `needs_evidence`       | The newest review asked for evidence.                       |
 | `overdue`              | The interval has passed since the newest confirming review. |
@@ -354,6 +368,11 @@ or is longer than 16,384 bytes; store a longer text as a document. A rename deta
 steward, because the assignment names the key: assign the steward to the renamed key and
 end the old item.
 
+A document's item reads `missing` when the document was deleted, belongs to one user, or
+its row holds no content hash; write such a document again to give it one. A document
+moved to another namespace (`knowledge.move`) detaches the steward as a renamed memory
+does: the assignment names the `source_uri` in the namespace it was made in.
+
 ### Recording a review
 
 A review is three calls: list what is yours, read the content, record what you found.
@@ -368,7 +387,27 @@ loom call stewardship.review namespace=<ns> target_kind=memory target_key=glossa
 `if_match_sha256` is the `content_sha256` that `memory.get` returned with the text you
 read. A memory that holds other content answers 409 `PRECONDITION_FAILED` with
 `current_sha256` and records nothing: read it again and review what it says, never the
-returned hash unread. `result` is one of:
+returned hash unread.
+
+A document is reviewed the same way, with `knowledge.get` as the read:
+
+```bash
+loom call knowledge.get namespace=<ns> source_uri=handbook/refunds.md
+loom call stewardship.review namespace=<ns> target_kind=document \
+  target_key=handbook/refunds.md result=confirmed if_match_sha256=<content_sha256>
+```
+
+The hash covers the document's title and its extracted text, in Unicode NFKC form with
+every run of spacing and line breaks counted as one space. The description, the tags and
+the bytes of the original file are not part of it. So an edit to spacing or line breaks
+alone keeps the review, and so does a sync that writes the same title and text again; an
+edit to a word of the title or the text makes the item read `out_of_date`. The review
+covers the text `knowledge.get` returned and nothing the extraction did not read: when
+the answer's `coverage` names failed or lost parts, the original file holds content the
+review does not cover. An answer with no `content_sha256` has nothing to send, and the
+document takes no review until it is written again.
+
+`result` is one of:
 
 | `result`               | Records                                           | Also                                         |
 | ---------------------- | ------------------------------------------------- | -------------------------------------------- |
@@ -376,17 +415,21 @@ returned hash unread. `result` is one of:
 | `correction_requested` | The content needs a correction. It holds no text. | Removes a live attestation of that content.  |
 | `needs_evidence`       | The content needs a source. It holds no text.     | Removes a live attestation of that content.  |
 
+The last column is for a memory. A document has no attestation, so its review records
+the review and nothing else.
+
 A review needs the writer role on the namespace and a signed-in person: sign in with
 `loom login`, or mint the token with `--user-token`. A service account answers 403.
 Being named the steward grants nothing, and any person who can write the namespace
 reviews; the review names who did. A confirm sets `next_review_at` one interval ahead,
 and the item reads `due` inside its last 14 days and `overdue` after. An edit of the
-memory makes the item read `out_of_date` until its new content is reviewed.
+content makes the item read `out_of_date` until its new content is reviewed.
 `stewardship.get` returns the item's 20 newest reviews, each with `of_current_content`.
 
 ### Verification and review
 
-Verifying a memory and reviewing it are two acts with two records.
+Verifying a memory and reviewing it are two acts with two records. A document is
+reviewed and never verified.
 
 |                          | `memory.verify`                                  | `stewardship.review`                                         |
 | ------------------------ | ------------------------------------------------ | ------------------------------------------------------------ |

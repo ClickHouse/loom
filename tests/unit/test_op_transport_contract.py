@@ -70,6 +70,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A content hash is 64 lower-case hex characters.
     "knowledge.suites.submit_results": {"content_sha256": "a" * 64},
     "knowledge.suites.results": {"content_sha256": "a" * 64},
+    # A draft's id is `draft-` and 12 hex characters, as the server issues it.
+    "knowledge.suites.dismiss_drafts": {"case_ids": ["draft-0123456789ab"]},
     "stewardship.review": {"if_match_sha256": "a" * 64},
     # A rule's conditions state at least one selecting predicate.
     "memory.copy_rule.set": {"conditions": {"pinned": True}},

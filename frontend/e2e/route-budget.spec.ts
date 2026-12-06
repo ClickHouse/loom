@@ -22,6 +22,12 @@ const ONE_READ: Record<string, string> = {
   "/copy-rules": "memory.copy_rule.list",
 };
 
+// An op a route calls only when its reader asks: a preview is asked for from a rule's
+// menu, and the past runs are read when their section is opened.
+const NOT_ON_LOAD: Record<string, string> = {
+  "/copy-rules": "memory.copy_rule.run",
+};
+
 const ROUTES: Array<[string, string]> = [
   ["Memories", "/memories"],
   ["Recall", "/recall"],
@@ -66,7 +72,7 @@ for (const [name, path] of ROUTES) {
       }
     });
     // The Runs route renders rows, projected by the request's fields — a field the page reads but did not ask for fails here.
-    await installApi(page, path === "/runs" ? { runRows: 12 } : {});
+    const api = await installApi(page, path === "/runs" ? { runRows: 12 } : {});
     // A route that crashes still paints its heading (the error boundary's), so the budget listens for the crash itself.
     const crashes: string[] = [];
     page.on("pageerror", (e) => crashes.push(String(e.message).slice(0, 160)));
@@ -111,5 +117,13 @@ for (const [name, path] of ROUTES) {
         calls.filter((c) => c === once),
         `${name}: ${once} is read once on load (${calls.join(", ")})`,
       ).toHaveLength(1);
+    const later = NOT_ON_LOAD[path];
+    if (later) {
+      expect(calls, `${name}: ${later} is not called on load`).not.toContain(later);
+      expect(
+        api.audit.filter((body) => body.event_type === later),
+        `${name}: the records of ${later} are not read on load`,
+      ).toEqual([]);
+    }
   });
 }
