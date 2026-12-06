@@ -218,6 +218,7 @@ async def handle_code_symbol_history(input: Any) -> Any:
         review_comments=span_comments,
         open_issues_naming=[_open_issue_view(r) for r in open_issues[:5]],
         summary=summary,
+        regression_prs=sh.regression_prs(rows),
         tracker_namespace=tracker_ns,
         tracker_unavailable=tracker_unavailable,
         trace_run_id=trace_run_id,

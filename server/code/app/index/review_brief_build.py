@@ -64,6 +64,7 @@ from server.code.app.index.review_brief import (
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
+from server.code.domain.index.symbol_history import EVIDENCE_PRS
 from server.code.domain.index.test_gate import is_test_path
 from server.observability import degradations
 
@@ -934,22 +935,25 @@ async def _history_section(
         if resolved and resolved != path:
             res = {"verdict": "unknown"}
         s = dict(res.get("summary") or {})
-        rows.append(
-            {
-                "qualified_name": name,
-                "path": path,
-                "verdict": str(res.get("verdict") or "unknown"),
-                "prs_total": int(s.get("prs_total") or 0),
-                "fix_prs": int(s.get("fix_prs") or 0),
-                "named_fix_prs": int(s.get("named_fix_prs") or 0),
-                "reverts": int(s.get("reverts") or 0),
-                "caused_issues": len(list(s.get("caused_issues") or [])),
-                "open_issues_naming": int(s.get("open_issues_naming") or 0),
-                "last_touched": str(s.get("last_touched") or ""),
-                "tracker": not bool(res.get("tracker_unavailable"))
-                and bool(res.get("tracker_namespace")),
-            }
-        )
+        row: dict[str, Any] = {
+            "qualified_name": name,
+            "path": path,
+            "verdict": str(res.get("verdict") or "unknown"),
+            "prs_total": int(s.get("prs_total") or 0),
+            "fix_prs": int(s.get("fix_prs") or 0),
+            "named_fix_prs": int(s.get("named_fix_prs") or 0),
+            "reverts": int(s.get("reverts") or 0),
+            "caused_issues": len(list(s.get("caused_issues") or [])),
+            "open_issues_naming": int(s.get("open_issues_naming") or 0),
+            "last_touched": str(s.get("last_touched") or ""),
+            "tracker": not bool(res.get("tracker_unavailable"))
+            and bool(res.get("tracker_namespace")),
+        }
+        if row["named_fix_prs"] or row["reverts"] or row["caused_issues"]:
+            # the PRs behind the counts that make `regressions`, each with its title
+            # and the test files it changed
+            row["regression_prs"] = list(res.get("regression_prs") or [])[:EVIDENCE_PRS]
+        rows.append(row)
         # the tracker is bound and its read failed: the issues it traces are unread
         unavailable += bool(res.get("tracker_unavailable"))
     rows.sort(

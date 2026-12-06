@@ -167,6 +167,67 @@ def test_build_rows_marks_touch_from_tracker_and_summarises() -> None:
     assert "2 open issues name it today" in summary["note"]
 
 
+def test_regression_prs_name_the_rows_behind_the_counts_strongest_first() -> None:
+    def row(n: int, title: str, at: str, **kw: Any) -> sh.PrRow:
+        return sh.PrRow(pr_number=n, title=title, merged_at=f"{at}T10:00:00", **kw)
+
+    rows = [
+        # a named fix counted only for closing an issue, newest
+        row(60, "Speed up the loader", "2026-09-05", is_fix=True, touches_symbol="named"),
+        # a fix whose diff misses the function adds to no count
+        row(50, "Fix crash", "2026-09-04", is_fix=True, touches_symbol="false"),
+        row(
+            40,
+            "Fix crash in load_items",
+            "2026-09-03",
+            is_fix=True,
+            touches_symbol="true",
+            test_files=["tests/fixtures/items.json", "tests/test_items.py"],
+        ),
+        row(30, 'Revert "Load items"', "2026-09-02", is_revert=True, is_fix=True),
+        row(20, "Load items in parallel", "2026-09-01", tracker={"caused": [100, 101]}),
+        # a fix that also caused an issue backs two counts: strongest
+        row(
+            10,
+            "Fix race",
+            "2026-08-01",
+            is_fix=True,
+            touches_symbol="true",
+            tracker={"caused": [102]},
+        ),
+    ]
+    out = sh.regression_prs(rows)
+    assert [e["pr_number"] for e in out] == [10, 40, 60]
+    assert out[0]["kinds"] == ["fix", "caused_issue"] and out[0]["caused_issues"] == [102]
+    assert out[0]["fix_by"] == "title" and out[0]["test_files"] == []
+    assert "test_query" not in out[0] and out[0]["merged_at"] == "2026-08-01"
+    # the runnable test before its fixture, and the query that lists how to run them
+    assert out[1]["test_files"] == ["tests/test_items.py", "tests/fixtures/items.json"]
+    assert out[1]["test_query"] == {"op": "code.test_gate", "args": {"files": out[1]["test_files"]}}
+    assert out[2]["fix_by"] == "linked_issue"
+    # past the cap: the revert, then the PR issues trace back to
+    rest = sh.regression_prs([r for r in rows if r.pr_number in (30, 20)])
+    assert [(e["pr_number"], e["kinds"]) for e in rest] == [
+        (30, ["revert"]),
+        (20, ["caused_issue"]),
+    ]
+    assert "fix_by" not in rest[0] and rest[1]["caused_issues"] == [100, 101]
+
+
+def test_build_rows_keep_the_test_files_a_pr_changed() -> None:
+    rows = sh.build_rows(
+        [{"pr_number": 1, "title": "t", "files": ["app/items.py", "tests/test_items.py"]}],
+        issue_facts={},
+        comments=[],
+        span=(1, 2),
+        tracker_facts={},
+        tracker_edges=[],
+        frames=[],
+        qa_ok=False,
+    )
+    assert rows[0].test_files == ["tests/test_items.py"]
+
+
 def test_without_tracker_rows_stay_file_level_and_the_note_says_so() -> None:
     rows = sh.build_rows(
         PRS,
@@ -311,6 +372,17 @@ async def test_handler_assembles_loom_and_tracker(wired) -> None:
     ]
     assert out.open_issues_naming[0]["number"] == 300 and out.summary["open_issues_naming"] == 1
     assert out.summary["reverts"] == 1 and out.summary["last_touched"] == "2026-09-01"
+    assert [(e["pr_number"], e["kinds"]) for e in out.regression_prs] == [
+        (900, ["fix"]),
+        (850, ["revert"]),
+    ]
+    # the evidence reads the whole window, not the `limit` rows served
+    one = await h.handle_code_symbol_history(
+        CodeSymbolHistoryInput(
+            org=ORG, namespace=NS, name="DB::MergeTreeData::loadDataParts", limit=1
+        )
+    )
+    assert len(one.prs) == 1 and one.regression_prs == out.regression_prs
 
 
 @pytest.mark.asyncio

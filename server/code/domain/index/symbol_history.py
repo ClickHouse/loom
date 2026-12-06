@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.test_gate import is_test_path, run_command_for
 
 HISTORY = "history"
 NO_HISTORY = "no_history"
@@ -25,6 +26,9 @@ UNKNOWN = "unknown"
 # counts those among them that touch the definition, and `limit` serves up to all.
 # not a setting: the op's `limit` bound on the wire is derived from it
 PR_WINDOW = 120
+# not a setting: bounds on `regression_prs`, the evidence behind the summary's counts
+EVIDENCE_PRS = 3
+EVIDENCE_TEST_FILES = 4
 
 _FIX_RE = re.compile(
     r"(?i)\b(fix|fixes|fixed|fixing|bug|crash|regression|logical error|segfault|"
@@ -49,6 +53,8 @@ class PrRow:
     # false (QA diff does not) | unknown
     touches_symbol: str = "unknown"
     tracker: dict[str, Any] = field(default_factory=dict)
+    # the test files among the PR's changed files, as the ledger lists them
+    test_files: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -150,6 +156,7 @@ def build_rows(
             is_backport=bool(_BACKPORT_RE.match(title)),
             linked_issues=linked,
             comments_on_symbol=by_pr_comments.get(n, 0),
+            test_files=[str(f) for f in (r.get("files") or []) if is_test_path(str(f))],
         )
         # loom's own function-level hint: the PR's title or description
         # names the function (a review comment inside the span counts too)
@@ -245,6 +252,62 @@ def summarize(
     }
 
 
+_KIND_ORDER = {"fix": 0, "revert": 1, "caused_issue": 2}
+
+
+def _evidence_kinds(row: PrRow) -> list[str]:
+    """Which of the summary's regression counts the row adds to: `fix` (a named fix),
+    `revert`, `caused_issue` (an issue the tracker traces back to it)."""
+    if row.touches_symbol == "false":
+        return []
+    kinds: list[str] = []
+    if row.is_fix and not row.is_revert and row.touches_symbol in ("true", "named"):
+        kinds.append("fix")
+    if row.is_revert:
+        kinds.append("revert")
+    if row.tracker.get("caused"):
+        kinds.append("caused_issue")
+    return kinds
+
+
+def regression_prs(rows: list[PrRow]) -> list[dict[str, Any]]:
+    """The PRs behind `named_fix_prs`, `reverts` and `caused_issues`, strongest first: a
+    PR behind more of the counts, then a named fix before a revert before a PR issues
+    trace back to, a fix its title names before one counted only for closing an issue
+    (`fix_by`), then the newest. Each carries its title as the one-line cause and the
+    test files it changed, runnable ones first, with the `code.test_gate` query that
+    lists how to run them; no query when it changed none."""
+
+    def strength(rk: tuple[PrRow, list[str]]) -> tuple[int, int, bool]:
+        row, kinds = rk
+        by_title = "fix" in kinds and bool(_FIX_RE.search(row.title))
+        return -len(kinds), _KIND_ORDER[kinds[0]], not by_title
+
+    picked = [(r, k) for r in rows if (k := _evidence_kinds(r))]
+    picked.sort(key=lambda rk: rk[0].merged_at, reverse=True)
+    picked.sort(key=strength)
+    out: list[dict[str, Any]] = []
+    for row, kinds in picked[:EVIDENCE_PRS]:
+        # a file with a known run recipe (a test) before one without (its fixture)
+        tests = sorted(row.test_files, key=lambda p: run_command_for(p)[1])
+        tests = tests[:EVIDENCE_TEST_FILES]
+        item: dict[str, Any] = {
+            "pr_number": row.pr_number,
+            "title": row.title[:160],
+            "merged_at": row.merged_at[:10],
+            "kinds": kinds,
+            "test_files": tests,
+        }
+        if "fix" in kinds:
+            item["fix_by"] = "title" if _FIX_RE.search(row.title) else "linked_issue"
+        if "caused_issue" in kinds:
+            item["caused_issues"] = list(row.tracker["caused"])
+        if tests:
+            item["test_query"] = {"op": "code.test_gate", "args": {"files": tests}}
+        out.append(item)
+    return out
+
+
 def verdict_of(rows: list[PrRow], *, resolved: bool) -> tuple[str, list[str]]:
     if not resolved:
         return UNKNOWN, ["symbol_unresolved"]
@@ -259,6 +322,7 @@ __all__ = [
     "build_rows",
     "in_span",
     "is_fix_title",
+    "regression_prs",
     "summarize",
     "verdict_of",
 ]

@@ -618,6 +618,7 @@ class _Calls:
                     "open_issues_naming": 0,
                     "last_touched": "2026-09-01",
                 },
+                "regression_prs": [{"pr_number": 117000, "kinds": ["fix"]}] if named else [],
                 "tracker_namespace": "",
                 "tracker_unavailable": False,
             }
@@ -813,6 +814,9 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     assert secs["history"]["verdict"] == "regressions"
     assert secs["history"]["rows"][0]["qualified_name"] == "DB::MergeTreeData::loadDataParts"
     assert secs["history"]["rows"][0]["named_fix_prs"] == 1
+    # the row that makes `regressions` names the PRs behind its counts; a clean one does not
+    assert secs["history"]["rows"][0]["regression_prs"] == [{"pr_number": 117000, "kinds": ["fix"]}]
+    assert "regression_prs" not in secs["history"]["rows"][1]
     assert {r["qualified_name"] for r in secs["history"]["rows"]} == {
         "DB::MergeTreeData::loadDataParts",
         "DB::Settings::dump",

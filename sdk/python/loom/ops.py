@@ -8718,6 +8718,7 @@ class CodeSymbolHistoryOutput(TypedDict, total=False):
     review_comments: NotRequired[list[dict[str, Any]]]
     open_issues_naming: NotRequired[list[dict[str, Any]]]
     summary: NotRequired[dict[str, Any]]
+    regression_prs: NotRequired[list[dict[str, Any]]]
     tracker_namespace: NotRequired[str]
     tracker_unavailable: NotRequired[bool]
     trace_run_id: NotRequired[str]
