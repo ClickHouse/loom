@@ -154,10 +154,6 @@ and is not part of this design.
 Recording misses, grouping them and `knowledge.gaps.list` are built: [knowledge
 gaps](../architecture/knowledge-gaps.md). What the later parts add to them follows.
 
-Once a document can be hidden from some readers (the `mirrored` access of [document
-sources](../architecture/document-sources.md)), a `knowledge.search` or `loom_search` that
-left out a document its reader may not see records no miss.
-
 ### Drafting, query history and review
 
 These paths are implemented in [definition drafts](../architecture/definition-drafts.md),
