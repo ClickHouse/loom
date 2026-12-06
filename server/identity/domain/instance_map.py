@@ -113,8 +113,31 @@ def parse_map(raw: Any) -> MapFile:
     )
 
 
+def load_map(text: str) -> MapFile:
+    """A map file's text, parsed and checked; a MapError names what is wrong and where,
+    quoting no more than the entry's key."""
+    import yaml
+
+    try:
+        raw = yaml.safe_load(text) if text else None
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise MapError(f"the map is not YAML{where}") from None
+    return parse_map(raw)
+
+
 def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
     """The orgs an import of `source_orgs` under `rules` names: each source org and the
-    target org it lands in. The map's subjects are subjects of those orgs."""
+    target org it lands in, whose namespaces and subjects the map's entries name. A map
+    entry that names no source org is refused, as the plan would refuse it."""
     sources = set(source_orgs)
+    outside = [f"orgs.{k}" for k in rules.orgs if k not in sources] + [
+        f"{section}.{k}"
+        for section, keys in (("namespaces", rules.namespaces), ("subjects", rules.subjects))
+        for k in keys
+        if not any(k.startswith(f"{o}/") for o in sources)
+    ]
+    if outside:
+        raise MapError(f"{', '.join(sorted(outside))}: names no org of this bundle")
     return sorted(sources | {rules.orgs.get(o, o) for o in sources})

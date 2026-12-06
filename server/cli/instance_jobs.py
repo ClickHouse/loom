@@ -25,7 +25,7 @@ from server.identity.app.instance_transfers import (
     refuse_erased,
     status_of,
 )
-from server.identity.domain.instance_map import MapError, named_orgs, parse_map
+from server.identity.domain.instance_map import load_map, named_orgs
 from server.identity.store import instance_transfers as store
 from server.memory.domain.provenance import pipeline_actor
 from server.settings import settings
@@ -218,6 +218,8 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         )
     bundle, sha256 = await _fetch(row, tmp)
     orgs = sorted(bundle.manifest["orgs"])
+    if sorted(bundle.manifest["namespaces"]) != orgs:  # as every export writes it
+        raise TransferRefused("the manifest's namespaces are not of its orgs: export it again")
     await _hold_for_rollout()
     await store.index_orgs(row["id"], orgs, row["expires_at"])
     await refuse_erased({**row, "orgs": orgs})
@@ -242,20 +244,15 @@ def _erased(orgs: list[str], erased: list[str]) -> dict[str, Any]:
 
 
 async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
-    import yaml
-
     from server.auth import tenancy
     from server.cli.instance_import import apply, plan_import
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.blacklist_guard import whole_checks
 
-    try:
-        rules = parse_map(yaml.safe_load(row["map_yaml"]) if row["map_yaml"] else None)
-    except (MapError, yaml.YAMLError) as e:
-        raise TransferRefused(f"the map: {e}") from None
     # Named again, as the write at queue time may have failed: an erasure of an org the
     # map names finds the import from now on, and one requested since it was queued,
-    # whose step may not have, ends it with no map.
+    # whose step may not have, ends it with no map. `instance.import` checked the map.
+    rules = load_map(row["map_yaml"])
     named = named_orgs(row["orgs"], rules)
     await store.index_orgs(row["id"], named, row["expires_at"])
     if erased := await store.erased_since(named, row["created_at"]):
@@ -272,14 +269,10 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     with sequential_reads(), whole_checks():
         planned = await plan_import(ch, bundle, rules)
         await _hold_for_rollout()  # a rollback since the run began: it plans again after
-        # The plan names the target orgs' subjects too: an erasure of one ends the transfer.
-        orgs = sorted({*row["orgs"], *planned.orgs})
-        await store.index_orgs(row["id"], orgs, row["expires_at"])
-        # An erasure in one asked for since the import was queued may have run before the
-        # orgs were named, and the bundle may carry what it deletes: the transfer ends,
-        # keeping no map or plan.
-        if erased := await store.erased_since(orgs, row["created_at"]):
-            return _erased(orgs, erased)
+        # An erasure asked for while it planned, whose step found the import but cannot
+        # stop a run under way: the transfer ends before it applies, keeping no map or plan.
+        if erased := await store.erased_since(named, row["created_at"]):
+            return _erased(named, erased)
         p = planned.plan
         result: dict[str, Any] = {"plan": planned.lines, "digest": p.digest}
         if p.problems:
@@ -298,7 +291,7 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
             raise TransferRefused(f"{e}: the import stopped part way; import it again") from None
         # One asked for while it ran ends the transfer, but what it wrote after the
         # erasure's census stays, as any write after an erasure does: say so.
-        if erased := await store.erased_since(orgs, row["created_at"]):
+        if erased := await store.erased_since(named, row["created_at"]):
             log.warning(
                 "instance import %s ran while erasures in its orgs were requested (%s): "
                 "request them again to erase what it wrote after their census",

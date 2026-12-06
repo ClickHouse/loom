@@ -196,8 +196,9 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
         yield fake
 
 
-def _bundle(out: Path, orgs: list[str]) -> dict[str, Any]:
-    """A bundle as an export writes one, every section empty."""
+def _bundle(out: Path, orgs: list[str], held: list[str] | None = None) -> dict[str, Any]:
+    """A bundle as an export writes one, every section empty, holding namespaces of `held`
+    (its `orgs` unless given)."""
     w = BundleWriter(out)
     w.original(b"# Runbook\n")
     for name in sorted(SECTIONS):
@@ -208,7 +209,7 @@ def _bundle(out: Path, orgs: list[str]) -> dict[str, Any]:
             "source": {"deployment_id": "dep-1", "authority": "clickhouse"},
             "exported_at": "2026-01-01T00:00:00+00:00",
             "orgs": orgs,
-            "namespaces": {o: ["n"] for o in orgs},
+            "namespaces": {o: ["n"] for o in (orgs if held is None else held)},
             "content": {o: ["n"] for o in orgs},
             "counts": {},
             "left_behind": {"code_repos": [], "knowledge_sources": [], "rows": []},
@@ -216,9 +217,9 @@ def _bundle(out: Path, orgs: list[str]) -> dict[str, Any]:
     )
 
 
-def _tar(tmp_path: Path, orgs: list[str]) -> bytes:
+def _tar(tmp_path: Path, orgs: list[str], held: list[str] | None = None) -> bytes:
     src = tmp_path / uuid.uuid4().hex
-    _bundle(src, orgs)
+    _bundle(src, orgs, held)
     out = io.BytesIO()
     pack(src, out)
     return out.getvalue()
@@ -399,6 +400,18 @@ async def test_an_upload_whose_bytes_are_not_its_sha256_fails_and_keeps_nothing(
     await _pass()
     assert ledger.rows[tid]["status"] == "failed" and ledger.parts == {}
     assert "not the bytes its sha256 names" in ledger.rows[tid]["error"]
+
+
+async def test_an_upload_whose_manifest_holds_namespaces_of_another_org_fails(
+    ledger: _Store, tmp_path: Path
+) -> None:
+    """The plan reads the manifest's namespaces and the index names its orgs: a bundle
+    whose two differ, which no export writes, is refused before it is named."""
+    tid = await _upload(_tar(tmp_path, ["a"], held=["a", "b"]), 4096)
+    await _pass()
+    row = ledger.rows[tid]
+    assert (row["status"], ledger.parts, ledger.orgs) == ("failed", {}, set())
+    assert "namespaces are not of its orgs" in row["error"]
 
 
 async def test_parts_come_in_order_and_the_last_names_the_tars_sha256(ledger: _Store) -> None:
@@ -635,8 +648,13 @@ async def test_an_import_with_a_map_that_does_not_parse_is_refused_at_once(
     bad = "namespaces: {a/n: {rename: x, merge: y}}"
     with pytest.raises(ValidationError, match="namespaces.a/n: give one of rename or merge"):
         await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=bad))
-    with pytest.raises(ValidationError, match="map_yaml is not YAML"):
-        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: [a"))
+    with pytest.raises(ValidationError, match="not YAML at line 2, column 1"):
+        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: [a\n"))
+    # An entry for an org the bundle does not hold, which the plan would refuse, names
+    # subjects the org index would not name: refused before it is stored.
+    other = "orgs: {a: t, b: u}\nsubjects: {b/bob@corp.com: bob@new.com, a/al: keep}"
+    with pytest.raises(ValidationError, match=r"^orgs.b, subjects.b/bob@corp.com: names no org"):
+        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=other))
     assert [r["kind"] for r in ledger.rows.values()] == ["upload"]
 
 

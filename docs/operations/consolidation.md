@@ -112,9 +112,9 @@ it:
    manifest, and the upload is `ready`, kept for the retention from its first part. An
    upload that takes no part for an hour is failed and its parts dropped.
 3. **Plan** (`instance.import` with the stored bundle's id and the map file's YAML; a map
-   that does not parse is refused at once): the transfer ends `done` with the plan's
-   lines and digest in its `result`, and writes nothing; a plan with problems ends
-   `failed` with them.
+   that does not parse, or has an entry for an org the bundle does not hold, is refused
+   at once): the transfer ends `done` with the plan's lines and digest in its `result`,
+   and writes nothing; a plan with problems ends `failed` with them.
 4. **Apply** with `apply: true` and `expect_plan` set to the digest reviewed. The
    receipt lands in the transfer's `result`.
 

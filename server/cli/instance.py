@@ -83,19 +83,18 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def _cmd_import(args: argparse.Namespace) -> int:
-    import yaml
 
     from server.cli._ch import check_acceptance, run_connected
     from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
     from server.cli.instance_import import apply, plan_import
     from server.core.ch import sequential_reads
-    from server.identity.domain.instance_map import MapError, parse_map
+    from server.identity.domain.instance_map import MapError, load_map
     from server.memory.app.blacklist_guard import whole_checks
 
     try:
         bundle = Bundle.open(args.bundle)
-        rules = parse_map(yaml.safe_load(args.map.read_text()) if args.map else None)
-    except (BundleError, MapError, OSError, yaml.YAMLError) as e:
+        rules = load_map(args.map.read_text() if args.map else "")
+    except (BundleError, MapError, OSError) as e:
         raise SystemExit(str(e)) from None
 
     async def _run(ch: Any) -> int:
