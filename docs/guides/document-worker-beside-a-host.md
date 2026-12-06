@@ -35,6 +35,18 @@ source whose `profile_digest` is the digest of a file there, so a mapping nobody
 there reads nothing. The directory holds at most 64 mappings, and a file that is not a
 mapping stops the run with a `ValueError`.
 
+`source_worker/mappings/wiki.json` is the worked example: the reference mapping for an
+open-source wiki's protocol server, which a test reads on results recorded from that
+server. Its listing is the wiki's feed of changes, so a page changed twice is two items
+with one id: the worker fetches the page once more for each older change, and a fetched
+page carries the modified time of the item listed last for it. The worker reads the
+stored copies once a turn, so in a turn that uploads the page, each older change that is
+not at the stored copy's revision also sends one more `put` of the newest revision,
+counted in the 40 a turn. A deployment proves its own channel with the same
+[recorder](../architecture/source-mapping.md#recording-fixtures): its operators run it
+through the host's channel when the server or the host is upgraded, and replay the
+recording before they approve the mapping's digest.
+
 ## 2. Assign the source
 
 A namespace administrator, not the agent, assigns the source to the agent's subject with
