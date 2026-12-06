@@ -65,7 +65,7 @@ class World:
         self.grant_error: BaseException | None = None
         # The grant row lands before `grant_error` is raised (a lost reply).
         self.grant_lands = False
-        # What each maker's own grant on the namespace reads as.
+        # What each maker's grants make them on the namespace.
         self.maker_roles: dict[str, Role | None] = {"admin-ann": Role.ADMIN}
         # Makers whose account is disabled, and subjects revoked outright.
         self.disabled: set[str] = set()
@@ -148,9 +148,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             w.grants.append((input, issuer))
         return None, input.subject
 
-    async def create_grant(input: GrantsCreateInput, *a: Any, issuer: str | None = None) -> None:
-        await store_grant(input, *a, issuer=issuer)
-
     async def subject_grant_role(org: str, namespace: str, subject: str) -> Role | None:
         return w.maker_roles.get(subject)
 
@@ -195,7 +192,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod.namespaces_repo, "is_active", is_active)
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
     monkeypatch.setattr("server.auth.aliases.verified_owner", verified_owner)
-    monkeypatch.setattr(mod, "create_grant", create_grant)
     monkeypatch.setattr(mod, "store_grant", store_grant)
     monkeypatch.setattr(mod, "subject_grant_role", subject_grant_role)
     monkeypatch.setattr(mod, "creator_account_active", account_active)
@@ -650,7 +646,7 @@ async def test_an_invitation_never_outlasts_its_makers_admin(world: World) -> No
 
 @pytest.mark.asyncio
 async def test_a_stopped_link_admits_again_once_its_maker_is_admin_again(world: World) -> None:
-    """It stands on its maker's live grant, as a delegated token does."""
+    """It stands on its maker's grants, as a delegated token does."""
     secret = secret_of((await invite("robin@example.com")).link_path)
     world.maker_roles["admin-ann"] = Role.WRITER
     signed_in("robin")
@@ -1247,7 +1243,7 @@ async def test_a_link_its_maker_was_erased_from_during_a_failed_grant_stays_clos
         await mod.forget_maker("o", "admin-ann")
         raise BackendUnavailableError("down")
 
-    monkeypatch.setattr(mod, "create_grant", erased_meanwhile)
+    monkeypatch.setattr(mod, "store_grant", erased_meanwhile)
     signed_in("robin")
     with pytest.raises(BackendUnavailableError):
         await accept(secret)

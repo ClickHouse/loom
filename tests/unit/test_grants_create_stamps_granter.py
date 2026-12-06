@@ -79,7 +79,7 @@ async def test_an_accepted_invitation_is_granted_by_its_maker(
             is_service_account=False,
         )
     )
-    await grants_mod.create_grant(_create(granted_by="the-ceo"), issuer="ann")
+    await grants_mod.store_grant(_create(granted_by="the-ceo"), issuer="ann")
     assert [(r["subject"], r["granted_by"]) for r in inserted] == [("bob", "ann")]
 
 

@@ -190,16 +190,11 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
 
 
 async def create_grant(
-    input: GrantsCreateInput,
-    may_replace: Callable[[GrantState], None] | None = None,
-    *,
-    issuer: str | None = None,
+    input: GrantsCreateInput, may_replace: Callable[[GrantState], None] | None = None
 ) -> GrantsCreateOutput:
     """`grants.create`; `may_replace` raises for a live row this caller must
-    not write over, checked on the row read under the grant's claim. `issuer`
-    is stamped as `granted_by` in place of the caller: the maker of an
-    invitation the caller accepts."""
-    now, _ = await store_grant(input, may_replace, issuer=issuer)
+    not write over, checked on the row read under the grant's claim."""
+    now, _ = await store_grant(input, may_replace)
     return GrantsCreateOutput(
         org=input.org,
         namespace=input.namespace,
@@ -216,7 +211,9 @@ async def store_grant(
     issuer: str | None = None,
 ) -> tuple[datetime, str]:
     """Write the grant as `create_grant` does, and return when it was granted and the
-    subject the row is stored under, which `grants.create` does not answer."""
+    subject the row is stored under, which `grants.create` does not answer. `issuer` is
+    stamped as `granted_by` in place of the caller: the maker of an invitation the caller
+    accepts."""
     await enforce_code_ceiling(input.org, input.namespace, input.role)
     enforce_principal_target(input.namespace, input.subject)
     async with _group_held(input.org, input.subject):
@@ -284,9 +281,10 @@ async def _write_grant(
     if pending_role is not None and grant_rank(input.role) >= grant_rank(str(pending_role)):
         pending_role, pending_since = None, None
     now = datetime.now(UTC).replace(tzinfo=None)
-    # granted_by is who issued the grant — the authenticated caller, as
-    # grants.approve records the approver. The body's value is honoured only
-    # with auth off, where there is no caller to stamp.
+    # granted_by is who issued the grant: the maker of an invitation being accepted
+    # (`issuer`), else the authenticated caller, as grants.approve records the
+    # approver. The body's value is honoured only with auth off, where there is no
+    # caller to stamp.
     from server.auth.context import current_auth
 
     auth = current_auth()

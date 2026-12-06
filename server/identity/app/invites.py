@@ -64,7 +64,6 @@ from server.identity.api.models_grants import (
 )
 from server.identity.app import invite_mail
 from server.identity.app.grants import (
-    create_grant,
     enforce_code_ceiling,
     enforce_principal_target,
     store_grant,
@@ -399,7 +398,7 @@ async def _reopen_after_failure(invite: domain.Invite, subject: str) -> None:
 
 async def _grant_now(invite: domain.Invite, subject: str) -> GrantState | None:
     """The accepter's active grant on the invitation's namespace, read under the subject
-    `create_grant` writes it under. Called under the claim, so it reads with sequential
+    `store_grant` writes it under. Called under the claim, so it reads with sequential
     consistency: right after the grant's own write, another replica may not have it yet."""
     from server.auth.aliases import canonical_subject
 
@@ -459,7 +458,7 @@ async def _grant(invite: domain.Invite, role: GrantRoleStr, subject: str) -> Gra
     """The invitation's role for `subject`, stamped as granted by its maker; a higher
     role they hold already stands."""
     try:
-        await create_grant(
+        await store_grant(
             GrantsCreateInput(
                 org=invite.org, namespace=invite.namespace, subject=subject, role=role
             ),
