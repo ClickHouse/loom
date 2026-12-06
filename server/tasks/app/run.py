@@ -1159,6 +1159,12 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
     )
 
 
+async def run_exists(org: str, namespace: str, run_id: str) -> bool:
+    """Whether the namespace holds the run `run.get` would answer for, read without
+    serving it."""
+    return await runs_store.fetch_run(get_client(), org, namespace, run_id) is not None
+
+
 # A window retraction spans at most this long, and one call cancels at most this many
 # labels (a call that reaches it answers `more`; the next continues, as the cancelled
 # ones net to zero). A dry run counts the same first page and answers `more` too.
