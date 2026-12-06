@@ -1079,8 +1079,9 @@ def test_a_prototype_in_a_class_with_no_row_is_not_placed_on_a_free_function(
 ) -> None:
     """A class body the index holds no row of reads as file scope. A prototype there whose
     name the same-stem source defines both as a free function and as a method that is
-    not known to be free may declare the method: it stays a change. With the free
-    function alone it is placed on it, as any file-scope prototype is."""
+    not known to be free may declare the method: it stays a change, and so it does when
+    the method's class has a row. With the free function alone it is placed on it, as
+    any file-scope prototype is."""
     path = "src/widget.h"
     before = "#pragma once\n\nclass Widget\n{\npublic:\n    int clamp(int v);\n};\n"
     after = before.replace("int v);", "int v = 0);")
@@ -1095,6 +1096,15 @@ def test_a_prototype_in_a_class_with_no_row_is_not_placed_on_a_free_function(
         (tmp_path / str(sub)).mkdir()
         rows = _rows("src/widget.cpp", cpp)  # no row of the header
         assert _place_header(tmp_path / str(sub), path, before, after, rows) == want, sub
+    # a method of a class the index holds leaves the name ambiguous all the same
+    header = before + "int clamp(int value);\n"
+    (tmp_path / "known").mkdir()
+    rows = [*_rows(path, header), *_rows("src/widget.cpp", free + method)]
+    changed = header.replace("int value);", "int value = 0);")
+    assert _place_header(tmp_path / "known", path, header, changed, rows) == (
+        [(8, 8, "removed"), (8, 8, "added")],
+        [],
+    )
 
 
 def test_a_hidden_friend_body_is_the_friend_function_not_the_class(tmp_path: Path) -> None:
@@ -1292,6 +1302,12 @@ def test_a_line_inside_a_python_decorator_stays_unmapped(tmp_path: Path) -> None
     after = keyed.replace('"ok"', '"fine"')
     got = _place_header(tmp_path / "k", path, keyed, after, _rows(path, keyed))
     assert got == ([(7, 7, "removed"), (7, 7, "added")], [])
+    # a `#` in a string of the line above starts no comment: that line ends with `,`
+    hashed = before.replace('"name",', '"#name",').replace('mode="before",', 'mode="before"')
+    (tmp_path / "h").mkdir()
+    after = hashed.replace('"before"', '"after"')
+    got = _place_header(tmp_path / "h", path, hashed, after, _rows(path, hashed))
+    assert got == ([(6, 6, "removed"), (6, 6, "added")], [])
 
 
 def test_a_line_between_two_inline_methods_is_placed_on_their_class(tmp_path: Path) -> None:

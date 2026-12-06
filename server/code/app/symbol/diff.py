@@ -1118,7 +1118,9 @@ def _python_member_line(text: str, prev: str) -> bool:
     decorator and a `return` line are not shaped as either."""
     if text.count('"""') % 2 or text.count("'''") % 2:
         return False
-    p = prev.split("#", 1)[0].rstrip()
+    p = _py_code(prev)
+    if p is None:
+        return False
     if _PY_STRING.match(text) is not None:
         # a docstring sits right below the class's head; a string line below another
         # line ending with `:` (a dict key, an `if`) is a value's or an argument's
@@ -1128,10 +1130,26 @@ def _python_member_line(text: str, prev: str) -> bool:
     return p != "" and _closed(text) and _closed(p)
 
 
+# A Python string literal on one line, whose text (a `#`, a bracket) is no code.
+_PY_LITERAL = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'")
+
+
+def _py_code(line: str) -> str | None:
+    """A Python line's code: its string literals emptied and its comment dropped. None
+    when a quote is left open, as in a line of a string that spans lines, whose code is
+    not known."""
+    code = _PY_LITERAL.sub('""', line)
+    code = code.split("#", 1)[0].rstrip()
+    return None if any(q in code.replace('""', "") for q in "\"'") else code
+
+
 def _closed(line: str) -> bool:
-    """Whether a Python line, its comment dropped, leaves no bracket open, closes none it
-    did not open and does not end with `,`, which continues a bracketed list."""
-    code = line.split("#", 1)[0].rstrip()
+    """Whether a Python line, its strings and comment dropped (`_py_code`), leaves no
+    bracket open, closes none it did not open and does not end with `,`, which continues
+    a bracketed list."""
+    code = _py_code(line)
+    if code is None:
+        return False
     depth = 0
     for c in code:
         depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(c, 0)

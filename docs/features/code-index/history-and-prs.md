@@ -438,12 +438,13 @@ uncovered one answers `gaps`.
   sits outside the diff's files, with a nested class's row in them, reads as one). A
   function in a scope the diff's files show nothing about may be a method of a class
   declared elsewhere, so a file-scope prototype is not placed on it, nor on a free
-  function of its name when those files also hold such a function of the name (the line
-  may sit in the body of a class whose head the parser does not read, and so has no row,
-  declaring that method), and one the compiler tier names in an anonymous namespace is
-  not placed either. A prototype whose function the diff's files do not define stays a
-  change, in a class body too: its defaults and parameters reach the function's callers,
-  which a claim on the class does not decide. So does a prototype in a class body when a
+  function of its name when those files also define a function of the name not known to
+  be free, a method of a class the index holds included (the line may sit in the body of
+  a class whose head the parser does not read, and so has no row, declaring that
+  method), and one the compiler tier names in an anonymous namespace is not placed
+  either. A prototype whose function the diff's files do not define stays a change, in a
+  class body too: its defaults and parameters reach the function's callers, which a
+  claim on the class does not decide. So does a prototype in a class body when a
   function of its name sits in a scope nested in the class, which it may declare
   instead, and a class-body line that names something before a `(` but is not read as a
   prototype (a default argument written with braces). A trailing `//` comment is not
