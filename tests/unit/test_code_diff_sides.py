@@ -567,6 +567,11 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("    * co_await next_value", "src/a.cpp", False),
         ("    * new row", "src/a.cpp", False),
         ("    * delete row", "src/a.cpp", False),
+        ("    * NONNULL ptr", "src/a.h", False),
+        ("    * const foo", "src/a.h", False),
+        ("    * volatile foo", "src/a.h", False),
+        ("  * @param MAX_ROWS the cap", "src/a.cpp", True),
+        ("  * @brief new row", "src/a.cpp", True),
         ("    * buf unused;", "src/a.h", False),
         ("    * buf unused,", "src/a.h", False),
         ("    * \\U000003C0", "src/a.cpp", False),
@@ -609,9 +614,8 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     """A comment or a blank line put below or taken from below an unchanged `M(a) \\`
     (or `??/`) moves where the macro ends, in C++ and in Python a statement: the hunk
     shows that line above the run. With no context the line above is not shown, so a
-    comment starting the run may sit below such a line; one at the top of the file has
-    none above it. A blank line there stays exempt, and a comment below it is no
-    change: the blank line ends the macro first."""
+    comment starting the run, or below only blank lines of it, may sit below such a line;
+    one at the top of the file has none above it. A blank line there stays exempt."""
     cpp = "@@ -1,3 +1,4 @@\n #define LIST(M) \\\n     M(a) \\\n+    // note\n     M(b)\n"
     py = "@@ -3,2 +3,3 @@\n x = a + \\\n+\n     b\n"
     trigraph = "@@ -1,2 +1,3 @@\n #define LIST(M) ??/\n+// note\n     M(b)\n"
@@ -619,6 +623,7 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     bare = "@@ -2,0 +3 @@\n+    // note\n"
     bare_blank = "@@ -2,0 +3,2 @@\n+\n+    // note\n"
     bare_removed = "@@ -3 +2,0 @@\n-    // note\n"
+    bare_blank_removed = "@@ -2,2 +1,0 @@\n-\n-// c\n"
     cases = (
         ("src/l.cpp", cpp, (3, 3, "added")),
         ("src/l.py", py, (4, 4, "added")),
@@ -626,6 +631,8 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
         ("src/l.cpp", removed, (3, 3, "removed")),
         ("src/l.cpp", bare, (3, 3, "added")),
         ("src/l.cpp", bare_removed, (3, 3, "removed")),
+        ("src/l.cpp", bare_blank, (4, 4, "added")),
+        ("src/l.cpp", bare_blank_removed, (3, 3, "removed")),
         ("src/l.cpp", cpp.replace("// note", ""), (3, 3, "added")),
     )
     for path, hunk, line in cases:
@@ -642,9 +649,8 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     shown = "@@ -1,2 +1,3 @@\n int a;\n+// note\n int b;\n"
     _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{shown}")
     assert unmapped_lines([], changes) == {}
-    # at the top of the file no line is above the run, and below a blank line the comment
-    # starts nothing
-    for top in ("@@ -0,0 +1,2 @@\n+\n+// note\n", "@@ -1 +0,0 @@\n-// note\n", bare_blank):
+    # at the top of the file no line is above the run
+    for top in ("@@ -0,0 +1,2 @@\n+\n+// note\n", "@@ -1 +0,0 @@\n-// note\n"):
         _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{top}")
         assert unmapped_lines([], changes) == {}, top
 

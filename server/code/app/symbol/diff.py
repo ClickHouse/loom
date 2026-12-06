@@ -84,20 +84,28 @@ def inert_lines(
     doxygen comment line (`_comment_line`). A blank or comment line after a line that
     continues (`_CONTINUES`: a changed line above it, or the hunk's line above its run,
     `continued`) ends that line's macro or statement, so it is a change; so is a comment
-    that starts a run the hunk shows no line above (`unseen`), which may sit below such
-    a line (a blank line there is exempt); and so is a blank Python line on line 1 or 2,
-    or a blank shell line on line 1, which moves the lines an interpreter line and an
-    encoding cookie are read on. A line of another language is inert only when blank: a
-    Python `#` line may sit inside a module's string. The rule reads the changed lines
-    and the line above each run alone: a comment-like C++ line inside a raw string
-    literal or a macro argument, or a declarator line whose macro is spelled in lower
-    case or as one capital, reads as a comment, as a blank one does."""
+    that starts a run the hunk shows no line above (`unseen`), or follows only blank
+    lines of one, which may sit below such a line (a blank line there is exempt); and so
+    is a blank Python line on line 1 or 2, or a blank shell line on line 1, which moves
+    the lines an interpreter line and an encoding cookie are read on. A line of another
+    language is inert only when blank: a Python `#` line may sit inside a module's
+    string. The rule reads the changed lines and the line above each run alone: a
+    comment-like C++ line inside a raw string literal or a macro argument, or a
+    declarator line whose macro is spelled in lower case or as one capital, reads as a
+    comment, as a blank one does."""
     lang = lang_for_path(path)
     blank = {n for n, t in lines.items() if is_blank(t)}
     quiet: set[int] = set()
     if lang == "cpp":
         quiet = {n for n, t in lines.items() if _comment_line(t.strip(_ASCII_SPACE))}
-    quiet = (quiet - unseen) | blank
+    # a blank line in an unseen position stays exempt, so a comment below only blank lines
+    # of the run is unseen too: it keeps a change there visible
+    shielded = set(unseen)
+    for n in unseen:
+        while n in blank and n + 1 in lines:
+            n += 1
+            shielded.add(n)
+    quiet = (quiet - shielded) | blank
     if lang == "python":
         quiet -= {1, 2}  # the lines an interpreter line and an encoding cookie are read on
     elif lang == "shell":

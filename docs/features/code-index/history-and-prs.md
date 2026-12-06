@@ -368,16 +368,17 @@ line on the first, where it moves the lines an interpreter line and an encoding 
 are read on. In C++, Python and shell, a blank line or a comment below a line that ends
 with `\` (or `??/`, which the rule reads as one in every language) ends that line's
 macro or statement, so it is a change, and so is a comment that starts a run the hunk
-shows no line above (a diff with no context), except at the top of the file, since it
-may sit below such a line. A blank line there is exempt. A brace, a namespace line, an
-access specifier and an `#include` are code: each can move unchanged code into another
-scope or change which overload it calls. A comment in another language is a change,
-since the compiler reads some (a Go build constraint, a cgo preamble, a TypeScript
-reference). A prototype or a call in a class body can change what the class holds. A
-registration above a changed signature, or a member below a function's closing line, is
-in no function at the side that holds it. The rule reads the changed lines and the line
-above each run alone, so a blank line inside a multi-line string or a heredoc, a
-comment-like line inside a C++ raw string or a macro argument, or a declarator line
+shows no line above (a diff with no context), or follows only blank lines of such a run,
+except at the top of the file, since it may sit below such a line. A blank line there is
+exempt, so the comment below it is what keeps such a change visible. A brace, a
+namespace line, an access specifier and an `#include` are code: each can move unchanged
+code into another scope or change which overload it calls. A comment in another language
+is a change, since the compiler reads some (a Go build constraint, a cgo preamble, a
+TypeScript reference). A prototype or a call in a class body can change what the class
+holds. A registration above a changed signature, or a member below a function's closing
+line, is in no function at the side that holds it. The rule reads the changed lines and
+the line above each run alone, so a blank line inside a multi-line string or a heredoc,
+a comment-like line inside a C++ raw string or a macro argument, or a declarator line
 whose macro is spelled in lower case or as one capital (`* buf unused`), reads as blank
 or as a comment.
 
