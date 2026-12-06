@@ -372,6 +372,40 @@ async def head_revisions(
     }
 
 
+class HeadHash(NamedTuple):
+    """A head's version, the `content_sha256` its row stores and the user it belongs to."""
+
+    version: int
+    deleted: bool
+    content_sha256: str
+    user_id: str
+
+
+async def head_hashes(org: str, namespace: str, uris: Sequence[str]) -> dict[str, HeadHash]:
+    """The stored content hash and the user of each head among these sources (deleted
+    ones included), read without the title or the text of the row."""
+    uris = [u for u in uris if not pg.unstorable(u)]
+    if not uris or pg.unstorable([org, namespace]):
+        return {}
+    got = await pg.fetch(
+        "SELECT source_uri, version, deleted, user_id, "
+        "row->>'content_sha256' AS content_sha256 FROM loom.knowledge_heads "
+        "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[])",
+        org,
+        namespace,
+        sorted(set(uris)),
+    )
+    return {
+        str(r["source_uri"]): HeadHash(
+            int(r["version"]),
+            bool(r["deleted"]),
+            str(r["content_sha256"] or ""),
+            str(r["user_id"]),
+        )
+        for r in got
+    }
+
+
 async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[str, str], Serving]:
     """What the heads of these (namespace, source_uri) pairs serve, in one read; a pair
     with no head (or a key Postgres cannot store, which holds none) is absent."""

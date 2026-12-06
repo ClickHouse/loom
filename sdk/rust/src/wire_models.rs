@@ -2781,6 +2781,8 @@ pub struct KnowledgeGetOutput {
     pub parser: Option<String>,
     #[serde(default = "default_knowledge_get_output_coverage")]
     pub coverage: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_knowledge_get_output_content_sha256")]
+    pub content_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61007,6 +61009,8 @@ impl SkillSaveInput {
 pub enum StewardshipItemTargetKind {
     #[serde(rename = "memory")]
     Memory,
+    #[serde(rename = "document")]
+    Document,
     #[serde(rename = "namespace")]
     Namespace,
 }
@@ -61156,6 +61160,8 @@ pub struct StewardshipAssignOutput {
 pub enum StewardshipAssignInputTargetKind {
     #[serde(rename = "memory")]
     Memory,
+    #[serde(rename = "document")]
+    Document,
     #[serde(rename = "namespace")]
     Namespace,
 }
@@ -61291,6 +61297,8 @@ pub struct StewardshipGetOutput {
 pub enum StewardshipGetInputTargetKind {
     #[serde(rename = "memory")]
     Memory,
+    #[serde(rename = "document")]
+    Document,
     #[serde(rename = "namespace")]
     Namespace,
 }
@@ -61534,6 +61542,8 @@ pub struct StewardshipReviewOutput {
 pub enum StewardshipReviewInputTargetKind {
     #[serde(rename = "memory")]
     Memory,
+    #[serde(rename = "document")]
+    Document,
     #[serde(rename = "namespace")]
     Namespace,
 }
@@ -66803,6 +66813,9 @@ fn default_knowledge_get_output_parser() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_coverage() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_content_sha256() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_hit_namespace() -> String {

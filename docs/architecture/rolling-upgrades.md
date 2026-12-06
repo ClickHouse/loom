@@ -1375,7 +1375,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     and `stewardship.review` with a 503 and a 30-second retry; `stewardship.list` and
     `stewardship.get` are served, and N-1 serves none of the four. A build with the
     table and without `stewardship.review` answers 404 for it and reads the `review`
-    rows a newer replica wrote. No row exists before the fleet is on N,
+    rows a newer replica wrote. A build that knows no `document` target (no migration:
+    `target_kind` is a plain string in the table) tolerates the rows a newer replica
+    writes for one. It compares the kind as a string before it builds an item, so its
+    `stewardship.list` leaves document items out of its rows and its counts, and it
+    answers 422 `VALIDATION_FAILED` for `target_kind=document` on `stewardship.get`,
+    `stewardship.assign` and `stewardship.review`; a retry that reaches a newer
+    replica is served. Its admission of a memory does not count document items, so
+    while both builds serve, a namespace can pass the 500-item ceiling, and a
+    namespace that reaches 1,000 items fails its list on both builds until an admin
+    ends items with `review_every_days=0`. A dashboard page loaded from the older
+    build draws a document item a newer replica lists as a memory row, whose actions
+    address a memory of that key and write nothing to the document's item; reload the
+    page once the roll ends. After a rollback the document items stay stored and
+    unlisted, and both erasure steps still cover them, since neither selects by kind.
+    No row exists before the fleet is on N,
     so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
     erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
     them; request it again once N serves alone

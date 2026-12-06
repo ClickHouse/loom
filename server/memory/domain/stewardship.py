@@ -16,7 +16,7 @@ from typing import Any, Literal, get_args
 from server.core.principals import GROUP, has_aliases
 from server.memory.domain.temporal_sql import served_statuses
 
-TargetKind = Literal["memory", "namespace"]
+TargetKind = Literal["memory", "document", "namespace"]
 # The first rule that matches, in this order, is the item's state.
 State = Literal[
     "missing",
@@ -31,8 +31,9 @@ State = Literal[
 Problem = Literal["unassigned", "steward_revoked", "steward_no_grant", "group_inactive"]
 Result = Literal["confirmed", "correction_requested", "needs_evidence"]
 # Why a target has no reviewable head: no live shared row the namespace serves, a
-# high-sensitivity row, or a value over REVIEWED_VALUE_MAX_BYTES.
-Unavailable = Literal["absent", "high", "size"]
+# high-sensitivity row, a value over REVIEWED_VALUE_MAX_BYTES, or a document stored
+# without a content hash.
+Unavailable = Literal["absent", "high", "size", "unhashed"]
 
 STATES: tuple[State, ...] = get_args(State)
 PROBLEMS: tuple[Problem, ...] = get_args(Problem)
@@ -77,7 +78,8 @@ class Review:
 @dataclass(frozen=True)
 class Head:
     """A target's live head as stewardship reads it. `unavailable` names why it takes
-    no review; a reviewable head carries the hash memory.get serves."""
+    no review; a reviewable head carries the hash memory.get serves for a memory and
+    knowledge.get for a document."""
 
     unavailable: Unavailable | None = None
     content_sha256: str = ""
@@ -99,6 +101,21 @@ def head_of(row: Mapping[str, Any] | None) -> Head | None:
     if not row["content_sha256"]:
         return None
     return Head(content_sha256=row["content_sha256"], version=int(row["version"]))
+
+
+def document_head_of(head: tuple[int, str, str] | None) -> Head:
+    """The head of a document target from its row version, stored content hash and
+    user; ABSENT for no live document and for one user's document, which is not the
+    namespace's own. A row stored without a hash is `unhashed`: no review can bind
+    it."""
+    if head is None:
+        return ABSENT
+    version, content_sha256, user_id = head
+    if user_id != "-":
+        return ABSENT
+    if not content_sha256:
+        return Head(unavailable="unhashed")
+    return Head(content_sha256=content_sha256, version=version)
 
 
 def is_group(steward: str) -> bool:
