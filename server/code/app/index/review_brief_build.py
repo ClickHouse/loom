@@ -858,13 +858,13 @@ async def _run_first_row(
     call: CallOp, inp: BriefInputs, paths: list[str], diff: str, *, moved: bool
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """(the `run_first` row of the tests section, the read of it that raised): the first
-    tests code.test_gate lists for the PR's diff (`run_first`), None when it lists and
-    counts none. The gate reads a diff's old side as the revision the index holds, so `diff`
-    is the one code.impact reads: a merged PR's reversed, an open PR's as written; `moved`
-    says it may have mapped a source file's lines onto rows of another revision. A test file
-    the PR deletes or renames away is no test to run, and its row is neither listed nor
-    counted. A read that raised only keeps the brief unstored, and a refused one leaves the
-    row out."""
+    `must_run` tests code.test_gate lists for the PR's diff (`run_first`), None when it
+    lists and counts none. The gate reads a diff's old side as the revision the index holds,
+    so `diff` is the one code.impact reads: a merged PR's reversed, an open PR's as written;
+    `moved` says it may have mapped a source file's lines onto rows of another revision. A
+    test file the PR deletes or renames away is no test to run, and its row is neither
+    listed nor counted. A read that raised only keeps the brief unstored, and a refused one
+    leaves the row out."""
     if not (paths or diff):
         return None, []
     try:

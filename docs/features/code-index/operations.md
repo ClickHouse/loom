@@ -788,20 +788,22 @@ test reaches the change only through another definition says `false`: a test hel
 of two or more calls, a call of the function a touched nested function is defined in (which
 need not run the nested one), or an override or a subclass, as a test double is. So does one
 whose only use of the change is a teardown: a destructor (`~Name` in C++), Python's
-`__del__` or an xUnit teardown hook (`tearDown`, `TearDown`, `teardown_method`), which runs
-after every test of its class whatever the test does. A shell script has no teardown
-definition (a `trap` handler is any function), so the rule names none there. The other
-`stem_partner` rows, and the `test_map` and `file_neighbor` rows, say `false` too. Those
-rows may not run the changed code, and a caller with a budget can leave them out. A coverage
-run or a changed test file makes a row `true` whatever the call chains say.
+`__del__` or an xUnit teardown hook (`tearDown`, `TearDown`, `teardown_method`), matched by
+its whole name. A teardown runs under every test of its class, so its use of the change
+points at no one test to run first. A shell script has no teardown definition (a `trap`
+handler is any function), so the rule names none there. The other `stem_partner` rows, and
+the `test_map` and `file_neighbor` rows, say `false` too. Those rows may not run the changed
+code, and a caller with a budget can leave them out. A coverage run or a changed test file
+makes a row `true` whatever the call chains say.
 
 The compiler tier gives a C++ call to the nearest definition before its line, so a test
 macro that declares a class, its destructor and its test body on one line, as GoogleTest's
 `TEST` does, has the body's calls given to the destructor. For a test named as a teardown,
-the gate reads where the parser tier holds each of its calls: a call inside a definition
-that is no teardown (the test body) is that definition's, and the row's `evidence` names it;
-the test is a teardown only when a teardown holds every call, or no parser-tier definition
-does.
+the gate reads where the parser tier holds each of its calls. The test is a teardown only
+when a parser-tier teardown is the innermost definition holding every call. A call inside a
+definition that is no teardown (the test body) is that definition's, and the row's
+`evidence` names it; a call no parser-tier row holds keeps the compiler tier's attribution,
+and the test stays a test.
 
 A review brief names the first five `must_run` tests of this list, one per test, in its
 `tests` section's `run_first` row, and counts the leads it leaves out ([review

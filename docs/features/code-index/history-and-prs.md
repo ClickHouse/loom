@@ -595,34 +595,36 @@ section's `note` gives both counts.
 
 The first `tests` row, `kind: "run_first"`, names the tests to run first: the first five
 tests `code.test_gate` lists for the PR's diff that say `must_run`, in its order, the
-strongest evidence first. A lead is never listed. Files that share a run command are one
-test, and a file with no run command joins the first test that holds a file of its directory
-and name up to the first dot (a case's expected output beside its script; a dotfile's whole
-name); files with different run commands are never one test. A test of several files names
-its first five in `test_paths` and counts them in `test_paths_total`. Each test carries its
-run command (`run`, with `run_unknown: true` when the gate knows none) and the gate's `why`
-and `evidence` for its first file. The brief reads the gate's first 200 rows.
+strongest evidence first. A lead is listed only inside such a test, as a file its run
+command runs too. Files that share a run command are one test, and a file with no run
+command joins the first test that holds a file of its directory and name up to the first dot
+(a case's expected output beside its script; a dotfile's whole name); files with different
+run commands are never one test. A test of several files names its first five in
+`test_paths` and counts them in `test_paths_total`. Each test carries its run command
+(`run`, with `run_unknown: true` when the gate knows none) and the gate's `why` and
+`evidence` for its first file. The brief reads the gate's first 200 rows.
 `must_run_left_out` counts the `must_run` files the gate holds under none of the five, and
-`leads_left_out` the gate's other test files, which `code.test_gate` lists. `note` says
-both, and says plainly when no test is tied to the change itself. A file past those 200
-rows and a lead the gate cut are counted whatever their run command, and the gate's count of
-cut leads is a lower bound. The row says `cut: true` when the gate did not read the
-whole change, or read a changed source file on another revision: a changed file is missing
-from the gate's `changed_files` (the files it read), the diff is longer than 200,000
-characters, the gate's causes say `truncated` (its call-graph walk or coverage read was
-cut), or a changed source file is drifted (the index holds it at another revision than the
-diff's old side, so its lines may map onto other definitions) or the drift read failed, or
-the brief was built with no diff (from its changed paths alone), when its list may name a
-file the PR deletes. Its list and counts are then of what it read. The gate reads test links
-at the revision the index holds, as the claim rows do, so the brief of a merged PR built
-after the index moved past it can name a test added since. A test file the PR deletes or
-renames away is no test to run: with the diff, its row among those the brief reads is
-neither listed nor counted. The row is advice no verdict rests on: a read of the gate that
-raised keeps the brief unstored, and a refused read, or a gate that lists and counts no
-test, leaves the row out. A gate that names no `must_run` test, or only deleted ones, but
-counts other tests or the leads it cut gives a row with no tests, their count in
-`leads_left_out` and a `note` that no test is tied to the change itself. A brief stored with
-no `run_first` row says nothing of the tests to run first: `code.test_gate` lists them.
+`leads_left_out` the gate's other test files under none of them, every one that does not say
+`must_run`, which `code.test_gate` lists or counts. `note` says both, and says plainly when
+no test is tied to the change itself. A file past those 200 rows and a lead the gate cut are
+counted whatever their run command, and the gate's count of cut leads is a lower bound. The
+row says `cut: true` when the gate did not read the whole change, or read a changed source
+file on another revision: a changed file is missing from the gate's `changed_files` (the
+files it read), the diff is longer than 200,000 characters, the gate's causes say
+`truncated` (its call-graph walk or coverage read was cut), or a changed source file is
+drifted (the index holds it at another revision than the diff's old side, so its lines may
+map onto other definitions) or the drift read failed, or the brief was built with no diff
+(from its changed paths alone), when its list may name a file the PR deletes. Its list and
+counts are then of what it read. The gate reads test links at the revision the index holds,
+as the claim rows do, so the brief of a merged PR built after the index moved past it can
+name a test added since. A test file the PR deletes or renames away is no test to run: with
+the diff, its row among those the brief reads is neither listed nor counted. The row is
+advice no verdict rests on: a read of the gate that raised keeps the brief unstored, and a
+refused read, or a gate that lists and counts no test, leaves the row out. A gate that names
+no `must_run` test, or only deleted ones, but counts other tests or the leads it cut gives a
+row with no tests, their count in `leads_left_out` and a `note` that no test is tied to the
+change itself. A brief stored with no `run_first` row says nothing of the tests to run
+first: `code.test_gate` lists them.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier

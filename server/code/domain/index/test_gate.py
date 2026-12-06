@@ -22,25 +22,25 @@ module says so in `named_for` whatever its kind.
 A call-chain row whose file holds no test that uses a touched definition itself (a test that
 uses one only through a helper, a chain of two or more calls, a call of the function a
 touched nested function is defined in, an override or a subclass, a teardown), a test-map
-row and a neighbour are leads, not links:
-a base class every test reaches through its subclasses, a test double, a suite that calls
-every function of a directory, a file half the suite calls into. The file named after an
-edited module is never one. A test file (`is_test_path`: a test directory or a test-named
-file) is read as a test, except a definition other tests call or take as a fixture: such a
-helper (a `conftest.py` fixture, a builder) is support, and a file whose only use of the
-change is a helper is a lead (`use_nodes`). No path tells a helper from a test, so a helper
-whose callers the walk does not read (at its last hop, or past a hop's row limit) reads as a
-test, and a test another test calls as a helper. A teardown (`is_teardown`: a destructor, an
-xUnit teardown hook) runs after every test of its class whatever the test does, so its use
-of the change ties no test to it. A row that is neither a lead nor a stem
-partner, or that is the named file, says `must_run`: those rows come first and are the tests
-to run first. At most `SHORT_LIST` leads are named, the strongest first, beside every row of
-another kind, and `tests_unnamed` counts the rest. Test-map rows are ranked by what ties the
-test to the edited file (`_map_class`): a co-change, then a name, then a coverage run alone,
-so a suite every function's file maps to falls behind the tests that name the file. The cut
-never falls between neighbours the order cannot tell apart: seven files that each call one
-definition of the file name none. A chain links a test to a touched definition, so chains of
-one strength are cut by path: a change a chain links a test to always names one.
+row and a neighbour are leads, not links: a base class every test reaches through its
+subclasses, a test double, a suite that calls every function of a directory, a file half the
+suite calls into. The file named after an edited module is never one. A test file
+(`is_test_path`: a test directory or a test-named file) is read as a test, except a
+definition other tests call or take as a fixture: such a helper (a `conftest.py` fixture, a
+builder) is support, and a file whose only use of the change is a helper is a lead
+(`use_nodes`). No path tells a helper from a test, so a helper whose callers the walk does
+not read (at its last hop, or past a hop's row limit) reads as a test, and a test another
+test calls as a helper. A teardown (`is_teardown`: a destructor, an xUnit teardown hook)
+runs under every test of its class, so its use of the change points at no one test to run
+first. A row that is neither a lead nor a stem partner, or that is the named file, says
+`must_run`: those rows come first and are the tests to run first. At most `SHORT_LIST` leads
+are named, the strongest first, beside every row of another kind, and `tests_unnamed` counts
+the rest. Test-map rows are ranked by what ties the test to the edited file (`_map_class`):
+a co-change, then a name, then a coverage run alone, so a suite every function's file maps
+to falls behind the tests that name the file. The cut never falls between neighbours the
+order cannot tell apart: seven files that each call one definition of the file name none. A
+chain links a test to a touched definition, so chains of one strength are cut by path: a
+change a chain links a test to always names one.
 
 A static graph cannot prove that no test runs a definition: tests reach code through
 fixtures, string dispatch and public entry points the graph holds no edge for. So only a
@@ -114,16 +114,21 @@ def is_test_named(path: str) -> bool:
     return bool(_TEST_FILE_RE.search((path or "").strip().lstrip("./")))
 
 
-_TEARDOWN_RE = re.compile(r"^(~|__del__$|(async_?)?tear_?down)", re.IGNORECASE)
+# the whole name: `TearDownReleasesConnections` is a test of a teardown, not one
+_TEARDOWN_RE = re.compile(
+    r"~.+|__del__|(async)?tear_?down(class|module|testsuite|testcase)?"
+    r"|teardown_(method|function|class|module)",
+    re.IGNORECASE,
+)
 
 
 def is_teardown(qualified_name: str) -> bool:
     """Whether a definition tears an object or a test down, by the rule of its language: a
     C++ destructor (`~Name`: no other language puts `~` in a name), Python's `__del__`, and
     an xUnit teardown hook (`tearDown`, `TearDown`, `tearDownClass`, `teardown_method`,
-    `asyncTearDown`)."""
+    `asyncTearDown`), by its whole name."""
     name = re.split(r"::|\.", qualified_name or "")[-1]
-    return bool(_TEARDOWN_RE.match(name))
+    return bool(_TEARDOWN_RE.fullmatch(name))
 
 
 def _stem(path: str) -> str:
@@ -320,23 +325,24 @@ def run_first(
     runs by the same command. A test carries its first row's path, `why` and `evidence`,
     and its run command; a test of several files names the first `_PATHS_SHOWN` and counts
     them all. `must_run_left_out` counts the gate's `must_run` files under no listed test,
-    and `leads_left_out` its other files under none, which `code.test_gate` lists; `note`
-    says both, and says plainly when no test is tied to the change. `tests_total`,
+    and `leads_left_out` its other test files under none, every one that does not say
+    `must_run`, which `code.test_gate` lists or counts; `note` says both, and says plainly
+    when no test is tied to the change. `tests_total`,
     `must_run_total` and `tests_unnamed` are the gate's counts of the rows `tests` was cut
     from: a row past `tests` and a lead the gate cut are counted, and the cut leads are a
     lower bound."""
     listed = [g for g in _test_groups(tests) if g[0].get("must_run")][:RUN_FIRST]
     shown = [r for rows in listed for r in rows]
     tied = sum(1 for r in shown if r.get("must_run"))
-    left = max(0, must_run_total - tied)
-    leads = max(0, tests_total + tests_unnamed - must_run_total - (len(shown) - tied))
+    left = must_run_total - tied
+    leads = tests_total + tests_unnamed - must_run_total - (len(shown) - tied)
     if listed:
         note = f"{len(listed)} test(s) tied to the change"
         note += f", {left} more tied file(s) left out" if left else ""
     else:
         note = "no test is tied to the change itself"
     if leads:
-        note += f"; {leads} lead(s) left out: code.test_gate lists them"
+        note += f"; {leads} lead(s) left out: code.test_gate lists or counts them"
     return {
         "tests": [
             {
@@ -513,7 +519,7 @@ def _test_rows(
     chains = {f["path"]: f for f in static}
     uses = {str(f["path"]) for f in static if f["must"]}  # their rows are no leads
     # a lead whose test uses the change through a helper comes before one that reaches it
-    helped = {str(f["path"]) for f in static if f["uses"]}
+    helped = {str(f["path"]) for f in static if f["uses"] and not f["node"].get("teardown")}
 
     # 2. tests a coverage run measured executing a touched definition. A file a call chain
     # links too keeps the chain's test name, `hop` and `callers`.

@@ -252,10 +252,11 @@ async def _teardowns(
     definitions (`lines`) a teardown holds. The compiler tier gives a call to the nearest
     definition before its line, so a C++ test macro that declares a class, its destructor
     and its test body on one line has the body's calls given to the destructor. The parser
-    tier knows where each body ends: a use whose line the innermost parser-tier definition
-    holding it is no teardown belongs to that definition, which the node then names in
-    `caller`; a node whose every use a teardown holds, or no parser-tier definition does,
-    says `teardown`. One read of the parser tier's definitions of their files."""
+    tier knows where each body ends: a node says `teardown` only when a parser-tier teardown
+    is the innermost definition holding every one of its uses. A use the parser tier holds
+    in a definition that is no teardown is that definition's, which the node names in
+    `caller`; a use no parser row read holds (a file the parser tier lacks, a read the
+    store cut) keeps the compiler tier's attribution, and the node stays a test."""
     if not lines:
         return
     paths = sorted({str(impacted[sid]["path"]) for sid in lines})
@@ -268,10 +269,11 @@ async def _teardowns(
     for sid, at in lines.items():
         node = impacted[sid]
         held = [_innermost(by_path.get(str(node["path"]), []), line) for line in sorted(at)]
-        caller = next((h for h in held if h and not is_teardown(str(h["qualified_name"]))), None)
-        if caller is None:
+        if all(h is not None and is_teardown(str(h["qualified_name"])) for h in held):
             node["teardown"] = True
-        else:
+            continue
+        caller = next((h for h in held if h and not is_teardown(str(h["qualified_name"]))), None)
+        if caller is not None:
             node["caller"] = str(caller["qualified_name"])
 
 
@@ -364,15 +366,20 @@ async def link_tests(
     if walk_only:
         impacted, capped, _ = await walk
         return Links(impacted=impacted, capped=capped)
-    (impacted, capped, teardown), near, (measured, coverage, cut), named = await asyncio.gather(
-        walk,
+
+    async def walked() -> tuple[dict[str, dict[str, Any]], bool]:
+        impacted, capped, lines = await walk
+        await _teardowns(repo, org, ns, impacted, lines)
+        return impacted, capped
+
+    (impacted, capped), near, (measured, coverage, cut), named = await asyncio.gather(
+        walked(),
         repo.test_files_calling(
             org, ns, _other_definitions(others or symbol_rows, roots), limit=neighbors
         ),
         _coverage(repo, org, ns, touched),
         named_tests(repo, org, ns, _source_paths(symbol_rows)),
     )
-    await _teardowns(repo, org, ns, impacted, teardown)
     return Links(
         impacted=impacted,
         capped=capped or cut,

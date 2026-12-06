@@ -866,7 +866,7 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     }
     assert (first["must_run_left_out"], first["leads_left_out"]) == (0, 9)
     assert first["note"] == (
-        "1 test(s) tied to the change; 9 lead(s) left out: code.test_gate lists them"
+        "1 test(s) tied to the change; 9 lead(s) left out: code.test_gate lists or counts them"
     )
     gate_body = next(b for op, b in calls.calls if op == "code.test_gate")
     # read from the merge commit, which the index holds, as impact reads it

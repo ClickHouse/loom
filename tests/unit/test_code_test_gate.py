@@ -267,7 +267,8 @@ def test_run_first_lists_only_tests_tied_to_the_change_in_the_gates_order() -> N
     # 5 of the 9 rows are listed; 4 leads and the 3 cut ones are left out
     assert (out["must_run_left_out"], out["leads_left_out"]) == (0, 7)
     assert (
-        out["note"] == "3 test(s) tied to the change; 7 lead(s) left out: code.test_gate lists them"
+        out["note"]
+        == "3 test(s) tied to the change; 7 lead(s) left out: code.test_gate lists or counts them"
     )
     # with more must-run tests than the list holds, the rest are counted
     must = [_gate_row(f"pkg/m{i}/m_test.go", "coverage", True) for i in range(7)]
@@ -290,7 +291,7 @@ def test_run_first_of_leads_only_names_none_and_says_so() -> None:
     out = tg.run_first(leads, tests_total=2, must_run_total=0, tests_unnamed=4)
     assert out["tests"] == [] and (out["must_run_left_out"], out["leads_left_out"]) == (0, 6)
     assert out["note"] == (
-        "no test is tied to the change itself; 6 lead(s) left out: code.test_gate lists them"
+        "no test is tied to the change itself; 6 lead(s) left out: code.test_gate lists or counts them"
     )
     none = tg.run_first([], tests_total=0, must_run_total=0, tests_unnamed=0)
     assert none["note"] == "no test is tied to the change itself"

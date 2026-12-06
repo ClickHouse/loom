@@ -16,21 +16,20 @@ from server.code.api.models_common import _CodeIdentity, _drop_unset_resolved_by
 
 
 class CodeTestGateInput(_CodeIdentity):
-    """The pre-PR question in one call: for THIS change, which tests must run, and
-    which touched definitions no test is shown to run. Diff-shaped like code.impact
-    (files and/or a unified diff); the answer is the tests, two lists of touched
-    definitions and one boolean, `obligations`, that a Stop hook or CI step can gate on.
-    Tests come back in EVIDENCE order — a changed test file, then tests a coverage run
-    measured executing a touched definition, then the test file named after an edited
-    Python module, then tests a call chain links to a touched definition, then the stem
-    partner of a changed source file, then the mined test map, then (while the list is
-    shorter than four) tests that call other definitions of the edited files — each row
-    saying why it is there and how to run it (or `run_unknown` when the harness is not
-    derivable from the path; never a guessed command). At most four leads (a call-chain row
-    whose test uses no touched definition, itself or through a test helper, a test-map row,
-    a neighbour) are named beside the other rows, with a lower bound on the rest in
-    `tests_unnamed`. Each row says `must_run`: the rows tied to the change itself come
-    first, and `must_run_total` counts them."""
+    """The pre-PR question in one call: for THIS change, which tests must run, and which
+    touched definitions no test is shown to run. Diff-shaped like code.impact (files and/or
+    a unified diff); the answer is the tests, two lists of touched definitions and one
+    boolean, `obligations`, that a Stop hook or CI step can gate on. Tests come back in
+    EVIDENCE order — a changed test file, then tests a coverage run measured executing a
+    touched definition, then the test file named after an edited Python module, then tests a
+    call chain links to a touched definition, then the stem partner of a changed source
+    file, then the mined test map, then (while the list is shorter than four) tests that
+    call other definitions of the edited files — each row saying why it is there and how to
+    run it (or `run_unknown` when the harness is not derivable from the path; never a
+    guessed command). At most four leads (a call-chain row whose test uses no touched
+    definition itself, a test-map row, a neighbour) are named beside the other rows, with a
+    lower bound on the rest in `tests_unnamed`. Each row says `must_run`: the rows tied to
+    the change itself come first, and `must_run_total` counts them."""
 
     # Changed file paths; a test file here is itself a test to run. Unioned with the
     # diff's paths; files and/or `diff` must be given.
@@ -184,37 +183,38 @@ class CodeTestGateOutput(BaseModel):
     # `links_to`, `confidence` the specificity of the test-map row that says so; when a call
     # chain links the file too, `evidence` names the chain's test and the row carries its
     # `hop`, `callers` and `via`), `static_call` (a call chain links its tests to a touched
-    # definition: `hop` of its surest test (one that uses a touched definition, itself or
-    # through a test helper, else the nearest), `callers` how many of its definitions the
-    # walk reaches, `links_to` naming up to ten of the definitions, `via` `constructor` when
-    # the test calls the class of a touched constructor or a subclass that inherits it,
-    # `enclosing` when it calls the function a touched nested function is defined in or
-    # `fixture` when it reaches through a fixture), `stem_partner` (its name holds the stem
-    # of a changed source file: `src_path`), `test_map` (mined history about the file:
-    # `src_path`, `confidence`, the methods that mined it in `evidence`; a co-change first,
-    # then a name, then a coverage run alone), `file_neighbor` (it calls `callees` other
-    # definitions of the edited files and says nothing about the touched ones; listed only
-    # while the other kinds leave fewer than four rows, and never more than fill the list to
-    # four). A row carries `named_for` when the file is the one test file named after an
-    # edited Python module (`test_foo.py` for `foo.py`, the path of the module): it comes
-    # right after the `changed_test` and `coverage` rows, as a `stem_partner` row unless a
-    # call chain links the file too. Within a kind a row that is no lead is first, then a
+    # definition: `hop` of its surest test (one that uses a touched definition itself, then
+    # one that uses it through a test helper, else the nearest), `callers` how many of its
+    # definitions the walk reaches, `links_to` naming up to ten of the definitions, `via`
+    # `constructor` when the test calls the class of a touched constructor or a subclass
+    # that inherits it, `enclosing` when it calls the function a touched nested function is
+    # defined in or `fixture` when it reaches through a fixture), `stem_partner` (its name
+    # holds the stem of a changed source file: `src_path`), `test_map` (mined history about
+    # the file: `src_path`, `confidence`, the methods that mined it in `evidence`; a
+    # co-change first, then a name, then a coverage run alone), `file_neighbor` (it calls
+    # `callees` other definitions of the edited files and says nothing about the touched
+    # ones; listed only while the other kinds leave fewer than four rows, and never more
+    # than fill the list to four). A row carries `named_for` when the file is the one test
+    # file named after an edited Python module (`test_foo.py` for `foo.py`, the path of the
+    # module): it comes right after the `changed_test` and `coverage` rows, as a
+    # `stem_partner` row unless a call chain links the file too. Within a kind a row that is
+    # no lead is first, then a lead whose test uses the change through a test helper, then a
     # file a call chain names a test in, the nearest hop before the others, then the file
     # linked to more of the touched definitions, then the one with more `callers` or
     # callees, then the surer test-map class, then the higher `confidence`. Each row says
     # `must_run`: true for a test tied to the change itself (a `changed_test` or `coverage`
     # row, a `static_call` row whose test file uses a touched definition itself, at one hop:
     # calls it or the class of a touched constructor, reads or writes it, or takes it as a
-    # fixture; the file named after an edited module, where the repository keeps its
-    # tests), which come first and are never cut as leads; false for a `static_call` row
-    # whose test reaches the change only through another definition (a test helper, a
-    # longer chain, a call of an enclosing function, which need not run the nested one, an
-    # override or a subclass, as a test double is) or a teardown (a destructor, `__del__`,
-    # an xUnit teardown hook), for the other
-    # `stem_partner` rows, and for `test_map` and `file_neighbor` rows: those may not run
-    # the changed code. With `at_commit` older than the head, a row the index derives whose
-    # file differs between that commit and the head carries `changed_since_at: true`; a
-    # `changed_test` row is the caller's own and carries none.
+    # fixture; the file named after an edited module, where the repository keeps its tests),
+    # which come first and are never cut as leads; false for a `static_call` row whose test
+    # reaches the change only through another definition (a test helper, a longer chain, a
+    # call of an enclosing function, which need not run the nested one, an override or a
+    # subclass, as a test double is) or a teardown (a destructor, `__del__`, an xUnit
+    # teardown hook), for the other `stem_partner` rows, and for `test_map` and
+    # `file_neighbor` rows: those may not run the changed code. With `at_commit` older than
+    # the head, a row the index derives whose file differs between that commit and the head
+    # carries `changed_since_at: true`; a `changed_test` row is the caller's own and carries
+    # none.
     tests: list[dict[str, Any]] = Field(default_factory=list)
     # Touched source definitions a coverage run measured unexecuted, at a commit the index
     # verified: {qualified_name, path, start_line, commit}. Empty without such a run. The
@@ -249,15 +249,15 @@ class CodeTestGateOutput(BaseModel):
     # Rows of `tests` before `limit` that say `must_run: true`: the tests to run first.
     must_run_total: int = 0
     # At least this many test files are left out of `tests` as leads: a `static_call` row
-    # whose test uses no touched definition, itself or through a test helper, a `test_map`
-    # row or a `file_neighbor` row, as for a base class every test reaches through its
-    # subclasses or a suite that runs every function of a directory; the file named after an
-    # edited module is never one. At most four leads are named, the strongest first, beside
-    # every row of another kind. Of `file_neighbor` rows the order cannot tell apart at the
-    # cut none is named (seven files that each call one definition of the edited file name
-    # none); `static_call` and `test_map` rows of one strength are cut by path. A lower
-    # bound: at most 200 test-map rows and 200 neighbour files are read, and no neighbour is
-    # counted beside four or more other rows. 0 when four or fewer rows are leads.
+    # whose test uses no touched definition itself, a `test_map` row or a `file_neighbor`
+    # row, as for a base class every test reaches through its subclasses or a suite that
+    # runs every function of a directory; the file named after an edited module is never
+    # one. At most four leads are named, the strongest first, beside every row of another
+    # kind. Of `file_neighbor` rows the order cannot tell apart at the cut none is named
+    # (seven files that each call one definition of the edited file name none);
+    # `static_call` and `test_map` rows of one strength are cut by path. A lower bound: at
+    # most 200 test-map rows and 200 neighbour files are read, and no neighbour is counted
+    # beside four or more other rows. 0 when four or fewer rows are leads.
     tests_unnamed: int = 0
     # Rows of `untested` before `limit`.
     untested_total: int = 0

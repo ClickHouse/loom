@@ -21,6 +21,9 @@ from tests.unit.test_code_test_gate import intel as intel  # the handler tests t
         ("tests.test_cache::CacheTest::tearDown", True),
         ("CacheTest.tearDownClass", True),
         ("Fixture::TearDown", True),
+        ("Fixture::TearDownTestSuite", True),
+        ("Pool::TearDownReleasesConnections", False),
+        ("Socket::tearDownClosesSocket", False),
         ("TestCache::teardown_method", True),
         ("teardown_module", True),
         ("Handle::__del__", True),
@@ -54,10 +57,11 @@ def test_only_a_test_that_uses_the_change_itself_says_must_run() -> None:
     g = tg.build_gate(inp)
     assert [(r["test_path"], r["must_run"]) for r in g.tests] == [
         ("tests/test_close.py", True),
-        ("tests/test_cache.py", False),
         ("tests/test_far.py", False),
+        ("tests/test_cache.py", False),
     ]
-    assert g.tests[2]["evidence"] == "test_far reaches the change in 2 hop(s)"
+    # a test that uses the change through a helper leads a teardown
+    assert g.tests[1]["evidence"] == "test_far reaches the change in 2 hop(s)"
     assert g.must_run_total == 1
     # the brief's run_first lists the one test tied to the change and counts the leads
     out = tg.run_first(g.tests, tests_total=g.tests_total, must_run_total=1, tests_unnamed=0)
@@ -108,7 +112,8 @@ async def test_a_call_the_compiler_gives_to_a_destructor_is_the_test_bodys(intel
     """A C++ test macro declares a class, its destructor and its test body on one line, and
     the compiler tier gives the body's calls to the destructor. The parser tier holds the
     call in the test, so the test says `must_run` under its own name; a destructor whose
-    own body holds the call, or one the parser tier holds nothing for, is a teardown."""
+    own body holds the call is a teardown, and one whose call no parser row holds keeps
+    the compiler tier's attribution and stays a test."""
     repo = _TeardownRepo()
     repo.callers = {
         "sA": [
@@ -121,6 +126,8 @@ async def test_a_call_the_compiler_gives_to_a_destructor_is_the_test_bodys(intel
         _parser("p1", "Parts::x", "src/tests/gtest_parts.cpp", 12, 20, "test"),
         _parser("p2", "Env::~Env", "src/tests/gtest_env.cpp", 31, 35, "function"),
         _parser("p3", "Env::reset", "src/tests/gtest_env.cpp", 37, 40, "function"),
+        # a file the parser tier holds, though no row of it holds the call's line
+        _parser("p4", "Bare::~Bare", "src/tests/gtest_bare.cpp", 20, 25, "function"),
     ]
     out = await _gate(intel, repo, diff=_DIFF, depth=1)
     rows = {t["test_path"]: t for t in out.tests}
@@ -129,8 +136,9 @@ async def test_a_call_the_compiler_gives_to_a_destructor_is_the_test_bodys(intel
         rows["src/tests/gtest_parts.cpp"]["evidence"] == "Parts::x reaches the change in 1 hop(s)"
     )
     assert rows["src/tests/gtest_env.cpp"]["must_run"] is False
-    assert rows["src/tests/gtest_bare.cpp"]["must_run"] is False
-    assert out.must_run_total == 1
+    assert rows["src/tests/gtest_bare.cpp"]["must_run"] is True
+    assert rows["src/tests/gtest_bare.cpp"]["evidence"].startswith("Bare_y_Test::~Bare_y_Test ")
+    assert out.must_run_total == 2
     # one read of the parser tier, for the files of the nodes named as a teardown
     assert repo.parser_reads == [
         ["src/tests/gtest_bare.cpp", "src/tests/gtest_env.cpp", "src/tests/gtest_parts.cpp"]
