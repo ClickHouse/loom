@@ -198,7 +198,7 @@ def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
     assert sorted(ov.parsed) == sorted([PATH, BIG]) and ov.note == ""
 
 
-def test_a_large_file_the_brief_places_no_lines_of_adds_no_note(
+def test_an_over_cap_file_with_no_placed_lines_adds_no_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A file over the cap beside a small source change whose new side no brief places: a
@@ -220,14 +220,22 @@ def test_a_large_file_the_brief_places_no_lines_of_adds_no_note(
         assert ov.ok and ov.parsed == [PATH] and ov.note == "", (big, hunk)
 
 
-def test_adding_paths_names_the_files_a_diff_adds_lines_to() -> None:
-    assert po.adding_paths(DIFF + BIG_DIFF) == {PATH, BIG}
-    deletion = f"diff --git a/{BIG} b/{BIG}\n--- a/{BIG}\n+++ b/{BIG}\n@@ -5,2 +4,0 @@\n-x\n"
-    assert po.adding_paths(deletion) == set()
-    context = f"--- a/{BIG}\n+++ b/{BIG}\n@@ -1,3 +1,2 @@\n a\n-+++ b/x\n b\n"
-    assert po.adding_paths(context) == set()  # a deleted line that reads like a header
-    added = f"--- a/{BIG}\n+++ b/{BIG}\n@@ -1,2 +1,3 @@\n a\n+++ c\n b\n"
-    assert po.adding_paths(added) == {BIG}  # an added line that starts with `++`
+@pytest.mark.parametrize(
+    "hunk",
+    [
+        "@@ -5 +5 @@\n-\f\n+x\n",  # a form feed is no line end
+        "@@ -5 +5 @@\n-old\n\\ No newline at end of file\n+new\n",
+        "@@ -1,2 +1,3 @@\n a\n+++ c\n b\n",  # an added line that starts with `++`
+    ],
+)
+def test_an_over_cap_source_file_the_diff_adds_lines_to_is_counted(
+    monkeypatch: pytest.MonkeyPatch, hunk: str
+) -> None:
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    big_diff = f"diff --git a/{BIG} b/{BIG}\n--- a/{BIG}\n+++ b/{BIG}\n{hunk}"
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + big_diff)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert ov.parsed == [PATH] and ov.note == OVER_CAP
 
 
 def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(

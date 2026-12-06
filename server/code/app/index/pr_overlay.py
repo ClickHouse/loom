@@ -39,8 +39,6 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, cast
 
 from server.code.app.ttl_cache import TtlCache
-from server.code.domain.index.test_gate import is_test_path
-from server.code.domain.index.verdicts import is_graphed_path
 from server.observability import degradations
 from server.settings import settings
 
@@ -53,8 +51,6 @@ MAX_NAMES = 8000
 NAME_CHUNK = 2000
 _CACHE_MAX = 16
 _HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-# a hunk header's old-side and new-side line counts
-_FULL_HUNK_RE = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 HEAD_NOT_IN_MIRROR = "head_not_in_mirror"
 NO_REPO = "no_repo_entry"
@@ -296,31 +292,6 @@ def new_side_hunks(diff: str) -> dict[str, list[tuple[int, int]]]:
     return ranges
 
 
-def adding_paths(diff: str) -> set[str]:
-    """The paths a unified diff adds lines to: a `+++ b/…` file with a `+` line inside one
-    of its hunks, at any context size. A hunk ends once the lines its header counts are
-    read, so an added line that starts with `++` is not taken for a file header."""
-    out: set[str] = set()
-    path, old, new = "", 0, 0
-    for line in diff.splitlines():
-        if line.startswith("diff --git "):  # no hunk line starts so: a miscounted hunk ends
-            path, old, new = "", 0, 0
-        elif old > 0 or new > 0:  # inside a hunk
-            if line.startswith("+"):
-                new -= 1
-                out.add(path)
-            elif line.startswith("-"):
-                old -= 1
-            elif not line.startswith("\\"):  # "\ No newline at end of file"
-                old, new = old - 1, new - 1
-        elif line.startswith("+++ "):
-            p = line[4:].strip()
-            path = "" if p == "/dev/null" else p.removeprefix("b/")
-        elif path and (m := _FULL_HUNK_RE.match(line)):
-            old, new = int(m.group(1) or 1), int(m.group(2) or 1)
-    return out
-
-
 def cut_diff(diff: str, max_bytes: int) -> tuple[str, bool]:
     """Cut at a file boundary when longer than `max_bytes` (the conventions diff's
     rule)."""
@@ -520,7 +491,7 @@ async def load_pr_overlay(
         ov.changed_paths = list(ov.hunks)
 
     async def from_mirror(path: str) -> bytes | None:
-        # a file over the cap raises BlobTooLarge, which the parse counts
+        # a file over the cap raises BlobTooLarge, which `_capped_read` catches
         return await gitrepo.show_file(
             git_dir, head, path, max_bytes=settings.code_ingest_max_file_bytes
         )
@@ -819,7 +790,7 @@ async def _parse_post_image(
     `table_at` names (`_table_at`; None: its answers are read, not kept). An overlay
     starts no parse once `code_pr_overlay_parse_window_s` have passed since it began. A
     file over `code_ingest_max_file_bytes` is not parsed, as the ingest parses none; the
-    note counts it when a brief would place its added lines (`_placed`)."""
+    note counts it when a brief would place its added lines (`_placed_paths`)."""
     paths = parsable_paths(ov.changed_paths, path_prefixes, ov.hunks)
     if not paths:
         return
@@ -828,11 +799,11 @@ async def _parse_post_image(
     names: set[str] = set()
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
     timed_out = failed = oversized = 0
-    adding = adding_paths(ov.diff)
+    placed = _placed_paths(ov.diff)
     calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:
         source, over_cap = await _capped_read(read, p)
-        oversized += over_cap and _placed(p, adding)
+        oversized += over_cap and p in placed
         if source is None:
             continue
         digest = _digest(source)
@@ -892,12 +863,13 @@ async def _parse_post_image(
     _note_left_out(ov, timed_out, failed, len(calls_failed), oversized)
 
 
-def _placed(path: str, adding: set[str]) -> bool:
-    """Whether a brief places lines of `path` on its new side (`impact._new_side`): a
-    changed source file in a graphed language, no test, that the diff adds lines to. Any
-    other file left unparsed leaves no line of the brief unplaced; a test's added functions
-    are then missing from the overlay's seeds and edges, as they always were."""
-    return path in adding and is_graphed_path(path) and not is_test_path(path)
+def _placed_paths(diff: str) -> set[str]:
+    """The changed files whose added lines a brief places (`impact._new_side`). Any other
+    file left unparsed leaves no line of the brief unplaced; a test's added functions are
+    then missing from the overlay's seeds and edges."""
+    from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
+
+    return set(new_side_paths(_parse_unified_diff_full(diff)[2]))
 
 
 async def _capped_read(
