@@ -593,8 +593,10 @@ The same batch sent again answers `not_proposed` for each key it decided and wri
 nothing; a decided key that still holds a pending proposal of other text answers
 `changed`, because the hash names none of what is left. When a row of the batch changes
 between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
-writes no row of the batch; the retry answers each key. One call's decisions are one
-insert into the audit log.
+writes no row of the batch; the retry answers each key. A decision sent while another
+call decides the same row can also answer `changed` for its key and writes nothing for
+it; the row then reads as decided, and the same decision sent again answers
+`not_proposed`. One call's decisions are one insert into the audit log.
 
 ### The labelled proposal set
 
