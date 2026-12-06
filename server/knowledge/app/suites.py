@@ -178,7 +178,7 @@ async def _record_requirement(
                 **change,
             },
         )
-    except Exception as e:  # noqa: BLE001 — a requirement must not change without its record
+    except Exception as e:  # a requirement must not change without its record
         raise BackendUnavailableError(
             "the change to the suite's requirement could not be recorded; nothing was "
             "published, retry",
