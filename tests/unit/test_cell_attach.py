@@ -151,7 +151,7 @@ def test_a_partial_state_refuses_at_once_before_and_after_the_commit(enforced: b
     found = [
         _beat("a", mode="partial"),
         _beat("b", mode="partial", value=drifted),
-        # Without its `first` row a process reports a null router: booting where it serves.
+        # Without its `first` row a process reports a null router, but its read has landed.
         _beat("c", mode="partial", value=_value(router=None)),
         _beat("d", mode="partial", value=_value(serves=False, router=None)),
     ]
@@ -164,9 +164,10 @@ def test_a_partial_state_refuses_at_once_before_and_after_the_commit(enforced: b
     assert _reasons(verdict) == [
         f"process a: {refused}",
         "process b: runs neither loom.cell_self's current nor its next configuration",
+        f"process c: {refused}",
         f"process d: {refused}",
     ]
-    assert verdict.booting == ["c"]
+    assert verdict.booting == []
 
 
 @pytest.mark.parametrize("enforced", [False, True])
@@ -192,8 +193,8 @@ async def test_a_process_that_never_reads_enforced_is_refused_by_its_mode(clock:
         )
     assert [str(r) for r in e.value.refusals] == [
         "process a: still reports cell state 'recording' at the end of the final checks: "
-        "check its log for 'cell state: read failed' and that its LOOM_PG_DSN is this cell's "
-        "Postgres"
+        "check its log for 'cell state: read failed', that its LOOM_PG_DSN is this cell's "
+        "Postgres and that its LOOM_TENANCY_MODE_CACHE_S is attach's"
     ]
     assert clock.now == 3  # only a booting process extends the wait
 

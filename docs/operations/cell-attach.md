@@ -105,8 +105,9 @@ server process of the cell reports `enforced`, since cell administration, SCIM's
 provisioning check and a new org's first request read each process's cached mode. A
 workers child serves none of them and is not judged. A process still reporting
 `recording` at the end of the floor refuses, and the cell stays `enforced` and
-`attaching`. Check that process's log for `cell state: read failed` and its Postgres
-connection, then rerun attach: it resumes from the durable read of the mode.
+`attaching`. Check that process's log for `cell state: read failed`, its Postgres
+connection and its `LOOM_TENANCY_MODE_CACHE_S`, then rerun attach: it resumes from the
+durable read of the mode.
 
 With SCIM on, `--scan-budget` also bounds each complete provisioning census. It checks
 active accounts and their contacts, current refresh families with their stored verified

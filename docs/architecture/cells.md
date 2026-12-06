@@ -1373,15 +1373,15 @@ It refuses, before any write, naming each:
 - the heartbeats (both tables, stopped rows included for the widened window, the live
   window plus a stopping pod's drain and retirement): a live process with `LOOM_CELL`
   unset or another cell, one without the heartbeat's keys, `marked` false, `router` false
-  where `serves` is true, a fingerprint on neither `loom.cell_self` value, a `partial`
-  cell state (prepare writes the full set in one transaction, so it reads other rows or
-  rows from before a prepare rerun wrote the missing ones back, and a rerun of attach
-  once it rereads them passes; one that serves without its `first` row reports a null
-  router and is booting), several
-  `keys_fp` values, or none live; a booting process (no cell row yet, no mode or `open`
-  from a read before prepare, `marked` null, or `router` null where `serves` is true) is
-  waited on within `--wait`; in `recording` a stopped process with `LOOM_CELL` unset or
-  another cell, or stopped before reporting one, refuses too;
+  where `serves` is true, a fingerprint on neither `loom.cell_self` value, a process
+  reporting a `partial` cell state, its router null or not (prepare writes the full set in
+  one transaction, so the process reads other rows, or still holds a view from before a
+  prepare rerun wrote the missing rows back, and attach rerun once it rereads them
+  passes), several `keys_fp` values, or none live; a booting process (no cell row yet, no
+  mode or `open` from a read before prepare, `marked` null, or `router` null where
+  `serves` is true outside a `partial` state) is waited on within `--wait`; in
+  `recording` a stopped process with `LOOM_CELL` unset or another cell, or stopped before
+  reporting one, refuses too;
 - the ClickHouse writer check and the scan's table list (`server/cli/cell_writers.py`,
   `server/cli/cell_scan.py`), and a settings profile or quota that caps what attach's user
   reads.
@@ -1468,8 +1468,8 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   `LOOM_CELL` unset or another cell during it, or stopped during it before reporting one;
   every live server process reporting `enforced` after its next mode refresh
   (`LOOM_TENANCY_MODE_CACHE_S`), one still reporting `recording` at the end of the floor
-  refusing; `loom.cell_self` equal to the directory's fingerprints; one `keys_fp` equal to the one
-  `begin` wrote; the cell's mode `enforced`; then `attach/serving`.
+  refusing; `loom.cell_self` equal to the directory's fingerprints; one `keys_fp` equal to
+  the one `begin` wrote; the cell's mode `enforced`; then `attach/serving`.
 
 `--wait` (default 10 minutes) is the wall time the bounded waits share, each lock try
 included and never longer than what is left, but for a floor of 100 ms: every try runs once
