@@ -249,6 +249,7 @@ OpName = Literal[
     "memory.consolidate",
     "memory.copy_rule.delete",
     "memory.copy_rule.list",
+    "memory.copy_rule.run",
     "memory.copy_rule.set",
     "memory.copy_to",
     "memory.cross_promote",
@@ -670,6 +671,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.consolidate",
     "memory.copy_rule.delete",
     "memory.copy_rule.list",
+    "memory.copy_rule.run",
     "memory.copy_rule.set",
     "memory.copy_to",
     "memory.cross_promote",
@@ -3400,6 +3402,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "memory.copy_rule.run": OpSpec(
+        "memory.copy_rule.run",
+        "MemoryCopyRuleRunInput",
+        "MemoryCopyRuleRunBody",
+        "MemoryCopyRuleRunOutput",
+        False,
+        "writer",
+        "experimental",
+        2000,
+        True,
+        False,
     ),
     "memory.copy_rule.set": OpSpec(
         "memory.copy_rule.set",
@@ -15141,6 +15155,50 @@ class CopyRule(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
     readable: NotRequired[bool]
+
+
+class MemoryCopyRuleRunInput(TypedDict, total=False):
+    "Preview what a copy rule would propose, memory by memory; nothing is written."
+
+    org: Required[str]
+    namespace: Required[str]
+    rule_id: Required[str]
+    limit: NotRequired[int]
+
+
+class MemoryCopyRuleRunBody(TypedDict, total=False):
+    "Preview what a copy rule would propose, memory by memory; nothing is written."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    rule_id: Required[str]
+    limit: NotRequired[int]
+
+
+class MemoryCopyRuleRunOutput(TypedDict, total=False):
+    rule_id: Required[str]
+    revision: Required[int]
+    from_namespace: Required[str]
+    conditions_sha256: Required[str]
+    matched: Required[int]
+    would_apply: Required[int]
+    noop: Required[int]
+    refused: Required[int]
+    already_copied: Required[int]
+    truncated: Required[bool]
+    reasons: NotRequired[dict[str, int]]
+    rows: NotRequired[list["CopyRuleRow"]]
+
+
+class CopyRuleRow(TypedDict, total=False):
+    memory_key: Required[str]
+    agent: Required[str]
+    session_id: Required[str]
+    memory_id: Required[str]
+    content_sha256: Required[str]
+    status: Required[Literal["would_apply", "noop", "refused"]]
+    reason: NotRequired[str]
+    target_memory_id: NotRequired[str]
 
 
 class MemoryCopyRuleSetInput(TypedDict, total=False):

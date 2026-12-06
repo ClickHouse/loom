@@ -827,6 +827,9 @@ type CopyRule = wire.CopyRule
 // CopyRuleConditions is a model used by Loom operations.
 type CopyRuleConditions = wire.CopyRuleConditions
 
+// CopyRuleRow is a model used by Loom operations.
+type CopyRuleRow = wire.CopyRuleRow
+
 // CostAgentSummaryInput is the request to cost.agent_summary.
 type CostAgentSummaryInput = wire.CostAgentSummaryInput
 
@@ -1837,6 +1840,12 @@ type MemoryCopyRuleListInput = wire.MemoryCopyRuleListInput
 
 // MemoryCopyRuleListOutput is the response from memory.copy_rule.list.
 type MemoryCopyRuleListOutput = wire.MemoryCopyRuleListOutput
+
+// MemoryCopyRuleRunInput is the request to memory.copy_rule.run.
+type MemoryCopyRuleRunInput = wire.MemoryCopyRuleRunInput
+
+// MemoryCopyRuleRunOutput is the response from memory.copy_rule.run.
+type MemoryCopyRuleRunOutput = wire.MemoryCopyRuleRunOutput
 
 // MemoryCopyRuleSetInput is the request to memory.copy_rule.set.
 type MemoryCopyRuleSetInput = wire.MemoryCopyRuleSetInput
@@ -6849,6 +6858,20 @@ func (s MemoryService) CopyRuleList(ctx context.Context, opts ...Option[MemoryCo
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryCopyRuleListOutput](s.client, ctx, "memory.copy_rule.list", in)
+}
+
+// CopyRuleRun calls memory.copy_rule.run.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) CopyRuleRun(ctx context.Context, ruleID string, opts ...Option[MemoryCopyRuleRunInput]) (*MemoryCopyRuleRunOutput, error) {
+	in := applyOptions(opts)
+	in.RuleID = ruleID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryCopyRuleRunOutput](s.client, ctx, "memory.copy_rule.run", in)
 }
 
 // CopyRuleSet calls memory.copy_rule.set.

@@ -6813,6 +6813,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # rows on the full sort-key prefix.
     "memory.copy_rule.delete": 400,
     "memory.copy_rule.list": 300,
+    # Three reads: the rule, the source rows its conditions select and the destination's
+    # rows at their keys. Each memory read covers its namespace's whole (org, namespace)
+    # range, less what a sort-key column or a skip index leaves out: the sort and filter
+    # columns of every row there, whole rows for the 1001 returned while ClickHouse's
+    # lazy materialization applies (whole rows for the range without it), and two rows
+    # a key from the destination.
+    "memory.copy_rule.run": 2000,
     "memory.copy_rule.set": 400,
     "memory.copy_to": 400,
     "memory.cross_promote": 400,

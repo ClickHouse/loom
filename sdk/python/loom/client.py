@@ -2049,6 +2049,15 @@ class MemoryOps:
             await self._agent.call("memory.copy_rule.list", body, **options),
         )
 
+    async def copy_rule_run(
+        self, body: _ops.MemoryCopyRuleRunBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleRunOutput:
+        """`memory.copy_rule.run`."""
+        return cast(
+            "_ops.MemoryCopyRuleRunOutput",
+            await self._agent.call("memory.copy_rule.run", body, **options),
+        )
+
     async def copy_rule_set(
         self, body: _ops.MemoryCopyRuleSetBody | None = None, /, **options: Any
     ) -> _ops.MemoryCopyRuleSetOutput:

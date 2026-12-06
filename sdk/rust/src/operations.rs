@@ -3045,6 +3045,24 @@ impl crate::Client {
         self.call("memory.copy_rule.delete", &request, options)
             .await
     }
+    /// Call `memory.copy_rule.run`.
+    pub async fn memory_copy_rule_run(
+        &self,
+        request: crate::MemoryCopyRuleRunInput,
+    ) -> Result<crate::MemoryCopyRuleRunOutput, crate::Error> {
+        self.memory_copy_rule_run_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.copy_rule.run` with per-request options and metadata.
+    pub async fn memory_copy_rule_run_with_options(
+        &self,
+        request: crate::MemoryCopyRuleRunInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryCopyRuleRunOutput>, crate::CallFailure> {
+        self.call("memory.copy_rule.run", &request, options).await
+    }
     /// Call `learnings.list`.
     pub async fn learnings_list(
         &self,
