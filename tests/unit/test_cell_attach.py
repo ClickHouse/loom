@@ -183,20 +183,17 @@ def test_a_partial_state_refuses_at_once_before_and_after_the_commit(enforced: b
 
 @pytest.mark.parametrize("enforced", [False, True])
 def test_a_process_still_reporting_open_is_waited_on(enforced: bool) -> None:
-    # Its read is from before prepare: a workers-only pod's null router does not count.
-    drifted = {
-        **_value(serves=False, router=None),
-        **cell.as_value({**FIELDS, "oidc_client_id": "x"}),
-    }
+    # Its read is from before prepare, its router null; a drifted fingerprint refuses first.
+    drift = cell.as_value({**FIELDS, "oidc_client_id": "x"})
     found = [
         _beat("a", mode="open", value=_value(serves=False, router=None)),
         _beat("b", mode="open", value=_value(router=None)),
-        _beat("c", mode="open", value=drifted),
+        _beat("c", mode="open", value={**_value(serves=False, router=None), **drift}),
+        _beat("d", mode="open", value={**_value(router=None), **drift}),
     ]
     verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=enforced)
-    assert _reasons(verdict) == [
-        "process c: runs neither loom.cell_self's current nor its next configuration"
-    ]
+    drifted = "runs neither loom.cell_self's current nor its next configuration"
+    assert _reasons(verdict) == [f"process c: {drifted}", f"process d: {drifted}"]
     assert (verdict.live, verdict.booting) == (0, {"a": beats.STALE_OPEN, "b": beats.STALE_OPEN})
 
 

@@ -1449,11 +1449,11 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   request, which a `recording` process records only while the directory answers
   `attaching` (`tenancy.ensure_held`). Step 4's final checks therefore wait for every live
   server process to read `enforced` before the last SCIM check and `attach/serving`. A
-  workers child writes no instance row, so attach cannot judge it, yet it runs SCIM's
-  provisioning check on connector owners (`connected_accounts.worker_owner_standing`)
-  from its cached mode, which it rereads within one `LOOM_TENANCY_MODE_CACHE_S` of the
-  mode commit while its reads land, and keeps for up to
-  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` while they fail; either window can outlast
+  workers child writes no instance row, so attach cannot judge it, yet it checks connector
+  owners against SCIM (`connected_accounts.worker_owner_standing`) by its cached mode, on
+  `recording` for deactivation only, and rereads that mode within one
+  `LOOM_TENANCY_MODE_CACHE_S` of the mode commit while its reads land, or keeps it for up
+  to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` while they fail; either window can outlast
   `attach/serving`.
 - **Step 4**: wait, within `--wait`, while any backend of the cell's database but the
   polling one has an xid older than `X`, or any but an autovacuum a snapshot older than `X`
