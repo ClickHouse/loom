@@ -937,6 +937,38 @@ async def test_an_open_prs_brief_of_an_older_version_is_rebuilt_at_its_head(
 
 
 @pytest.mark.asyncio
+async def test_an_open_rebuild_through_the_open_build_is_stored_under_its_head(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    repo = demo["repo"]
+    await _open_stale_row(demo, monkeypatch)
+
+    async def _history_dir(cfg: Any, **kw: Any) -> tuple[str, str]:
+        return cfg.git_dir, ""
+
+    async def _merge_base(git_dir: str, a: str, b: str) -> str:
+        return DEMO_PARENT
+
+    async def _names(git_dir: str, base: str, head: str, **kw: Any) -> list[str]:
+        return list(DEMO_FACTS["files"])
+
+    async def _item(org: str, ns: str, pr_number: int) -> dict[str, Any]:
+        return {"title": "Greet by first name", "author": "ada"}
+
+    monkeypatch.setattr(h, "history_dir", _history_dir)
+    monkeypatch.setattr(gitrepo_mod, "merge_base", _merge_base)
+    monkeypatch.setattr(gitrepo_mod, "diff_name_only", _names)
+    monkeypatch.setattr(repo, "gh_pr_head", _item, raising=False)
+    out, notes = await _read(open=True)
+    assert out.source == "built" and out.stored is True and notes == []
+    [(_table, [row])] = repo.inserted
+    assert (row["pr_number"], row["merge_sha"]) == (42, DEMO_HEAD)
+    assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION
+
+
+@pytest.mark.asyncio
 async def test_a_brief_stored_by_a_newer_build_is_served_as_it_is(demo: dict[str, Any]) -> None:
     """During a rolling upgrade the older build never rebuilds what the newer one stored."""
     repo = demo["repo"]

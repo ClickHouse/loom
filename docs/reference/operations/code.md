@@ -1449,7 +1449,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `sections` | `list[Literal['paths', 'symbols', 'tests', 'settings', 'history', 'blame', 'qa', 'risk', 'do_not_flag', 'rationale']]` | *(computed)* | Serve only these of the tier's sections; empty = every section the tier carries. |
 | `tier` | `Literal['trivial', 'standard', 'full']` | `'standard'` | Which sections: trivial (paths, symbols), standard (+ tests, settings, history, risk, rationale) or full (+ blame, qa). |
 | `token_budget` | `int` | `0` | Estimated-token cap on served sections; 0 (default) is unlimited. |
-| `store` | `bool` | `True` | Whether a brief this call builds on a miss is stored for the next reader (the default). |
+| `store` | `bool` | `True` | Whether a brief this call builds on a miss is stored for the next reader (the default), and whether a stored brief of an older payload version is rebuilt: a read that does not store serves it as stored. |
 | `open` | `bool` | `False` | The PR is OPEN — brief its head (`refs/pull/N/head` on the mirror) diffed against its merge-base with the indexed branch, with the post-image overlay on the impact read (added functions are seeds). |
 
 | Output field | Type | Meaning |

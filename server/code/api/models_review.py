@@ -98,8 +98,9 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     # Estimated-token cap on served sections; 0 (default) is unlimited.
     token_budget: int = Field(default=0, ge=0)
     # Whether a brief this call builds on a miss is stored for the next reader (the
-    # default). A measurement consumer (`eval-*`, the bench sentinels) never stores,
-    # whatever it passes.
+    # default), and whether a stored brief of an older payload version is rebuilt: a read
+    # that does not store serves it as stored. A measurement consumer (`eval-*`, the bench
+    # sentinels) never stores, whatever it passes.
     store: bool = True
     # "pr_number or merge_sha" is checked by the handler, not a model validator: the
     # namespace gate answers a refused principal (403/404) before any shape complaint,

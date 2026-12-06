@@ -313,17 +313,9 @@ async def _rebuild(
     store: bool,
     build: Callable[[str], Awaitable[tuple[dict[str, Any] | None, Source]]],
 ) -> tuple[dict[str, Any], Source]:
-    """A stored brief of an older payload version, built again at `sha` (a merged PR's
-    merge commit, an open PR's head: the row's key with its PR number) and stored in its
-    place. The stored brief is served instead, with `stale_brief_served` and why in
-    `degraded`, when this read does not store (`store: false`, a measurement consumer, a
-    posted diff), when this host has no mirror to read the diff from, when a build of
-    this version already tried, or when this build raised, found nothing, left its brief
-    unstored or stored it under another commit (the mirror names another merge commit for
-    the PR). In the last case the row is written again with `rebuilt_for` and
-    `rebuild_cause`, so a later read by a build of the same version builds nothing; a
-    build of a newer version tries once more. A brief stored at a newer version than this
-    build's (a rolling upgrade) is never rebuilt here."""
+    """A stored brief of an older payload version, built again at `sha` and stored in its
+    place, at most once per row and version; when it is served instead is in
+    docs/features/code-index/history-and-prs.md."""
     from server.code.domain.index.repos import repo_for_namespace
 
     if int(stale.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION:
@@ -344,7 +336,7 @@ async def _rebuild(
     if fresh is not None:
         at = str(fresh.get("head_sha" if fresh.get("overlay") else "merge_sha") or "")
         if at != sha:
-            notes.append(f"built at {at[:12] or 'no commit'}")  # stored under another key
+            notes.append(f"built at {at[:12]}")  # another key than the stored row's
         elif fresh.get("stored", True):
             return fresh, source
     cause = "; ".join(notes) or ("unstored" if fresh is not None else "missing")
