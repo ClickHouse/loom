@@ -150,11 +150,13 @@ export const PAGE_OP_MIN_ROLE = {
   "skill.save": "writer",
   "skill.delete": "admin",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
-  // an admin assigns from it; the review dialog records a writer's review.
+  // an admin assigns from it; the review dialog records a writer's review, and files a
+  // correction request's words as a report first.
   "stewardship.list": "viewer",
   "stewardship.get": "viewer",
   "stewardship.assign": "admin",
   "stewardship.review": "writer",
+  "knowledge.reports.submit": "writer",
   // The Copy rules page reads on open. A writer saves a rule and deletes their own; the
   // server also lets an admin delete any rule. A writer previews a rule, and the server
   // lets only its owner run it.

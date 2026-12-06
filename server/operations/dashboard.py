@@ -256,10 +256,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "knowledge.reports.submit": (
-            "an agent or client files a report when it finds a claim or passage wrong, "
-            "outdated or missing while it works"
-        ),
         "knowledge.reports.evidence": (
             "the reporter, an agent or client, adds evidence to its own report when a "
             "maintainer asks for it"

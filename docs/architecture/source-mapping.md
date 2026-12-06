@@ -26,6 +26,10 @@ replace.
   answered, and `SyncBackend`, which supplies its reader.
 - `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the four turn ops, and
   `ToolCallerLoom`, which sends them through the server's generic op tool.
+- `source_worker/loom_source_worker/host_backend.py` (`HostBackend`) and `host.py`
+  (`run_once`, `HostLimits`, `RunSummary`): the backend and the run of a worker beside
+  an account host
+  ([the host backend](mcp-source-worker-boundary.md#the-host-backend)).
 - `source_worker/qualification/record_mapped.py`: the recorder, and `Replay`, which
   answers a reader from a recording.
 
@@ -203,7 +207,10 @@ the fetch.
 
 A `ToolCaller` raises the same error for its own failures, with one of the remaining
 codes: `reconnect_required`, `access_revoked`, `tool_not_allowed`, `server_off`,
-`rate_limited` or `upstream_unavailable`.
+`rate_limited` or `upstream_unavailable`. A caller over an account host's channel also
+raises `timeout` for a call the channel timed out and `too_large` for a result the
+channel refused for its size
+([the host backend](mcp-source-worker-boundary.md#the-host-backend)).
 
 ## The engine's turn
 
