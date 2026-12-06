@@ -9,9 +9,10 @@ source is assigned through the op's handler; a source's state and a queue entry 
 back in time through `ch_client`, as a silent worker and a waited-out entry leave them.
 
 `LOOM_LOAD_SOURCES` and `LOOM_LOAD_DOCUMENTS` size the first test (200 and 5 without
-them). `LOOM_LOAD_LEG=deep` or `saturation` runs one measured leg, which no CI job runs.
-The first test and each leg print one `document-worker-load` line of JSON with what
-they measured."""
+them). `LOOM_LOAD_LEG=deep` or `saturation` runs one measured leg, which no CI job runs;
+`LOOM_LOAD_BUSY`, `LOOM_LOAD_LATE` and `LOOM_LOAD_LISTED` size the saturation leg (50, 5
+and 200 without them). The first test and each leg print one `document-worker-load` line
+of JSON with what they measured."""
 
 from __future__ import annotations
 
@@ -51,7 +52,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes
 from server.knowledge.app.assigned_sources import handle_knowledge_source_worker_assign
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.live_chunks import has_live_chunks_sql
+from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL, has_live_chunks_sql
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, turn_lease_name
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
@@ -77,10 +78,16 @@ PER_TURN, MAX_RATE_WAIT_S, COMMIT_RESERVE_S = 40, 60, 30
 # Passes the queue is given for one visit of every entry, against the passes one sweep
 # takes: a pass's scan queues entries behind the queue's cursor, which a second sweep reads.
 SWEEPS = 2
+# The retire drain is given SLOW times those. A pass also ends on its seconds, the scan
+# after SCAN_SECONDS and the queue at three quarters of MAX_PASS_SECONDS, so a store
+# that retires half a page of entries in them needs twice the passes.
+SLOW = 2
 # The measured legs: the copies of the removed source and of the expired one, and the
 # first tenant's sources, the late tenant's and the documents each lists.
 DEEP_REMOVED, DEEP_EXPIRED = 5000, 2000
-BUSY, LATE, LISTED = 50, 5, 200
+BUSY = int(os.environ.get("LOOM_LOAD_BUSY", "50"))
+LATE = int(os.environ.get("LOOM_LOAD_LATE", "5"))
+LISTED = int(os.environ.get("LOOM_LOAD_LISTED", "200"))
 STATE = "loom.code_index_state"
 _STATE_COLUMNS = ["org", "namespace", "state_key", "state_value", "detail"]
 _PENDING = f"startsWith(state_key, '{queue.PREFIX}') AND state_value = 'pending'"
@@ -107,6 +114,7 @@ class _Report:
     retry_after_s: int = 0
     claim: str = ""
     remaining: int = 0
+    full: bool = False
 
 
 class _Refused(Exception):
@@ -135,6 +143,7 @@ async def _turn(
         return _Report("none", retry_after_s=claimed["retry_after_s"])
     report = _Report("done", "partial", claim=claimed["claim"])
     report.remaining = claimed["source"]["remaining_documents"]
+    report.full = claimed["source"]["full"]
     scope = {"namespace": source.namespace, "name": NAME, "claim": report.claim}
     deadline = clock() + claimed["turn_ends_in_s"] - COMMIT_RESERVE_S
     counts = {"listed": documents, "uploaded": 0, "unchanged": 0}
@@ -433,6 +442,44 @@ def _copies(ch_client: Any, org: str) -> tuple[int, int]:
     return int(row[0]), int(row[1])
 
 
+def _live(ch_client: Any, org: str) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """The (namespace, address) pairs of `org` that hold a live document, and those that
+    hold a live chunk, whoever wrote them."""
+    held = []
+    for table, live in (
+        ("loom.documents FINAL", "superseded_at IS NULL"),
+        ("loom.chunks", LIVE_CHUNK_SQL),
+    ):
+        rows = ch_client.query(
+            f"SELECT DISTINCT namespace, source_uri FROM {table} "
+            f"WHERE org = {{org:String}} AND {live}",
+            parameters={"org": org},
+        ).result_rows
+        held.append({(str(row[0]), str(row[1])) for row in rows})
+    return held[0], held[1]
+
+
+async def _members_own(
+    base: str, client: httpx.AsyncClient, mint_test_token: Any, source: _Source
+) -> set[tuple[str, str]]:
+    """Two documents a member of the source's home adds there through `knowledge.add`:
+    one at an address inside the source's key range and one outside it. Their
+    (namespace, address) pairs."""
+    member = mint_test_token(
+        org=source.org, namespaces=[source.namespace], roles=["writer"], subject="wes"
+    )
+    at = {"org": source.org, "namespace": source.namespace}
+    own = (assigned_uri(source.source_id, "members-own"), "ledgers/signal.md")
+    for uri in own:
+        added = await client.post(
+            f"{base}/v1/knowledge.add",
+            json={**at, "source_uri": uri, "content": "My own signal ledger: the lamp at dusk."},
+            headers={"Authorization": f"Bearer {member}"},
+        )
+        assert added.status_code == 200, added.text[:300]
+    return {(source.namespace, uri) for uri in own}
+
+
 def _found(base: str, mint_test_token: Any, source: _Source) -> set[str]:
     """The addresses a reader of the source's namespace finds its documents at."""
     reader = mint_test_token(
@@ -547,8 +594,9 @@ async def _passes(org: str, done: Callable[[], bool], most: int) -> list[float]:
 
 
 def _peaks(ch_client: Any, since: datetime, where: str, **parameters: Any) -> dict[str, int]:
-    """What the costliest read finished since `since` among those `where` selects took,
-    from `system.query_log`: these do not depend on the machine's load."""
+    """The reads finished since `since` that `where` selects, from `system.query_log`:
+    how many, and the largest rows, bytes and memory among them, each over all of them.
+    These do not depend on the machine's load."""
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     (row,) = ch_client.query(
         "SELECT count(), max(read_rows), max(read_bytes), max(memory_usage) FROM system.query_log "
@@ -568,6 +616,12 @@ _CLAIM_READS = "startsWith(log_comment, 'knowledge.source.worker.claim ') AND po
 _DISCOVERY_READS = "position(query, 'org_cursor') > 0"
 
 
+def _suite_key() -> dict[str, str]:
+    """The headers of a call no minted token is for: the key the suite runs with."""
+    key = os.environ.get("LOOM_API_KEY")
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
 def _say(test: str, **measured: Any) -> None:
     print(f"\ndocument-worker-load {json.dumps({'test': test, **measured}, sort_keys=True)}")
 
@@ -578,14 +632,16 @@ async def test_every_source_imports_expires_and_imports_again(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     """Fails when a source's first turn does not import its documents, a second claim of
-    a source in its turn is answered one, a poll is refused, a copy survives its source's
-    expiry, the queue needs more passes than SWEEPS sweeps or a pass outruns its bound,
-    or an expired source's next turn is not a full import."""
+    a source in its turn is answered one, a poll is refused, a copy or a chunk of one
+    survives its source's expiry, a member's own document inside or outside a source's
+    key range does not, a drain of the queue needs more passes than it is given or a
+    pass outruns its bound, or an expired source's next turn is not a full import."""
     org = worker_source_org(unique_org("worker-load"))
     since = datetime.now(UTC)
     total = SOURCES * DOCUMENTS
     # One sweep: a page of entries a pass, and the pass that finds the queue's end.
     most = SWEEPS * (math.ceil(SOURCES / queue.PAGE_SIZE) + 1)
+    most_retiring = SLOW * most
     async with _in_process(), httpx.AsyncClient(timeout=120) as client:
         sources = await _fleet(ch_client, mint_test_token, org, SOURCES)
         call = _Http(control_plane_url, client)
@@ -601,14 +657,22 @@ async def test_every_source_imports_expires_and_imports_again(
         for source in sample:
             assert len(_found(control_plane_url, mint_test_token, source)) == min(DOCUMENTS, 50)
 
+        # A member's own documents in each sampled home, which no expiry may take.
+        own: set[tuple[str, str]] = set()
+        for source in sample:
+            own |= await _members_own(control_plane_url, client, mint_test_token, source)
+
         # Nobody verified any source within the bound: the scan queues each, and the
-        # queue retires its copies.
+        # queue retires its copies and nothing else.
         assert _unverified(ch_client, org) == SOURCES
-        retired = await _passes(org, lambda: _copies(ch_client, org)[0] == 0, most)
+        retired = await _passes(org, lambda: _copies(ch_client, org)[0] == 0, most_retiring)
         assert _copies(ch_client, org) == (0, 0), retired
+        assert _live(ch_client, org) == (own, own)
         assert _entries(ch_client, org) == SOURCES
         for source in sample:
-            assert not _found(control_plane_url, mint_test_token, source)
+            assert _found(control_plane_url, mint_test_token, source) == {
+                uri for home, uri in own if home == source.namespace
+            }
         waits = await _turn(call, sources[0], DOCUMENTS)
         assert waits.outcome == "none"  # no turn while an upload may still be in flight
 
@@ -622,12 +686,12 @@ async def test_every_source_imports_expires_and_imports_again(
         started = time.monotonic()
         again = await _import(call, sources, DOCUMENTS)
         again_s = round(time.monotonic() - started, 1)
-        assert Counter((r.outcome, r.listing, r.uploaded, r.remaining) for r in again) == {
-            ("done", "complete", DOCUMENTS, 2000): SOURCES
+        assert Counter((r.outcome, r.listing, r.uploaded, r.full, r.remaining) for r in again) == {
+            ("done", "complete", DOCUMENTS, True, 2000): SOURCES
         }
         assert _copies(ch_client, org) == (total, total)
-        for source in sample:
-            assert len(_found(control_plane_url, mint_test_token, source)) == min(DOCUMENTS, 50)
+        for source in sample:  # its copies beside the member's two documents
+            assert len(_found(control_plane_url, mint_test_token, source)) == min(DOCUMENTS + 2, 50)
         assert not call.refused, call.refused
     _say(
         "import-expire-import",
@@ -637,9 +701,10 @@ async def test_every_source_imports_expires_and_imports_again(
         second_import_s=again_s,
         refused=dict(call.refused),
         retire_passes=len(retired),
+        retire_passes_allowed=most_retiring,
         clear_passes=len(cleared),
+        clear_passes_allowed=most,
         longest_pass_s=max(retired + cleared),
-        passes_allowed=most,
         claim_reads=_peaks(ch_client, since, _CLAIM_READS, org=org),
         discovery_reads=_peaks(ch_client, since, _DISCOVERY_READS),
     )
@@ -657,9 +722,12 @@ async def test_a_small_org_is_not_starved_by_a_large_one(
     async with _in_process(), httpx.AsyncClient(timeout=120) as client:
         many = await _fleet(ch_client, mint_test_token, large, 12)
         few = await _fleet(ch_client, mint_test_token, small, 3)
-        # The large org's bucket as an operator lowers it, so a few turns empty it.
+        # The large org's bucket as an operator lowers it, so a few turns empty it and
+        # no token is back before the test ends.
         admin = f"{control_plane_url}/v1/admin/ratelimit.set"
-        made = await client.post(admin, json={**lowered, "capacity": 20, "rate": 0.01})
+        made = await client.post(
+            admin, json={**lowered, "capacity": 20, "rate": 0.001}, headers=_suite_key()
+        )
         assert made.status_code == 200, made.text[:300]
         await overrides_adopted()
         try:
@@ -684,7 +752,7 @@ async def test_a_small_org_is_not_starved_by_a_large_one(
                     {"namespace": many[0].namespace, "name": NAME, "claim": "w1.1.none", "seq": 1},
                 )
         finally:
-            await client.post(admin, json={**lowered, "clear": True})
+            await client.post(admin, json={**lowered, "clear": True}, headers=_suite_key())
 
 
 async def _seeded(source: _Source, copies: int) -> None:
@@ -860,10 +928,9 @@ async def test_a_saturated_org_bucket_ends_every_import(
         measured["together"] = await _saturated(monkeypatch, tenants, LISTED, scaled)
         assert _copies(ch_client, org) == ((BUSY + LATE) * LISTED,) * 2
         states = ch_client.query(
-            f"SELECT JSONExtractString(detail, 'status'), JSONExtractString(detail, 'not_before') "
-            f"FROM {STATE} FINAL WHERE org = {{org:String}} AND state_key = {{key:String}}",
+            f"SELECT JSONExtractString(detail, 'status') FROM {STATE} FINAL "
+            "WHERE org = {org:String} AND state_key = {key:String}",
             parameters={"org": org, "key": f"knowledge_source:{NAME}"},
         ).result_rows
         assert [row[0] for row in states] == ["ok"] * (BUSY + LATE)
-        measured["not_before_set"] = sum(1 for row in states if row[1])
     _say("saturation", **measured)
