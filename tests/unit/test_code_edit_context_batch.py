@@ -527,8 +527,8 @@ def test_a_line_and_a_name_with_the_same_rows_keep_each_its_own_read():
 
 
 def test_a_test_link_walk_the_owner_drops_is_not_waited_for(monkeypatch):
-    """With the owning type's example the links read is cancelled before the call answers,
-    not awaited: under a bound longer than the walk, the call still returns."""
+    """With the owning type's example the links read is cancelled before the call answers;
+    the long bound leaves the cancel as the only way the walk can end that soon."""
     from server.code.app.symbol import symbol as h
 
     monkeypatch.setattr(settings, "code_enrich_timeout_s", 60.0)

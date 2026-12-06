@@ -487,7 +487,7 @@ def _member_lessons(
     return list(notes.values())
 
 
-async def _owner_or_test_links(
+async def _owner_and_test_links(
     repo: CodeRepo,
     org: str,
     ns: str,
@@ -504,7 +504,7 @@ async def _owner_or_test_links(
     from server.code.app import enrich as code_enrich
 
     links_read = (
-        asyncio.ensure_future(
+        asyncio.create_task(
             _with_own_notes(
                 _staged(
                     "enrich.test_links", code_enrich.bounded(_test_links(repo, org, ns, row), {})
@@ -656,7 +656,7 @@ async def _enrichment(
     owner = for_edit and (matched_members or _uses_brief.single_declaration(head))
     links = for_edit and input.test_examples_only and examples is not None and not examples
     if owner or links:
-        await _owner_or_test_links(repo, org, ns, input, head[0], out, owner=owner, links=links)
+        await _owner_and_test_links(repo, org, ns, input, head[0], out, owner=owner, links=links)
     if out.get("lessons"):
         from server.memory.app.code_plane_reads import fit_symbol_lessons
 
