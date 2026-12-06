@@ -5,6 +5,7 @@ uses, hierarchy and neighbour legs read beside them.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import time
 from collections.abc import Awaitable
@@ -54,6 +55,7 @@ from server.code.app.symbol.resolve import (
     _seed_ids_of,
     near_misses,
     symbol_body,
+    symbols_at_locations,
 )
 from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
 from server.code.app.symbol.uses import _mention_leg, _symbol_uses
@@ -449,6 +451,14 @@ async def _no_enrichment() -> None:
     return None
 
 
+async def _with_own_notes(coro: Awaitable[Any]) -> tuple[Any, list[Any]]:
+    """`coro`'s result and the degradation notes it recorded, kept out of the request's
+    until the caller lists them (`degradations.restore`)."""
+    with degradations.scoped() as notes:
+        result = await coro
+    return result, notes
+
+
 def _member_lessons(
     names: list[str], groups: list[list[dict[str, Any]] | None], unread: list[str]
 ) -> list[dict[str, Any]]:
@@ -475,6 +485,48 @@ def _member_lessons(
             if more := [m for m in note.get("code_moved", []) if m not in listed]:
                 linked["code_moved"] = [*listed, *more]
     return list(notes.values())
+
+
+async def _owner_or_test_links(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    input: CodeSymbolInput,
+    row: dict[str, Any],
+    out: dict[str, Any],
+    *,
+    owner: bool,
+    links: bool,
+) -> None:
+    """Add the owning type's context and, when no test example turned up, the test links
+    to `out`. The links read starts beside the owner's and is cancelled once the owner
+    supplies an example."""
+    from server.code.app import enrich as code_enrich
+
+    links_read = (
+        asyncio.ensure_future(
+            _with_own_notes(
+                _staged(
+                    "enrich.test_links", code_enrich.bounded(_test_links(repo, org, ns, row), {})
+                )
+            )
+        )
+        if links
+        else None
+    )
+    try:
+        if owner:
+            with code_span("enrich.owner_context"):
+                out.update(
+                    await code_enrich.bounded(_owner_context(repo, org, ns, input, row, out), {})
+                )
+        if links_read is not None and not out["examples"]:
+            test_links, link_notes = await links_read
+            out.update(test_links)
+            degradations.restore(link_notes)
+    finally:
+        if links_read is not None and not links_read.done():
+            links_read.cancel()
 
 
 async def _enrichment(
@@ -600,14 +652,11 @@ async def _enrichment(
         out["lessons"] = lessons_out
     if input.include_lessons and (lessons_out is None or unread):
         out["lessons_unread"] = True  # cut off or failed: not "no lessons"
-    if for_edit and (matched_members or _uses_brief.single_declaration(head)):
-        with code_span("enrich.owner_context"):
-            out.update(
-                await code_enrich.bounded(_owner_context(repo, org, ns, input, head[0], out), {})
-            )
-    if for_edit and input.test_examples_only and examples is not None and not out["examples"]:
-        with code_span("enrich.test_links"):
-            out.update(await code_enrich.bounded(_test_links(repo, org, ns, head[0]), {}))
+    # the test links stand in when neither the definition nor its owner has a test example
+    owner = for_edit and (matched_members or _uses_brief.single_declaration(head))
+    links = for_edit and input.test_examples_only and examples is not None and not examples
+    if owner or links:
+        await _owner_or_test_links(repo, org, ns, input, head[0], out, owner=owner, links=links)
     if out.get("lessons"):
         from server.memory.app.code_plane_reads import fit_symbol_lessons
 
@@ -855,13 +904,22 @@ async def _named_edit_targets(
 
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
+    # The changed lines of one hunk share a file: each file's rows are read once.
+    lines = {name: loc for name in names if (loc := _parse_location(name))}
+    named = [name for name in names if name not in lines]
     with code_span("edit_context.resolve", seeds=len(names)):
-        found = await asyncio.gather(
-            *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in names)
+        at_lines, found = await asyncio.gather(
+            symbols_at_locations(repo, org, ns, list(lines.values())),
+            asyncio.gather(
+                *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in named)
+            ),
         )
-    resolved = dict(zip(names, found, strict=True))
+    named_rows = dict(zip(named, found, strict=True))
+    resolved = {
+        name: at_lines[lines[name]] if name in lines else named_rows[name] for name in names
+    }
     # `path:line` and `path:symbol` name their file; every other name is bare.
-    spelled = {name for name in names if _parse_location(name) or _parse_file_symbol(name)}
+    spelled = {name for name in names if name in lines or _parse_file_symbol(name)}
     near = _batch_near_paths(resolved, spelled)
     targets: dict[str, EditTarget] = {}
     for name, rows in resolved.items():
@@ -889,7 +947,6 @@ async def _batched_edit_context(
     from server.code.app.enrich import (
         deduplicate_indirect_caller_sources,
         merge_indirect_caller_sources,
-        share_edit_example_reads,
     )
     from server.code.app.symbol.edit_reads import batch_read_sources
     from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
@@ -901,18 +958,7 @@ async def _batched_edit_context(
     requested = list(declarations) if declarations else input.names
     names = list(dict.fromkeys(requested))
     lookups = declarations or await _named_edit_targets(input, names)
-
-    async def read_target(name: str) -> CodeSymbolOutput:
-        with code_span("edit_context.target"):
-            return await _edit_context_for_target(input, lookups[name], in_batch=True)
-
-    with code_span("edit_context.batch", seeds=len(names)):
-        async with share_edit_example_reads():
-            results = await asyncio.gather(
-                *(read_target(name) for name in names),
-                return_exceptions=True,
-            )
-    by_name = dict(zip(names, results, strict=True))
+    by_name = await _read_edit_targets(input, names, lookups)
     definitions: list[CodeUnit] = []
     positions: dict[str, int] = {}
     targets: list[CodeEditContextTarget] = []
@@ -1001,6 +1047,42 @@ async def _batched_edit_context(
         tokens_returned=tokens,
         trace_run_id=trace_id,
     )
+
+
+async def _read_edit_targets(
+    input: CodeEditContextInput, names: list[str], lookups: dict[str, EditTarget]
+) -> dict[str, CodeSymbolOutput | BaseException]:
+    """Each name's read, run together; names that resolved to the same definitions read
+    them once (`_shared_read_key`)."""
+    from server.code.app.enrich import share_edit_example_reads
+
+    async def read_target(name: str) -> CodeSymbolOutput:
+        with code_span("edit_context.target"):
+            return await _edit_context_for_target(input, lookups[name], in_batch=True)
+
+    keys = {name: _shared_read_key(lookups[name]) for name in names}
+    first: dict[str, str] = {}
+    for name in names:
+        first.setdefault(keys[name], name)
+    readers = list(first.values())
+    with code_span("edit_context.batch", seeds=len(readers)):
+        async with share_edit_example_reads():
+            results = await asyncio.gather(
+                *(read_target(name) for name in readers),
+                return_exceptions=True,
+            )
+    read = dict(zip(readers, results, strict=True))
+    return {name: read[first[keys[name]]] for name in names}
+
+
+def _shared_read_key(target: EditTarget) -> str:
+    """What a target's read depends on besides the batch: every field of the target but
+    its name, and whether the name is a `path:line`. A name that resolved nothing keeps
+    its own read, since its candidates come from the name."""
+    if not target.rows:
+        return f"name:{target.name}"
+    rest = dataclasses.replace(target, name="")
+    return repr((_parse_location(target.name) is not None, rest))
 
 
 def _matches_source(unit: Any, matches: list[dict[str, Any]]) -> bool:
