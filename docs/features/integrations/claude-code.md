@@ -1820,8 +1820,8 @@ file an earlier run left. Nor does the summary line where a command before the r
 printed it: `tail -5 out.txt; pytest tests/test_big.py` shows the summary of the run
 that wrote `out.txt`, and where its own run outlives the call, the result file read with
 it is that earlier run's. That file was written before the command's own run began,
-and a run that ended in its call wrote the file at its session's end, before pytest
-printed the summary. So where other
+and a run that ended in its call wrote the file when it ended (`pytest_sessionfinish`),
+before pytest printed the summary. So where other
 commands than `cd`, `export`, `source` and `.` stand before the run (a comment line
 counts as one), the result file is the command's only when it was written no more than
 10 s before the hook read it. A command that is the run alone prints no summary line but
@@ -1988,6 +1988,13 @@ What it does not do:
 - the result file of a run of the same file that something else started while a run that
   outlived its shell call was in that call, such as a script in the background, is
   counted as that run's when a command that is not the other run reads it;
+- so is the result file of a run that an earlier shell call left going, in the
+  background or past its timeout, and that counts as neither itself (two paths, a node
+  id, a mark), where its first case is in the test file of the run that outlived its
+  call. After `pytest -q tests/test_big.py tests/test_small.py > out.txt 2>&1 &`, a
+  `pytest -q tests/test_big.py` that outlives its call while that run goes on is counted
+  with the cases and seconds of the run of two paths, where a hook reads that run's
+  result file before its own;
 - a row whose file was removed stays, unprinted, until a session measures a slow whole
   run of another file;
 - the row is an ordinary memory row, so recall can serve its sentence, and two

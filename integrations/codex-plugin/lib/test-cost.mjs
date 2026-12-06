@@ -53,8 +53,8 @@ const CALL_TIMEOUT_SECONDS = 120;
 // does not: a run that outlived its call has the report's count only.
 const MAX_SKIPPED_SHARE = 0.1;
 // How long before its shell call's hook a run that ended in the call wrote
-// its report: pytest writes it at the session's end, before it prints its
-// summary, and the hook starts when the call returns.
+// its report: pytest writes it when its run ends (`pytest_sessionfinish`),
+// before it prints its summary, and the hook starts when the call returns.
 const OWN_REPORT_MS = 10_000;
 const MAX_PATH = 160;
 // The files whose runs a session's state holds, and the filtered runs of each.
@@ -154,8 +154,11 @@ function add(state, run, cost) {
  *  for the pending run's. So did the pytest of a command that stands before
  *  the pending run in its call and ended after the call returned
  *  (`./check.sh; pytest <file>`, where the call times out in the script):
- *  `OWN_REPORT_MS` bounds a report read with its command, not this one. A
- *  run that began by the time an earlier pending
+ *  `OWN_REPORT_MS` bounds a report read with its command, not this one. And
+ *  so did a run that an earlier call left going and that is no file run
+ *  (two paths, a node id, a mark), which left no state: where its first
+ *  case is in the file, the pending run is counted with the cases and
+ *  seconds of what it ran. A run that began by the time an earlier pending
  *  run had (`dropped`) may be that run, whose report is no later run's. The
  *  pending run is then settled; any other report leaves it pending. */
 function settle(state, report) {
@@ -184,7 +187,8 @@ function settle(state, report) {
  * <file>`) shows that run's last line, and where its own run outlives the
  * call, the report read is that run's too. That report was written before
  * the command's own run began, and a run that ended in the call wrote its
- * report at its session's end, before it printed the summary: the report of
+ * report when it ended (`pytest_sessionfinish`), before it printed the
+ * summary: the report of
  * such a command is its own only when it was written no more than
  * `OWN_REPORT_MS` before this read. A report that a command
  * before the run wrote within that time is not told apart from the run's,

@@ -1569,8 +1569,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     wrote `out.txt`, and where its own run outlives the call, the report
     read with it is that earlier run's too. That report was written
     before the command's own run began, and a run that ended in its call
-    wrote the report at its session's end, before pytest printed the
-    summary. So for a run that a command
+    wrote the report when it ended (`pytest_sessionfinish`), before
+    pytest printed the summary. So for a run that a command
     which is no set-up stands before, or a comment line, which is read
     as one, the report is the command's only when it was written no more
     than 10 s before the hook read it (`OWN_REPORT_MS` in
@@ -1602,7 +1602,13 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     the same call and that ended after the call returned
     (`./check.sh; pytest <file>`, where the call times out while the
     script runs): the 10 s bound is on a report read with its command, and
-    this one is read later. The launcher
+    this one is read later. So is the report of a run that an earlier
+    call left going, in the background or past its timeout, and that is
+    no file run (two paths, a node id, a mark): it left no state and
+    began before that time, and where its first case is in the pending
+    run's file and a hook reads it before the pending run's own, the
+    pending run is counted with the cases and seconds of what it ran.
+    The launcher
     reads the report once more at SessionEnd, before it removes the file,
     without reading a token. A run put in the background at once returns
     before pytest began, and is not counted.
