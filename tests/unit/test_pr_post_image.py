@@ -15,6 +15,7 @@ import pytest
 from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
 from server.code.app.index import commit_coverage, gitrepo
 from server.code.app.index import pr_overlay as po
+from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import NO_GIT_HISTORY
 from server.settings import settings
 
@@ -190,10 +191,25 @@ def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
     assert ov.ok and ov.parsed == [PATH] and [s.name for s in ov.added] == ["checkPartsLimit"]
     assert ov.disclosure()["overlay_note"] == OVER_CAP
     assert not po.note_may_change(ov.note)  # the same file is over the cap again
+    assert "overlay:partial" in rb.brief_verdict({}, overlay_note=ov.note)[1]
     po.reset_cache_for_tests()
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 0)  # 0 = no cap
     ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
     assert sorted(ov.parsed) == sorted([PATH, BIG]) and ov.note == ""
+
+
+def test_a_large_file_the_brief_places_no_lines_of_adds_no_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lockfile over the cap beside a small source change: nothing of it would be placed,
+    so it leaves the note empty and the brief free to settle."""
+    lock = "uv.lock"
+    text = "".join(f'name = "pkg{i}"\n' for i in range(200))
+    lock_diff = f"diff --git a/{lock} b/{lock}\n--- a/{lock}\n+++ b/{lock}\n@@ -1,0 +2 @@\n+x\n"
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(text) - 1)
+    img = po.PostImage(pr_number=7, files={PATH: POST, lock: text}, diff=DIFF + lock_diff)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert ov.ok and ov.parsed == [PATH] and ov.note == ""
 
 
 def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(

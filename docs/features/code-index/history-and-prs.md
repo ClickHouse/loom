@@ -313,12 +313,13 @@ its diff), left a changed file unreached when its parse time was spent or its pa
 not run here, or parsed another head. A parse of a file that raised or ran past its limits
 does the same on every build of that file, at an open PR's head and at a merged PR's parent
 alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for the
-file, and an open PR's `overlay_note` counts it. A changed file over
+file, and an open PR's `overlay_note` counts it. A changed source file over
 `LOOM_CODE_INGEST_MAX_FILE_BYTES`, which the index does not parse either, reads the same
-way, whether the mirror holds it or the caller sends it in `pr_files`: `pr_files` takes a
-file of any size, within the request body's `LOOM_MAX_REQUEST_BYTES`, and the overlay counts
-it in `overlay_note` without parsing it. A build that replaces a brief of an older version
-is tried once (below).
+way, whether the mirror holds it or the caller sends it in `pr_files`: `pr_files` takes such
+a file within the request body's `LOOM_MAX_REQUEST_BYTES`, and the overlay counts it in
+`overlay_note` without parsing it. A large file the brief places no lines of, such as a
+lockfile, is left out without a note. A build that replaces a brief of an older version is
+tried once (below).
 
 A change to what a brief stores or how its verdict reads it raises the payload version
 (`v` in the payload). A stored brief of the current version is served as it was built.

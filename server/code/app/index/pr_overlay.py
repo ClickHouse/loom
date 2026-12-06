@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, cast
 
 from server.code.app.ttl_cache import TtlCache
+from server.code.domain.index.verdicts import is_graphed_path
 from server.observability import degradations
 from server.settings import settings
 
@@ -78,8 +79,8 @@ def overlay_off(note: str) -> bool:
 def note_may_change(note: str) -> bool:
     """Whether an `overlay_note` names what a later read may change: the overlay was off,
     a changed file was not reached (its parse time spent, or its parse could not run
-    here), or another head was parsed. A file whose parse raised or ran past its limits
-    parses the same way again, so a note of that alone is not."""
+    here), or another head was parsed. A file over the size cap, or whose parse raised or
+    ran past its limits, reads the same way again, so a note of that alone is not."""
     return overlay_off(note) or NOT_REACHED in note or HEAD_MOVED in note
 
 
@@ -789,8 +790,8 @@ async def _parse_post_image(
     """Parse the post-image into `ov`, classifying and binding against the name table
     `table_at` names (`_table_at`; None: its answers are read, not kept). An overlay
     starts no parse once `code_pr_overlay_parse_window_s` have passed since it began. A
-    file over `code_ingest_max_file_bytes` is not parsed, as the ingest parses none, and
-    is counted in the note."""
+    file over `code_ingest_max_file_bytes` is not parsed, as the ingest parses none; the
+    note counts it when its language is graphed."""
     paths = parsable_paths(ov.changed_paths, path_prefixes, ov.hunks)
     if not paths:
         return
@@ -802,7 +803,8 @@ async def _parse_post_image(
     calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:
         source, over_cap = await _capped_read(read, p)
-        oversized += over_cap
+        # only a graphed file's lines are placed: a large lockfile or fixture is no gap
+        oversized += over_cap and is_graphed_path(p)
         if source is None:
             continue
         digest = _digest(source)

@@ -101,9 +101,9 @@ class _PrPostImage(BaseModel):
     request only: nothing sent here is written to the index or stored."""
 
     # Repo-relative path -> the file's full text at the PR's head, for the files the PR adds
-    # or modifies (at most 50, of any size: one over `code_ingest_max_file_bytes` is not
-    # parsed, as the index parses none, and `overlay_note` counts it). Needs `pr_number`.
-    # The lines such a file adds are not placed (`new_side_unread`).
+    # or modifies (at most 50, within the request body cap; a source file over
+    # `code_ingest_max_file_bytes` is not parsed, and `overlay_note` counts it). Needs
+    # `pr_number`.
     pr_files: dict[str, str] = Field(
         default_factory=dict, max_length=PR_FILES_MAX, json_schema_extra=MCP_HIDDEN
     )

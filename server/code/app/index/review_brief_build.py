@@ -1618,7 +1618,8 @@ async def build_for_open(
         failed = failed_reads(payload.get("sections") or {})
         diff_unread = bool(changed_paths) and not diff
         # an overlay that was off, left a changed file unreached or parsed another head; a
-        # parse that failed or ran past its limits does so again, so its brief is stored
+        # file over the size cap, or a parse that failed or ran past its limits, reads the
+        # same way again, so its brief is stored
         overlay_partial = note_may_change(str(payload.get("overlay_note") or ""))
         fell_back = not degradations.keepable()
         if store and (failed or diff_unread or overlay_partial or fell_back):
