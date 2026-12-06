@@ -849,8 +849,8 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     # Settings::dump is uncovered
     first = secs["tests"]["rows"][0]
     assert first["kind"] == "run_first" and "cut" not in first
-    # the integration test's config is under its test, the one tied to the change; the
-    # three leads it names and the six it cut are left out
+    # the integration test's config is under its test, the one tied to the change; the three
+    # leads it names and the six it cut are left out
     assert [t["test_path"] for t in first["tests"]] == ["tests/integration/test_parts/test.py"]
     assert first["tests"][0] == {
         "test_path": "tests/integration/test_parts/test.py",

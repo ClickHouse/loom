@@ -53,17 +53,18 @@ TEST_MAP_ROWS = 200
 @dataclass
 class Links:
     # reverse-edge reach: {symbol_id: {qualified_name, path, hop, tier, confidence, roots,
-    # [via], [call_hop, call_via], [direct], [callees]}}, where roots is the touched symbol
-    # ids the node reaches and via is `constructor`, `enclosing` or `fixture`. A node that a
-    # chain of calls alone links to a touched definition carries the length of the shortest
-    # one (`call_hop`) and what it ends at (`call_via`, one of `CHAIN_ENDS`). A node with an
-    # edge of `_USE_EDGE_KINDS` to a touched definition, or to the class of a touched
-    # constructor, says `direct`: it uses the change itself. A call of the function a
-    # touched nested function is defined in is not one: it need not run the nested one.
-    # `callees` lists the other reached nodes a node calls or takes as a fixture, so a
-    # reader can tell a test helper from a test (`test_gate.use_nodes`). A test node named
-    # as a teardown (`test_gate.is_teardown`) says `teardown` when the parser tier holds its
-    # uses in a teardown too, else names the definition that holds them in `caller`
+    # [via], [call_hop, call_via], [direct], [callees], [teardown], [caller]}}, where roots
+    # is the touched symbol ids the node reaches and via is `constructor`, `enclosing` or
+    # `fixture`. A node that a chain of calls alone links to a touched definition carries
+    # the length of the shortest one (`call_hop`) and what it ends at (`call_via`, one of
+    # `CHAIN_ENDS`). A node with an edge of `_USE_EDGE_KINDS` to a touched definition, or to
+    # the class of a touched constructor, says `direct`: it uses the change itself. A call
+    # of the function a touched nested function is defined in is not one: it need not run
+    # the nested one. `callees` lists the other reached nodes a node calls or takes as a
+    # fixture, so a reader can tell a test helper from a test (`test_gate.use_nodes`). A
+    # test node named as a teardown (`test_gate.is_teardown`) says `teardown` when the
+    # parser tier holds its uses in a teardown too, names the definition that holds them in
+    # `caller` when that is no teardown, and says neither when no parser row holds a use
     # (`_teardowns`).
     impacted: dict[str, dict[str, Any]] = field(default_factory=dict)
     # True when a hop's read hit its row limit, or the coverage rows read were cut

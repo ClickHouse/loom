@@ -477,8 +477,8 @@ def _chain(f: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """(the test a call chain names in a `static_test_files` file and how far it is, the
     row's fields)."""
     v, hop = f["node"], int(f["node"].get("hop") or 0)
-    # the definition the parser tier holds the call in, when the compiler tier gave the
-    # call to another definition on its line (`test_links._teardowns`)
+    # the definition the parser tier holds the call in, when the compiler tier gave the call
+    # to another definition on its line (`test_links._teardowns`)
     name = str(v.get("caller") or v.get("qualified_name") or "")
     # a chain of calls names its own end, which a later edge can make surer than the first
     # edge's; a test that uses the change itself reaches no enclosing function
@@ -521,7 +521,8 @@ def _test_rows(
     static, linked = static_test_files(inp.impacted)
     chains = {f["path"]: f for f in static}
     uses = {str(f["path"]) for f in static if f["must"]}  # their rows are no leads
-    # a lead whose test uses the change through a helper comes before one that reaches it
+    # a lead whose test uses the change through a helper comes before a longer chain or a
+    # teardown
     helped = {str(f["path"]) for f in static if f["uses"] and not f["node"].get("teardown")}
 
     # 2. tests a coverage run measured executing a touched definition. A file a call chain

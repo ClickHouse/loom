@@ -243,3 +243,26 @@ def test_a_file_whose_test_uses_the_change_through_a_helper_is_no_teardown_row()
         ("tests/test_other.py", False),
     ]
     assert g.tests[0]["evidence"] == "CacheTest::test_x reaches the change in 2 hop(s)"
+
+
+async def test_a_teardown_named_node_with_a_call_in_a_test_body_is_that_test(intel) -> None:
+    """A node whose calls the parser tier holds partly in a teardown and partly in a test
+    body is the test, named by the body; of two nested definitions holding a line, the
+    shorter holds it."""
+    repo = _TeardownRepo()
+    path = "src/tests/gtest_split.cpp"
+    repo.callers = {
+        "sA": [
+            _at(_edge("d1", "sA", "Split_x_Test::~Split_x_Test", path), 4),
+            _at(_edge("d1", "sA", "Split_x_Test::~Split_x_Test", path), 14),
+        ]
+    }
+    repo.parser = [
+        _parser("p1", "Split::~Split", path, 2, 6, "function"),
+        _parser("p2", "Split::x", path, 10, 20, "test"),
+        _parser("p3", "Split::x::check", path, 13, 15, "function"),
+    ]
+    out = await _gate(intel, repo, diff=_DIFF, depth=1)
+    [row] = out.tests
+    assert row["must_run"] is True
+    assert row["evidence"] == "Split::x::check reaches the change in 1 hop(s)"
