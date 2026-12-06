@@ -18,6 +18,7 @@ import pytest
 
 from server.auth.directory import ClassificationUnavailable
 from server.core.leases import LeaseBusy
+from server.memory.app import curator_gates as gates
 from server.memory.app import curator_opinions, curator_status
 from server.memory.domain import curator as codes
 from server.memory.workers import curator as worker
@@ -190,13 +191,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     from server.observability import audit
 
     monkeypatch.setattr(worker, "time", w.clock)
-    monkeypatch.setattr(worker, "get_client", lambda: None)
+    monkeypatch.setattr(gates, "get_client", lambda: None)
     monkeypatch.setattr(run, "get_client", lambda: None)
-    monkeypatch.setattr(worker, "fleet_at", fleet_at)
+    monkeypatch.setattr(gates, "fleet_at", fleet_at)
     monkeypatch.setattr(worker.store, "opted_in", opted_in)
     monkeypatch.setattr(worker.store, "pass_mode", pass_mode)
     monkeypatch.setattr(worker, "cluster_lease", cluster_lease)
-    monkeypatch.setattr(worker.namespace_classification, "is_restricted", is_restricted)
+    monkeypatch.setattr(gates.namespace_classification, "is_restricted", is_restricted)
     monkeypatch.setattr(audit, "emit_strict", emit_strict)
     monkeypatch.setattr(worker.gaps, "erasure_since", erasure_since)
     monkeypatch.setattr(curator_status, "count_sections", count_sections)

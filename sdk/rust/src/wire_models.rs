@@ -20667,6 +20667,16 @@ pub struct CuratorLastPass {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorSetup {
+    pub code: String,
+    pub title: String,
+    pub needed_for: String,
+    pub met: bool,
+    pub changed_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorProposals {
     #[serde(default = "default_curator_proposals_pending")]
     pub pending: Integer,
@@ -20776,6 +20786,21 @@ pub struct CuratorOpinions {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorBudget {
+    #[serde(default = "default_curator_budget_cap_usd")]
+    pub cap_usd: f64,
+    #[serde(default = "default_curator_budget_spent_24h_usd")]
+    pub spent_24h_usd: f64,
+    #[serde(default = "default_curator_budget_curator_cap_usd")]
+    pub curator_cap_usd: f64,
+    #[serde(default = "default_curator_budget_curator_spent_24h_usd")]
+    pub curator_spent_24h_usd: f64,
+    #[serde(default = "default_curator_budget_unavailable")]
+    pub unavailable: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorStatusOutput {
     #[serde(default = "default_curator_status_output_mode")]
     pub mode: String,
@@ -20785,6 +20810,8 @@ pub struct CuratorStatusOutput {
     pub next_due_at: Option<String>,
     #[serde(default = "default_curator_status_output_last_pass")]
     pub last_pass: Option<CuratorLastPass>,
+    #[serde(default = "default_curator_status_output_setup")]
+    pub setup: Vec<CuratorSetup>,
     #[serde(default = "default_curator_status_output_proposals")]
     pub proposals: Option<CuratorProposals>,
     #[serde(default = "default_curator_status_output_flagged")]
@@ -20799,6 +20826,8 @@ pub struct CuratorStatusOutput {
     pub unpin: Option<CuratorFindings>,
     #[serde(default = "default_curator_status_output_opinions")]
     pub opinions: Option<CuratorOpinions>,
+    #[serde(default = "default_curator_status_output_budget")]
+    pub budget: Option<CuratorBudget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20818,6 +20847,8 @@ pub enum CuratorStatusInputSectionsItem {
     Unpin,
     #[serde(rename = "opinions")]
     Opinions,
+    #[serde(rename = "budget")]
+    Budget,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69583,6 +69614,9 @@ fn default_curator_last_pass_spend_usd() -> f64 {
 fn default_curator_status_output_last_pass() -> Option<CuratorLastPass> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_curator_status_output_setup() -> Vec<CuratorSetup> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_curator_proposals_pending() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -69656,6 +69690,24 @@ fn default_curator_opinions_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_curator_status_output_opinions() -> Option<CuratorOpinions> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_budget_cap_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_curator_budget_spent_24h_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_curator_budget_curator_cap_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_curator_budget_curator_spent_24h_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_curator_budget_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_status_output_budget() -> Option<CuratorBudget> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_row_category() -> String {

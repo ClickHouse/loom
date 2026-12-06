@@ -2900,7 +2900,7 @@ export interface CostSummaryOutput {
 export interface CuratorStatusInput {
   org: string;
   namespace: string;
-  sections?: Array<"proposals" | "flagged" | "stale" | "primer" | "pin" | "unpin" | "opinions">;
+  sections?: Array<"proposals" | "flagged" | "stale" | "primer" | "pin" | "unpin" | "opinions" | "budget">;
   limit?: number;
   memory_ids?: string[];
 }
@@ -2916,6 +2916,14 @@ export interface CuratorLastPass {
   model?: string;
   llm_calls?: number;
   spend_usd?: number;
+}
+
+export interface CuratorSetup {
+  code: string;
+  title: string;
+  needed_for: string;
+  met: boolean;
+  changed_by: string;
 }
 
 export interface CuratorProposals {
@@ -2982,11 +2990,20 @@ export interface CuratorCode {
   title: string;
 }
 
+export interface CuratorBudget {
+  cap_usd?: number;
+  spent_24h_usd?: number;
+  curator_cap_usd?: number;
+  curator_spent_24h_usd?: number;
+  unavailable?: string;
+}
+
 export interface CuratorStatusOutput {
   mode?: string;
   state?: "off" | "deployment_off" | "waiting" | "ok" | "failed" | "overdue" | null;
   next_due_at?: string | null;
   last_pass?: CuratorLastPass | null;
+  setup?: CuratorSetup[];
   proposals?: CuratorProposals | null;
   flagged?: CuratorFindings | null;
   stale?: CuratorFindings | null;
@@ -2994,6 +3011,7 @@ export interface CuratorStatusOutput {
   pin?: CuratorFindings | null;
   unpin?: CuratorFindings | null;
   opinions?: CuratorOpinions | null;
+  budget?: CuratorBudget | null;
 }
 
 export interface DecisionChainInput {
