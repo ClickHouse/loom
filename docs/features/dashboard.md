@@ -867,7 +867,7 @@ with the question the badge counts with (`skill.list` with `namespace_scope: "th
 `state: "all"` and `open_draft_only`), so the tab and the badge show one number. Each row
 names the skill, says what the draft is (**New skill**, **Update to revision N**, or
 **Draft of an archived skill**), who saved it and when; a draft a service account saved says
-so, and says **from recorded work** when the server derived it. A row opens the
+so, and says **from recorded work** when its save declared the text `derived`. A row opens the
 [skill's page](#skills) on **Changes** at that revision, where the draft is published or sent
 back: the tab holds no decision of its own. Past one page, **Load more** reads the next and
 the count above the rows is the server's. Below `admin` the tab names the role it takes and

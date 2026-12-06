@@ -261,6 +261,25 @@ describe("The Review queue's Skills tab", () => {
     expect(document.activeElement).toBe(screen.getByRole("link", { name: "release-checks" }));
   });
 
+  // Fails if the count above the rows stays the first page's when a draft is saved between
+  // two pages: the server counts on every page.
+  it("counts with the total the last page answered", async () => {
+    stubFetch(
+      answer([waiting("deploy-notes"), waiting("oncall-handover")], { total: 3, next_cursor: "after-oncall" }),
+      answer([waiting("release-checks"), waiting("rollback-steps")], { total: 4 }),
+    );
+    seed("admin");
+    render(<SkillDraftsPanel />);
+    await screen.findByRole("link", { name: "deploy-notes" });
+    expect(screen.getByText("First 2 of 3 drafts")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("link", { name: "rollback-steps" })).toBeInTheDocument();
+    expect(screen.getAllByRole("link")).toHaveLength(4);
+    expect(screen.getByText("4 drafts")).toBeInTheDocument();
+    expect(screen.queryByText("3 drafts")).toBeNull();
+  });
+
   // Fails if a server that answers no total gets a count the tab made up from its rows.
   it("prints no count when the server answers none", async () => {
     stubFetch(new Response(JSON.stringify({ skills: [waiting("deploy-notes")], next_cursor: "" }), { status: 200 }));

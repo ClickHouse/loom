@@ -23,7 +23,7 @@ const HEADERS = [{ label: "Skill" }, { label: "Draft" }, { label: "Saved by" }, 
 
 /** What a draft is to the skill's readers, from the row: an update to the revision they are
  *  served, a skill none of them is served yet, or a draft of a skill that was archived. */
-export function draftLabel(row: SkillRow): string {
+function draftLabel(row: SkillRow): string {
   if (row.published_revision) return `Update to revision ${row.published_revision}`;
   return row.state === "archived" ? "Draft of an archived skill" : "New skill";
 }
@@ -106,6 +106,8 @@ export function SkillDraftsPanel() {
       if (!mounted.current) return;
       setRows((held) => [...(held ?? []), ...(page.skills ?? [])]);
       setCursor(page.next_cursor ?? "");
+      // The server counts on every page: a draft saved or decided since the first changes it.
+      if (typeof page.total === "number") setTotal(page.total);
     } catch (e) {
       if (mounted.current) toastError("Couldn't load more drafts", e, { read: true });
     } finally {
