@@ -1730,7 +1730,7 @@ The regression history of one function: the merged PRs that touched it (with lin
 | `review_comments` | `list[dict[str, Any]]` | inline review comments inside the symbol's span, newest first (≤5) |
 | `open_issues_naming` | `list[dict[str, Any]]` | open issues whose text names the function (QA), most severe first (≤5) |
 | `summary` | `dict[str, Any]` | {prs_total, named_prs, fix_prs, named_fix_prs, reverts, caused_issues[], open_issues_naming, last_touched, oldest_in_window, authors[], note} |
-| `regression_prs` | `list[dict[str, Any]]` | The PRs behind the summary's named_fix_prs, reverts and caused_issues, from the whole window whatever `limit` serves, strongest first (≤3; a fix counted only for closing an issue last): {pr_number, title, merged_at (date), kinds[] (fix \|… |
+| `regression_prs` | `list[dict[str, Any]]` | The PRs behind the summary's named_fix_prs, reverts and caused_issues, from the whole window whatever `limit` serves, strongest first (≤3): behind more of the counts, then a fix counted only for closing an issue after the rest, then fix… |
 | `tracker_namespace` | `str` | The tracker namespace that answered the QA side; "" when none is bound or its read failed. |
 | `tracker_unavailable` | `bool` | True when a tracker is bound but its read failed. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |

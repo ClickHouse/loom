@@ -3617,3 +3617,46 @@ async def test_a_mirror_built_brief_whose_tracker_read_failed_names_it_and_is_se
         assert degradations.current() == ["code.review_brief: reviewers_unread (TimeoutError)"]
     assert payload["provenance"]["tracker"] == rb.FAILED
     assert payload["stored"] is False and repo.inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("binding", ["open", "restricted", "unclassified"])
+async def test_history_rows_name_a_restricted_trackers_culprits_to_no_one(
+    monkeypatch: pytest.MonkeyPatch, binding: str
+) -> None:
+    """A stored brief is read by every viewer of the code namespace, so the issues a
+    restricted tracker (or one whose classification is unread) traces back to a PR stay
+    out of its rows, as out of its `qa` section; the ledger's fixes and reverts stay."""
+    import server.identity.app.namespace_classification as nc
+    from server.auth.directory import ClassificationUnavailable
+
+    async def is_restricted(org: str, ns: str) -> bool:
+        if binding == "unclassified":
+            raise ClassificationUnavailable("directory unread")
+        return binding == "restricted"
+
+    monkeypatch.setattr(nc, "is_restricted", is_restricted)
+    evidence = [
+        {"pr_number": 3, "kinds": ["fix", "caused_issue"], "caused_issues": [9]},
+        {"pr_number": 2, "kinds": ["revert"]},
+        {"pr_number": 1, "kinds": ["caused_issue"], "caused_issues": [8]},
+    ]
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "verdict": "history",
+            "symbol": {"path": "app/counter.py"},
+            "summary": {"named_fix_prs": 1, "reverts": 1, "caused_issues": [8, 9]},
+            "regression_prs": evidence,
+            "tracker_namespace": "tracker-shop",
+        }
+
+    hist = await review_brief_build._history_section(
+        call, _inputs(), [("app.counter::bump", "app/counter.py")]
+    )
+    assert hist["verdict"] == "regressions"
+    served = hist["rows"][0]["regression_prs"]
+    if binding == "open":
+        assert served == evidence
+    else:
+        assert served == [{"pr_number": 3, "kinds": ["fix"]}, {"pr_number": 2, "kinds": ["revert"]}]

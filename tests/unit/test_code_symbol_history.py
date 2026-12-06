@@ -216,6 +216,21 @@ def test_regression_prs_name_the_rows_behind_the_counts_strongest_first() -> Non
     rest = _evidence([r for r in rows if r.pr_number in (60, 20)])
     assert [(e["pr_number"], e.get("fix_by")) for e in rest] == [(20, None), (60, "linked_issue")]
     assert rest[0]["caused_issues"] == [100, 101]
+    # more counts first: a fix counted only for an issue that also caused one leads
+    both = sh.PrRow(
+        pr_number=5,
+        title="Speed up the loader",
+        merged_at="2026-01-01T00:00:00",
+        is_fix=True,
+        touches_symbol="named",
+        tracker={"caused": [103]},
+    )
+    lead = _evidence([both, *[r for r in rows if r.pr_number in (40, 30)]])
+    assert [(e["pr_number"], e.get("fix_by")) for e in lead] == [
+        (5, "linked_issue"),
+        (40, "title"),
+        (30, None),
+    ]
     # the entries and the counts come from one rule
     summary = sh.summarize(rows, window_prs=10, open_issues=0, qa_ok=True)
     assert summary["named_fix_prs"] == 3 and summary["reverts"] == 1
