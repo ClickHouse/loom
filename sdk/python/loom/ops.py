@@ -387,6 +387,7 @@ OpName = Literal[
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.delete",
     "skill.get",
     "skill.list",
     "skill.save",
@@ -792,6 +793,7 @@ OP_NAMES: tuple[str, ...] = (
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.delete",
     "skill.get",
     "skill.list",
     "skill.save",
@@ -5024,6 +5026,18 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+    ),
+    "skill.delete": OpSpec(
+        "skill.delete",
+        "SkillDeleteInput",
+        "SkillDeleteBody",
+        "SkillDeleteOutput",
+        True,
+        "admin",
+        "experimental",
+        600,
+        False,
+        False,
     ),
     "skill.get": OpSpec(
         "skill.get",
@@ -10087,14 +10101,32 @@ class CuratorStatusBody(TypedDict, total=False):
 
 
 class CuratorStatusOutput(TypedDict, total=False):
-    "Each section asked for; a section not asked for is null."
+    "The state of the scheduled pass and each section asked for."
 
+    mode: NotRequired[str]
+    state: NotRequired[
+        Optional[Literal["off", "deployment_off", "waiting", "ok", "failed", "overdue"]]
+    ]
+    next_due_at: NotRequired[Optional[str]]
+    last_pass: NotRequired[Optional["CuratorLastPass"]]
     proposals: NotRequired[Optional["CuratorProposals"]]
     flagged: NotRequired[Optional["CuratorFindings"]]
     stale: NotRequired[Optional["CuratorFindings"]]
     primer: NotRequired[Optional["CuratorPrimer"]]
     pin: NotRequired[Optional["CuratorFindings"]]
     unpin: NotRequired[Optional["CuratorFindings"]]
+
+
+class CuratorLastPass(TypedDict, total=False):
+    "The namespace's newest scheduled pass, from its row of the run ledger."
+
+    run_id: Required[str]
+    started_at: Required[str]
+    status: Required[str]
+    outcome: Required[str]
+    duration_ms: Required[int]
+    mode: Required[str]
+    counts: NotRequired[dict[str, int]]
 
 
 class CuratorProposals(TypedDict, total=False):
@@ -21132,6 +21164,30 @@ class SkillOperation(TypedDict, total=False):
     toolsets: NotRequired[list[str]]
     path: Required[str]
     line: Required[int]
+
+
+class SkillDeleteInput(TypedDict, total=False):
+    "Delete one revision of a namespace's skill, or the whole skill."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    revision: NotRequired[int]
+
+
+class SkillDeleteBody(TypedDict, total=False):
+    "Delete one revision of a namespace's skill, or the whole skill."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    revision: NotRequired[int]
+
+
+class SkillDeleteOutput(TypedDict, total=False):
+    deleted_revisions: Required[int]
+    archived: Required[bool]
+    text_removed: Required[bool]
 
 
 class SkillGetInput(TypedDict, total=False):

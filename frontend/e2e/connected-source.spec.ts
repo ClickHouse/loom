@@ -285,15 +285,26 @@ for (const width of [1400, 375]) {
       const opener = page.getByRole("button", { name: "Add a source", exact: true });
       await opener.focus();
       await page.keyboard.press("Enter");
-      const dialog = page.getByRole("dialog", { name: "Add a document source · Research", exact: true });
+      const dialog = page.getByRole("dialog", { name: "Add a document source", exact: true });
       const name = dialog.getByLabel(/^Name /);
       const links = dialog.getByLabel("Content links (one per line)");
       const check = dialog.getByRole("button", { name: "Check", exact: true });
       const add = dialog.getByRole("button", { name: "Add source", exact: true });
       await expect(name).toBeFocused();
+      // The destination is the place the dialog opened from, with who can see it under it.
+      await expect(dialog.getByLabel("Destination", { exact: true })).toContainText("Research");
+      await expect(dialog.getByRole("group", { name: "Who can see it" })).toContainText("No one is named on it");
       await expect(dialog.getByRole("radio", { name: "My connected account", exact: true })).toBeChecked();
       await expect(dialog.getByText(`Using ${SUBJECT}.`, { exact: true })).toBeVisible();
-      await expect(dialog.getByRole("radio", { name: "Shared credential", exact: true })).toHaveCount(0);
+      // A writer is not the collection's admin: the shared credential stays listed, unavailable.
+      await expect(dialog.getByRole("radio", { name: "Shared credential", exact: true })).toBeDisabled();
+      await expect(
+        dialog.getByText("Needs admin on Research. An admin of it can grant that.", { exact: true }).first(),
+      ).toBeVisible();
+      // No grant of the collection names the writer: a connected account needs one.
+      await expect(
+        dialog.getByText(/^Research gives you access through a group or a collection above it\./),
+      ).toBeVisible();
       await expect(dialog.locator('input[type="password"]')).toHaveCount(0);
       // Before a check the dialog states no rule of its own: the check's answer does.
       const rule = dialog.getByText(/^Someone reads a copy only if they can see this collection/);
@@ -312,6 +323,7 @@ for (const width of [1400, 375]) {
       await check.click();
       await expect(dialog.getByText("Access checked for 2 items. This check does not import documents.")).toBeVisible();
       await expect(rule).toBeVisible();
+      await expect(dialog.getByText("Of the people who can see Research:", { exact: true })).toBeVisible();
       await expect(dialog.getByText("Only the files selected are imported.")).toBeVisible();
       await expect(add).toBeEnabled();
 

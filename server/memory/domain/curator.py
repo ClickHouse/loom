@@ -2,11 +2,12 @@
 caller may ask for, the code of each finding with its `title`, the code a section
 answers when it cannot be computed, the thresholds of the pin findings and the startup
 budgets the primer is measured against. A surface prints the title it is sent, so every
-surface says the same words."""
+surface says the same words. The modes, the bounds and outcomes of the scheduled pass,
+and the state that says whether the curator runs in a namespace follow."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Literal, get_args
 
 from server.memory.domain.context_layout import _DEFAULT_SECTION_TOKENS
@@ -156,3 +157,58 @@ PASS_SECTION_LIMIT = 20
 # the row, so it stays small and holds counts and codes only.
 # not a setting: bounds what a row stores, checked by a test at the largest pass
 PASS_METADATA_MAX = 6000
+
+
+# ---- whether the curator runs in a namespace (`curator.status`) -----------------------
+
+# What `curator.status` answers in `state`, the first that holds:
+# `off`: the namespace's mode is `off`.
+# `deployment_off`: the mode is on, and the deployment's switch is off or a replica is
+# below the mode's migration.
+# `waiting`: on, and the namespace has no pass yet.
+# `overdue`: the next pass is more than OVERDUE_SECONDS late.
+# `failed`: the newest pass failed.
+# `ok`: none of the above.
+State = Literal["off", "deployment_off", "waiting", "ok", "failed", "overdue"]
+
+# How late a pass is before the state says so: two ticks of the worker, so one slow tick
+# is no alarm.
+# not a setting: twice the worker's tick, which tests/unit/test_curator_status.py checks
+OVERDUE_SECONDS = 600
+
+
+def run_state(
+    *, mode: str, deployment_on: bool, newest: tuple[int, str] | None, now_s: int, cadence_s: int
+) -> tuple[State, int | None]:
+    """Whether the curator runs in a namespace, and the epoch second its next pass is
+    due: the newest pass's start plus the cadence, `now_s` for a namespace with no pass,
+    None where no pass will run. `mode` is the word the registry row holds, and any word
+    but `off` is on, as the pass reads it. `newest` is the start, in epoch seconds, and
+    the status of the newest pass; None for no pass."""
+    if mode == MODE_OFF:
+        return "off", None
+    if not deployment_on:
+        return "deployment_off", None
+    if newest is None:
+        return "waiting", now_s
+    started_s, status = newest
+    due_s = started_s + cadence_s
+    if now_s - due_s > OVERDUE_SECONDS:
+        return "overdue", due_s
+    return ("failed" if status == "failed" else "ok"), due_s
+
+
+def pass_facts(metadata: Mapping[str, object]) -> tuple[str, str, dict[str, int]]:
+    """The mode, the outcome and the counts by section a pass row's metadata holds. A
+    value of another type reads as not there: '' for a word, no entry for a count."""
+    mode, outcome, counts = (metadata.get(k) for k in ("mode", "outcome", "counts"))
+    return (
+        mode if isinstance(mode, str) else "",
+        outcome if isinstance(outcome, str) else "",
+        {
+            str(section): count
+            for section, count in (counts.items() if isinstance(counts, Mapping) else ())
+            # A bool is an int to isinstance, and no count.
+            if type(count) is int
+        },
+    )

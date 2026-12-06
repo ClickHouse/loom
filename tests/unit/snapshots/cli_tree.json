@@ -19441,7 +19441,7 @@
     },
     {
      "dest": "skill",
-     "help": "List and read the server's skills, check a skill folder, and save one as a draft (`loom skill --help`).",
+     "help": "List and read the server's skills, check a skill folder, save one as a draft, and delete a revision or a whole skill (`loom skill --help`).",
      "metavar": "skill"
     }
    ]

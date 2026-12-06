@@ -13440,6 +13440,26 @@ fn curator_status() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["mode"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "curator.status:mode"
+    );
+    assert_eq!(
+        encoded["state"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:state"
+    );
+    assert_eq!(
+        encoded["next_due_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:next_due_at"
+    );
+    assert_eq!(
+        encoded["last_pass"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:last_pass"
+    );
+    assert_eq!(
         encoded["proposals"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:proposals"
@@ -13734,6 +13754,19 @@ fn skill_save() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "skill.save:current"
     );
+}
+#[test]
+fn skill_delete() {
+    let value: clickhouse_loom::SkillDeleteInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillDeleteOutput =
+        serde_json::from_str("{\"deleted_revisions\":1,\"archived\":false,\"text_removed\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn knowledge_suites_publish() {

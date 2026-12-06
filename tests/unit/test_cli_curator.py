@@ -148,6 +148,116 @@ def test_status_prints_one_line_per_finding(
     assert not {"sections", "limit"} & set(sent)
 
 
+RUNNING = {
+    "mode": "findings",
+    "state": "ok",
+    "next_due_at": "2027-01-16T07:59:00.000Z",
+    "last_pass": {
+        "run_id": "cur-1799999940",
+        "started_at": "2027-01-15T07:59:00.000Z",
+        "status": "completed",
+        "outcome": "ok",
+        "duration_ms": 1500,
+        "mode": "findings",
+        "counts": {"proposals": 3, "flagged": 2},
+    },
+}
+
+
+def test_status_leads_with_the_state_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Whether the curator runs is what tells an admin how to read the findings: a
+    report that opens with them, or leaves the state out, reads the same on a namespace
+    whose passes stopped."""
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **RUNNING}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines() == [
+        "curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z",
+        "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
+        "counted proposals 3, flagged 2",
+        *REPORT,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("running", "lines"),
+    [
+        (
+            {"mode": "off", "state": "off", "next_due_at": None, "last_pass": None},
+            [
+                "curator: off; no scheduled pass reads this namespace, "
+                "and the findings are computed on every call"
+            ],
+        ),
+        (
+            {"mode": "findings", "state": "deployment_off", "next_due_at": None},
+            [
+                "curator: deployment_off, mode findings; "
+                "an operator has not turned the curator on for this deployment"
+            ],
+        ),
+        (
+            {"mode": "findings", "state": "waiting", "next_due_at": "2027-01-15T08:00:00.000Z"},
+            ["curator: waiting, mode findings; the first pass is due 2027-01-15T08:00:00.000Z"],
+        ),
+        (
+            {
+                "mode": "findings",
+                "state": "overdue",
+                "next_due_at": "2027-01-14T07:00:00.000Z",
+                # A pass that never closed its row: no outcome, no time and no count.
+                "last_pass": {
+                    "run_id": "cur-1799827200",
+                    "started_at": "2027-01-13T07:00:00.000Z",
+                    "status": "active",
+                    "outcome": "",
+                    "duration_ms": 0,
+                    "mode": "findings",
+                    "counts": {},
+                },
+            },
+            [
+                "curator: overdue, mode findings; a pass was due 2027-01-14T07:00:00.000Z "
+                "(the worker is behind or stopped)",
+                "last pass: cur-1799827200, started 2027-01-13T07:00:00.000Z, active",
+            ],
+        ),
+        (
+            {
+                "mode": "findings",
+                "state": "failed",
+                "next_due_at": "2027-01-16T07:59:00.000Z",
+                "last_pass": {**RUNNING["last_pass"], "status": "failed", "outcome": "error"},
+            },
+            [
+                "curator: failed, mode findings; the last pass failed, "
+                "and the next is due 2027-01-16T07:59:00.000Z",
+                "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, failed (error), "
+                "1500 ms; counted proposals 3, flagged 2",
+            ],
+        ),
+        # A state a later server names: the code, with no words of this build's.
+        (
+            {"mode": "assist", "state": "paused", "next_due_at": None},
+            ["curator: paused, mode assist"],
+        ),
+    ],
+)
+def test_each_state_has_its_line_and_a_last_pass_only_when_there_is_one(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    running: dict[str, Any],
+    lines: list[str],
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **running}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines() == [*lines, *REPORT]
+
+
 def test_json_prints_the_operations_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -3801,6 +3801,17 @@ type CuratorFindings struct {
 	Unavailable *string           `json:"unavailable,omitempty"`
 }
 
+// CuratorLastPass is a model used by Loom operations.
+type CuratorLastPass struct {
+	RunID      string            `json:"run_id"`
+	StartedAt  string            `json:"started_at"`
+	Status     string            `json:"status"`
+	Outcome    string            `json:"outcome"`
+	DurationMs int64             `json:"duration_ms"`
+	Mode       string            `json:"mode"`
+	Counts     *map[string]int64 `json:"counts,omitempty"`
+}
+
 // CuratorPrimer is a model used by Loom operations.
 type CuratorPrimer struct {
 	GuideTokens        int64   `json:"guide_tokens"`
@@ -3836,6 +3847,10 @@ type CuratorStatusOutput struct {
 	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
 	Mirrored    *bool                      `json:"mirrored,omitempty"`
 	Degraded    *[]string                  `json:"degraded,omitempty"`
+	Mode        *string                    `json:"mode,omitempty"`
+	State       Optional[string]           `json:"state,omitempty"`
+	NextDueAt   Optional[string]           `json:"next_due_at,omitempty"`
+	LastPass    Optional[CuratorLastPass]  `json:"last_pass,omitempty"`
 	Proposals   Optional[CuratorProposals] `json:"proposals,omitempty"`
 	Flagged     Optional[CuratorFindings]  `json:"flagged,omitempty"`
 	Stale       Optional[CuratorFindings]  `json:"stale,omitempty"`
@@ -12352,6 +12367,25 @@ type SkillCheckOutput struct {
 type SkillCurrent struct {
 	Revision      int64  `json:"revision"`
 	ContentSHA256 string `json:"content_sha256"`
+}
+
+// SkillDeleteInput is the request to skill.delete.
+type SkillDeleteInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Revision  *int64 `json:"revision,omitempty"`
+}
+
+// SkillDeleteOutput is the response from skill.delete.
+type SkillDeleteOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	DeletedRevisions int64              `json:"deleted_revisions"`
+	Archived         bool               `json:"archived"`
+	TextRemoved      bool               `json:"text_removed"`
 }
 
 // SkillFile is a model used by Loom operations.

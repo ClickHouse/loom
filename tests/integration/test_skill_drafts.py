@@ -1,11 +1,13 @@
-"""`skill.save` and the draft reads of `skill.list` and `skill.get` over HTTP and MCP,
-and `loom skill save` against a running server.
+"""`skill.save`, `skill.delete` and the draft reads of `skill.list` and `skill.get` over
+HTTP and MCP, and `loom skill save` and `loom skill delete` against a running server.
 
 A saved folder is one `save` row in `loom.skills`, read back by the namespace's
 writers. These tests fail when a field read back differs from what was saved, when a
 stale save or a refused folder writes, when a caller the op refuses is served, when a
-namespace erasure leaves a row, or when concurrent saves of one new name write more
-than one first revision.
+namespace erasure leaves a row, when concurrent saves of one new name write more than
+one first revision, when a deleted revision is read again or its number is given to
+another, when its text is still in the table after the removal finished, or when a
+delete that races a save shares a number with it.
 
 Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL, LOOM_CH_*).
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -417,3 +420,247 @@ async def test_the_save_command_plans_then_saves(
     assert "conflict:" in capsys.readouterr().out
     assert await run("--apply", "--expected-revision", "1") == 0
     assert [r["revision"] for r in _rows(ch_client, space)] == [1, 2]
+
+
+def _removal_done(ch_client: Any, name: str, bound_s: float = 60.0) -> int:
+    """Wait until no mutation on `loom.skills` whose command names the skill is
+    unfinished; how many such mutations the table has seen."""
+    deadline = time.monotonic() + bound_s
+    while True:
+        seen, unfinished = ch_client.query(
+            "SELECT count(), countIf(NOT is_done) FROM system.mutations "
+            "WHERE table = 'skills' AND position(command, {name:String}) > 0",
+            parameters={"name": name},
+        ).result_rows[0]
+        if not unfinished:
+            return int(seen)
+        assert time.monotonic() < deadline, "the removal did not finish in time"
+        time.sleep(0.2)
+
+
+def test_a_deleted_draft_is_gone_and_its_number_is_not_reused(
+    space: _Space, ch_client: Any
+) -> None:
+    """Save, delete, read, save again. Fails when a deleted revision is read or listed,
+    when the next save takes its number, when a save made from it does not conflict,
+    when a caller below ADMIN or an MCP session deletes, or when the audit log holds
+    the text."""
+    admin = space.token("admin", "sa:skill-admin")
+    space.ok("skill.save", files=_files(space.name, "canary-51c9 one"), note="note-51c9")
+    # A writer is not an administrator, and no MCP session deletes.
+    assert space.post("skill.delete", name=space.name, revision=1).status_code == 403
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "loom_op",
+            "arguments": {
+                "op": "skill.delete",
+                "arguments": {"org": space.org, "namespace": space.ns, "name": space.name},
+            },
+        },
+    }
+    headers = {"Authorization": f"Bearer {admin}", "Accept": "application/json"}
+    over_mcp = httpx.post(f"{space.base}/mcp", json=call, headers=headers, timeout=60).json()
+    assert over_mcp["result"]["isError"] is True
+    assert over_mcp["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    assert [r["act"] for r in _rows(ch_client, space)] == ["save"]
+
+    deleted = space.ok("skill.delete", admin, name=space.name, revision=1)
+    assert (deleted["deleted_revisions"], deleted["archived"]) == (1, False)
+    missing = space.ok("skill.get", name="no-such-skill")
+    assert missing["found"] is False
+    for fields in ({"revision": 1}, {}, {"history": True}):
+        assert space.ok("skill.get", name=space.name, **fields) == missing, fields
+    assert space.ok("skill.list", kind="team", state="all")["total"] == 0
+    # A save made from the deleted revision conflicts; one made from nothing writes above.
+    stale = space.ok("skill.save", files=_files(space.name, "Second."), expected_revision=1)
+    assert (stale["written"], stale["conflict"], stale["current"]["revision"]) == (False, True, 0)
+    second = space.ok("skill.save", files=_files(space.name, "Second."))
+    assert (second["written"], second["revision"]) == (True, 2)
+
+    # The whole skill: gone for every read, and the name starts above its numbers.
+    whole = space.ok("skill.delete", admin, name=space.name)
+    assert (whole["deleted_revisions"], whole["archived"]) == (1, False)
+    assert space.ok("skill.get", name=space.name, revision=2) == missing
+    assert space.ok("skill.list", kind="team", state="all")["total"] == 0
+    third = space.ok("skill.save", files=_files(space.name, "Third."))
+    assert (third["written"], third["revision"]) == (True, 3)
+    # A delete of what is not there answers zero and is no error.
+    for fields in ({"revision": 1}, {"revision": 9}, {"name": "no-such-skill"}):
+        again = space.ok("skill.delete", admin, **{"name": space.name, **fields})
+        assert (again["deleted_revisions"], again["archived"]) == (0, False), fields
+
+    rows = _rows(ch_client, space)
+    assert len({r["seq"] for r in rows}) == len(rows)
+    # The whole skill's `delete` row stays; the rows below it leave, the first
+    # delete's among them.
+    whole_row = next(r for r in rows if (r["act"], r["revision"]) == ("delete", 2))
+    assert (whole_row["content_sha256"], whole_row["content"]) == ("", "")
+    assert (whole_row["actor"], whole_row["user_id"]) == ("process:sa:skill-admin", "-")
+    audit = space.ok("audit.list", admin, limit=100)
+    deletes = [r for r in audit["rows"] if r["event_type"] == "skill.delete"]
+    assert len(deletes) == 2
+    assert "canary-51c9" not in str(audit) and "note-51c9" not in str(audit)
+
+
+def test_a_deleted_revision_leaves_no_text_in_the_table(space: _Space, ch_client: Any) -> None:
+    """Every other test reads through the fold, which hides a deleted revision from the
+    moment its `delete` row lands, so a removal that matched no row would pass them
+    all. Fails when, after the removal finished, a `save`, `publish` or `reject` row of
+    the revision or its text is still selectable, when another revision's row left
+    with it, or when a repeat of the call starts a second mutation."""
+    admin = space.token("admin", "sa:skill-admin")
+    space.ok("skill.save", files=_files(space.name, "canary-a17e first"))
+    space.ok("skill.save", files=_files(space.name, "canary-b28f second"), expected_revision=1)
+    deleted = space.ok("skill.delete", admin, name=space.name, revision=1)
+    assert (deleted["deleted_revisions"], deleted["archived"]) == (1, False)
+
+    assert _removal_done(ch_client, space.name) == 1
+    held = ch_client.query(
+        "SELECT countIf(revision = 1 AND act IN ('save', 'publish', 'reject')), "
+        "countIf(position(content, 'canary-a17e') > 0), "
+        "countIf(position(content, 'canary-b28f') > 0) FROM loom.skills "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": space.org, "ns": space.ns},
+    ).result_rows[0]
+    assert tuple(held) == (0, 0, 1)
+    assert [(r["seq"], r["act"], r["revision"]) for r in _rows(ch_client, space)] == [
+        (2, "save", 2),
+        (3, "delete", 1),
+    ]
+    # The repeat is the check: it answers that the text is gone and issues nothing.
+    again = space.ok("skill.delete", admin, name=space.name, revision=1)
+    assert again == {"deleted_revisions": 0, "archived": False, "text_removed": True}
+    assert _removal_done(ch_client, space.name) == 1
+    got = space.ok("skill.get", name=space.name, revision=2)
+    assert "canary-b28f" in got["unserved_content"]
+
+    # The whole skill leaves one row without text.
+    space.ok("skill.delete", admin, name=space.name)
+    assert _removal_done(ch_client, space.name) == 2
+    [row] = _rows(ch_client, space)
+    assert (row["seq"], row["act"], row["revision"], row["content_sha256"]) == (4, "delete", 2, "")
+    assert (row["content"], row["files"], row["note"]) == ("", {}, "")
+    final = space.ok("skill.delete", admin, name=space.name)
+    assert final == {"deleted_revisions": 0, "archived": False, "text_removed": True}
+
+
+def test_a_delete_racing_a_save_shares_no_number(space: _Space, ch_client: Any) -> None:
+    """A `skill.delete` of the latest revision and a `skill.save` made from it, at
+    once, twenty rounds, in four namespaces so that each stays inside the delete's
+    rate bucket. Either may take the claim first. Fails when two rows of a skill share
+    a `seq`, when two saved texts share a revision number, or when a call answers
+    anything but a write, a conflict, a delete or a retry."""
+    namespaces = [f"{space.ns}-{i}" for i in range(4)]
+    admin = space.mint(
+        org=space.org, namespaces=namespaces, roles=["admin"], subject="sa:skill-admin"
+    )
+    seen: set[tuple[str, int, str, int, str]] = set()
+
+    def note_rows() -> None:
+        found = ch_client.query(
+            "SELECT namespace, seq, act, revision, content_sha256 FROM loom.skills "
+            "WHERE org = {org:String} AND namespace IN {ns:Array(String)}",
+            parameters={"org": space.org, "ns": namespaces},
+        )
+        seen.update(tuple(row) for row in found.result_rows)
+
+    for ns in namespaces:
+        latest = space.ok("skill.save", admin, namespace=ns, files=_files(space.name))["revision"]
+        for round_ in range(5):
+            files = _files(space.name, f"Cut {round_} of {ns}.")
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                delete = pool.submit(
+                    space.post,
+                    "skill.delete",
+                    admin,
+                    namespace=ns,
+                    name=space.name,
+                    revision=latest,
+                )
+                save = pool.submit(
+                    space.post,
+                    "skill.save",
+                    admin,
+                    namespace=ns,
+                    files=files,
+                    expected_revision=latest,
+                )
+                deleted, saved = delete.result(), save.result()
+            assert deleted.status_code == 200, deleted.text
+            assert deleted.json()["deleted_revisions"] == 1, deleted.text
+            assert saved.status_code == 200, saved.text
+            answer = saved.json()
+            if answer["written"]:
+                # The save took the claim first: it wrote above the revision deleted after.
+                assert answer["revision"] > latest, answer
+            else:
+                # The delete took it first: the save was made from a deleted revision.
+                assert answer["conflict"] is True, answer
+                answer = space.ok(
+                    "skill.save",
+                    admin,
+                    namespace=ns,
+                    files=files,
+                    expected_revision=answer["current"]["revision"],
+                )
+                assert answer["written"] is True and answer["revision"] > latest, answer
+            latest = answer["revision"]
+            note_rows()
+
+    by_seq: dict[tuple[str, int], set[tuple[str, int, str]]] = {}
+    saved_as: dict[tuple[str, int], set[str]] = {}
+    for ns, seq, act, revision, sha in seen:
+        by_seq.setdefault((ns, seq), set()).add((act, revision, sha))
+        if act == "save":
+            saved_as.setdefault((ns, revision), set()).add(sha)
+    assert all(len(rows) == 1 for rows in by_seq.values()), by_seq
+    assert all(len(hashes) == 1 for hashes in saved_as.values()), saved_as
+    assert sum(1 for _, _, act, _, _ in seen if act == "delete") == 20
+
+
+@pytest.mark.asyncio
+async def test_the_delete_command_plans_then_deletes(
+    space: _Space,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    ch_client: Any,
+) -> None:
+    from loom import cli
+
+    admin = space.token("admin", "sa:skill-admin")
+    space.ok("skill.save", files=_files(space.name))
+    space.ok("skill.save", files=_files(space.name, "A second cut."), expected_revision=1)
+    monkeypatch.setenv("LOOM_API_KEY", admin)
+    monkeypatch.delenv("LOOM_PROFILE", raising=False)
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    capsys.readouterr()
+    skill = f"{space.ns}/{space.name}"
+
+    async def run(*argv: str) -> int:
+        # the CLI runs its own event loop
+        base = ["skill", "delete", skill, "--org", space.org]
+        return await asyncio.to_thread(cli.main, [*base, *argv, "--server", space.base])
+
+    assert await run("--revision", "2") == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"would delete: revision 2 of {skill}\n")
+    assert out.rstrip().endswith(f"loom skill delete {skill} --apply --revision 2")
+    assert [r["act"] for r in _rows(ch_client, space)] == ["save", "save"]
+
+    assert await run("--revision", "2", "--apply") == 0
+    assert capsys.readouterr().out.startswith(f"deleted revision 2 of {skill}\n")
+    await asyncio.to_thread(_removal_done, ch_client, space.name)
+    assert await run("--revision", "2", "--apply") == 0
+    assert capsys.readouterr().out.endswith("no text of this revision is left in the table\n")
+    assert [(r["act"], r["revision"]) for r in _rows(ch_client, space)] == [
+        ("save", 1),
+        ("delete", 2),
+    ]
+    assert await run() == 0
+    assert f"would delete: every revision of {skill} (1), and the skill\n" in (
+        capsys.readouterr().out
+    )

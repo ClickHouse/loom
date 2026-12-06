@@ -757,6 +757,7 @@ Fields for every `skill` op: [operations/skill.md](operations/skill.md).
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`skill.check`](operations/skill.md#skillcheck) | Report whether a skill folder passes the package rules (not whether its text is safe to follow) and which operations it names. | viewer | read | no |  |
+| [`skill.delete`](operations/skill.md#skilldelete) | Delete one revision of a namespace's skill, or the whole skill. | admin | idempotent | no |  |
 | [`skill.get`](operations/skill.md#skillget) | Read one skill: its `SKILL.md`, its frontmatter and the files beside it. | viewer | read | no |  |
 | [`skill.list`](operations/skill.md#skilllist) | List skills: the ones the caller's namespaces hold, then the ones built into the server image. | viewer | read | no |  |
 | [`skill.save`](operations/skill.md#skillsave) | Save a skill folder as the next draft revision of the namespace's skill. | writer | idempotent | no | yes |
