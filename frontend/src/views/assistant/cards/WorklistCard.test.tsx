@@ -7,7 +7,7 @@ import { resetNamespaceRoleCache } from "../../../lib/namespaceRole";
 import { useStore } from "../../../lib/state";
 import { axeViolations } from "../../../test/axe";
 import { InsightsHarness, resetInsights } from "../../../test/insights";
-import { useChat } from "../chatStore";
+import { useChat, type Turn } from "../chatStore";
 import { cardLine } from "./cardStore";
 import { storedCard, type TurnCard } from "./types";
 
@@ -111,6 +111,7 @@ const person: WhoAmI = {
 const STARTER = "What waits for a decision here?";
 const ADMIN_LINE = "A namespace admin resolves conflicts and decides proposals in the Review queue.";
 const CLOSING = "Learnings, duplicates and definitions are decided in the Review queue and are not listed here.";
+const ABSENT = "The worklist is not available on this deployment yet.";
 
 /** Choose the worklist starter; the card, once its read landed. */
 async function openWorklist(answer: NamespaceWorklist = WORKLIST) {
@@ -369,6 +370,44 @@ describe("Assistant: the worklist card", () => {
     expect(shown.absent).toBe(true);
     expect(storedCard(shown)).toMatchObject({ error: line.textContent, failed: false });
     expect(storedCard(shown)).not.toHaveProperty("absent");
+  });
+
+  it("hands the focus to the card's heading when a read again finds the op absent", async () => {
+    // A conversation opened again: its stored card keeps the line and offers the read.
+    const stored = storedCard({ op: "namespace.worklist", args: {}, error: ABSENT, failed: false, absent: true });
+    const turn: Turn = { id: "w1", question: STARTER, answer: "", state: "card", card: stored, at: 1 };
+    useChat.setState({ id: "c1", namespace: "team-alerts", turns: [turn] });
+    vi.mocked(namespaceWorklist).mockRejectedValueOnce(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
+    render(<InsightsHarness />);
+    const card = await screen.findByTestId("assistant-card");
+    expect(within(card).getByTestId("assistant-card-refused")).toHaveTextContent(ABSENT);
+    const again = within(card).getByRole("button", { name: "Read again" });
+    await waitFor(() => expect(again).not.toHaveAttribute("aria-disabled"));
+    await userEvent.click(again);
+    // The server still lacks the op: the pressed button leaves with the answer.
+    await waitFor(() => expect(within(card).queryByRole("button", { name: "Read again" })).toBeNull());
+    expect(namespaceWorklist).toHaveBeenCalledTimes(1);
+    expect(within(card).getByTestId("assistant-card-refused")).toHaveTextContent(ABSENT);
+    expect(within(card).getByRole("heading", { name: "Worklist" })).toHaveFocus();
+  });
+
+  it("leaves the focus where it is when the op is found absent with the focus elsewhere", async () => {
+    const stored = storedCard({ op: "namespace.worklist", args: {}, error: ABSENT, failed: false, absent: true });
+    const turn: Turn = { id: "w1", question: STARTER, answer: "", state: "card", card: stored, at: 1 };
+    useChat.setState({ id: "c1", namespace: "team-alerts", turns: [turn] });
+    // The read is held until the person has moved on.
+    let refuse: (e: unknown) => void = () => {};
+    vi.mocked(namespaceWorklist).mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)));
+    render(<InsightsHarness />);
+    const card = await screen.findByTestId("assistant-card");
+    const again = within(card).getByRole("button", { name: "Read again" });
+    await waitFor(() => expect(again).not.toHaveAttribute("aria-disabled"));
+    await userEvent.click(again);
+    const starter = screen.getByRole("button", { name: STARTER });
+    act(() => starter.focus());
+    await act(async () => refuse(new ApiError({ status: 404, code: "UNKNOWN_OP" })));
+    await waitFor(() => expect(within(card).queryByRole("button", { name: "Read again" })).toBeNull());
+    expect(starter).toHaveFocus();
   });
 
   it("a failed read says so in the card, which offers another read", async () => {

@@ -5,6 +5,7 @@ import type { NamespaceWorklist, WorklistItem, WorklistKind } from "../../../api
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
 import { SectionHeading } from "../../../components/ui";
 import { ListTime } from "../../../components/ui/ListTime";
+import { sentenceCase } from "../../../lib/format";
 import { isNamespaceAdmin } from "../../../lib/role";
 import { useStore } from "../../../lib/state";
 import { CardKey, useCardLinked } from "./linked";
@@ -27,10 +28,8 @@ const KINDS: Record<string, { label: string; opens: "drawer" | "proposal" }> = {
   stale_verification: { label: "Stale verifications", opens: "drawer" },
 };
 
-function kindWords(kind: string): string {
-  const words = kind.replace(/_/g, " ").trim();
-  return words ? words[0].toUpperCase() + words.slice(1) : kind;
-}
+/** A kind's wire name as words; a name of underscores alone shows as it is. */
+const kindWords = (kind: string) => sentenceCase(kind.replace(/_/g, " ").trim()) || kind;
 
 const openQueue = (query: Record<string, string>) => useStore.getState().navigate("admin:review_queue", { query });
 

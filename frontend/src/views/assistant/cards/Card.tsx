@@ -1,4 +1,4 @@
-import { Component, useEffect, useId, type ReactNode } from "react";
+import { Component, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -137,6 +137,28 @@ function Controls({ card, reread }: { card: TurnCard; reread: (args: CardArgs) =
   return null;
 }
 
+/** The frame's "Read again". A read that finds the op not served removes it: leaving with
+ *  the focus on it, it hands the focus to the card's heading (`heading` is the heading's id). */
+function ReadAgain({ reason, heading, onRead }: { reason: string | null; heading: string; onRead: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  // Cleaned up before the button leaves the page, while it still holds the focus.
+  useLayoutEffect(
+    () => () => {
+      if (button.current === document.activeElement) document.getElementById(heading)?.focus();
+    },
+    [heading],
+  );
+  return (
+    <Unavailable reason={reason}>
+      {/* Never disabled while it reads: a read again replaces the one in flight, and the
+          focus stays on the button. */}
+      <Button ref={button} type="secondary" htmlType="button" onClick={onRead}>
+        Read again
+      </Button>
+    </Unavailable>
+  );
+}
+
 function Body({
   turn,
   card,
@@ -218,7 +240,8 @@ function Body({
  * One card in the conversation: Loom's own read for a starter, with the person's token. It
  * says what it is ("Loom's own read · <time>", or "Read <time>" once restored from History),
  * reads again on request, and links to the page that owns it. Its heading (level 3) sits one
- * level under the panel's title. Landing, it never moves the focus.
+ * level under the panel's title. Landing, it never moves the focus; its heading takes the
+ * focus only from a "Read again" that leaves while focused.
  */
 export function Card({ turn }: { turn: Turn }) {
   const card = turn.card as TurnCard;
@@ -248,7 +271,7 @@ export function Card({ turn }: { turn: Turn }) {
       data-testid="assistant-card"
       data-card={card.op}
     >
-      <SectionHeading id={head} level={3} label={starter.title} />
+      <SectionHeading id={head} level={3} label={starter.title} focusable />
       <Controls card={card} reread={reread} />
       {card.unanswered && (
         <p className="text-xs text-text-muted">{`Ask AI can't answer: ${card.unanswered}. This is Loom's own read.`}</p>
@@ -297,16 +320,9 @@ export function Card({ turn }: { turn: Turn }) {
               <ListTime time={new Date(card.readAt).toISOString()} />
             </span>
           )}
-          {/* A server that does not serve the op answers the same to a second read. */}
-          {!card.absent && (
-            <Unavailable reason={gate(card.op)}>
-              {/* Never disabled while it reads: a read again replaces the one in flight, and
-                  the focus stays on the button. */}
-              <Button type="secondary" htmlType="button" onClick={() => reread()}>
-                Read again
-              </Button>
-            </Unavailable>
-          )}
+          {/* No second read in this visit; the stored copy drops the flag, so opening the
+              conversation again offers it. */}
+          {!card.absent && <ReadAgain reason={gate(card.op)} heading={head} onRead={() => reread()} />}
           {linked && footer(card)}
         </div>
       )}

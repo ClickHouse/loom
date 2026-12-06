@@ -648,13 +648,14 @@ value and no version, and the live copies of one key are separate rows told apar
 writer. A conflict or a stale verification opens in the memory drawer under its writer's
 identity; a proposal opens in the Review queue's Proposals tab. Where the namespace
 recorded no served read in the window the card says so once, above the sections, and its
-rows carry no count. The card settles nothing: a namespace admin gets **Open in Review
-queue**, any other role reads that a namespace admin resolves conflicts and decides
+rows carry no recall count. The card settles nothing: a namespace admin gets **Open in
+Review queue**, any other role reads that a namespace admin resolves conflicts and decides
 proposals there, and a closing line says that learnings, duplicates and definitions are
 decided in the Review queue and are not listed. A token limited to one user or session is
 told that the worklist needs a token for the whole namespace, and nothing is read. In
 front of a server that does not serve the operation yet the card says that the worklist is
-not available on this deployment, with no **Read again**.
+not available on this deployment, with no **Read again**; a **Read again** that held the
+focus when that answer came hands it to the card's heading.
 
 **A draft's action is the person's own click** on the existing write, under their role: a
 category draft is registered behind a confirmation that shows the current and proposed
