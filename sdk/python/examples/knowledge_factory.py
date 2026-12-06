@@ -1199,8 +1199,7 @@ class Factory:
         read = revision(row, self.team, DEFINITION_KEY, "memory.get before the report")
         run_1 = self.result["runs"]["run_1"]["run_id"]
         cited = [f"run:{run_1}", f"reflection:{run_1}"]
-        # `run_id` names the run that met the problem. The SDK fills an unset one with
-        # "-", which the op reads as a run and refuses as one it cannot find.
+        # `run_id` names the run that met the problem.
         filing = {
             "agent": "-",
             "run_id": run_1,

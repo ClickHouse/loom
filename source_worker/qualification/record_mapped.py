@@ -18,8 +18,9 @@ recording).
 
 Every upstream id, every cursor and every given name is replaced by a neutral value,
 the same wherever it recurs, so the second page is still asked for by the first page's
-cursor. A UUID is found in either spelling; any other id is replaced as written. Tool
-definitions are not rewritten: their digest is what a mapping pins.
+cursor. A UUID is found in either spelling; any other value is replaced as written and
+as a link spells it. A number is never replaced. Tool definitions are not rewritten:
+their digest is what a mapping pins.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from loom_source_worker.mapping import PLACEHOLDER, Mapping, load
 from loom_source_worker.readers.mcp_mapped import MappedReader
@@ -63,6 +65,13 @@ def upstream_ids(text: str) -> list[str]:
     return [match.group(0) for match in _UUID.finditer(text)]
 
 
+def spellings(value: str) -> list[str]:
+    """A value as written and as a link spells it: with `_` for a space, percent-encoded,
+    or both. A link that spells a space as `_` may keep a title's punctuation."""
+    underscored = value.replace(" ", "_")
+    return list(dict.fromkeys((value, underscored, quote(underscored), quote(value))))
+
+
 def placed(template: Any, arguments: Any) -> dict[str, Any]:
     """The value a call carries at each placeholder of its template, outside lists."""
     if not isinstance(template, dict):
@@ -76,7 +85,8 @@ def placed(template: Any, arguments: Any) -> dict[str, Any]:
     return found
 
 
-def _definition(entry: dict[str, Any]) -> ToolDefinition:
+def definition(entry: dict[str, Any]) -> ToolDefinition:
+    """A tool as one entry of `tools/list` advertises it."""
     hint = entry.get("annotations", {}).get("readOnlyHint")
     return ToolDefinition(
         entry["name"], entry["inputSchema"], entry.get("outputSchema"), hint is True
@@ -104,7 +114,7 @@ class Replay:
     """A `ToolCaller` that answers from a recording and refuses every other call."""
 
     def __init__(self, directory: Path) -> None:
-        self.tools = [_definition(entry) for entry in _read(directory / "tools.json")]
+        self.tools = [definition(entry) for entry in _read(directory / "tools.json")]
         self.recorded: dict[str, Any] = {
             name: _read(directory / f"{name}.json")
             for name in CALLS
@@ -180,13 +190,14 @@ class _Neutral:
             return value
         value = _UUID.sub(self._uuid, value)
         for known in sorted(self._values, key=len, reverse=True):
-            value = value.replace(known, self._values[known])
+            for spelling in spellings(known):
+                value = value.replace(spelling, self._values[known])
         return value
 
 
-async def _expected(mapping: Mapping, out: Path, scope: str, document: str) -> dict[str, Any]:
-    """What the reader makes of the written recording: every listed document, and the
-    fetched one with the hash of its text."""
+async def expected(mapping: Mapping, out: Path, scope: str, document: str) -> dict[str, Any]:
+    """What the reader makes of the written recording, as `expected.json` holds it:
+    every listed document, and the fetched one with the hash of its text."""
     reader = MappedReader(mapping, Replay(out), items=[], scope=scope)
     deadline = asyncio.get_running_loop().time() + _SECONDS
     documents: dict[str, dict[str, str]] = {}
@@ -278,16 +289,17 @@ async def record(
 
     scrubbed = {name: neutral.scrub(call) for name, call in files.items()}
     upstream = [scope, empty_scope, *fetches.values(), *names]
+    held = [spelling for value in upstream for spelling in spellings(value)]
     for name, call in scrubbed.items():
         text = json.dumps(call, ensure_ascii=False)
         # Nothing is written while a call still holds what was to be replaced.
-        if upstream_ids(text) or any(value in text for value in upstream):
+        if upstream_ids(text) or any(spelling in text for spelling in held):
             raise SystemExit(f"{name} still holds an upstream id or name")
     _write(out / "tools.json", [_entry(tool) for tool in tools])
     for name, call in scrubbed.items():
         _write(out / f"{name}.json", call)
-    expected = await _expected(mapping, out, neutral.scrub(scope), neutral.scrub(document))
-    _write(out / "expected.json", expected)
+    made = await expected(mapping, out, neutral.scrub(scope), neutral.scrub(document))
+    _write(out / "expected.json", made)
 
 
 def main() -> None:

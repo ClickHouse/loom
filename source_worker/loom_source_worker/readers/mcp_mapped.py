@@ -64,6 +64,19 @@ def _optional(value: Any, path: tuple[str, ...] | None) -> str:
     return found
 
 
+def _cursor(value: Any, path: tuple[str, ...] | None) -> str:
+    """The next page's cursor: as `_optional`, and empty too when a member above the
+    last key is absent or null. A server may leave out the whole member that holds
+    its cursor on a listing's last page."""
+    for key in (path or ())[:-1]:
+        if not isinstance(value, dict):
+            raise ReaderError("protocol")
+        value = value.get(key)
+        if value is None:
+            return ""
+    return _optional(value, path and path[-1:])
+
+
 def _size(text: str) -> int:
     """The text's bytes; a string that is not UTF-8 text is refused."""
     try:
@@ -297,7 +310,7 @@ class MappedReader:
                         link=self._link(_optional(item, listing.link_path)),
                     )
                 )
-            following = _optional(value, listing.next_cursor_path) or None
+            following = _cursor(value, listing.next_cursor_path) or None
             if following is not None and following == cursor:
                 raise ReaderError("protocol")
             self._listed.update((item.id, item) for item in items)

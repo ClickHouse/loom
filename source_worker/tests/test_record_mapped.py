@@ -9,6 +9,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
@@ -34,6 +35,11 @@ class _Workspace:
     # When page `n` was edited: a day apart, so one page changed since the newest.
     edited = "2026-02-0{n}T08:00:00.000Z"
 
+    @staticmethod
+    def link(key: str) -> str:
+        # The link spells the id without its dashes.
+        return "https://docs.example.test/" + key.replace("-", "")
+
     async def list_tools(self) -> list[ToolDefinition]:
         return Replay(_EXAMPLE).tools
 
@@ -47,8 +53,7 @@ class _Workspace:
             {
                 "id": key,
                 "title": f"Notes {n} by {_PERSON}",
-                # The link spells the id without its dashes.
-                "url": "https://docs.example.test/" + key.replace("-", ""),
+                "url": self.link(key),
                 "last_edited_time": self.edited.format(n=n + 1),
             }
             for n, key in enumerate(self.pages)
@@ -74,6 +79,23 @@ class _Workspace:
             f"and the block {_id('block')}.\n</content>\n</page>"
         )
         return ToolResult(None, [text], False)
+
+
+class _Titled(_Workspace):
+    """The same workspace on a server whose ids are titles."""
+
+    scope, empty = "Field desk", "Night desk"
+    pages = ["Field note 1", "Field note (new) 2", "Field note (old) 3", "Field note (cut) 4"]
+    missing, denied = "Field note 8", "Field note 9"
+
+    @staticmethod
+    def link(key: str) -> str:
+        # The three ways a link spells a title: `_` for a space with the punctuation kept
+        # (page 3, and page 1, which has none), percent-encoded as written (page 2), and
+        # `_` for a space with the punctuation percent-encoded (page 4).
+        underscored = key.replace(" ", "_")
+        spelled = {"2": quote(key), "4": quote(underscored)}.get(key[-1], underscored)
+        return "https://docs.example.test/" + spelled
 
 
 def _files(directory: Path) -> dict[str, str]:
@@ -140,6 +162,32 @@ async def test_the_recorder_writes_a_recording_without_upstream_ids_or_names(
             await reader.fetch(missing, deadline=deadline)
         assert refused.value.code == code
     assert all(NEUTRAL.fullmatch(key) for key in ids)
+
+
+async def test_the_recorder_replaces_an_id_as_a_link_spells_it(tmp_path: Path) -> None:
+    mapping = load((_EXAMPLE / "mapping.json").read_bytes())
+    upstream = _Titled()
+    await record(
+        upstream,
+        mapping,
+        tmp_path,
+        scope=upstream.scope,
+        empty_scope=upstream.empty,
+        document=upstream.pages[0],
+        missing=upstream.missing,
+        truncated=upstream.pages[2],
+        denied=upstream.denied,
+    )
+    for name, text in _files(tmp_path).items():
+        for spelling in ("Field note", "Field_note", "Field%20note"):
+            assert spelling not in text, name
+
+    reader = MappedReader(mapping, Replay(tmp_path), items=[], scope="scope-0001")
+    deadline = asyncio.get_running_loop().time() + 30
+    pages = [page async for page in reader.list_since(None, full=True, deadline=deadline)]
+    assert [item.link for page in pages for item in page.items] == [
+        f"https://docs.example.test/doc-000{n}" for n in range(1, 5)
+    ]
 
 
 async def test_the_recorder_refuses_a_scope_that_is_not_two_pages(tmp_path: Path) -> None:

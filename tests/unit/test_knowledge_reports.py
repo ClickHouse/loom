@@ -1535,6 +1535,35 @@ def test_a_reference_is_checked_on_write_and_on_every_read(
     assert store.rows[rid]["evidence"] == ["run:r1", "reflection:r1", "run:r2"]
 
 
+def test_a_report_with_the_sentinel_run_cites_no_run(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The SDKs send `run_id` "-" on a call that names no run. Read as a run's id it is
+    looked up, not found, and the report is refused with a 422."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    # No run has the id "-": a lookup of one finds nothing.
+    store.missing = {"run:-", "run:gone"}
+    checked: list[str] = []
+    readable = reports_app.report_refs.readable
+
+    async def recorded(row: dict[str, Any], refs: list[str], *, admin: bool) -> list[str]:
+        checked.extend(refs)
+        return await readable(row, refs, admin=admin)
+
+    monkeypatch.setattr(reports_app.report_refs, "readable", recorded)
+    rid = _submit(run_id="-", evidence=["reflection:r1"]).report_id
+    assert store.rows[rid]["run_id"] == ""
+    assert checked == ["reflection:r1"]
+    report = _get(rid).report
+    assert (report.run_id, report.evidence) == ("", ["reflection:r1"])
+    assert not [ref for ref in checked if ref.startswith("run:")]
+    # A run that is named and does not exist is still refused.
+    with pytest.raises(ValidationError, match="'run:gone' was not found"):
+        _submit(run_id="gone", problem="The plan has no annual price.")
+    assert len(store.inserts) == 1
+
+
 def test_an_update_names_something_to_change(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -4692,7 +4692,7 @@ export interface KnowledgeReportsSubmitInput {
   agent?: string;
   user_id?: string;
   session_id?: string;
-  /** The run that hit the problem. */
+  /** The run that hit the problem; '-' and the empty string both mean no run. */
   run_id?: string;
   kind: "missing" | "incorrect" | "outdated";
   /** memory or document; empty for a missing-knowledge report. */
