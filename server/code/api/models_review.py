@@ -171,8 +171,8 @@ class CodeReviewBriefOutput(BaseModel):
     # when one was served, '', why its overlay was off (the same reasons), or how many
     # changed files its overlay did not fully read (a brief whose overlay was off, left
     # files unreached or parsed another head is not stored; one that left unparsed a file
-    # over `code_ingest_max_file_bytes` whose added lines it places, or whose parse of a
-    # file raised or ran past its limits, which every build repeats, is).
+    # over `code_ingest_max_file_bytes` whose added lines it would place, or whose parse
+    # of a file raised or ran past its limits, which every build repeats, is).
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"
