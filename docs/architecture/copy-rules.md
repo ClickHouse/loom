@@ -42,7 +42,7 @@ A rule whose stored conditions this build cannot parse, such as one that a later
 | `memory.copy_rule.delete` | writer | Deletes a rule. No memory is deleted.                                                                   |
 | `memory.copy_rule.run`    | writer | Previews what a rule would propose, memory by memory (see [evaluation](#evaluation)). Writes no memory. |
 
-All four are experimental. Over MCP, `memory.copy_rule.list` and `memory.copy_rule.run` are called by name through `loom_op`; `set` and `delete` answer `OP_NOT_ON_MCP`, because a person saves and deletes a rule. The dashboard has no page for copy rules. A token whose read scope is narrowed below the namespace is refused all four.
+All four are experimental. Over MCP, `memory.copy_rule.list` and `memory.copy_rule.run` are called by name through `loom_op`; `set` and `delete` answer `OP_NOT_ON_MCP`, because a person saves and deletes a rule. The dashboard's Copy rules tab calls `set`, `list` and `delete`, and has no control for `run`. A token whose read scope is narrowed below the namespace is refused all four.
 
 ### Who may save
 

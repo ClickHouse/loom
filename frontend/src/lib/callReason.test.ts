@@ -96,6 +96,24 @@ describe("callReason", () => {
       callReason("stewardship.assign", { role: "admin", loading: false, rows: [row("admin")] }, who, "team"),
     ).toBeNull();
   });
+
+  // Fails when a viewer is refused the list of what feeds the namespace, or is offered a
+  // save or a delete the server keeps for a writer.
+  it("lets a viewer read copy rules and tells them a save and a delete need a writer", () => {
+    const who = token(["USER"], []);
+    const viewer = { role: "viewer" as const, loading: false, rows: [row("viewer")] };
+    const writer = { role: "writer" as const, loading: false, rows: [row("writer")] };
+    const needs = "Needs writer on team. An admin of it can grant that.";
+    expect(callReason("memory.copy_rule.list", viewer, who, "team")).toBeNull();
+    expect(callReason("memory.copy_rule.set", viewer, who, "team")).toBe(needs);
+    expect(callReason("memory.copy_rule.delete", viewer, who, "team")).toBe(needs);
+    expect(callReason("memory.copy_rule.set", writer, who, "team")).toBeNull();
+    expect(callReason("memory.copy_rule.delete", writer, who, "team")).toBeNull();
+    // A role that is not read yet says so, and offers no write meanwhile.
+    expect(callReason("memory.copy_rule.set", { role: null, loading: true, rows: null }, who, "team")).toBe(
+      ROLE_LOADING,
+    );
+  });
 });
 
 describe("needsLine", () => {

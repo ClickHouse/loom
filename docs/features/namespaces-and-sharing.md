@@ -264,8 +264,14 @@ $ loom call memory.copy_rule.run --namespace team-support rule_id=runbooks limit
 ```
 
 Agents read the rules with `memory.copy_rule.list` and preview one with
-`memory.copy_rule.run` through `loom_op`. `set` and `delete` are not on MCP, and the
-dashboard has no page for copy rules.
+`memory.copy_rule.run` through `loom_op`. `set` and `delete` are not on MCP.
+
+In the dashboard, the **Copy rules** tab of Memories lists the namespace's rules with what
+each selects, in words, its owner and its revision. A writer signed in as a person adds a
+rule there, its owner revises, enables and pauses it, and its owner or an administrator of
+the namespace deletes it ([Copy rules](dashboard.md#copy-rules)). The dashboard has no
+control for the preview.
+
 [Copy rules](../architecture/copy-rules.md) describes the checks, the evaluation, the table
 and erasure.
 

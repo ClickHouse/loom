@@ -98,6 +98,7 @@ export function isMemoryNamespace(namespace: string, mine: readonly MyNamespaceE
 const MEMORY_VIEWS: ReadonlySet<View> = new Set<View>([
   "memories",
   "recall",
+  "copy-rules",
   "profile",
   "knowledge",
   "sharing",
