@@ -484,7 +484,7 @@ export function parseBashBulkSegments(command) {
 // writes one or runs a program are among them only without it (READS_WITH),
 // and `git` only for the subcommands that read. `awk` is not: its script can
 // redirect to a file and run a command.
-const READ_PROGRAMS = new Set([
+export const READ_PROGRAMS = new Set([
   "basename",
   "cat",
   "cd",

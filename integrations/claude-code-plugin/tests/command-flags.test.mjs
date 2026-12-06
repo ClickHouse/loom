@@ -27,7 +27,7 @@ import {
 } from "../lib/command-flags.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
-import { readJsonFile, sessionStatePath } from "../lib/tmp-state.mjs";
+import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WINDOWS = process.platform === "win32";
@@ -101,22 +101,26 @@ test("a shape the reader does not know is not read", () => {
     "(cd pkg; mytool x)",
     "{ mytool x; }",
     "mytool x &",
-    // A command substitution, an escape or an open quote: nothing of the call is read.
+    // A command substitution or an open quote: nothing of the call is read.
     "mytool x; ls $(cat files.txt)",
     "mytool x; ls `cat files.txt`",
     'mytool x; ls "$(cat files.txt)"',
-    "mytool x; ls a\\ b",
     "mytool x; ls 'a",
+    // A backslash outside single quotes.
+    "mytool a\\ b",
+    'mytool "a\\|b" x',
     // A run of more than 24 words.
     `mytool ${"x ".repeat(24)}`,
   ]) {
     assert.deepEqual(runs(command), [], command);
   }
-  // The parts of a call around a part that is not read are runs.
-  assert.deepEqual(runs("mytool a; mytool b > out.txt; (mytool c); mytool d"), [
+  // The parts of a call around a part that is not read are runs. The character
+  // after a backslash ends no quote and no command.
+  assert.deepEqual(runs('mytool a; mytool b > out.txt; (mytool c); mytool "x\\"; mytool y" z\\; mytool w; mytool d'), [
     run("mytool", ["a"]),
     run("mytool", ["d"]),
   ]);
+  assert.deepEqual(runs("mytool 'a\\|b' x"), [run("mytool", ["a\\|b", "x"])]);
 });
 
 test("a refused program is never a run", () => {
@@ -450,6 +454,9 @@ function sandbox(t, server) {
       prefixes: [],
     }),
   );
+  // The session has the test report.
+  box.report = sessionStatePath("test-report", SESSION, { tmp: box.tmp });
+  writeJsonFile(box.report, { mtimeMs: 1, size: 0 });
   box.runs = sessionStatePath("command-flags", SESSION, { tmp: box.tmp });
   box.row = sessionStatePath("command-flags-row", SESSION, { tmp: box.tmp });
   box.env = (extra = {}) =>
@@ -609,16 +616,43 @@ test("a session that ran a counted program before a prompt read the row stores n
   const box = sandbox(t, server);
   // No bug report yet: the run is not kept, and the session is marked.
   await afterCommand(box, `mypy ${FLAG} t.py`);
-  assert.deepEqual(readJsonFile(box.runs, null), { early: true });
+  assert.deepEqual(readJsonFile(box.runs, null), { unsure: true });
   await ask(box);
   // Without that first run the session would read as one that converged.
   for (const command of ADDS) await afterCommand(box, command);
-  assert.deepEqual(readJsonFile(box.runs, null), { early: true });
+  assert.deepEqual(readJsonFile(box.runs, null), { unsure: true });
   await endSession(box);
   await settled(box);
   assert.equal(server.sent("memory.get").length, 1);
   assert.deepEqual(server.sent("memory.set"), []);
   assert.equal(fs.existsSync(box.runs), false);
+});
+
+test("a session that reads the row of a second checkout stores nothing", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await ask(box);
+  for (const command of ADDS) await afterCommand(box, command);
+  // A bug report in a checkout of another repository, which this Loom indexes too.
+  const other = path.join(box.dir, "other");
+  fs.mkdirSync(other);
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: other, stdio: "ignore" });
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/example/lib.git"], {
+    cwd: other,
+    stdio: "ignore",
+  });
+  fs.copyFileSync(
+    cachePathFor(box.cwd, box.tmp, { serverUrl: server.url, token: "t" }),
+    cachePathFor(other, box.tmp, { serverUrl: server.url, token: "t" }),
+  );
+  await start("loom-prompt-pack.mjs", "UserPromptSubmit", box.env(), { cwd: other, prompt: BUG });
+  assert.equal(readJsonFile(box.row, null).root, fs.realpathSync(other));
+  // The runs it noted are the first checkout's, and its first run in the second is unknown.
+  assert.deepEqual(readJsonFile(box.runs, null), { unsure: true });
+  for (const command of ADDS) await afterCommand(box, command, { cwd: other });
+  await endSession(box);
+  await settled(box);
+  assert.deepEqual(server.sent("memory.set"), []);
 });
 
 test("a run in a folder outside the checkout of the row is not noted", { skip: WINDOWS }, async (t) => {
@@ -641,7 +675,11 @@ test("the test report's switch, session memory's and code mode stop the note, an
   const box = sandbox(t, server);
   assert.equal(context(await ask(box, { extra: { LOOM_TEST_REPORT: "off" } })), BLOCK);
   assert.equal(context(await ask(box, { extra: { LOOM_MODE: "code" } })), BLOCK);
+  // A session without the test report reads no row either.
+  fs.rmSync(box.report);
+  assert.equal(context(await ask(box)), BLOCK);
   assert.deepEqual(server.sent("memory.get"), []);
+  writeJsonFile(box.report, { mtimeMs: 1, size: 0 });
   // A session that read the row notes no run with a switch off.
   assert.equal(context(await ask(box)), `${BLOCK}\n${renderFlag(row[0])}`);
   for (const extra of [{ LOOM_TEST_REPORT: "off" }, { LOOM_SESSION_MEMORY: "off" }, { LOOM_MODE: "code" }]) {

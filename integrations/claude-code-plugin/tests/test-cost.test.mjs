@@ -832,7 +832,8 @@ async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({})
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   });
-  const sent = (op) => requests.filter((r) => r.op === op);
+  // The requests of the command conventions row are another test's (command-flags.test.mjs).
+  const sent = (op) => requests.filter((r) => r.op === op && !/\/command-flags\//.test(r.body.memory_key));
   return { url: `http://127.0.0.1:${server.address().port}`, requests, sent };
 }
 

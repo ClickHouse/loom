@@ -57,7 +57,8 @@
 // launcher reads the planes and switches of the scripts the host waits for
 // (WAITED) only to leave one unloaded. What the launcher does itself is the
 // ledger's, keeping the run's begin, and memory's, reading the test report
-// at SessionEnd for the cost of a run that outlived its command.
+// at SessionEnd for the cost of a run that outlived its command, and noting
+// the runs of a shell command for the repository's command conventions.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
@@ -253,6 +254,16 @@ async function hook(script, event, client) {
   const names = rows.map((row) => row.script);
   const waits = rows.map((row) => row.waitMs);
   const waited = names.length ? run(raw, names, payload, waits) : null;
+  // The runs of a shell command, failed or not, where the session's end may store their counts.
+  if (
+    payload.tool_name === "Bash" &&
+    planeEnabled("memory") &&
+    testReportOn() &&
+    envSwitch("LOOM_SESSION_MEMORY", true)
+  ) {
+    const { noteRuns } = await import("../lib/command-flags.mjs");
+    noteRuns(payload.session_id, commandText(payload.tool_input), payload.cwd);
+  }
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request.
   if (records(event, payload) && (agentMode() || resolveToken())) {
