@@ -8703,6 +8703,8 @@ type MemoryProposal struct {
 	Advice        *string                  `json:"advice,omitempty"`
 	AdviceReasons *[]ProposalAdviceReason  `json:"advice_reasons,omitempty"`
 	Checks        Optional[ProposalChecks] `json:"checks,omitempty"`
+	CopiedFrom    *string                  `json:"copied_from,omitempty"`
+	CopyRule      *string                  `json:"copy_rule,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.

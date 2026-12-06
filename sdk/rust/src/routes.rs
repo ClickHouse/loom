@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use bytes::Bytes;
 pub use reqwest::Method;
 use reqwest::{header::HeaderMap, header::CONTENT_TYPE};
 use serde::{de::DeserializeOwned, Serialize};
@@ -17,10 +18,7 @@ use crate::{ApiError, CallFailure, CallMetadata, CallOptions, CallResult, Client
 enum Body {
     Empty,
     Json(Value),
-    Raw {
-        content_type: String,
-        bytes: Vec<u8>,
-    },
+    Raw { content_type: String, bytes: Bytes },
     Unencodable(String),
 }
 
@@ -104,7 +102,7 @@ impl RouteRequest {
     pub fn bytes(mut self, content_type: impl Into<String>, bytes: Vec<u8>) -> Self {
         self.body = Body::Raw {
             content_type: content_type.into(),
-            bytes,
+            bytes: Bytes::from(bytes),
         };
         self
     }
@@ -325,6 +323,37 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_body_clones_share_the_owned_payload_with_http_attempts() {
+        for size in [1024, 262144] {
+            let data = vec![0xa5; size];
+            let original = data.as_ptr();
+            let request =
+                RouteRequest::post("/v1/knowledge.upload").bytes("application/octet-stream", data);
+            let replay = request.clone();
+            let Body::Raw { bytes, .. } = &request.body else {
+                panic!("expected a binary body");
+            };
+            let Body::Raw {
+                bytes: replay_bytes,
+                ..
+            } = &replay.body
+            else {
+                panic!("expected a replayable binary body");
+            };
+            assert_eq!(bytes.as_ptr(), original);
+            assert_eq!(replay_bytes.as_ptr(), original);
+            let attempt: reqwest::Body = bytes.clone().into();
+            let attempt_bytes = attempt.as_bytes().unwrap();
+            assert_eq!(attempt_bytes.as_ptr(), original);
+            assert_eq!(attempt_bytes, &bytes[..]);
+            drop(replay);
+            drop(request);
+            assert_eq!(attempt_bytes.len(), size);
+            assert!(attempt_bytes.iter().all(|byte| *byte == 0xa5));
+        }
+    }
 
     #[test]
     fn route_request_keeps_what_it_was_given() {

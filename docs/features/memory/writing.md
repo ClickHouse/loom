@@ -360,6 +360,12 @@ rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whos
 other proposal, and the owner cannot accept it. See
 [copy rules](../namespaces-and-sharing.md#run-a-rule).
 
+Each listed proposal that a copy rule's run wrote names where it came from: `copied_from`
+is the source namespace stored on the row and `copy_rule` is `<rule_id>@<revision>`. Both
+are empty for every other proposal. A proposal rewritten at the key of a run's proposal
+names neither: text that a writer proposed there again, or revised, is the writer's and
+not the rule's. A server a release behind answers neither field.
+
 `memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
 after its commit, and the `memory.set` of a key with no live row can answer before that: its
 proposal is listed once it is published
@@ -433,7 +439,8 @@ A pending row cannot be moved to another key. The **Proposals** tab of the **Rev
 at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it and, under
 its text, the advice on it and the reasons. A
 proposal's key opens its review, and `&key=<key>` in the address, the key percent-encoded,
-opens the pending proposal under that key. The review shows the key, the proposer, the
+opens the pending proposal under that key. The review shows the key, for a copy the
+namespace it came from with the copy rule and revision that proposed it, the proposer, the
 agent, when the fact was first proposed, its graded runs and the advice above the complete
 text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
 and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
@@ -593,8 +600,10 @@ The same batch sent again answers `not_proposed` for each key it decided and wri
 nothing; a decided key that still holds a pending proposal of other text answers
 `changed`, because the hash names none of what is left. When a row of the batch changes
 between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
-writes no row of the batch; the retry answers each key. One call's decisions are one
-insert into the audit log.
+writes no row of the batch; the retry answers each key. A decision sent while another
+call decides the same row can also answer `changed` for its key and writes nothing for
+it; the row then reads as decided, and the same decision sent again answers
+`not_proposed`. One call's decisions are one insert into the audit log.
 
 ### The labelled proposal set
 

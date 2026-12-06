@@ -8,7 +8,7 @@ import type { MemoryById, MemoryProposal, SuiteChecks } from "../../api";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
-import { repositoryText } from "../../test/opNames";
+import { opNames, repositoryText } from "../../test/opNames";
 import { ProposalsPanel } from "./Proposals";
 import { readSuiteResults } from "../../api/suiteResults";
 
@@ -716,6 +716,38 @@ describe("ProposalsPanel", () => {
     const dialog = await open();
     expect(within(dialog).queryByText("Proposed by")).toBeNull();
     expect(fact(dialog, "Agent")).toHaveTextContent("claude-code");
+  });
+
+  it("shows where a copy came from", async () => {
+    await show([{ ...P, copied_from: "field-notes", copy_rule: "shared@3" }]);
+    // Nothing is added to the list row.
+    expect(screen.getByRole("table")).not.toHaveTextContent("field-notes");
+    const dialog = await open();
+    const line = fact(dialog, "Copied from");
+    expect(line).toHaveTextContent(/^field-notes by copy rule shared, revision 3$/);
+    // Directly after the key.
+    expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Copied from$/);
+    // In words: no operation, no wire field and no stored form of the rule.
+    const { names } = await opNames();
+    expect(names.has("memory.proposals")).toBe(true);
+    for (const stored of [...names, "copied_from", "copy_rule", "shared@3"]) {
+      expect(line.textContent).not.toContain(stored);
+    }
+  });
+
+  it("omits the line when the server names no rule's run", async () => {
+    // A server a release behind sends neither field, and a proposal no rule's run wrote has
+    // both empty. A source without a rule is no answer of the server: no line either.
+    const written = { ...P, memory_id: "m2", memory_key: "standup_time", copied_from: "", copy_rule: "" };
+    const sourceAlone = { ...P, memory_id: "m3", memory_key: "pager_rota", copied_from: "field-notes", copy_rule: "" };
+    await show([P, written, sourceAlone]);
+    for (const key of [P.memory_key, "standup_time", "pager_rota"]) {
+      const dialog = await open(key);
+      expect(within(dialog).queryByText("Copied from")).toBeNull();
+      expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Proposed by$/);
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
   });
 
   it("Reject sends the hash of the text shown and the reason", async () => {
