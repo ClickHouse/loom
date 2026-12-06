@@ -4130,19 +4130,21 @@ type DedupDuplicate struct {
 
 // DefinitionClaim is a model used by Loom operations.
 type DefinitionClaim struct {
-	MemoryKey     string           `json:"memory_key"`
-	MemoryID      string           `json:"memory_id"`
-	Version       int64            `json:"version"`
-	ContentSHA256 string           `json:"content_sha256"`
-	Term          string           `json:"term"`
-	Aliases       *[]string        `json:"aliases,omitempty"`
-	Body          Optional[string] `json:"body,omitempty"`
+	MemoryKey     string             `json:"memory_key"`
+	MemoryID      string             `json:"memory_id"`
+	Version       int64              `json:"version"`
+	ContentSHA256 string             `json:"content_sha256"`
+	Term          string             `json:"term"`
+	Aliases       *[]string          `json:"aliases,omitempty"`
+	Body          Optional[string]   `json:"body,omitempty"`
+	AppliesTo     *map[string]string `json:"applies_to,omitempty"`
 }
 
 // DefinitionDispute is a model used by Loom operations.
 type DefinitionDispute struct {
 	Names  []string          `json:"names"`
 	Claims []DefinitionClaim `json:"claims"`
+	State  *string           `json:"state,omitempty"`
 }
 
 // DefinitionEntry is a model used by Loom operations.

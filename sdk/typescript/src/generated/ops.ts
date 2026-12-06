@@ -6894,6 +6894,7 @@ export interface MemoryDefinitionsDisputesInput {
 export interface DefinitionDispute {
   names: string[];
   claims: DefinitionClaim[];
+  state?: "suspected" | "alternatives";
 }
 
 export interface DefinitionClaim {
@@ -6904,6 +6905,7 @@ export interface DefinitionClaim {
   term: string;
   aliases?: string[];
   body?: string | null;
+  applies_to?: Record<string, string>;
 }
 
 export interface MemoryDefinitionsDisputesOutput {

@@ -1,7 +1,8 @@
 """memory.definitions.disputes through the server: two definitions of one name that say
 different things are listed with both texts, a viewer reads them and another namespace
-reads none, the read changes no row, and the names the locate reads in SQL are the names
-the rule reads from a head."""
+reads none, the read changes no row, the names the locate reads in SQL are the names
+the rule reads from a head, and declaring the team a definition applies to is an edit of
+it that turns the dispute into alternatives once both sides declare one."""
 
 from __future__ import annotations
 
@@ -213,6 +214,81 @@ async def test_no_row_changes_and_a_governed_definition_stays_governed(
             assert (head["status"], head["version"]) == ("active", claim["version"])
         (entry,) = (await a.client.memory.definitions_list())["definitions"]
         assert (entry["memory_key"], entry["verdict"]) == (key, "governed")
+
+
+@pytest.mark.asyncio
+async def test_declaring_a_scope_lapses_the_governed_copy_as_changed(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Declaring a scope is a `memory.set` of the definition under its claim's hash: the
+    governed copy lapses as changed until the edited text is promoted, a dispute reads as
+    alternatives once both definitions declare another team, and the name stays with the
+    one shared definition."""
+    from loom import Agent
+    from loom.errors import LoomError
+
+    org, ns = _space("dispute-scope")
+    tok = mint_test_token(org=org, namespaces=["*"], roles=["admin", "writer"], subject="lead")
+    key, other = "definition/active-user", "definition/active-user-finance"
+    async with Agent(
+        org=org, namespace=ns, agent="analyst", base_url=control_plane_url, api_key=tok
+    ) as a:
+        read = a.client.memory.definitions_disputes
+
+        async def governed() -> tuple[str, str | None]:
+            (entry,) = (await a.client.memory.definitions_list())["definitions"]
+            assert entry["memory_key"] == key
+            return entry["verdict"], entry["lapse_reason"]
+
+        await _define(a, key, THIRTY)
+        got = await a.memory.get(key, agent_id="-")
+        await a.memory.promote(key, agent_id="-", approved_sha256=got["content_sha256"])
+        await _define(a, other, NINETY)
+        (dispute,) = (await read())["disputes"]
+        assert dispute["state"] == "suspected"
+        assert [c["applies_to"] for c in dispute["claims"]] == [{}, {}]
+        assert await governed() == ("governed", None)
+
+        # The scope is written into the stored value, under the hash the claim carries.
+        first, second = dispute["claims"]
+        growth = {**THIRTY, "applies_to": {"team": "Growth"}}
+        await _define(a, key, growth, if_match_sha256=first["content_sha256"])
+        edited = await a.memory.get(key, agent_id="-")
+        assert edited["value"] == growth and edited["version"] > first["version"]
+        assert await governed() == ("lapsed", "changed")
+        # The hash of the text before the edit no longer admits a write.
+        with pytest.raises(LoomError) as stale:
+            await _define(a, key, THIRTY, if_match_sha256=first["content_sha256"])
+        assert stale.value.code == "PRECONDITION_FAILED"
+        assert (await a.memory.get(key, agent_id="-"))["version"] == edited["version"]
+
+        # One side declares a team: the definitions may still contradict each other.
+        (dispute,) = (await read())["disputes"]
+        assert dispute["state"] == "suspected"
+        assert [c["applies_to"] for c in dispute["claims"]] == [{"team": "Growth"}, {}]
+
+        finance = {**NINETY, "applies_to": {"team": "Finance", "product": "Cloud"}}
+        await _define(a, other, finance, if_match_sha256=second["content_sha256"])
+        (dispute,) = (await read())["disputes"]
+        assert dispute["state"] == "alternatives"
+        assert [c["applies_to"] for c in dispute["claims"]] == [
+            {"team": "Growth"},
+            {"team": "Finance", "product": "Cloud"},
+        ]
+        assert dispute["claims"][0]["version"] == edited["version"]
+        assert dispute["claims"][1]["version"] > second["version"]
+
+        # The name has one governed definition: the second stays an ordinary row.
+        with pytest.raises(LoomError) as taken:
+            await a.memory.promote(
+                other, agent_id="-", approved_sha256=dispute["claims"][1]["content_sha256"]
+            )
+        assert taken.value.code == "DEFINITION_NAME_TAKEN"
+        assert taken.value.detail["conflicting_keys"] == [key]
+        # Sharing the edited text governs it again.
+        await a.memory.promote(key, agent_id="-", approved_sha256=edited["content_sha256"])
+        assert await governed() == ("governed", None)
+        assert (await read())["disputes"][0]["state"] == "alternatives"
 
 
 @pytest.mark.asyncio
