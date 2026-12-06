@@ -141,6 +141,12 @@ class KnowledgeSuitesPublishInput(BaseModel):
     # pending draft of the suite adds that draft, with the origin its drafter stored;
     # no other new case may take an id that starts with `draft-`.
     cases: list[SuiteCase] = Field(max_length=200)
+    # Whether accepting a proposal on a covered key needs satisfied checks for its exact
+    # content at this revision; omitted keeps the suite's value, and a new suite is not
+    # required. A change writes a revision, so results recorded before it read
+    # `outdated`. Check the answer's `required`: a server that does not hold the field
+    # ignores it.
+    required: bool | None = None
 
 
 class KnowledgeSuitesPublishOutput(BaseModel):
@@ -152,6 +158,8 @@ class KnowledgeSuitesPublishOutput(BaseModel):
     # The suite's current revision after the call, which the next publish passes as
     # `expected_revision`.
     revision: int
+    # Whether the suite is required after the call.
+    required: bool = False
 
 
 class KnowledgeSuitesGetInput(BaseModel):
@@ -182,6 +190,9 @@ class KnowledgeSuitesGetOutput(BaseModel):
     # in no revision. Served with the current revision (`revision` 0); empty on a read
     # that names a revision.
     drafts: list[SuiteDraft] = Field(default_factory=list)
+    # Whether accepting a proposal on a key the suite covers needs satisfied checks, as
+    # of the revision read.
+    required: bool = False
 
 
 class KnowledgeSuitesListInput(BaseModel):
@@ -206,6 +217,8 @@ class _SuiteHead(BaseModel):
     written_at: datetime
     # How many drafts of the suite are pending.
     pending_drafts: int = 0
+    # Whether accepting a proposal on a key the suite covers needs satisfied checks.
+    required: bool = False
 
 
 class KnowledgeSuitesListOutput(BaseModel):
@@ -290,6 +303,9 @@ class KnowledgeSuitesResultsOutput(BaseModel):
     # The suite that covers the key, and its current revision.
     suite: str = ""
     revision: int = 0
+    # Whether accepting a proposal on this key needs the state `satisfied` for the
+    # proposal's content.
+    required: bool = False
     # `satisfied`, `failed` and `missing` describe the newest result set for this
     # content at the current revision; `missing` is also the state when the key has no
     # result set, and `outdated` when its only sets are for other content or an earlier
