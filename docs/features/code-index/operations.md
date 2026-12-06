@@ -790,11 +790,11 @@ need not run the nested one), or an override or a subclass, as a test double is.
 whose only use of the change is a teardown: a destructor (`~Name` in C++), Python's
 `__del__` or an xUnit teardown hook (`tearDown`, `TearDown`, `teardown_method`), matched by
 its whole name. A teardown runs under every test of its class, so its use of the change
-points at no one test to run first. A shell script has no teardown definition (a `trap`
-handler is any function), so the rule names none there. The other `stem_partner` rows, and
-the `test_map` and `file_neighbor` rows, say `false` too. Those rows may not run the changed
-code, and a caller with a budget can leave them out. A coverage run or a changed test file
-makes a row `true` whatever the call chains say.
+points at no one test to run first. In a shell test, the `tearDown` of shunit2 and the
+`teardown` of bats match by name too. The other `stem_partner` rows, and the `test_map` and
+`file_neighbor` rows, say `false` too. Those rows may not run the changed code, and a caller
+with a budget can leave them out. A coverage run or a changed test file makes a row `true`
+whatever the call chains say.
 
 The compiler tier gives a C++ call to the nearest definition before its line, so a test
 macro that declares a class, its destructor and its test body on one line, as GoogleTest's
@@ -823,7 +823,7 @@ they look like:
   change itself: any helper at `depth` 1, and one at the first hop whose callers fall past
   the hop's row limit, which the `truncated` cause says.
 - A test that another test calls reads as a helper, and its file's `static_call` row says
-  `false` unless another of its tests uses the change.
+  `false` unless another of its tests uses the change itself.
 
 The touched definitions land in two lists with different meanings:
 
