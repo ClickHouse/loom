@@ -267,7 +267,7 @@ file was left unread, and the listing named fewer than `max_pages` pages. A `gon
 is always empty.
 
 **Fetch.** One GET of the page. A status other than 200, a redirect and a 500
-included, a body that is not `text/html` and a declared character set other than
+included, a body that is not `text/html` and a `Content-Type` character set other than
 UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a body over
 `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and the text.
 A list item is indented by the lists around it, eight levels at most, so the text

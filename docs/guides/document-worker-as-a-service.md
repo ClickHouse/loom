@@ -296,8 +296,9 @@ does not hold.
 - A page behind a sign-in. The reader sends no credential and follows no redirect to a
   sign-in page.
 - A PDF, or any other answer that is not `text/html`.
-- A page that declares a character set other than UTF-8, US-ASCII, ISO-8859-1 or
-  Windows-1252. A page that declares none is read as UTF-8.
+- A page whose `Content-Type` header names a character set other than UTF-8, US-ASCII,
+  ISO-8859-1 or Windows-1252. A page whose header names none is read as UTF-8, whatever
+  its `<meta charset>` says.
 - A compressed sitemap file such as `sitemap.xml.gz`, a sitemap file on another origin,
   a sitemap file `robots.txt` disallows, and a sitemap index below the first. A listing
   that leaves a file unread retires nothing.
