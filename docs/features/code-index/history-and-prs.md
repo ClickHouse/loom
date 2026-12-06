@@ -175,13 +175,14 @@ Its `regression_prs` names up to three PRs behind the summary's `named_fix_prs`,
 `reverts` and `caused_issues`, read from the whole window whatever `limit` serves. Each
 carries its title as the one-line cause, its merge date, `kinds` (`fix`, `revert`,
 `caused_issue` with the issue numbers), and up to four test files it changed, as the PR
-ledger lists them, those with a known run recipe first. When it changed a test file,
-`test_query` is the `code.test_gate` call that lists how to run them. A PR behind more of
-the counts comes first, then a fix before a revert before a PR issues trace back to. A fix
-says `fix_by`: `title` when its title says fix, crash, regression and the like, or
-`linked_issue` when it is counted only for closing an issue, which a feature or
-performance PR does too; a `title` fix ranks first. The record is the PR ledger's, so it
-holds for every language the index reads.
+ledger lists them, first those `code.test_gate` has a run recipe for (its built-in ones
+and `code_test_gate_run_templates`). When it changed a test file, `test_query` is the
+`code.test_gate` call that lists how to run them. A PR behind more of the counts comes
+first, then a fix before a revert before a PR issues trace back to. A fix says `fix_by`:
+`title` when its title says fix, crash, regression and the like, or `linked_issue` when it
+is counted only for closing an issue, which a feature or performance PR does too; a
+`title` fix ranks first. The record is the PR ledger's, so it holds for every language
+the index reads.
 
 `code.blame_range` takes a `path`, a line range (at most 400 lines) and a window as
 release versions (`from_version`, `to_version`) or commit shas. It combines the PR

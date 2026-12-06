@@ -270,13 +270,14 @@ def _evidence_kinds(row: PrRow) -> list[str]:
     return kinds
 
 
-def regression_prs(rows: list[PrRow]) -> list[dict[str, Any]]:
+def regression_prs(rows: list[PrRow], run_templates: str = "") -> list[dict[str, Any]]:
     """The PRs behind `named_fix_prs`, `reverts` and `caused_issues`, strongest first: a
     PR behind more of the counts, then a named fix before a revert before a PR issues
     trace back to, a fix its title names before one counted only for closing an issue
     (`fix_by`), then the newest. Each carries its title as the one-line cause and the
     test files it changed, runnable ones first, with the `code.test_gate` query that
-    lists how to run them; no query when it changed none."""
+    lists how to run them; no query when it changed none. `run_templates` is the
+    deployment's run recipes, as code.test_gate reads them."""
 
     def strength(rk: tuple[PrRow, list[str]]) -> tuple[int, int, bool]:
         row, kinds = rk
@@ -289,7 +290,7 @@ def regression_prs(rows: list[PrRow]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row, kinds in picked[:EVIDENCE_PRS]:
         # a file with a known run recipe (a test) before one without (its fixture)
-        tests = sorted(row.test_files, key=lambda p: run_command_for(p)[1])
+        tests = sorted(row.test_files, key=lambda p: run_command_for(p, run_templates)[1])
         tests = tests[:EVIDENCE_TEST_FILES]
         item: dict[str, Any] = {
             "pr_number": row.pr_number,

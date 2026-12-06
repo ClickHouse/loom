@@ -64,7 +64,6 @@ from server.code.app.index.review_brief import (
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
-from server.code.domain.index.symbol_history import EVIDENCE_PRS
 from server.code.domain.index.test_gate import is_test_path
 from server.observability import degradations
 
@@ -952,7 +951,7 @@ async def _history_section(
         if row["named_fix_prs"] or row["reverts"] or row["caused_issues"]:
             # the PRs behind the counts that make `regressions`, each with its title
             # and the test files it changed
-            row["regression_prs"] = list(res.get("regression_prs") or [])[:EVIDENCE_PRS]
+            row["regression_prs"] = list(res.get("regression_prs") or [])
         rows.append(row)
         # the tracker is bound and its read failed: the issues it traces are unread
         unavailable += bool(res.get("tracker_unavailable"))

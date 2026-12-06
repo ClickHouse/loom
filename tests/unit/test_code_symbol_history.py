@@ -214,6 +214,42 @@ def test_regression_prs_name_the_rows_behind_the_counts_strongest_first() -> Non
     assert "fix_by" not in rest[0] and rest[1]["caused_issues"] == [100, 101]
 
 
+def test_regression_test_files_follow_the_deployments_run_recipes() -> None:
+    # a layout no built-in recipe knows: ledger order until a run template names the cases
+    row = sh.PrRow(
+        pr_number=7,
+        title="Fix overflow in tally",
+        merged_at="2026-09-01T00:00:00",
+        is_fix=True,
+        touches_symbol="true",
+        test_files=["spec/tally.expected", "spec/tally.case"],
+    )
+    plain = sh.regression_prs([row])
+    assert plain[0]["test_files"] == ["spec/tally.expected", "spec/tally.case"]
+    recipes = '[{"pattern": "^spec/.+\\\\.case$", "run": "./run-case {path}"}]'
+    ordered = sh.regression_prs([row], recipes)
+    assert ordered[0]["test_files"] == ["spec/tally.case", "spec/tally.expected"]
+
+
+def test_regression_prs_keep_four_test_files_runnable_first() -> None:
+    fixtures = [f"tests/fixtures/case{i}.json" for i in range(4)]
+    row = sh.PrRow(
+        pr_number=8,
+        title="Fix leak in pool",
+        merged_at="2026-09-01T00:00:00",
+        is_fix=True,
+        touches_symbol="true",
+        test_files=[*fixtures, "tests/test_pool.py", "tests/test_pool_reuse.py"],
+    )
+    out = sh.regression_prs([row])[0]
+    assert out["test_files"] == [
+        "tests/test_pool.py",
+        "tests/test_pool_reuse.py",
+        "tests/fixtures/case0.json",
+        "tests/fixtures/case1.json",
+    ]
+
+
 def test_build_rows_keep_the_test_files_a_pr_changed() -> None:
     rows = sh.build_rows(
         [{"pr_number": 1, "title": "t", "files": ["app/items.py", "tests/test_items.py"]}],

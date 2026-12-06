@@ -28,6 +28,7 @@ from server.code.domain.index import symbol_history as sh
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.observability import degradations
+from server.settings import settings
 from server.tracker.domain import bisect as bi
 
 logger = logging.getLogger(__name__)
@@ -218,7 +219,7 @@ async def handle_code_symbol_history(input: Any) -> Any:
         review_comments=span_comments,
         open_issues_naming=[_open_issue_view(r) for r in open_issues[:5]],
         summary=summary,
-        regression_prs=sh.regression_prs(rows),
+        regression_prs=sh.regression_prs(rows, str(settings.code_test_gate_run_templates)),
         tracker_namespace=tracker_ns,
         tracker_unavailable=tracker_unavailable,
         trace_run_id=trace_run_id,
