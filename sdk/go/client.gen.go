@@ -962,6 +962,9 @@ type DefinitionDispute = wire.DefinitionDispute
 // DefinitionEntry is a model used by Loom operations.
 type DefinitionEntry = wire.DefinitionEntry
 
+// DefinitionException is a model used by Loom operations.
+type DefinitionException = wire.DefinitionException
+
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
 

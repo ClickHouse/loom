@@ -17688,6 +17688,8 @@ pub struct ConflictsResolveOutput {
     pub resolved_at: Option<String>,
     #[serde(default = "default_conflicts_resolve_output_total")]
     pub total: Option<Integer>,
+    #[serde(default = "default_conflicts_resolve_output_ignored_args")]
+    pub ignored_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17736,6 +17738,18 @@ pub struct ConflictsResolveInput {
         deserialize_with = "present_value"
     )]
     pub resolved_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub approved_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub peer_approved_sha256: Option<String>,
 }
 impl ConflictsResolveInput {
     pub fn new(memory_id: impl Into<String>, decision: ConflictsResolveInputDecision) -> Self {
@@ -17747,6 +17761,8 @@ impl ConflictsResolveInput {
             peer_id: None,
             reason: None,
             resolved_by: None,
+            approved_sha256: None,
+            peer_approved_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -17771,6 +17787,14 @@ impl ConflictsResolveInput {
     }
     pub fn resolved_by(mut self, resolved_by: impl Into<String>) -> Self {
         self.resolved_by = Some(resolved_by.into());
+        self
+    }
+    pub fn approved_sha256(mut self, approved_sha256: impl Into<String>) -> Self {
+        self.approved_sha256 = Some(approved_sha256.into());
+        self
+    }
+    pub fn peer_approved_sha256(mut self, peer_approved_sha256: impl Into<String>) -> Self {
+        self.peer_approved_sha256 = Some(peer_approved_sha256.into());
         self
     }
     pub async fn send(
@@ -38068,6 +38092,19 @@ pub enum DefinitionDisputeState {
     Suspected,
     #[serde(rename = "alternatives")]
     Alternatives,
+    #[serde(rename = "allowed")]
+    Allowed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DefinitionException {
+    pub memory_key_a: String,
+    pub memory_key_b: String,
+    pub allowed_at: String,
+    pub allowed_by: String,
+    pub reason: String,
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38077,6 +38114,8 @@ pub struct DefinitionDispute {
     pub claims: Vec<DefinitionClaim>,
     #[serde(default = "default_definition_dispute_state")]
     pub state: DefinitionDisputeState,
+    #[serde(default = "default_definition_dispute_exceptions")]
+    pub exceptions: Vec<DefinitionException>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70803,6 +70842,9 @@ fn default_conflicts_resolve_output_resolved_at() -> Option<String> {
 fn default_conflicts_resolve_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_conflicts_resolve_output_ignored_args() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_connection_entry_connect_available() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -73198,6 +73240,9 @@ fn default_definition_claim_applies_to() -> std::collections::HashMap<String, St
 }
 fn default_definition_dispute_state() -> DefinitionDisputeState {
     serde_json::from_str("\"suspected\"").expect("schema default")
+}
+fn default_definition_dispute_exceptions() -> Vec<DefinitionException> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_definitions_disputes_output_unread_names() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
