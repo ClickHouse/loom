@@ -204,14 +204,26 @@ class Skills:
         return [{c: r[c] for c in _LIST} for r in self._of(org, namespaces)]
 
     async def last_acts_but(
-        self, org: str, namespaces: list[str], skipped: Sequence[str], *, ch: Any = None
+        self,
+        org: str,
+        namespaces: list[str],
+        skipped: Sequence[str],
+        *,
+        every: Sequence[str],
+        ch: Any = None,
     ) -> list[dict[str, Any]]:
-        rows = [r for r in self._of(org, namespaces) if r["act"] not in skipped]
+        rows = self._of(org, namespaces)
         top: dict[tuple[str, str], int] = {}
         for r in rows:
-            skill = (r["namespace"], r["name"])
-            top[skill] = max(top.get(skill, 0), r["seq"])
-        last = [r for r in rows if r["seq"] == top[(r["namespace"], r["name"])]]
+            if r["act"] not in skipped:
+                skill = (r["namespace"], r["name"])
+                top[skill] = max(top.get(skill, 0), r["seq"])
+        last = [
+            r
+            for r in rows
+            if r["act"] in every
+            or (r["act"] not in skipped and r["seq"] == top[(r["namespace"], r["name"])])
+        ]
         return [{c: r[c] for c in _LINE} for r in last]
 
     async def skill_acts(

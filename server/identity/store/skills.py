@@ -3,9 +3,9 @@
 
 The rows record acts, never a state: `server.identity.domain.skill_state.fold` reads
 them. No statement here filters, counts or orders by a rule of the fold:
-`last_acts_but` leaves out the acts its caller names and the rows below each skill's
-highest `seq` among the rest, which the fold's choice of the served revision never
-reads. None but `body` selects `content` or `files`.
+`last_acts_but` takes from its caller the acts it answers every row of and the acts
+it leaves out, and answers the rest at each skill's highest `seq`. None but `body`
+selects `content` or `files`.
 `remove_below` is the one statement that removes rows: its caller names them, and it
 is a mutation nobody waits for.
 """
@@ -65,28 +65,33 @@ async def namespace_acts(
 
 
 async def last_acts_but(
-    org: str, namespaces: list[str], skipped: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespaces: list[str],
+    skipped: Sequence[str],
+    *,
+    every: Sequence[str],
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Of the acts on each skill of `namespaces` that are none of `skipped`, every row at
-    the skill's highest `seq`, without text, author or time, by namespace and name. The
-    answer holds a row or a few for each skill, however many revisions it has. Each
-    namespace is a prefix of the table's key, so the read touches the rows of
-    `namespaces` alone. A row written while the statement runs can leave a skill
-    without its rows in this one answer, never with an older row in their place."""
+    """Of the acts on each skill of `namespaces`: every row whose act is one of `every`,
+    and of the rows whose act is none of `skipped`, every row at the skill's highest
+    `seq`. Without text, author or time, by namespace, name and `seq`. The answer holds
+    a row or a few for each skill and one for each row of `every`, however many
+    revisions the skill has. Each namespace is a prefix of the table's key, so the read
+    touches the rows of `namespaces` alone. A row written while the statement runs can
+    leave a skill without the rows of its highest `seq` in this one answer, never with
+    an older row in their place."""
     if not namespaces:
         return []
     ch = ch or _default_client()
-    kept = (
-        "org = {org:String} AND namespace IN {ns:Array(String)} "
-        "AND act NOT IN {skipped:Array(String)}"
-    )
+    scope = "org = {org:String} AND namespace IN {ns:Array(String)}"
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {_LINE_COLUMNS} FROM loom.skills WHERE {kept} "
+        f"SELECT {_LINE_COLUMNS} FROM loom.skills WHERE {scope} "
+        "AND (act IN {every:Array(String)} OR (act NOT IN {skipped:Array(String)} "
         "AND (namespace, name, seq) IN ("
-        f"SELECT namespace, name, max(seq) FROM loom.skills WHERE {kept} "
-        "GROUP BY namespace, name) "
+        f"SELECT namespace, name, max(seq) FROM loom.skills WHERE {scope} "
+        "AND act NOT IN {skipped:Array(String)} GROUP BY namespace, name))) "
         "ORDER BY namespace, name, seq",
-        params={"org": org, "ns": namespaces, "skipped": list(skipped)},
+        params={"org": org, "ns": namespaces, "skipped": list(skipped), "every": list(every)},
     )
     return rows
 

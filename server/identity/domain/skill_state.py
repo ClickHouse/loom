@@ -41,6 +41,10 @@ SkillStateName = Literal["published", "unpublished", "archived"]
 
 # The acts that never decide what is served.
 NEVER_DECIDE = (SAVE, REJECT, DELETE)
+# The acts that void a revision. The served revision is chosen from every row of
+# these and from the rows at the highest `seq` of the acts that decide: a read that
+# answers only what is served may leave every other row out.
+VOIDING = (DELETE,)
 
 # A row of one skill: `seq`, `act`, `revision`, `content_sha256`, and any column
 # its caller selected, which the fold hands back untouched.
@@ -136,8 +140,8 @@ def _void(acts: list[_Act]) -> Callable[[int], bool]:
     with an empty hash carries a number at or above it. A void revision is
     never served, never the latest and never answered, whether or not its other
     rows have left the table. Numbers start at 1, so 0 is void."""
-    named = {a.revision for a in acts if a.act == DELETE and a.sha256}
-    upto = max((a.revision for a in acts if a.act == DELETE and not a.sha256), default=0)
+    named = {a.revision for a in acts if a.act in VOIDING and a.sha256}
+    upto = max((a.revision for a in acts if a.act in VOIDING and not a.sha256), default=0)
     return lambda revision: revision <= upto or revision in named
 
 

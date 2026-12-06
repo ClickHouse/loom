@@ -91,6 +91,7 @@ from server.identity.domain.skill_state import (
     PUBLISHED,
     REJECTED,
     SUPERSEDED,
+    VOIDING,
     Revision,
     Row,
     SkillState,
@@ -486,12 +487,15 @@ async def session_listing(org: str, namespaces: Sequence[str], char_budget: int)
     served: the pack's own, then the ones the caller took up. Their skills are taken a
     round at a time, each namespace's by name (`skill_format.listing`).
 
-    One statement reads the rows that decide what is served, by the table's key and
-    without text; `fold` reads them. An act this build does not know and rows that
-    disagree therefore list nothing of their skill, and a failed read raises."""
+    One statement reads the rows the served revision is chosen from, by the table's
+    key and without text: each skill's `delete` rows and the rows at its highest
+    deciding `seq`. `fold` reads them, so a deleted revision, an act this build does
+    not know and rows that disagree list nothing of their skill, and a failed read
+    raises. The read holds no `save` row: unlike `skill.list`, the listing does not
+    check that the served revision's `save` row is in the table."""
     # No reader is listed a skill an archive stopped, on any replica.
     with own_write_reads():
-        acts = await repo.last_acts_but(org, list(namespaces), NEVER_DECIDE)
+        acts = await repo.last_acts_but(org, list(namespaces), NEVER_DECIDE, every=VOIDING)
     held: dict[str, list[tuple[str, str]]] = {namespace: [] for namespace in namespaces}
     for (namespace, name), rows in by_skill(acts).items():
         served = fold(rows).served

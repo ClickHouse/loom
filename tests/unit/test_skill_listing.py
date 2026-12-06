@@ -1,12 +1,15 @@
 """The line a session's context lists a published skill by, the choice of the lines
 that fit, and the two places the line is answered before a pack serves it:
 `skill.check` and `skill.get`. `skill.list` names the namespaces whose skills no pack
-lists to the caller.
+lists to the caller. The listing's read is held to the fold of every row twice: as the
+stand-in the unit tests read, and as the statement itself on clickhouse-local.
 """
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,19 +18,25 @@ from server.auth.jwt import AuthInfo
 from server.core.paths import REPO_ROOT
 from server.identity.api.models_skills import (
     SkillCheckInput,
+    SkillDeleteInput,
     SkillFile,
     SkillGetInput,
     SkillListInput,
 )
 from server.identity.app import skills
+from server.identity.app.skill_delete import handle_skill_delete
 from server.identity.app.skill_save import handle_skill_save
+from server.identity.domain.skill_drafts import by_skill
 from server.identity.domain.skill_format import (
     LISTING_DESCRIPTION_CHARS,
     Listing,
     listing,
     listing_line,
 )
+from server.identity.domain.skill_state import NEVER_DECIDE, VOIDING, fold
+from server.identity.store import skills as repo
 from tests.unit import skill_store
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
 from tests.unit.skill_store import Skills, save_input
 
@@ -192,53 +201,186 @@ async def test_a_skill_that_serves_nothing_has_no_line(store: Skills) -> None:
     assert served.skills == [f"{NAMESPACE}/served"] and served.left_out == 0
 
 
+async def test_a_skill_deleted_through_the_op_has_no_line(store: Skills) -> None:
+    """Fails when a skill whose served revision, or every revision, `skill.delete` took
+    away keeps its line, before the removal of its rows finishes or after it, or the
+    published skill beside them loses its own."""
+    for name in ("served", "revision-deleted", "whole-deleted"):
+        await _published(store, ALICE, name, "Published.")
+    with acting_as(principal("admin", subject="ada@example.com", service_account=False)):
+        for name, revision in (("revision-deleted", 1), ("whole-deleted", 0)):
+            out = await handle_skill_delete(
+                SkillDeleteInput(org=ORG, namespace=NAMESPACE, name=name, revision=revision)
+            )
+            assert out.deleted_revisions == 1 and out.archived, name
+    for finished in (False, True):
+        if finished:
+            store.finish()
+        served = await skills.session_listing(ORG, [NAMESPACE], 800)
+        assert served.skills == [f"{NAMESPACE}/served"], finished
+
+
+# What a skill serves after the `save` row of revision 1 at `seq` 1 and these rows, each
+# `(seq, act, revision, hash)`: a later publish, a rejected draft, an archive, a publish
+# over an archive, a later build's act, a publish over that, three rows at one `seq` of
+# which two agree, and a `delete` row of the served revision, of a draft, of a
+# superseded revision and of every revision, none with an `archive` row above it.
+_HISTORIES: dict[str, tuple[list[tuple[int, str, int, str]], tuple[int, str] | None]] = {
+    "republished": (
+        [(2, "publish", 1, "a"), (3, "save", 2, "b"), (4, "publish", 2, "b")],
+        (2, "b"),
+    ),
+    "draft-over": (
+        [(2, "publish", 1, "a"), (3, "save", 2, "b"), (4, "reject", 2, "b")],
+        (1, "a"),
+    ),
+    "archived": ([(2, "publish", 1, "a"), (3, "archive", 1, "")], None),
+    "restored": (
+        [(2, "publish", 1, "a"), (3, "archive", 1, ""), (4, "publish", 1, "a")],
+        (1, "a"),
+    ),
+    "later-build": ([(2, "publish", 1, "a"), (3, "quarantine", 1, "a")], None),
+    "settled": (
+        [(2, "publish", 1, "a"), (3, "quarantine", 1, "a"), (4, "publish", 1, "a")],
+        (1, "a"),
+    ),
+    "two-agree": (
+        [(2, "publish", 1, "a"), (2, "publish", 1, "a"), (2, "publish", 1, "z")],
+        None,
+    ),
+    "served-deleted": (
+        [
+            (2, "publish", 1, "a"),
+            (3, "save", 2, "b"),
+            (4, "publish", 2, "b"),
+            (5, "delete", 2, "b"),
+        ],
+        None,
+    ),
+    "draft-deleted": (
+        [(2, "publish", 1, "a"), (3, "save", 2, "b"), (4, "delete", 2, "b")],
+        (1, "a"),
+    ),
+    "superseded-deleted": (
+        [
+            (2, "publish", 1, "a"),
+            (3, "save", 2, "b"),
+            (4, "publish", 2, "b"),
+            (5, "delete", 1, "a"),
+        ],
+        (2, "b"),
+    ),
+    "all-deleted": ([(2, "publish", 1, "a"), (3, "delete", 1, "")], None),
+}
+_SERVED = {name: served for name, (_, served) in _HISTORIES.items()}
+# The rows the listing's read answers of `_HISTORIES`: the rows at each skill's highest
+# deciding `seq`, three of them for the tie, and the four `delete` rows.
+_LAST_ROWS = len(_HISTORIES) + 2 + 4
+
+
+def _seed(table: Skills, *, mark: str = "", **scope: str) -> None:
+    """The histories under one org and namespace. `mark` leads every hash, so another
+    scope's rows are told from these."""
+    for name, (acts, _) in _HISTORIES.items():
+        for seq, act, revision, sha in [(1, "save", 1, "a"), *acts]:
+            said = {"description": f"Of {name}.", **scope}
+            table.add(name, seq, act, revision, mark + sha if sha else "", **said)
+
+
+def _served(
+    rows: list[dict[str, Any]], namespace: str = NAMESPACE
+) -> dict[str, tuple[int, str] | None]:
+    """The revision and the hash `fold` serves of each skill of `namespace` in `rows`."""
+    return {
+        name: (state.revision, state.content_sha256) if state else None
+        for (ns, name), acts in by_skill(rows).items()
+        if ns == namespace
+        for state in [fold(acts).served]
+    }
+
+
 async def test_the_listing_read_serves_what_every_row_of_a_skill_serves(store: Skills) -> None:
-    """Fails when the listing's read, which answers the rows at each skill's highest
-    deciding `seq` and no other, serves another revision than the fold of every row:
-    after a later publish, an archive, a publish over an archive, a later build's act,
-    and three rows at one `seq` of which two agree."""
-    from server.identity.domain.skill_drafts import by_skill
-    from server.identity.domain.skill_state import NEVER_DECIDE, fold
-
-    histories: dict[str, list[tuple[int, str, int, str]]] = {
-        "republished": [(2, "publish", 1, "a"), (3, "save", 2, "b"), (4, "publish", 2, "b")],
-        "draft-over": [(2, "publish", 1, "a"), (3, "save", 2, "b"), (4, "reject", 2, "b")],
-        "archived": [(2, "publish", 1, "a"), (3, "archive", 1, "")],
-        "restored": [(2, "publish", 1, "a"), (3, "archive", 1, ""), (4, "publish", 1, "a")],
-        "later-build": [(2, "publish", 1, "a"), (3, "quarantine", 1, "a")],
-        "settled": [(2, "publish", 1, "a"), (3, "quarantine", 1, "a"), (4, "publish", 1, "a")],
-        "two-agree": [(2, "publish", 1, "a"), (2, "publish", 1, "a"), (2, "publish", 1, "z")],
-    }
-    for name, acts in histories.items():
-        store.add(name, 1, "save", 1, "a", description=f"Of {name}.")
-        for seq, act, revision, sha in acts:
-            store.add(name, seq, act, revision, sha, description=f"Of {name}.")
-
-    def served(rows: list[dict[str, Any]]) -> dict[str, tuple[int, str] | None]:
-        states = {name: fold(acts).served for (_, name), acts in by_skill(rows).items()}
-        return {
-            name: (state.revision, state.content_sha256) if state else None
-            for name, state in states.items()
-        }
-
-    whole = served(await store.namespace_acts(ORG, [NAMESPACE]))
-    assert whole == {
-        "republished": (2, "b"),
-        "draft-over": (1, "a"),
-        "archived": None,
-        "restored": (1, "a"),
-        "later-build": None,
-        "settled": (1, "a"),
-        "two-agree": None,
-    }
-    last = await store.last_acts_but(ORG, [NAMESPACE], NEVER_DECIDE)
-    assert served(last) == whole
-    # A row or a few for each skill, however many acts it holds.
-    assert len(last) == len(histories) + 2
+    """Fails when the listing's read, which answers each skill's `delete` rows and the
+    rows at its highest deciding `seq` and no other, serves another revision than the
+    fold of every row, or a deleted revision has a line."""
+    _seed(store)
+    assert _served(await store.namespace_acts(ORG, [NAMESPACE])) == _SERVED
+    last = await store.last_acts_but(ORG, [NAMESPACE], NEVER_DECIDE, every=VOIDING)
+    assert _served(last) == _SERVED
+    # A row or a few for each skill and one a `delete`, however many acts it holds.
+    assert len(last) == _LAST_ROWS
     listed = await skills.session_listing(ORG, [NAMESPACE], 800)
-    assert listed.skills == [
-        f"{NAMESPACE}/{name}" for name in sorted(n for n, s in whole.items() if s)
-    ]
+    assert listed.skills == [f"{NAMESPACE}/{name}" for name in sorted(_SERVED) if _SERVED[name]]
+
+
+_STORED = (
+    "org",
+    "namespace",
+    "name",
+    "seq",
+    "act",
+    "revision",
+    "content_sha256",
+    "description",
+    "listed",
+    "actor",
+    "source_class",
+    "at",
+)
+
+
+def _in_order(rows: list[dict[str, Any]]) -> list[tuple[tuple[str, Any], ...]]:
+    """Rows in one order, whatever order a read gave the rows that share a `seq`."""
+    return sorted(tuple(sorted(row.items())) for row in rows)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_listing_statement_serves_what_every_row_of_a_skill_serves(
+    tmp_path: Path,
+) -> None:
+    """Fails when the statement the listing runs, on clickhouse-local, serves another
+    revision than the fold of every row, answers a row of an org or a namespace it was
+    not asked for, lets such a row move a skill's highest `seq`, or answers other rows
+    than the stand-in every other unit test reads in its place."""
+    table = Skills()
+    _seed(table)
+    # The same skills under another org and in another namespace, each with a publish
+    # above every row of this one's.
+    _seed(table, mark="o-", org="other-org")
+    _seed(table, mark="e-", namespace="elsewhere")
+    for name in _HISTORIES:
+        table.add(name, 9, "publish", 1, "o-a", org="other-org")
+        table.add(name, 9, "publish", 1, "e-a", namespace="elsewhere")
+    ch = KeptCH(tmp_path, ddl("skills"))
+    # One insert: a block that holds two equal rows keeps both.
+    cols = ", ".join(_STORED)
+    data = "\n".join(json.dumps({c: row[c] for c in _STORED}, default=str) for row in table.rows)
+    await ch.execute(
+        f"INSERT INTO loom.skills ({cols}) SELECT {cols} FROM format(JSONEachRow, $${data}$$)"
+    )
+
+    assert _served(await repo.namespace_acts(ORG, [NAMESPACE], ch=ch)) == _SERVED
+    last = await repo.last_acts_but(ORG, [NAMESPACE], NEVER_DECIDE, every=VOIDING, ch=ch)
+    assert _served(last) == _SERVED
+    assert len(last) == _LAST_ROWS
+    assert {row["namespace"] for row in last} == {NAMESPACE}
+    assert not [row for row in last if row["content_sha256"].startswith(("o-", "e-"))]
+    stand_in = await table.last_acts_but(ORG, [NAMESPACE], NEVER_DECIDE, every=VOIDING)
+    assert _in_order(last) == _in_order(stand_in)
+
+    # Two namespaces in one read: each skill's rows are its own namespace's, and a
+    # `delete` row below the highest deciding `seq` still voids its revision.
+    both = [NAMESPACE, "elsewhere"]
+    last = await repo.last_acts_but(ORG, both, NEVER_DECIDE, every=VOIDING, ch=ch)
+    assert _served(last) == _SERVED
+    elsewhere = _served(await repo.namespace_acts(ORG, ["elsewhere"], ch=ch), "elsewhere")
+    assert _served(last, "elsewhere") == elsewhere
+    assert elsewhere == {
+        name: None if name in ("superseded-deleted", "all-deleted") else (1, "e-a")
+        for name in _HISTORIES
+    }
+    stand_in = await table.last_acts_but(ORG, both, NEVER_DECIDE, every=VOIDING)
+    assert _in_order(last) == _in_order(stand_in)
 
 
 async def test_the_listing_takes_a_round_of_each_namespace_in_the_order_given(

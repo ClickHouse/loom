@@ -1059,14 +1059,16 @@ async def _namespace_in_use(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `loom.skills`: the acts a listing or a save folds over its
-    namespaces, the last deciding acts a pack's listing folds, one skill's acts, and the
-    text of one revision; and what `skill.delete`
-    issues: the check for its unfinished removal and the removal of one revision's rows
-    and of a whole skill's."""
+    namespaces, the `delete` rows and last deciding acts a pack's listing folds, one
+    skill's acts, and the text of one revision; and what `skill.delete` issues: the
+    check for its unfinished removal and the removal of one revision's rows and of a
+    whole skill's."""
     from server.identity.store import skills as skills_repo
 
     await skills_repo.namespace_acts(ORG, [NS, "n2"], ch=ch)
-    await skills_repo.last_acts_but(ORG, [NS, "n2"], ("save", "reject", "delete"), ch=ch)
+    await skills_repo.last_acts_but(
+        ORG, [NS, "n2"], ("save", "reject", "delete"), every=("delete",), ch=ch
+    )
     await skills_repo.skill_acts(ORG, NS, "deploy-notes", ch=ch)
     await skills_repo.body(ORG, NS, "deploy-notes", 1, 1, "0" * 64, ch=ch)
     await skills_repo.removal_unfinished(ORG, NS, "deploy-notes", 4, revision=2, ch=ch)

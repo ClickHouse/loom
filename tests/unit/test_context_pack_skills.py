@@ -34,7 +34,7 @@ class _Listed(_World):
             self.asked.append(list(namespaces))
             if self.read_fails:
                 raise RuntimeError("clickhouse down")
-            return await read(org, namespaces, skipped)
+            return await read(org, namespaces, skipped, **kw)
 
         monkeypatch.setattr(skills_repo, "last_acts_but", _last_acts)
 
