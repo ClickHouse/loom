@@ -167,8 +167,8 @@ _SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(300.
 def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
     """Whether the state records a re-extraction of the symbol stage under way: the
     `extractor_stamp` row names a target, and the stages it re-runs hold `symbol` (all
-    stages when it names none, as the ingest heals them). A detail that is no JSON object
-    reads as one under way. This sees a re-extraction only once its first batch is
+    stages when it names no known one, as the ingest heals them). A detail that is no JSON
+    object reads as one under way. This sees a re-extraction only once its first batch is
     recorded, and no row an older build writes as it ingests a commit."""
     raw = str((state.get("extractor_stamp") or {}).get("detail") or "{}")
     try:
@@ -177,7 +177,9 @@ def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
         return True
     if not isinstance(detail, dict):
         return True
-    return bool(detail.get("target")) and "symbol" in (detail.get("stages") or STAGES)
+    stages = detail.get("stages")
+    named = [s for s in stages if s in STAGES] if isinstance(stages, list) else []
+    return bool(detail.get("target")) and "symbol" in (named or STAGES)
 
 
 async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
