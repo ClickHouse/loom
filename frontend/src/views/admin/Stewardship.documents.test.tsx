@@ -317,7 +317,7 @@ describe("the review of a document", () => {
     const order: string[] = [];
     vi.mocked(reportCorrection).mockImplementation(async () => {
       order.push("report");
-      return { report_id: "r-1" };
+      return { report_id: "r-1", state: "open" };
     });
     vi.mocked(reviewStewardship).mockImplementation(async () => {
       order.push("review");

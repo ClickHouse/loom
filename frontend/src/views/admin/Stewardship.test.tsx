@@ -718,7 +718,7 @@ describe("the review", () => {
     const order: string[] = [];
     vi.mocked(reportCorrection).mockImplementation(async () => {
       order.push("report");
-      return { report_id: "r-1" };
+      return { report_id: "r-1", state: "open" };
     });
     vi.mocked(reviewStewardship).mockImplementation(async () => {
       order.push("review");
@@ -762,7 +762,7 @@ describe("the review", () => {
     for (const radio of within(box).getAllByRole("radio")) expect(radio).not.toBeChecked();
     expect(reviewStewardship).not.toHaveBeenCalled();
     // The next request names the write read now.
-    vi.mocked(reportCorrection).mockResolvedValue({ report_id: "r-2" });
+    vi.mocked(reportCorrection).mockResolvedValue({ report_id: "r-2", state: "open" });
     await choose(box, "Needs a correction");
     await userEvent.click(record(box));
     await waitFor(() =>
@@ -774,6 +774,45 @@ describe("the review", () => {
       { kind: "memory", version: "1765000000000000999", sha256: HASH_NOW },
       PROBLEM,
     );
+  });
+
+  // Fails when words the reviewer used before, whose report is resolved or dismissed, record
+  // a review that has no open report, or when an earlier report that is still open, or
+  // other words, stop the review.
+  it("a closed earlier report in the same words records no review and asks what is wrong now", async () => {
+    const CLOSED =
+      "A report you filed in these words before is closed. Nothing was recorded: say what is wrong now in other words to file a new report.";
+    vi.mocked(reportCorrection).mockResolvedValueOnce({ report_id: "r-1", state: "resolved" });
+    const box = await requestCorrection(PROBLEM);
+    await userEvent.click(record(box));
+    expect(await within(box).findByRole("alert")).toHaveTextContent(CLOSED);
+    expect(reviewStewardship).not.toHaveBeenCalled();
+    // The text read and the words stay, for the reviewer to say what is wrong now.
+    expect(within(box).getByText("Refunds within 30 days")).toBeVisible();
+    expect(problemField(box)).toHaveValue(PROBLEM);
+    vi.mocked(reportCorrection).mockResolvedValueOnce({ report_id: "r-1", state: "dismissed" });
+    await userEvent.click(record(box));
+    await waitFor(() => expect(reportCorrection).toHaveBeenCalledTimes(2));
+    expect(await within(box).findByRole("alert")).toHaveTextContent(CLOSED);
+    await waitFor(() => expect(record(box)).toBeEnabled());
+    expect(reviewStewardship).not.toHaveBeenCalled();
+    // Other words name another report. One that is still open, here taken by a maintainer,
+    // is the report of this review.
+    const NOW = "The window is 14 days, and the price list it names was replaced.";
+    vi.mocked(reportCorrection).mockResolvedValueOnce({ report_id: "r-2", state: "taken" });
+    await userEvent.clear(problemField(box));
+    await userEvent.paste(NOW);
+    await userEvent.click(record(box));
+    await waitFor(() =>
+      expect(reviewStewardship).toHaveBeenCalledWith(SCOPE, TARGET, "correction_requested", HASH_READ),
+    );
+    expect(reportCorrection).toHaveBeenLastCalledWith(
+      SCOPE,
+      TARGET,
+      { kind: "memory", version: "1765000000000000123", sha256: HASH_READ },
+      NOW,
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   // Fails when the field a correction request adds has no name a screen reader reads.

@@ -72,6 +72,10 @@ const CHANGED = "This content changed while you were reading. Read it again, the
 const NO_HASH = "This content takes no review here: the server sent no content hash with it.";
 const NO_REPORTS =
   "Reports are not available on this deployment yet. Nothing was recorded: a review can still be recorded without one.";
+const CLOSED_REPORT =
+  "A report you filed in these words before is closed. Nothing was recorded: say what is wrong now in other words to file a new report.";
+/** The states of a report that asks for nothing more. */
+const CLOSED_STATES = ["resolved", "dismissed"];
 /** The most characters a report's problem takes. */
 const PROBLEM_MAX = 2000;
 
@@ -134,9 +138,10 @@ function shownDocument(doc: KnowledgeDocument): Shown | null {
  *
  * A correction request asks what is wrong and files those words as a report on the write
  * that was read, then records the review: a refused report records no review, and one
- * refused because the content changed reads it again as a refused review does. Before a
- * server that serves no reports the request says so, and the review is recorded alone on
- * the next press.
+ * refused because the content changed reads it again as a refused review does. Words the
+ * reviewer used about the item before return that report: one that is resolved or
+ * dismissed records no review and asks what is wrong now. Before a server that serves no
+ * reports the request says so, and the review is recorded alone on the next press.
  *
  * Its caller opens it only for a person who can write the namespace; the server refuses
  * anyone else.
@@ -204,11 +209,19 @@ export function StewardshipReviewDialog({
     setBusy(true);
     setFailure(null);
     // Whose refusal a failure is: the report's is never worded as the review's.
-    let reported = !reporting;
+    let reported = false;
     try {
       // The report first: a review that asks for a correction always has its report, and
       // a refused report records no review.
-      if (reporting) await reportCorrection(scope, target, shown.write, words);
+      if (reporting) {
+        const report = await reportCorrection(scope, target, shown.write, words);
+        // Words the reviewer used about this item before answer with that report and file
+        // nothing. A closed one asks nothing of a maintainer, so no review is recorded on it.
+        if (CLOSED_STATES.includes(report.state)) {
+          if (mounted.current) setFailure(CLOSED_REPORT);
+          return;
+        }
+      }
       reported = true;
       await reviewStewardship(scope, target, choice, sha);
       onReviewed?.();

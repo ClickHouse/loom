@@ -260,9 +260,12 @@ memory's report names the `version_text` and `content_sha256` that `memory.get` 
 with the text on screen, under the shared row's identity tuple. A document's names the
 `doc_id` and revision that `knowledge.get` served and no hash, since the `doc_id` alone
 names the write that was read. A 409 `PRECONDITION_FAILED` reads the content again before
-anything is recorded. A server that does not serve the op answers 404 with no error
-code: the dialog then says reports are unavailable and records the review alone on the
-next press, while the op's own 404 `RESOURCE_NOT_FOUND` is shown as a refusal.
+anything is recorded. Words the reviewer filed about the item before answer with that
+report: when it is `resolved` or `dismissed` the dialog records no review and asks what is
+wrong now, since other words file a new report. A server that does not serve the op
+answers 404 with no error code: the dialog then says reports are unavailable and records
+the review alone on the next press, while the op's own 404 `RESOURCE_NOT_FOUND` is shown
+as a refusal.
 
 No dashboard page lists reports: maintainers read and act on them through the API, the
 SDKs and `loom_op` (`NOT_IN_DASHBOARD` in `server/operations/dashboard.py`).

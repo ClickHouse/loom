@@ -434,9 +434,12 @@ loom call stewardship.review namespace=<ns> target_kind=memory target_key=glossa
 `memory.get` returned. A document's report names `target_doc_id`, the `doc_id` that
 `knowledge.get` returned, and its `revision` as `target_version`. A memory or a document
 written since the read answers 409 and files nothing: read it again, then report and
-review what it says. The review does not require a report. The dashboard's review dialog
-makes both calls in this order, so a review it records as `correction_requested` has its
-report, and a refused report records no review.
+review what it says. The same words from the same reporter about the same item return
+the report already filed, in the `state` it is in now: when that is `resolved` or
+`dismissed`, say what is wrong now in other words to file a new one. The review does not
+require a report. The dashboard's review dialog makes both calls in this order, so a
+review it records as `correction_requested` has its report, and a refused report or a
+closed earlier one records no review.
 
 A review needs the writer role on the namespace and a signed-in person: sign in with
 `loom login`, or mint the token with `--user-token`. A service account answers 403.

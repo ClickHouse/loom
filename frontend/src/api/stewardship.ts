@@ -146,13 +146,14 @@ export type ReviewedWrite =
 /** POST /v1/knowledge.reports.submit (writer): report the content a reviewer read as
  *  incorrect, in their words. A memory is the shared row a review reads. A target that
  *  holds another write now answers 409 and files nothing; the same words from the same
- *  reporter about the same target answer with the report already filed. */
+ *  reporter about the same target answer with the report already filed, in the `state` it
+ *  is in now: `resolved` or `dismissed` for one that is closed. */
 export async function reportCorrection(
   id: Scope,
   target: ItemTarget,
   read: ReviewedWrite,
   problem: string,
-): Promise<{ report_id: string }> {
+): Promise<{ report_id: string; state: string }> {
   const named =
     read.kind === "document"
       ? { target_doc_id: read.docId, target_version: read.revision }
