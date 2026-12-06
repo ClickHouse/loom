@@ -881,7 +881,7 @@ def _register_code_tier_gauges(meter: Any) -> None:
 
 
 def _register_health_gauges(meter: Any) -> None:
-    """This process's health problems and its lost ledger rows; in-process only."""
+    """This process's health problems and its lost ledger and audit rows; in-process only."""
 
     def _problems(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -927,6 +927,23 @@ def _register_health_gauges(meter: Any) -> None:
         name="loom.ledger.dropped",
         callbacks=[_dropped],
         description="Ledger rows this process lost since it started, by reason",
+        unit="1",
+    )
+
+    def _audit_dropped(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.observability import audit
+
+        by_event_type = audit.stats()["by_event_type"]
+        return [Observation(n, attributes={"event_type": t}) for t, n in by_event_type.items()]
+
+    # A fail-open audit write that fails leaves no row for the verifier to miss,
+    # so this count and its log line are the only trace of the loss.
+    meter.create_observable_counter(
+        name="loom.audit.dropped",
+        callbacks=[_audit_dropped],
+        description="Audit rows this process failed to write since it started, by event type",
         unit="1",
     )
 
