@@ -9,6 +9,8 @@ import re
 from bisect import bisect_left, bisect_right
 from typing import Any, Literal, NamedTuple
 
+from server.code.app.symbol.cpp_members import declared_name, member_line
+from server.code.domain.extract.registration import is_registration_caller
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index import coverage_runs as cr
 from server.code.domain.index.test_gate import is_test_path
@@ -18,8 +20,9 @@ from server.code.domain.index.verdicts import is_graphed_path
 # outside every method (an attribute, a decorator), and a line of its body is not the
 # method's below it.
 DEFINITION_KINDS = ("function", "method", "fixture", "class")
-# Where a line `place_lines` leaves unmapped sits: an old line the diff removes or replaces, the
-# old line a run of added lines with no text in the diff follows, or a new line it adds
+# Where a line `place_lines` leaves unmapped sits: an old line the diff removes or
+# replaces, the old line a run of added lines with no text in the diff follows, or a new
+# line it adds
 Side = Literal["removed", "inserted", "added"]
 # A diff's new side, per path: the extents of its functions there, `(start_line,
 # end_line, seed)`, where `seed` is the id of the definition row a line the diff adds there
@@ -540,9 +543,9 @@ class _FileSpans:
         """By the first new line of each run (`Block.new`), the innermost definition that
         holds the run's old lines and the old line on each side of it (`after` and the line
         below the last it removes): a run there is inside that definition on both sides of
-        the diff. None when no definition holds both lines, `_HELD` when their innermost rows
-        differ and neither holds both (an outer one may).
-        The two lines' innermost rows are found by bisection, once for the file."""
+        the diff. None when no definition holds both lines, `_HELD` when their innermost
+        rows differ and neither holds both (an outer one may). The two lines' innermost
+        rows are found by bisection, once for the file."""
         bounds = {b.new: (b.after, b.after + len(b.removed) + 1) for b in blocks}
         inner = _innermost(self.rows, sorted({n for pair in bounds.values() for n in pair}))
         out: dict[int, dict[str, Any] | None] = {}
@@ -708,7 +711,7 @@ def touched_by_diff(
     of its claims; the ones code.test_gate reads, every class a changed line of a body
     sits in included; whether a changed line is placed on no definition). A function is
     touched by a line it holds (`_touched_rows_for_diff`), a class or a function by a
-    C++ member line or prototype placed on it (`place_lines`); a class that holds only
+    member line or a C++ prototype placed on it (`place_lines`); a class that holds only
     lines that stay changes in no definition is the test gate's alone."""
     rows, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
     placement = place_lines(definitions, changes, new_side=new_side)
@@ -732,8 +735,8 @@ class Placement(NamedTuple):
 
     # Per source file, the changed lines placed on no definition, as `(first, last, side)`.
     unmapped: dict[str, list[tuple[int, int, Side]]]
-    # The definition rows a C++ line outside every function is placed on: the class whose
-    # body holds a member line, and the function a prototype declares.
+    # The definition rows a line outside every function is placed on: the class whose
+    # body holds a member line, and the function a C++ prototype declares.
     rows: list[dict[str, Any]]
 
 
@@ -873,11 +876,8 @@ def _place_member(
     they name one definition. In Python a class body is one scope its indentation
     keeps, and a line of it outside every method (an attribute, a docstring) is placed
     on the class, but a `class`, `def` or decorator line (`_PY_HEAD`), which opens a
-    scope of its own; a module line is placed on nothing, as a shell line is: a shell script
-    has no class and no prototype."""
-    from server.code.app.symbol.cpp_members import declared_name, member_line
-    from server.code.domain.extract.registration import is_registration_caller
-
+    scope of its own; a module line is placed on nothing, as a shell line is: a shell
+    script has no class and no prototype."""
     lang = lang_for_path(path)
     t = lines.get(n)
     if t is None or n in continued or n in unseen or lang not in ("cpp", "python"):
