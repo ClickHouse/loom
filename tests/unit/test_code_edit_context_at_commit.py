@@ -146,6 +146,30 @@ def test_a_git_read_that_fails_is_a_retry(mirror, monkeypatch) -> None:
     monkeypatch.setattr(gitrepo, "name_status_renamed", fails)
     with pytest.raises(BackendUnavailableError, match="did not diff"):
         asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"], op="code.edit_context"))
+    monkeypatch.setattr(gitrepo, "blob_paths_at", fails)
+    with pytest.raises(BackendUnavailableError, match="did not read the files"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"], op="code.edit_context"))
+
+
+def test_a_name_spelled_with_a_leading_dot_slash_that_did_not_move_is_not_listed(mirror) -> None:
+    at_head, moved = asyncio.run(
+        lines_at.names_at_head(
+            _at(mirror), ["./steady.cc:1", "./app/jobs.cc:3"], op="code.edit_context"
+        )
+    )
+    assert at_head == ["./steady.cc:1", "app/jobs.cc:5"]
+    assert [row["name"] for row in moved] == ["./app/jobs.cc:3"]
+
+
+def test_a_refused_name_runs_no_diff_of_the_range(mirror, monkeypatch) -> None:
+    from server.code.app.index import gitrepo
+
+    async def diffed(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("the range is diffed only once every file is held")
+
+    monkeypatch.setattr(gitrepo, "name_status_renamed", diffed)
+    with pytest.raises(ValidationError, match="holds no file at later.cc"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["later.cc:1"], op="code.edit_context"))
 
 
 def test_a_diff_cut_at_its_bound_is_refused(mirror, monkeypatch) -> None:

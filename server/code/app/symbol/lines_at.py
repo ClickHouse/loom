@@ -49,11 +49,7 @@ async def names_at_head(
     if not at.past or not spelled:
         return list(names), []
     with code_span(f"{op.removeprefix('code.')}.at_lines", seeds=len(spelled)):
-        try:
-            records = await gitrepo.name_status_renamed(at.git_dir, at.sha, at.head)
-        except gitrepo.GitError as e:
-            raise at_commit.retry(op, f"git did not diff {at.sha[:12]}..{at.head[:12]}") from e
-        since = {old: (status, new) for status, old, new in records}
+        # the files first: a name the commit cannot hold is refused before the range's diff
         paths = {path for path, _, _ in spelled.values()}
         try:
             held = await gitrepo.blob_paths_at(at.git_dir, at.sha, paths)
@@ -65,6 +61,11 @@ async def names_at_head(
                 f"{op}: at_commit {at.sha[:12]} holds no file at {missing}; with at_commit "
                 "a name gives the file's full repository path"
             )
+        try:
+            records = await gitrepo.name_status_renamed(at.git_dir, at.sha, at.head)
+        except gitrepo.GitError as e:
+            raise at_commit.retry(op, f"git did not diff {at.sha[:12]}..{at.head[:12]}") from e
+        since = {old: (status, new) for status, old, new in records}
         lined = list(
             dict.fromkeys(
                 path
@@ -87,11 +88,12 @@ async def names_at_head(
             moved.append({"name": name, "at_head": "", "changed_since_at": True})
             continue
         changed = False
+        spelled_at = f"{path}:{local or line}"  # the name as the lookup reads it
         if line:
             line, changed = placed(blocks[path], line)
         at_head = f"{head_path}:{local or line}"
         out.append(at_head)
-        if at_head != name or changed:
+        if at_head != spelled_at or changed:
             moved.append({"name": name, "at_head": at_head, "changed_since_at": changed})
     return out, moved
 
