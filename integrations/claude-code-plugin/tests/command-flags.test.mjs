@@ -16,6 +16,10 @@ import { fileURLToPath } from "node:url";
 import { removeSandbox } from "./hook-sandbox.mjs";
 import { hostEnv } from "./host-env.mjs";
 import {
+  KEYWORDS,
+  OTHER_COMMAND,
+  OUTSIDE,
+  REFUSED,
   claim,
   flagsKey,
   handed,
@@ -70,6 +74,12 @@ test("a run is a simple command that starts a program by its bare name, or a mod
     run("mypy", ["t.py"]),
     run("mytool", ["x"]),
     run("mytool", ["y"]),
+  ]);
+  // A list goes on after a `&&` or a `||` at a line's end.
+  assert.deepEqual(runs("mytool a &&\n  mytool b ||\nmytool c"), [
+    run("mytool", ["a"]),
+    run("mytool", ["b"]),
+    run("mytool", ["c"]),
   ]);
   // A backslash inside quotes is the word's own, but before a double quote inside double quotes.
   assert.deepEqual(runs("mytool 'a\\|b' x"), [run("mytool", ["a\\|b", "x"])]);
@@ -170,6 +180,12 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "{ mytool b; }",
     "check() {\n  mytool --pretty b\n}",
     "mytool ${FILE}",
+    // A pipeline that goes on in the next line: its later stage is no run.
+    "cat log.txt |\n  mytool --pretty x",
+    "cat log.txt | sort |  \n\nmytool --pretty x",
+    "cat log.txt |&\nmytool --pretty x",
+    "cat log.txt | # the rest\nmytool --pretty x",
+    "cat <<EOF |\nmytool b\nEOF\nmytool --pretty x",
     // A loop or a condition, on one line or several: its commands are not the call's own.
     "for f in b c; do mytool --pretty $f; done",
     "for f in b c; do\n  mytool --pretty $f\ndone",
@@ -256,6 +272,9 @@ test("only a long flag written as its word alone is counted", () => {
   none("pytest -x -k parse -n4 -rf t.py");
   // A word that is no flag: capitals, an underscore, a digit first, dashes alone.
   none("mytool --Fast --no_color --9 -- --- x");
+  // A flag of one or two letters is an abbreviation: no refused word can be read in it.
+  none("pytest --lf --ff --sw --nf --co --x t.py");
+  assert.deepEqual(runs("mytool --raw x"), [run("mytool", ["--raw", "x"], ["--raw"])]);
   // What follows a lone `--` is the program's operands.
   none("mytool -- --pretty x.py");
   // A flag after a bare word is the flag of a subcommand, or of the command a wrapper runs.
@@ -332,13 +351,15 @@ test("only a long flag written as its word alone is counted", () => {
     "--write",
     "--bypass-hooks",
     "--dangerously-skip-permissions",
-    // A trial run made a real one.
+    // A trial run made a real one, or a real one a trial.
     "--execute",
+    "--exec",
     "--commit",
     "--no-dry-run",
     "--run",
     "--for-real",
     "--live",
+    "--setup-plan",
     // No question asked.
     "--no-prompt",
     "--no-ask",
@@ -354,7 +375,12 @@ test("only a long flag written as its word alone is counted", () => {
     "--format",
     "--save",
     "--generate",
-    // A check left out or let through.
+    // A check left out, narrowed or let through.
+    "--last-failed",
+    "--failed-first",
+    "--stepwise",
+    "--collect-only",
+    "--setup-only",
     "--no-test",
     "--no-tests",
     "--no-lint",
@@ -432,8 +458,8 @@ test("a flag added to no command the session had run is no convergence", () => {
     mypy: {},
   });
   // It is, where the earlier run held the value as a word of its own. Only the flag's word is kept.
-  assert.deepEqual(session("mytool src/", "mytool --only src/", "mytool --only src/"), {
-    mytool: { "--only": "converged" },
+  assert.deepEqual(session("mytool src/", "mytool --root src/", "mytool --root src/"), {
+    mytool: { "--root": "converged" },
   });
 });
 
@@ -501,6 +527,9 @@ test("a flag with a value, a short flag, a script, a refused flag and a refused 
   assert.deepEqual(session("pdm run mypy t.py", `pdm run mypy ${FLAG} t.py`, `pdm run mypy ${FLAG} t.py`), {});
   assert.deepEqual(session("mytool x.py", "mytool --force x.py", "mytool --force x.py"), { mytool: {} });
   assert.deepEqual(session("mytool x.py", "mytool --no-verify x.py", "mytool --no-verify x.py"), { mytool: {} });
+  // A rerun of the cases that failed, by the flag's word or by its abbreviation.
+  assert.deepEqual(session("pytest t.py", "pytest --last-failed t.py", "pytest --last-failed t.py"), { pytest: {} });
+  assert.deepEqual(session("pytest t.py", "pytest --lf t.py", "pytest --lf t.py"), { pytest: {} });
   // A flag that only prints what the program is, and the flag of a subcommand.
   assert.deepEqual(session("mytool x.py", "mytool --help x.py"), { mytool: {} });
   assert.deepEqual(session("mytool upgrade", "mytool upgrade --pretty", "mytool upgrade --pretty"), { mytool: {} });
@@ -605,7 +634,7 @@ test("a pair counts no session once thirty ran its program", () => {
   // The thirtieth session is counted, and can be the one that hands the pair.
   assert.deepEqual(revised(session(...ADDS), [pair(2, 0, 29)]), [pair(3, 0, 30)]);
   assert.deepEqual(handed([pair(3, 0, 30)]), [pair(3, 0, 30)]);
-  // The pair does not enter the row again, and another pair still does.
+  // While the row holds the pair it does not enter again, and another pair still does.
   const other = session("pytest t.py", "pytest --no-header t.py", ...PLAIN);
   assert.deepEqual(revised(other, [pair(2, 0, 30)]), [pair(2, 0, 30), pair(1, 0, 1, "pytest", "--no-header")]);
 });
@@ -627,6 +656,29 @@ test("a full row gives a new pair the place of the pair one session converged on
   // Not the place of one that counts no more and that its counts hand.
   const enough = kept.map((held, i) => (i === 2 ? { ...held, converged: 3, ran: 30 } : held));
   assert.equal(revised(session(...ADDS), enough), null);
+  // A pair that lost its place is in no later read of the row: it enters again as any other does.
+  const without = revised(session(...ADDS), spent);
+  const back = session("tool2 x.py", "tool2 --pretty x.py", "tool2 --pretty x.py");
+  assert.deepEqual(revised(back, without), [...without.slice(0, 6), pair(1, 0, 1, "tool2", "--pretty"), without[7]]);
+});
+
+test("the feature page lists the keywords, the programs and the flag words the reader refuses", () => {
+  const page = fs.readFileSync(new URL("../../../docs/features/integrations/claude-code.md", import.meta.url), "utf8");
+  const from = page.indexOf("\n### Command conventions\n");
+  const section = page.slice(from, page.indexOf("\n### ", from + 1));
+  /** The words in backquotes of the list item that starts with `lead`, in the page's order. */
+  const listed = (lead) => {
+    const at = section.indexOf(`\n- ${lead}`);
+    assert.notEqual(at, -1, lead);
+    return [...section.slice(at, section.indexOf("\n- ", at + 1)).matchAll(/`([^`]+)`/g)].map((found) => found[1]);
+  };
+  assert.deepEqual(listed("a simple command that starts with"), [...KEYWORDS]);
+  assert.deepEqual(
+    [...listed("a word that starts another command"), ...listed("an interpreter that is given a script")],
+    [...OTHER_COMMAND],
+  );
+  assert.deepEqual(listed("a program of this list is never counted"), [...OUTSIDE]);
+  assert.deepEqual(listed("a flag whose word holds one of these words"), REFUSED);
 });
 
 test("the row's value is one sentence of the pairs' counts, and reads back as them", () => {
@@ -982,6 +1034,21 @@ test("a session that is resumed stores nothing", { skip: WINDOWS }, async (t) =>
   await endSession(box);
   await settled(box);
   assert.deepEqual(server.sent("memory.set"), []);
+});
+
+test("a resumed session whose runs are not noted is not marked", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  // No credential, session memory off, code mode, the test report's switch off: no state is written.
+  for (const extra of [
+    { LOOM_API_KEY: "" },
+    { LOOM_SESSION_MEMORY: "off" },
+    { LOOM_MODE: "code" },
+    { LOOM_TEST_REPORT: "off" },
+  ]) {
+    await start("loom-session-start.mjs", "SessionStart", box.env(extra), { cwd: box.cwd, source: "resume" });
+    assert.equal(fs.existsSync(box.runs), false, JSON.stringify(extra));
+  }
 });
 
 test("a write the server refuses is not sent again", { skip: WINDOWS }, async (t) => {

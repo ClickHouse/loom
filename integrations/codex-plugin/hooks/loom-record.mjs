@@ -255,8 +255,9 @@ async function hook(script, event, client) {
   const waits = rows.map((row) => row.waitMs);
   const waited = names.length ? run(raw, names, payload, waits) : null;
   // The runs of a shell command, failed or not, where the session's end may
-  // store their counts and a prompt reads the row (`flagsOn` in the library).
-  // With no credential neither happens, and no state is written.
+  // store their counts and a prompt reads the row: `notesOn` in the library,
+  // read here first to leave it unloaded. With no credential neither
+  // happens, and no state is written.
   if (
     event.startsWith("PostToolUse") &&
     payload.tool_name === "Bash" &&

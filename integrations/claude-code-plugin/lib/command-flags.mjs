@@ -8,9 +8,10 @@
 // Claude Code session on a POSIX host (`flagsOn`). The launcher
 // (hooks/loom-record.mjs) notes the runs of each shell command in the
 // session's private state (`noteRuns`), from the prompt that read the
-// repository's row on. hooks/loom-prompt-pack.mjs reads that one memory row
-// by its key beside a bug report's search and prints a line for at most two
-// of its pairs under the pointers (`flagsLine`). At the session's end
+// repository's row on, in a session whose end can store them (`notesOn`).
+// hooks/loom-prompt-pack.mjs reads that one memory row by its key beside a
+// bug report's search and prints a line for at most two of its pairs under
+// the pointers (`flagsLine`). At the session's end
 // hooks/loom-session-memory.mjs hands the row with the session's counts to
 // the flusher (`flagsPost`) and removes the session's state (`endFlags`).
 //
@@ -20,9 +21,9 @@
 // A call is not read (`runs`) where it holds a backquote, `$(` or `$'`
 // outside single quotes, a backslash outside quotes or before a double quote
 // inside them, a quote left open, a parenthesis or a brace outside quotes, a
-// simple command that starts with a shell keyword, or a here-document whose
-// word is not a plain one or whose body has no end line. A here-document's
-// body and a comment are left out.
+// `|` at a line's end, a simple command that starts with a shell keyword, or
+// a here-document whose word is not a plain one or whose body has no end
+// line. A here-document's body and a comment are left out.
 //
 // A run is a simple command of the call, cut at `;`, `&&`, `||`, `|` and line
 // ends, that is no later stage of a pipeline, holds no `&`, `<` or `>`
@@ -39,13 +40,15 @@
 // run.
 //
 // A flag is a word of the run that is two dashes and lower-case words joined
-// by dashes, 40 characters at most. A flag written with its value
-// (`--name=value`) and a short flag are not flags. A flag whose word holds
-// one of `REFUSED` is never counted. A flag is counted as added only before
-// the run's first bare word (one that starts with no dash and holds no dot
-// and no slash) and before a lone `--`: a bare word can be a subcommand or
-// the command a wrapper runs, and the flags after it are that one's. A run
-// that holds the flag's word after that still carries the flag.
+// by dashes, 5 to 40 characters. A flag written with its value
+// (`--name=value`), a short flag and a flag of one or two letters (`--lf`)
+// are not flags: no word of `REFUSED` can be read in an abbreviation. A flag
+// whose word holds one of `REFUSED` is never counted. A flag is counted as
+// added only before the run's first bare word (one that starts with no dash
+// and holds no dot and no slash) and before a lone `--`: a bare word can be
+// a subcommand or the command a wrapper runs, and the flags after it are
+// that one's. A run that holds the flag's word after that still carries the
+// flag.
 //
 // A program has no first run the session knows where a call names it before
 // the first run that is noted (`names`): the name is a word of the call's
@@ -63,7 +66,16 @@
 import crypto from "node:crypto";
 import path from "node:path";
 
-import { hookClient, pathUnder, postBounded, redactSecrets } from "./loom-client.mjs";
+import {
+  agentMode,
+  envSwitch,
+  hookClient,
+  pathUnder,
+  planeEnabled,
+  postBounded,
+  redactSecrets,
+  resolveToken,
+} from "./loom-client.mjs";
 import {
   LIST_SEPARATORS,
   NO_FILE_REDIRECT,
@@ -79,10 +91,10 @@ const wordList = (...lines) => lines.join(" ").split(" ");
 
 // A call that holds a command starting with one of these is not read: the
 // commands of a loop, a condition or a function are not the call's own runs.
-const KEYWORDS = new Set(wordList("if then else elif fi for while until do done case esac select function"));
+export const KEYWORDS = new Set(wordList("if then else elif fi for while until do done case esac select function"));
 // A word that starts another command, an interpreter given a script, and a
 // module that runs one: the flags after it are not its own.
-const OTHER_COMMAND = new Set(
+export const OTHER_COMMAND = new Set(
   wordList(
     "time env exec command nohup nice timeout gtimeout xargs eval watch sudo doas su",
     "uv poetry pipx npx pdm hatch pipenv bunx stdbuf strace ltrace parallel",
@@ -94,7 +106,7 @@ const OTHER_COMMAND = new Set(
   ),
 );
 // A program that acts outside the checkout, or runs what a file of recipes names.
-const OUTSIDE = new Set(
+export const OUTSIDE = new Set(
   wordList(
     "git gh hg svn rm rmdir mv dd shred truncate chmod chown kill pkill killall ssh scp rsync",
     "docker docker-compose podman kubectl helm terraform pulumi ansible ansible-playbook aws gcloud az",
@@ -105,17 +117,17 @@ const OUTSIDE = new Set(
   ),
 );
 // What the word of a refused flag holds: it forces or confirms, destroys or
-// rewrites, turns a trial run into a real one, skips or weakens a check,
-// reaches outside the checkout, waits for a person, or only prints what the
-// program is. The list is the rule: a word that holds none of these can be
-// counted, whatever its flag does.
-const REFUSED = wordList(
+// rewrites, turns a trial run into a real one or back, skips, narrows or
+// weakens a check, reaches outside the checkout, waits for a person, or only
+// prints what the program is. The list is the rule: a word that holds none
+// of these can be counted, whatever its flag does.
+export const REFUSED = wordList(
   "force yes confirm accept approve assume input interactive prompt ask auto",
   "hard delete remove purge prune destroy overwrite reset clear clean clobber wipe erase drop zero",
   "truncate create replace discard revert rollback migrat",
   "update fix write place correct gen refresh apply noqa format save commit",
-  "execute dry run real live",
-  "skip ignore verify check strict unsafe insecure allow disable bypass danger",
+  "exec dry run real live plan",
+  "skip only collect stepwise ignore verify check strict unsafe insecure allow disable bypass danger",
   "exit fail never warn quiet silent fast test lint valid error continue keep audit sign hook lock lax",
   "cov sandbox privileged trust",
   "install upgrade prod deploy publish push upload release remote global send submit download fetch pull sync",
@@ -125,7 +137,12 @@ const REFUSED = wordList(
 
 const PROGRAM = /^[A-Za-z_][\w+-]{0,39}$/;
 const FLAG = /^--[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+// A flag of one or two letters is an abbreviation (`--lf`, `--co`): no word
+// of `REFUSED`, three letters at least, can be read in it.
+const MIN_FLAG = 5;
 const MAX_FLAG = 40;
+// A `|` that ends a line: the pipeline goes on in the next one.
+const OPEN_PIPE = /(?<!\|)\|&?[ \t\r]*(?:\n|$)/;
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
 const INTERPRETER = /^(?:python|pypy)(?:\d(?:\.\d+)?)?$/;
 // The opener of a here-document, with what follows it; `<<<` opens none.
@@ -175,7 +192,7 @@ const counted = (program) =>
 
 /** Whether `word` is a flag that is counted. */
 const countedFlag = (word) =>
-  FLAG.test(word) && word.length <= MAX_FLAG && !REFUSED.some((part) => word.includes(part));
+  FLAG.test(word) && word.length >= MIN_FLAG && word.length <= MAX_FLAG && !REFUSED.some((part) => word.includes(part));
 
 /** Whether `word` is a bare word: a subcommand, or the command a wrapper runs. */
 const bare = (word) => !word.startsWith("-") && !word.includes(".") && !word.includes("/");
@@ -226,7 +243,7 @@ function withoutComments(text) {
  *  `read`; null for a call that is not read. */
 function simpleCommands(text) {
   const open = unquotedText(text);
-  if (open === null || /[(){}]/.test(open)) return null;
+  if (open === null || /[(){}]/.test(open) || OPEN_PIPE.test(open)) return null;
   return splitOutsideQuotes(text, LIST_SEPARATORS).map((part) => {
     const stage = splitOutsideQuotes(part, ["|"])[0];
     const words = splitOutsideQuotes(stage, [" ", "\t"])
@@ -335,16 +352,26 @@ export function noted(state, found, held) {
   return added || named.size > before ? { ...state, programs, named: [...named] } : state;
 }
 
-/** Whether this session's commands are counted and its prompts told: the
- *  switch is on, the client is Claude Code, whose launcher reads the shell
- *  commands, and the host is not Windows, where a `cd` names a folder by a
- *  path this does not resolve. */
+/** Whether this session's prompts are told: the switch is on, the client is
+ *  Claude Code, whose launcher reads the shell commands, and the host is not
+ *  Windows, where a `cd` names a folder by a path this does not resolve. */
 const flagsOn = () => testReportOn() && hookClient() === "claude-code" && process.platform !== "win32";
+
+/** Whether this session's runs are noted: its prompts are told (`flagsOn`)
+ *  and its end can store the row, so the memory plane runs, session memory
+ *  is not switched off and the session has a credential. Any other session
+ *  writes no state. The launcher reads the same before it loads this
+ *  library. */
+const notesOn = () =>
+  flagsOn() &&
+  planeEnabled("memory") &&
+  envSwitch("LOOM_SESSION_MEMORY", true) &&
+  Boolean(agentMode() || resolveToken());
 
 /**
  * Note the runs and the names (`noted`) of the shell command `command`, run
- * in `cwd`, in the state of a session whose prompt has read the repository's
- * row. A run is noted where its folder, `cwd` or the one a `cd` of the call
+ * in `cwd`, in the state of a session whose runs are noted (`notesOn`) and
+ * whose prompt has read the repository's row. A run is noted where its folder, `cwd` or the one a `cd` of the call
  * changed to, is in that row's checkout: a run in another folder is another
  * repository's, and only names its program. A session that runs a shell
  * command before a prompt read the row is marked `unsure`, and notes nothing
@@ -355,7 +382,7 @@ const flagsOn = () => testReportOn() && hookClient() === "claude-code" && proces
  */
 export function noteRuns(sessionId, command, cwd) {
   try {
-    if (!flagsOn()) return;
+    if (!notesOn()) return;
     const state = readSessionState(RUNS, sessionId);
     if (state.unsure) return;
     const held = readSessionState(ROW, sessionId);
@@ -374,10 +401,11 @@ export function noteRuns(sessionId, command, cwd) {
   }
 }
 
-/** Mark a session that is resumed `unsure`: it knows what its earlier part
- *  learned, so its first run from here on is no first run. */
+/** Mark a session that is resumed `unsure`, where its runs are noted
+ *  (`notesOn`): it knows what its earlier part learned, so its first run from
+ *  here on is no first run. */
 export function resumeFlags(sessionId) {
-  if (flagsOn()) writeSessionState(RUNS, sessionId, { unsure: true });
+  if (notesOn()) writeSessionState(RUNS, sessionId, { unsure: true });
 }
 
 /**
@@ -438,12 +466,14 @@ export function handed(pairs) {
  * the flag on its first run; a pair the row names by a hash is the session's
  * flag with that hash. A pair counts no session once `MAX_RAN` ran its
  * program: one the row does not hand by then stays as it is, so no later
- * session writes the row for it, and it does not enter again. A pair the row
+ * session writes the row for it, and while the row holds it it does not
+ * enter again. A pair the row
  * does not hold enters it with the session that converged on it, so its
  * counts start there. A row of `MAX_PAIRS` gives such a pair the place of a
  * pair that one session converged on, or that counts no more and is not
- * `enough`: the one whose program the most sessions ran. It takes none where
- * it has no such pair.
+ * `enough`: the one whose program the most sessions ran. A pair that lost
+ * its place enters again like any other. The row takes no new pair where it
+ * has no such pair.
  */
 export function revised(counts, pairs) {
   const told = handed(pairs);

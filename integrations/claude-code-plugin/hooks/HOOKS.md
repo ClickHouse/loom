@@ -1639,9 +1639,13 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   command, reads a result it cannot use, and runs it again with the flag.
   The launcher counts such flags from the session's shell commands, with
   no model call (lib/command-flags.mjs). It reads the command of every Bash
-  PostToolUse and PostToolUseFailure itself, on a POSIX host, with the
-  memory plane on and neither LOOM_TEST_REPORT nor LOOM_SESSION_MEMORY off
-  (`flagsOn`). The session needs no test report. The reader refuses
+  PostToolUse and PostToolUseFailure itself, where the session's runs are
+  noted (`notesOn`; the launcher reads the same conditions first, to leave
+  the library unloaded). They are noted where its prompts are told, with
+  LOOM_TEST_REPORT not off, in Claude Code on a POSIX host (`flagsOn`),
+  and where its end can store them: with the memory plane on,
+  LOOM_SESSION_MEMORY not off and a credential. Any other session writes
+  no state. The session needs no test report. The reader refuses
   a shape it does not know: a missed convention costs nothing, and a wrong
   line is read by every later session. The lists named here are written
   out in the feature page
@@ -1649,8 +1653,10 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   - **A call that is not read.** No run of a call is read where it holds
     a backquote, `$(` or `$'` outside single quotes, a backslash outside
     quotes or before a double quote inside double quotes, a quote left
-    open (`unquotedText` in lib/shell-command.mjs), or a parenthesis or a
-    brace outside quotes. Nor is one with a simple command that starts
+    open (`unquotedText` in lib/shell-command.mjs), a parenthesis or a
+    brace outside quotes, or a `|` at a line's end, whose pipeline goes on
+    in the next line (`OPEN_PIPE`). Nor is one with a simple command that
+    starts
     with a shell keyword (`KEYWORDS`), one with a here-document whose word
     is not a plain word, alone or in one pair of quotes, or whose body has
     no end line, or one over 64 KiB.
@@ -1682,17 +1688,20 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     lib/shell-command.mjs are left out by their names, whatever their
     arguments.
   - **The flag.** A flag is a word of the run that is two dashes and
-    lower-case words joined by dashes, 40 characters at most. A flag
+    lower-case words joined by dashes, 5 to 40 characters. A flag
     written with its value (`--name=value`) and a short flag are no flags.
+    Nor is a flag of one or two letters (`--lf`): it is an abbreviation,
+    and no word of `REFUSED` can be read in it.
     A flag is counted as added only before the run's first bare word and
     before a lone `--`. A bare word starts with no dash and holds no dot
     and no slash: it can be a subcommand, or the command a wrapper runs,
     and the flags after it are that one's. A run that holds the flag's
     word after that still carries the flag (`noted`). A flag whose word
     holds one of `REFUSED` is never counted. Such a flag forces or
-    confirms, destroys or rewrites, turns a trial run into a real one,
-    skips or weakens a check, reaches outside the checkout, waits for a
-    person, or only prints what the program is. `OUTSIDE` and `REFUSED`
+    confirms, destroys or rewrites, turns a trial run into a real one or
+    back, skips, narrows or weakens a check, reaches outside the checkout,
+    waits for a person, or only prints what the program is. A test holds
+    the feature page's lists to the library's. `OUTSIDE` and `REFUSED`
     are the whole of that rule: a flag of a program that is on neither
     list can be counted, whatever it does. A flag followed by its value is
     counted
@@ -1725,7 +1734,8 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     of a program is unknown. So is a session that ran a shell command of
     more than 64 KiB, one that read the row of a second checkout, and one
     that is resumed (`loom-session-start` marks it where the payload's
-    `source` is `resume`): it knows what its earlier part learned. The
+    `source` is `resume` and its runs are noted, `resumeFlags`): it knows
+    what its earlier part learned. The
     mark is written again after the row, so the day-old sweep removes it
     no sooner than the row. A command that changes nothing writes no
     state. Two shell commands whose hooks run at the same time can lose
@@ -1757,10 +1767,12 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     `memory.delete` on its key. A pair counts sessions until 30 have run
     its program: one the row does not hand by then stays as it is, so no
     later session writes the row for it, and it does not enter the row
-    again. The row holds eight pairs: a new pair takes the place of a pair
-    that one session converged on, or that counts no more and is not
-    handed, the one whose program the most sessions ran, and is not stored
-    where the row has no such pair. The write revises the row the session
+    again while the row holds it. The row holds eight pairs: a new pair
+    takes the place of a pair that one session converged on, or that
+    counts no more and is not handed, the one whose program the most
+    sessions ran, and is not stored where the row has no such pair. A pair
+    that lost its place enters again as any other does. The write revises
+    the row the session
     read (`if_match_sha256`), under the agent that wrote it, and is
     create-only (`absent`) after a miss. A row that another session wrote
     after this one read it refuses the write, and the session's counts are
@@ -1780,7 +1792,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     and the server's conflict check reads it, as with the test cost row.
   - **Switches and state.** LOOM_TEST_REPORT=off stops the note and the
     lines, LOOM_SESSION_MEMORY=off the note and the write, and a session
-    in code-only mode notes, stores and prints nothing. At SessionEnd
+    in code-only mode notes, stores and prints nothing. A session with no
+    credential notes nothing and reads no row. At SessionEnd
     `loom-session-memory` removes the runs and the row from the session's
     state, whatever it stores (`endFlags`). In a session that stays open
     they go with the other state files, a day after their last write.

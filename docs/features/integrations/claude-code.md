@@ -1951,6 +1951,7 @@ read where the call holds one of these:
 - a backslash outside quotes, or before a double quote inside double quotes;
 - a quote left open;
 - a parenthesis or a brace outside quotes;
+- a `|` at a line's end. The pipeline goes on in the next line;
 - a simple command that starts with `if`, `then`, `else`, `elif`, `fi`, `for`, `while`,
   `until`, `do`, `done`, `case`, `esac`, `select` or `function`;
 - a here-document whose word is not a plain word, alone or in one pair of quotes, or
@@ -2009,9 +2010,11 @@ In a call that is read:
 
 **The flag.** A flag is a word of the run:
 
-- it is two dashes and lower-case words joined by dashes, 40 characters at most;
+- it is two dashes and lower-case words joined by dashes, 5 to 40 characters;
 - a flag written with its value (`--name=value`) is no flag, and neither is a short flag
   (`-x`);
+- a flag of one or two letters (`--lf`, `--co`) is no flag. It is an abbreviation, and
+  none of the words below can be read in it;
 - it is counted as added only before the run's first bare word, and before a lone `--`.
   A bare word starts with no dash and holds no dot and no slash. It can be a subcommand,
   or the command a wrapper runs, and the flags after it are that one's: `--locked` in
@@ -2024,17 +2027,17 @@ In a call that is read:
   `clear`, `clean`, `clobber`, `wipe`, `erase`, `drop`, `zero`, `truncate`, `create`,
   `replace`, `discard`, `revert`, `rollback`, `migrat`, `update`, `fix`, `write`,
   `place`, `correct`, `gen`, `refresh`, `apply`, `noqa`, `format`, `save`, `commit`,
-  `execute`, `dry`, `run`, `real`, `live`, `skip`, `ignore`, `verify`, `check`,
-  `strict`, `unsafe`, `insecure`, `allow`, `disable`, `bypass`, `danger`, `exit`, `fail`,
-  `never`, `warn`, `quiet`, `silent`, `fast`, `test`, `lint`, `valid`, `error`,
-  `continue`, `keep`, `audit`, `sign`, `hook`, `lock`, `lax`, `cov`, `sandbox`,
-  `privileged`, `trust`, `install`, `upgrade`, `prod`, `deploy`, `publish`, `push`,
-  `upload`, `release`, `remote`, `global`, `send`, `submit`, `download`, `fetch`, `pull`,
-  `sync`, `pdb`, `watch`, `serve`, `daemon`, `follow`, `open`, `edit`, `wait`, `pause`,
-  `shell`, `help`, `version`, `verbose`, `debug`, `trace` and `usage`. Such a flag
-  forces or confirms, destroys or rewrites, turns a trial run into a real one, skips or
-  weakens a check, reaches outside the checkout, waits for a person, or only prints what
-  the program is;
+  `exec`, `dry`, `run`, `real`, `live`, `plan`, `skip`, `only`, `collect`, `stepwise`,
+  `ignore`, `verify`, `check`, `strict`, `unsafe`, `insecure`, `allow`, `disable`,
+  `bypass`, `danger`, `exit`, `fail`, `never`, `warn`, `quiet`, `silent`, `fast`, `test`,
+  `lint`, `valid`, `error`, `continue`, `keep`, `audit`, `sign`, `hook`, `lock`, `lax`,
+  `cov`, `sandbox`, `privileged`, `trust`, `install`, `upgrade`, `prod`, `deploy`,
+  `publish`, `push`, `upload`, `release`, `remote`, `global`, `send`, `submit`,
+  `download`, `fetch`, `pull`, `sync`, `pdb`, `watch`, `serve`, `daemon`, `follow`,
+  `open`, `edit`, `wait`, `pause`, `shell`, `help`, `version`, `verbose`, `debug`,
+  `trace` and `usage`. Such a flag forces or confirms, destroys or rewrites, turns a
+  trial run into a real one or back, skips, narrows or weakens a check, reaches outside
+  the checkout, waits for a person, or only prints what the program is;
 - the lists of programs and of words are the whole of that rule. A flag of a program
   that is on neither list can be counted, whatever it does: a session that reruns a
   command with one more flag may be making a trial run real. The line states what
@@ -2106,10 +2109,11 @@ In the repository tagged repo:<id>, flags that sessions added to a command they 
   was first handed;
 - a pair counts sessions until 30 have run its program. A pair the row does not hand by
   then stays as it is: no later session writes the row for it, and it does not enter the
-  row again;
+  row again while the row holds it;
 - the row holds eight pairs. A new pair takes the place of a pair that one session
   converged on, or that counts no more and is not handed: the one whose program the most
-  sessions ran. It is not stored where the row has no such pair;
+  sessions ran. It is not stored where the row has no such pair. A pair that lost its
+  place enters the row again as any other pair does;
 - the write names the value the session read (`if_match_sha256`), is create-only after a
   miss, and goes under the agent that wrote the row. A row that another session wrote
   after this one read it refuses the write, and the session's counts are dropped. A
@@ -2154,8 +2158,9 @@ What it does not do:
   and every session in `memory` mode, with the prompt pointers off or in a repository
   this Loom does not index;
 - a convention that no longer holds stays in the row, since the sessions that are handed
-  it do not count. So does a pair that 30 sessions did not hand: a convention that
-  starts to hold later is not counted. `memory.delete` on the row's key removes the row;
+  it do not count. So does a pair that 30 sessions did not hand, until a new pair takes
+  its place in a full row: while the row holds it, a convention that starts to hold later
+  is not counted. `memory.delete` on the row's key removes the row;
 - the row is an ordinary memory row, so recall can serve its sentence and the server's
   conflict check reads it, as with the test cost row. The sentence names the flags of
   the pairs the row hands, and no other;
@@ -2165,9 +2170,10 @@ What it does not do:
   not resolve (`/c/...`), so no run is noted and no row is read.
 
 `LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the note
-and the write, and [`code` mode](#modes) all three. What a session noted and the row it
-read are removed from its private state when it ends, whatever it stores, and a day after
-their last write where it has not ended by then.
+and the write, and [`code` mode](#modes) all three. A session with no credential notes
+nothing and reads no row. What a session noted and the row it read are removed from its
+private state when it ends, whatever it stores, and a day after their last write where
+it has not ended by then.
 
 ## The code shunt
 

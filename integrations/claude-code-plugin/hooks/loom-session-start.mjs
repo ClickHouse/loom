@@ -117,7 +117,8 @@ async function main() {
   // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
   // A resumed session knows what its earlier part learned: its runs are not
-  // counted for the repository's command conventions (lib/command-flags.mjs).
+  // counted for the repository's command conventions (lib/command-flags.mjs,
+  // which marks it only where a session's runs are noted).
   if (payload.source === "resume" && payload.session_id) {
     (await import("../lib/command-flags.mjs")).resumeFlags(payload.session_id);
   }
