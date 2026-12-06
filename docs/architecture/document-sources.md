@@ -522,6 +522,54 @@ expired while `ok`, `importing` or `failed`: their worker stopped), `expired_wai
 `silent_over_day` (sources still inside the bound, `ok` or `importing`, not verified for
 more than a day).
 
+### Many sources in one org
+
+Three bounds decide how an org with thousands of assigned sources behaves:
+
+- **A first import is paced by the org's write bucket.** A turn of a source that lists D
+  documents on one page sends D `put`s and two `commit`s, so N sources send N × (D + 2)
+  requests of `source.worker.write`: 200 at once and 20 a second for the org at the
+  defaults, however many workers send them. A turn's polls, one `claim` and its `stored`
+  pages of up to 500 copies, draw `source.worker.poll`: 200 at once and 40 a second. A
+  fleet that sends under those rates is never refused by the org. Every read of a
+  `claim` names its caller's home namespace; it still reads the whole index granule
+  those rows are in, which the org's other sources share.
+- **Sources that expire together are retired a page of the queue a pass.** The scan
+  queues what it reaches in its 15 seconds, each expiry under its namespace's source
+  lease, and the queue then retires 40 entries. An entry queued behind the queue's
+  position is read by the next sweep, and an entry is cleared only by a pass that finds
+  it old enough. So N sources take between N / 40 passes and twice as many until no copy
+  is served, and N / 40 more to clear, a sync interval apart.
+- **A deep source is retired inside its removal.** The request retires pages of 500
+  copies for up to 20 seconds, and the worker's pass takes what is left.
+
+`tests/integration/test_document_worker_load.py` measures the three with ClickHouse held
+to two cores, one server process and the fake embedder: the first test as it stands,
+and the last two rows with `LOOM_LOAD_LEG=deep`. Its wall-clock numbers are upper
+bounds; rows, bytes and memory are the costliest statement's, from `system.query_log`.
+
+| Run | Result |
+| --- | --- |
+| 200 sources of 5 documents, first import | 393 s, no request refused |
+| The same sources, all expired at once | 9 passes until no copy is live, 5 more to clear the entries; the longest pass 42 s of its 60 |
+| The same sources, imported again | 311 s, no request refused, every document uploaded again |
+| A `claim`'s reads | 432 rows, 93,807 bytes, 4.8 MB of memory (34 rows with 8 sources) |
+| A retirement pass's two discovery reads | 1,112 rows, 184,662 bytes, 5.2 MB of memory |
+| `remove` of a source of 5,000 copies | 3.3 s in the request, ten pages of 0.23 to 0.31 s each; no copy live when it answers, no pass needed |
+| Expiry of a source of 2,000 copies | one pass of 2.2 s, four pages of 0.26 to 0.34 s each |
+
+For a larger org an operator raises the org's limits of the two rate classes, not a
+setting: `POST /v1/admin/ratelimit.set` with `{org, op_class, capacity, rate}` for
+`source.worker.write`, and for `source.worker.poll` when a `claim` or `stored` is
+refused. The limits hold for every worker of the org together, so one tenant's import
+can empty the bucket another tenant's sources draw from.
+
+The run embeds with the fake embedder, so it does not cover embedding latency or an
+embedding budget that refuses (`over_budget`). Two legs of the test run on request and
+state no number here: `LOOM_LOAD_LEG=saturation` (50 sources of 200 documents against an
+org write bucket a hundredth of the default, beside five sources that start once the
+bucket is empty) and `LOOM_LOAD_SOURCES=5000 LOOM_LOAD_DOCUMENTS=2` on the first test.
+
 ## Items and links
 
 A source's items are its things to read, of mixed types:
@@ -2269,6 +2317,10 @@ Each implementing pull request lists its own; these pin the model:
   and a disconnect stop the person's sources and retire their mirrored documents;
   `namespace.delete` and `collection.delete` retire the namespace's sources and clear
   their credentials.
+- Integration: `tests/integration/test_document_worker_load.py`: 200 assigned sources of
+  one org import, expire together, are retired by the queue and import again with no
+  request refused by an org bucket; an org whose write bucket is empty does not refuse
+  another org's sources.
 
 ## Related
 
