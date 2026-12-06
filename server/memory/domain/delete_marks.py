@@ -30,6 +30,13 @@ def copy_rule_trace(rule_id: str, revision: int | None = None) -> str:
     return f"{COPY_RULE_TRACE}{rule_id}@" + ("" if revision is None else str(int(revision)))
 
 
+def copy_rule_of(trace: str | None) -> str:
+    """The `<rule_id>@<revision>` a copy rule's run stamped as `trace`; "" for any other
+    trace."""
+    trace = trace or ""
+    return trace.removeprefix(COPY_RULE_TRACE) if trace.startswith(COPY_RULE_TRACE) else ""
+
+
 def caller_trace(trace: str) -> str:
     """`trace` when a caller may store it as a `source_trace`; raises otherwise."""
     for reserved in (DELETE_VERSION_TRACE, COPY_RULE_TRACE):

@@ -28,6 +28,7 @@ from server.memory.api.models_proposals import (
 )
 from server.memory.app.conflicts_ops import forget_review_counts
 from server.memory.domain import proposal_advice
+from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.store import proposals as proposals_repo
 from server.memory.store.usage import used_harm_totals
 from server.observability import degradations
@@ -95,6 +96,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             continue
         used, harm = (usage or {}).get(mid, (0, 0))
         sensitivity = str(r.get("sensitivity") or "")
+        copied_from = str(r.get("copied_from") or "")
         stored[mid] = hash_text(r.get("content_sha256"))
         proposal = MemoryProposal(
             memory_key=key,
@@ -114,6 +116,10 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             harm_count=harm,
             ready=ready,
             conflict_with=[str(x) for x in (r.get("conflict_with") or []) if x],
+            copied_from=copied_from,
+            # A rule's run stores the source namespace with its marker, so the marker on
+            # a row that names no source is not a rule's.
+            copy_rule=copy_rule_of(r.get("source_trace")) if copied_from else "",
         )
         out.append((proposal, int(r["version"])))
     kept = out[: input.limit]

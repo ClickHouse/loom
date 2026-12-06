@@ -360,6 +360,11 @@ rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whos
 other proposal, and the owner cannot accept it. See
 [copy rules](../namespaces-and-sharing.md#run-a-rule).
 
+Each listed proposal that is a copy names where it came from. `copied_from` is the source
+namespace stored on the row, and `copy_rule` is `<rule_id>@<revision>` when a copy rule's
+run proposed it. `copy_rule` is empty for a copy no rule proposed, and both are empty for
+a proposal that is no copy. A server a release behind answers neither field.
+
 `memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
 after its commit, and the `memory.set` of a key with no live row can answer before that: its
 proposal is listed once it is published
@@ -433,7 +438,8 @@ A pending row cannot be moved to another key. The **Proposals** tab of the **Rev
 at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it and, under
 its text, the advice on it and the reasons. A
 proposal's key opens its review, and `&key=<key>` in the address, the key percent-encoded,
-opens the pending proposal under that key. The review shows the key, the proposer, the
+opens the pending proposal under that key. The review shows the key, for a copy the
+namespace it came from with the copy rule and revision that proposed it, the proposer, the
 agent, when the fact was first proposed, its graded runs and the advice above the complete
 text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
 and a rejection can carry a reason. A rejection cannot be undone: the fact has to be

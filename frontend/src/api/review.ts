@@ -258,6 +258,11 @@ export interface MemoryProposal {
    *  suite covers the key or the server could not read the checks; absent from a server a
    *  release behind. */
   checks?: SuiteChecks | null;
+  /** The namespace it was copied from; "" for a proposal that is no copy, and absent from a
+   *  server a release behind. */
+  copied_from?: string;
+  /** `<rule_id>@<revision>` of the copy rule that proposed the copy; "" when no rule did. */
+  copy_rule?: string;
 }
 
 /** `server/memory/api/models_proposals.py::ProposalChecks`: the covering suite, its current

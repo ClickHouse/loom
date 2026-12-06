@@ -6,8 +6,9 @@ it only under `include_proposed`. `memory.proposals` answers "which facts are
 on trial and how are they doing": each row carries the graded runs that
 relied on it (from `run.grade`), the self-reported usage counters, what the
 namespace owner's policy thresholds say (`ready`), `advice` with the reasons
-for it: advice, not a decision, and the state of the checks of the regression suite
-that covers its key (`checks`). `memory.proposal_decide`
+for it: advice, not a decision, the state of the checks of the regression suite
+that covers its key (`checks`), and for a copy the namespace and the copy rule it came
+from (`copied_from`, `copy_rule`). `memory.proposal_decide`
 requires an administrator; acceptance requires an authenticated human independent
 of the proposer. An automatic policy may reject, but cannot accept.
 """
@@ -114,6 +115,12 @@ class MemoryProposal(BaseModel):
     # suite covers the key, when the checks could not be read (`degraded` then names
     # `checks_unread`), and for a token narrowed below the namespace.
     checks: ProposalChecks | None = None
+    # The namespace the proposal was copied from, as stored on its row; "" for a proposal
+    # that is no copy.
+    copied_from: str = ""
+    # `<rule_id>@<revision>` of the copy rule whose run proposed the copy; "" for a copy
+    # no rule proposed and for a proposal that is no copy.
+    copy_rule: str = ""
 
 
 class MemoryProposalsOutput(BaseModel):

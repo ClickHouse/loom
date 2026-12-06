@@ -629,9 +629,18 @@ function ProposalOpinion({ opinion }: { opinion: CuratorOpinion | undefined }) {
   );
 }
 
-/** What the reviewer weighs before the text: the key a decision names, who proposed it,
- *  through which agent, since when, how the graded runs that used its key went, the
- *  advice on it and, for an administrator, the model's opinion. */
+/** Where a copy came from: its source namespace, and for a copy a rule proposed the rule
+ *  and its revision, which the server answers as `<rule_id>@<revision>`. */
+function copySource(proposal: MemoryProposal): string {
+  const rule = proposal.copy_rule ?? "";
+  const at = rule.lastIndexOf("@");
+  if (at < 1) return proposal.copied_from ?? "";
+  return `${proposal.copied_from} by copy rule ${rule.slice(0, at)}, revision ${rule.slice(at + 1)}`;
+}
+
+/** What the reviewer weighs before the text: the key a decision names, the namespace a
+ *  copy came from, who proposed it, through which agent, since when, how the graded runs
+ *  that used its key went, the advice on it and, for an administrator, the model's opinion. */
 function ProposalFacts({
   proposal,
   reader,
@@ -648,6 +657,7 @@ function ProposalFacts({
       <MetaRow label="Key" mono>
         {proposal.memory_key}
       </MetaRow>
+      {proposal.copied_from && <MetaRow label="Copied from">{copySource(proposal)}</MetaRow>}
       {actor && (
         <MetaRow label="Proposed by">
           <Proposer actor={actor} reader={reader} />
