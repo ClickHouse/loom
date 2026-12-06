@@ -152,8 +152,8 @@ still writes the rest of its bundle, as any write after an erasure lands: the wo
 logs the erasures to request again. During a rolling upgrade, `instance.export`,
 `instance.import` and an upload's first part answer 503 until every replica serves the
 transfer tables ([rolling upgrades](../architecture/rolling-upgrades.md)).
-`instance.export`, `instance.import` and `instance.transfer.delete` each write an audit
-row; the map file stays out of it.
+`instance.export`, `instance.import`, `instance.transfer.delete` and each
+`instance.bundle.get_part` write an audit row; the map file stays out of it.
 
 ## The map
 

@@ -209,13 +209,15 @@ async def held_parts(transfer_id: str, *, ch: _CHClient | None = None) -> list[i
 
 @asynccontextmanager
 async def bundle_bytes(transfer_id: str, *, ch: Any = None) -> AsyncIterator[AsyncIterator[bytes]]:
-    """The stored bundle's bytes, its parts in order, as one stream."""
+    """The stored bundle's bytes, its parts in order, as one stream, read with no time
+    limit: a bundle of many GB streams for longer than a read's deadline."""
     ch = ch or _default_client()
     with own_write_reads():
         stream = ch.raw_stream(
             f"SELECT data FROM {PARTS} FINAL WHERE transfer_id = {{id:String}} ORDER BY seq "
             "FORMAT RawBLOB",
             {"id": transfer_id},
+            settings={"max_execution_time": 0},
         )
         async with stream as raw:
             yield raw

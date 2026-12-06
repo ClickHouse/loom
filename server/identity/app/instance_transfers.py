@@ -134,7 +134,7 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
     # fails at its end for one requested within the clock margin before it: wait it out.
     if erased := await store.erased_since(orgs, naive_utc_now()):
         raise OverloadedError(
-            f"erasures of {', '.join(orgs)} were just requested ({', '.join(erased)}); "
+            f"erasures in orgs the export names were just requested ({', '.join(erased)}); "
             "export once they are a few minutes old",
             retry_after_s=300,
         )

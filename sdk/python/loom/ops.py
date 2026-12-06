@@ -2494,7 +2494,7 @@ OPS: dict[str, OpSpec] = {
         "platform_admin",
         "experimental",
         2000,
-        False,
+        True,
         False,
     ),
     "instance.bundle.put_part": OpSpec(

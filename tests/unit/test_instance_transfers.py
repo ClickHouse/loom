@@ -977,6 +977,46 @@ def test_no_transfer_answer_is_kept_in_the_replay_cache() -> None:
     assert all(not o.replays for o in OPERATIONS if o.idempotent)
 
 
+def test_every_op_that_queues_drops_or_serves_a_bundle_is_audited() -> None:
+    """A part's bytes hold password hashes and high memories: each read of one names its
+    admin, by the transfer and the part."""
+    from server.identity.api.ops_instance import OPERATIONS
+
+    by_name = {o.name: o for o in OPERATIONS}
+    assert {n for n, o in by_name.items() if o.audit} == {
+        "instance.export",
+        "instance.import",
+        "instance.transfer.delete",
+        "instance.bundle.get_part",
+    }
+    part = by_name["instance.bundle.get_part"]
+    assert part.audit_subject is not None
+    inp = BundleGetPartInput(transfer_id="t1", seq=3)
+    assert part.audit_subject(inp, {"data_b64": "x"}) == {"transfer_id": "t1", "seq": 3}
+
+
+async def test_a_stored_bundle_is_read_back_with_no_time_limit() -> None:
+    """An upload's check and an import stream the whole bundle, for longer than a read's
+    deadline when it is many GB."""
+    seen: list[Any] = []
+
+    class _Ch:
+        @asynccontextmanager
+        async def raw_stream(
+            self, sql: str, params: dict[str, Any], *, settings: Any = None
+        ) -> AsyncIterator[AsyncIterator[bytes]]:
+            seen.append(settings)
+
+            async def raw() -> AsyncIterator[bytes]:
+                yield b"tar"
+
+            yield raw()
+
+    async with store.bundle_bytes("t1", ch=_Ch()) as raw:
+        assert [c async for c in raw] == [b"tar"]
+    assert seen == [{"max_execution_time": 0}]
+
+
 class _Agent:
     """The SDK's `call`, answered in process by the op's handler."""
 

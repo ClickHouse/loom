@@ -35,6 +35,10 @@ def _import_subject(inp: InstanceImportInput, response: Any) -> dict[str, Any]:
     }
 
 
+def _part_subject(inp: BundleGetPartInput, response: Any) -> dict[str, Any]:
+    return {"transfer_id": inp.transfer_id, "seq": inp.seq}
+
+
 def _op(name: str, inp: Any, out: Any, handler: Any, **kw: Any) -> Operation:
     # Every one is a platform admin's, on no namespace; the handler refuses any other token.
     return Operation(
@@ -116,5 +120,8 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         replays=False,
         retains_no_payload=True,
+        # Each part serves password hashes and high memories: who read it is recorded.
+        audit=True,
+        audit_subject=_part_subject,
     ),
 ]

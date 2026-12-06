@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 One part of a stored bundle's tar, base64 (platform admin).
 
-`POST /v1/instance.bundle.get_part` · not served over MCP · role `platform_admin` · idempotent
+`POST /v1/instance.bundle.get_part` · not served over MCP · role `platform_admin` · idempotent · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
