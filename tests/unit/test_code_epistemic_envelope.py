@@ -616,6 +616,9 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     assert await named(["src/W.h", "src/g0.cpp"]) == pending
     assert await named(["src/W.h", "src/Y.cpp"]) == pending
     assert await named(["src/W.h", "utils/y.cpp"]) == ["unmapped_changes"]
+    # a file whose rows are read holds whatever the prefixes say
+    monkeypatch.setattr(impact, "_indexed_prefixes", lambda org, ns: ("src/W",))
+    assert await named(["src/W.h", "src/g0.cpp"]) == pending
     for detail in (
         {"through": "", **cpp},
         {"through": "src/W.h"},

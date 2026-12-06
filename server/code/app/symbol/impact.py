@@ -262,18 +262,19 @@ async def placement_held(repo: CodeRepo, org: str, ns: str, paths: list[str] | N
     return bool(_held(stage, paths, org, ns))
 
 
-def _held(stage: SymbolStage, paths: Iterable[str], org: str, ns: str) -> set[str]:
-    """The source files of `paths` whose rows no placement reads now: they may not be the
-    running parser's. A test file, one outside the call graph and one outside the indexed
-    prefixes (no row of it is read) hold nothing."""
+def _held(
+    stage: SymbolStage, paths: Iterable[str], org: str, ns: str, *, read: Iterable[str] = ()
+) -> set[str]:
+    """The source files of `paths`, and of `read` (those whose rows were read), whose rows
+    may not be the running parser's, so no placement reads them now. A test file and one
+    outside the call graph hold nothing, nor does a path of `paths` outside the indexed
+    prefixes, as no row of it is read."""
     prefixes = _indexed_prefixes(org, ns)
+    inside = [p for p in paths if not prefixes or p.startswith(prefixes)]
     return {
         p
-        for p in paths
-        if is_graphed_path(p)
-        and not is_test_path(p)
-        and (not prefixes or p.startswith(prefixes))
-        and not stage.current(p)
+        for p in [*inside, *read]
+        if is_graphed_path(p) and not is_test_path(p) and not stage.current(p)
     }
 
 
@@ -355,12 +356,12 @@ async def _diff_seeds(
     )
     added_rows = _overlay_added_rows(overlay)
     complete = within and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
-    # held: the files whose rows are read, and every other file the request reads or
-    # changes but one the diff deletes (a file with no rows yet may get one)
+    # held: the files whose rows are read, and every other file the request reads or changes
+    # but one the diff deletes (a file with no rows yet may get one)
     gone = deleted_paths(in_diff) if in_diff else set()
     lent = {str(r["path"]) for r in [*definitions, *parsed]}
     read_paths = [p for p in [*seed_paths, *changes] if p not in gone]
-    held_paths = _held(stage, [*lent, *read_paths], org, ns)
+    held_paths = _held(stage, read_paths, org, ns, read=lent)
     structs = [r for r in parsed if str(r.get("kind")) == "struct"]
     signatures = {
         str(r["symbol_id"]): str(r.get("signature") or "")

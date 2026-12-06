@@ -56,6 +56,7 @@ import pathlib
 import tokenize
 from collections.abc import Mapping
 from functools import lru_cache
+from typing import Any
 
 # The stages of `ingest_file`, in the order the blocks run.
 STAGES: tuple[str, ...] = ("chunk", "symbol", "edge", "guard")
@@ -361,14 +362,10 @@ def language_modules(lang: str) -> tuple[str, ...]:
     )
 
 
-def heal_families(kept: object) -> frozenset[str]:
+def heal_families(kept: list[Any]) -> frozenset[str]:
     """The families a heal's progress record names (`languages`), those this build knows;
-    every family when it names none of them, or is no list."""
-    known = (
-        frozenset(str(x) for x in kept if x in LANGUAGE_FAMILIES)
-        if isinstance(kept, list)
-        else frozenset()
-    )
+    every family when it names none of them."""
+    known = frozenset(str(x) for x in kept if x in LANGUAGE_FAMILIES)
     return known or frozenset(LANGUAGE_FAMILIES)
 
 

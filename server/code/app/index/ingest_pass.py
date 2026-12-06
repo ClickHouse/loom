@@ -978,10 +978,10 @@ async def _maybe_rechunk(
         langs = _heal_languages(detail, recorded_langs, current_langs)
         hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
         paths = _scope_paths(sorted(hashes), langs)
-        # The heal goes on after the last path it healed, so a file added or deleted
-        # between passes moves no path past it unhealed. A detail an older build wrote
-        # names no path, and the index it names may have skipped one: the heal starts
-        # again at the first path, so `through` never covers a file it did not heal.
+        # The heal goes on after the last path it healed, so a file added or deleted between
+        # passes moves no path past it unhealed. A detail an older build wrote names no
+        # path, and the index it names may have skipped one: the heal starts again at the
+        # first path, so `through` never covers a file it did not heal.
         through = str(detail.get("through") or "")
         cursor = bisect.bisect_right(paths, through) if through else 0
         batch = paths[cursor : cursor + settings.code_extractor_rechunk_per_pass]
