@@ -4718,6 +4718,16 @@ export interface SearchHit {
   locator?: Record<string, unknown> | null;
   keys_matched?: string[];
   noise?: boolean;
+  synced_from?: SyncedFrom | null;
+}
+
+export interface SyncedFrom {
+  name?: string;
+  title?: string;
+  link?: string;
+  document_id?: string;
+  synced_at?: string;
+  uploaded_by?: string;
 }
 
 export interface KnowledgeSearchOutput {
@@ -4841,6 +4851,8 @@ export interface KnowledgeSourceSync {
   status?: string;
   reason?: string;
   verified_at?: string;
+  /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never. */
+  copies_expired_at?: string;
   next_due_at?: string;
   documents_seen?: number;
   changed?: number;

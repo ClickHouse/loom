@@ -3316,6 +3316,12 @@ settings:
   # documents one commit of a worker's turn may report as removed, 500 at most. [live]
   # knowledge_source_retire_documents_per_pass: 40
 
+  # Seconds a source assigned to a worker subject keeps its copies after its last turn
+  # with no error (`sync.verified_at`). Keep it above
+  # `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep.
+  # Lowering it retires the copies of sources not verified within it. [live]
+  # knowledge_source_worker_copy_max_age_seconds: 604800
+
   # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
   # turn tries no new file, notes how many as `too_many_documents`, and still updates
   # and retires. At most 200,000: each read of the stored copies grows with its square.

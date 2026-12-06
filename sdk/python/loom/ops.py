@@ -12926,6 +12926,18 @@ class SearchHit(TypedDict, total=False):
     locator: NotRequired[Optional[dict[str, Any]]]
     keys_matched: NotRequired[list[str]]
     noise: NotRequired[bool]
+    synced_from: NotRequired[Optional["SyncedFrom"]]
+
+
+class SyncedFrom(TypedDict, total=False):
+    "Where the copy a hit reads came from: a document a source's worker uploaded."
+
+    name: NotRequired[str]
+    title: NotRequired[str]
+    link: NotRequired[str]
+    document_id: NotRequired[str]
+    synced_at: NotRequired[str]
+    uploaded_by: NotRequired[str]
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
@@ -13093,6 +13105,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     status: NotRequired[str]
     reason: NotRequired[str]
     verified_at: NotRequired[str]
+    copies_expired_at: NotRequired[str]
     next_due_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]

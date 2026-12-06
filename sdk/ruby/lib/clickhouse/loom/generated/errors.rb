@@ -890,6 +890,11 @@ module ClickHouse
       CODE = "SOURCE_MANAGED_BY_REGISTRANT"
     end
 
+    # `SOURCE_METADATA_LOCKED`: Server code
+    class SourceMetadataLocked < Error
+      CODE = "SOURCE_METADATA_LOCKED"
+    end
+
     # `SOURCE_NOT_FOUND`: Server code
     class SourceNotFound < Error
       CODE = "SOURCE_NOT_FOUND"
@@ -1030,7 +1035,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (205 codes); a code not
+    # The Error subclass for each server code (206 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1210,6 +1215,7 @@ module ClickHouse
       "SOURCE_EXISTS" => SourceExists,
       "SOURCE_FROM_CONFIG" => SourceFromConfig,
       "SOURCE_MANAGED_BY_REGISTRANT" => SourceManagedByRegistrant,
+      "SOURCE_METADATA_LOCKED" => SourceMetadataLocked,
       "SOURCE_NOT_FOUND" => SourceNotFound,
       "SOURCE_NOT_SERVED" => SourceNotServed,
       "SOURCE_QUOTA" => SourceQuota,

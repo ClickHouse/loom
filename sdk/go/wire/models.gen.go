@@ -6300,6 +6300,7 @@ type KnowledgeSourceSync struct {
 	Status             *string           `json:"status,omitempty"`
 	Reason             *string           `json:"reason,omitempty"`
 	VerifiedAt         *string           `json:"verified_at,omitempty"`
+	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
 	NextDueAt          *string           `json:"next_due_at,omitempty"`
 	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
 	Changed            *int64            `json:"changed,omitempty"`
@@ -12543,6 +12544,7 @@ type SearchHit struct {
 	Locator        Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
 	KeysMatched    *[]string                            `json:"keys_matched,omitempty"`
 	Noise          *bool                                `json:"noise,omitempty"`
+	SyncedFrom     Optional[SyncedFrom]                 `json:"synced_from,omitempty"`
 }
 
 // SearchInput is a model used by Loom operations.
@@ -13322,6 +13324,16 @@ type SuiteHead struct {
 type SuiteOrigin struct {
 	Namespace string `json:"namespace"`
 	RunID     string `json:"run_id"`
+}
+
+// SyncedFrom is a model used by Loom operations.
+type SyncedFrom struct {
+	Name       *string `json:"name,omitempty"`
+	Title      *string `json:"title,omitempty"`
+	Link       *string `json:"link,omitempty"`
+	DocumentID *string `json:"document_id,omitempty"`
+	SyncedAt   *string `json:"synced_at,omitempty"`
+	UploadedBy *string `json:"uploaded_by,omitempty"`
 }
 
 // SynthesizeCalculation is a model used by Loom operations.
