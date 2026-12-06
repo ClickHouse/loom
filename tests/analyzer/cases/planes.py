@@ -1228,9 +1228,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
-    cap reads and the list; then a preview's two reads, the source memories a rule
-    selects (one condition, then all eight, then under a narrowed scope) and the
-    destination's rows at their keys."""
+    cap reads and the list; then an evaluation's three reads, the source memories a rule
+    selects (one condition, then all eight, then under a narrowed scope), the
+    destination's rows at their keys and the copies the rule's runs proposed."""
     from server.memory.domain.copy_rules import CopyRuleConditions
     from server.memory.store import copy_rules as store
     from server.memory.store.reads import rows_at_keys
@@ -1264,6 +1264,8 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
             ch=ch,
         )
     await rows_at_keys(ORG, "n2", ["k1", "k2"], ch=ch)
+    source_id = "00000000-0000-4000-8000-000000000001"
+    await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
 
 
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's

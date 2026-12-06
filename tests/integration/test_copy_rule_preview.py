@@ -153,6 +153,10 @@ def test_a_preview_names_each_outcome(control_plane_url: str) -> None:
         "already_copied": 1,
         "truncated": False,
         "reasons": {"diverged": 1, "removed": 1, "collision": 1},
+        "dry_run": True,
+        "applied": 0,
+        "failed": 0,
+        "pending": 0,
     }
     # The copy already there is counted and not listed; the rest are in key order.
     assert list(rows) == ["share/edited", "share/new", "share/removed", "share/taken"]
@@ -210,13 +214,18 @@ def test_a_preview_writes_no_memory_row_refusal_or_event(
         "revision": 1,
         "conditions_sha256": answer["conditions_sha256"],
         "from_namespace": pair.source,
+        "dry_run": True,
         "matched": 2,
         "would_apply": 1,
+        "applied": 0,
+        "failed": 0,
         "noop": 0,
         "refused": 0,
         "already_copied": 1,
+        "pending": 0,
         "truncated": False,
         "reasons": {},
+        "applied_rows": [],
     }
     [row] = answer["rows"]
     for value in (row["memory_key"], row["memory_id"], row["content_sha256"]):

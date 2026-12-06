@@ -7360,10 +7360,12 @@ type MemoryCopyRuleListOutput struct {
 
 // MemoryCopyRuleRunInput is the request to memory.copy_rule.run.
 type MemoryCopyRuleRunInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	RuleID    string `json:"rule_id"`
-	Limit     *int64 `json:"limit,omitempty"`
+	Org       string          `json:"org"`
+	Namespace string          `json:"namespace"`
+	RuleID    string          `json:"rule_id"`
+	Limit     *int64          `json:"limit,omitempty"`
+	DryRun    *bool           `json:"dry_run,omitempty"`
+	Revision  Optional[int64] `json:"revision,omitempty"`
 }
 
 // MemoryCopyRuleRunOutput is the response from memory.copy_rule.run.
@@ -7384,6 +7386,10 @@ type MemoryCopyRuleRunOutput struct {
 	Truncated        bool               `json:"truncated"`
 	Reasons          *map[string]int64  `json:"reasons,omitempty"`
 	Rows             *[]CopyRuleRow     `json:"rows,omitempty"`
+	DryRun           *bool              `json:"dry_run,omitempty"`
+	Applied          *int64             `json:"applied,omitempty"`
+	Failed           *int64             `json:"failed,omitempty"`
+	Pending          *int64             `json:"pending,omitempty"`
 }
 
 // MemoryCopyRuleSetInput is the request to memory.copy_rule.set.
