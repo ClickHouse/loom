@@ -626,6 +626,8 @@ class _MemorySearchHit(BaseModel):
     # score_components.rank_score_pre_rerank; a kept order changes no score. A
     # row moved down for stale code (score_components.code_changed_places) scores
     # between its new neighbours; a decision loom_search merges in keeps its own.
+    # A key's newest row in a better-ranked row's place (score_components.newest_of_key)
+    # scores as that place, above its own by score_components.newest_of_key_lift.
     # For the per-component decomposition read score_components (explain=true).
     rank_score: float = 0.0
     # ISO datetime the fact is ABOUT (distinct from valid_at = when it became

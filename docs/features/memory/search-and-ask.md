@@ -278,11 +278,17 @@ this scope has not run yet, so a thin result is not evidence of absence.
 `candidates_total` is the size of the fused pool, counted in rows. One key holds a row
 per writer and session, so a search can serve several rows of one key, each with its own
 `session_id` and text. `LOOM_MEMORY_SEARCH_PER_KEY_CAP` bounds how many, except for
-aggregational and `temporal_diff` queries; 0 means no bound. A key with more rows than
-the bound is served as its best-ranked rows, with its newest row (the latest `valid_at`,
-else the event date, else `created_at`) in the place of the lowest-ranked of them when
-rank alone leaves it out; under a bound of 1 the best-ranked row is served. The key's
-other rows are on later pages. With `paging=true` (the
+aggregational and `temporal_diff` queries; 0 means no bound. Of a key with more ranked
+rows than the bound, the best-ranked keep their places; under a bound of 1 that is the
+best-ranked row alone. Above 1, the newest of the rows the search ranked (the latest
+`valid_at`, else the event date, else `created_at`) takes the last of those places when
+rank alone leaves it out. It is served with that place's `rank_score`, so the list stays
+in score order, and `explain=true` marks it `newest_of_key`. The place is one in the
+ranked list: when `top_k` ends before it, the first page serves the key's better-ranked
+rows and the newest is on a later page. Only rows in the search's pool are dated, so a
+newer row that no leg retrieved takes no place, and a row the entity and date anchor
+pool added carries no `created_at`: without the other two dates it counts as undated.
+The key's other rows are on later pages. With `paging=true` (the
 `loom_search` tool always asks), a larger pool is parked and `next_page` returns a
 handle to pass as `page=`. A page serves its rows in their parked rank order and applies
 the `full`, `excerpt` or `none` bodies and the `short_summaries` of the call that reads
@@ -320,7 +326,9 @@ leg found. When a hit you expected ranks below one you did not, run the search w
 `explain=true`: its `score_components` carry the ranking signals and, after a reranker,
 each row's move (`rerank_from`, `rerank_pos`, `rerank_delta`) and, when it changed the
 order, the row's own fused score (`rank_score_pre_rerank`). A row moved down because its
-linked code changed carries the places it moved (`code_changed_places`).
+linked code changed carries the places it moved (`code_changed_places`). A key's newest
+row served in the place of a better-ranked row of that key carries `newest_of_key` and,
+in `newest_of_key_lift`, how far the place's score is above its own.
 
 With `LOOM_SEARCH_TRACE_LOG_ENABLED=true`, every search appends a row to
 `loom.search_trace_log` (keys and scores returned, abstain, risk, latency, run id,

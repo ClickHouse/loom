@@ -5,11 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+import pytest
+
 from server.memory.domain.context_block import (
     DEFAULT_BLOCK_TOKEN_BUDGET,
     _normalize_summary_scores,
     _tokens_estimate,
     assemble_context_block,
+    cap_rows_per_key,
 )
 
 
@@ -24,6 +27,7 @@ class Hit:
     key_facts: list[str] = field(default_factory=list)
     created_at: str = ""
     session_id: str = ""
+    score_components: dict[str, Any] = field(default_factory=dict)
 
 
 def _fact(i: int, *, score: float, chars: int = 200, source: str = "fact") -> Hit:
@@ -298,6 +302,57 @@ def test_the_block_stays_in_rank_order() -> None:
         ("user_city", "2025-03-10"),
         ("user_role", ""),
     ]
+
+
+def test_the_newest_row_takes_the_score_of_its_seat() -> None:
+    # A row served above rows that outscore it would leave its seat at the next sort by
+    # score, and `rank_score` would not be the order of the list.
+    rows = _key_rows(10)
+    third, newest = rows[2], rows[9]
+    seat_score, own_score = third.rank_score, newest.rank_score
+    team = Hit("user_team", "team", rank_score=0.875)  # between the key's third and fourth
+    out = assemble_context_block([*rows, team], top_k=10, per_key_cap=3)
+    assert [h.session_id for h in out] == ["s1", "s2", "s10", ""]
+    assert newest.rank_score == seat_score
+    # `explain` names why the row holds the seat and how far above its own score.
+    assert newest.score_components == {
+        "newest_of_key": 1.0,
+        "newest_of_key_lift": pytest.approx(seat_score - own_score),
+        "rank_score": seat_score,
+    }
+    assert [h.score_components for h in out if h is not newest] == [{}, {}, {}]
+    # A sort by score, as a later step of the search runs, leaves the block as it is.
+    assert sorted(out, key=lambda h: -h.rank_score) == out
+
+
+def test_a_newest_row_the_rank_kept_is_not_marked() -> None:
+    rows = _key_rows(10)
+    rows[1].valid_at = "2025-04-01"
+    scores = [h.rank_score for h in rows]
+    assemble_context_block(rows, top_k=10, per_key_cap=3)
+    assert [h.rank_score for h in rows] == scores
+    assert all(not h.score_components for h in rows)
+
+
+def test_a_seat_past_the_window_is_not_served() -> None:
+    # The newest row takes the last seat the cap keeps. A window that ends before that
+    # seat serves the key's better-ranked rows, and the seat is on the next page.
+    from server.memory.app.search_pages import split_tail
+
+    key = _key_rows(10)  # days 1, 2, 3 score 0.90, 0.89, 0.88
+    above = [Hit(f"k{i}", f"other {i}", rank_score=0.899 - i * 0.001) for i in range(3)]
+    between = Hit("k3", "other 3", rank_score=0.885)
+    pool = [*key, *above, between]
+    out = assemble_context_block(pool, top_k=5, per_key_cap=3)
+    assert [h.session_id or h.memory_key for h in out] == ["s1", "k0", "k1", "k2", "s2"]
+    _total, tail = split_tail(pool, out)
+    assert [h.session_id or h.memory_key for h in tail[:4]] == ["k3", "s3", "s10", "s4"]
+
+
+def test_a_cap_of_zero_caps_nothing() -> None:
+    rows = _key_rows(10)
+    assert cap_rows_per_key(rows, 0) == rows
+    assert all(not h.score_components for h in rows)
 
 
 def test_the_displaced_row_is_in_the_paging_tail() -> None:

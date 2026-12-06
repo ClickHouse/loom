@@ -26,7 +26,8 @@ Hard constraints:
   1. NO score-knee cutoff — the tier-1 tail is bounded by top_k; the budget only
      trims redundant/signal-free chunks past it, never a relevance knee.
   2. NO chronological reorder of the reader context — relevance order; the
-     event date is a per-line LABEL only.
+     event date is a per-line LABEL, and it chooses which row holds the last
+     seat of a capped key (`cap_rows_per_key`), never where that seat is.
   3. NEVER de-atomize stored facts — fact-vs-fact dedup on the numeric-stripped
      signal is forbidden; dense planes are admitted whole, and a chunk is only
      dropped when it is BOTH a near-duplicate AND signal-free.
@@ -343,20 +344,46 @@ def hit_date_key(hit: Any) -> str:
     return ""
 
 
+# On a key's newest row that holds a better-ranked row's seat: the mark, and how far the
+# seat's score is above the row's own.
+NEWEST_OF_KEY = "newest_of_key"
+NEWEST_OF_KEY_LIFT = "newest_of_key_lift"
+
+
+def _seated(row: Any, score: float) -> Any:
+    """`row` scored as the seat it takes, so a later sort by score leaves it there; its
+    components say why it holds the seat and how to read its own score back."""
+    comps = getattr(row, "score_components", None) or {}
+    row.score_components = {
+        **comps,
+        NEWEST_OF_KEY: 1.0,
+        NEWEST_OF_KEY_LIFT: float(comps.get(NEWEST_OF_KEY_LIFT) or 0.0) + score - _rank_of(row),
+        "rank_score": score,
+    }
+    row.rank_score = score
+    return row
+
+
 def cap_rows_per_key(ranked: list[Any], cap: int) -> list[Any]:
     """`ranked` with at most `cap` rows of one (namespace, memory_key), the key's
-    best-ranked, each in its place. A key holds a row per writer and session, and the
-    rows of a value that changed are served side by side, so above a cap of 1 the key's
-    newest row is always kept: when rank alone leaves it out, it takes the seat of the
-    key's lowest-ranked kept row. No other row moves; the list is never sorted by date.
-    A cap of 1 keeps the top-ranked row, for a caller that reads one row a key.
+    best-ranked, each in its place; a cap of 0 caps nothing. A key holds a row per writer
+    and session, and the rows of a value that changed are served side by side, so above a
+    cap of 1 the newest of the key's rows in `ranked` is always kept: when rank alone
+    leaves it out, it takes the seat of the key's lowest-ranked kept row, with that seat's
+    score (`_seated`). No other row moves; the list is never sorted by date. The seat is a
+    place in `ranked`: a window that ends before it does not serve the row. A cap of 1
+    keeps the top-ranked row, for a caller that reads one row a key.
 
     Newest is the latest `hit_date_key`, the better-ranked row among equal dates; a key
-    whose rows carry no date is capped by rank alone. The date has no bound at the
-    read's instant, because the search has none: a present-time read serves a row whose
-    `valid_at` is still ahead (its legs end validity at `valid_to` and do not start it at
-    `valid_at`), and a valid-time `as_of` read drops every row dated after its instant
-    before this step, so the newest row here is the one valid then."""
+    whose rows carry no date is capped by rank alone. A row the anchor pool added carries
+    no `created_at`, so one with neither `valid_at` nor an event date counts as undated.
+    The date has no bound at the read's instant, because the search has none: a
+    present-time read serves a row whose `valid_at` is still ahead (its legs end validity
+    at `valid_to` and do not start it at `valid_at`), and a valid-time `as_of` read drops
+    every row dated after its instant before this step, so the newest row here is the one
+    valid then."""
+    if cap <= 0:
+        return ranked
     seats: dict[tuple[str, str], list[int]] = {}
     newest: dict[tuple[str, str], tuple[str, Any]] = {}
     out: list[Any] = []
@@ -376,7 +403,7 @@ def cap_rows_per_key(ranked: list[Any], cap: int) -> list[Any]:
         for ident, (_date, h) in newest.items():
             held = seats[ident]
             if not any(out[i] is h for i in held):
-                out[held[-1]] = h
+                out[held[-1]] = _seated(h, _rank_of(out[held[-1]]))
     return out
 
 
@@ -418,8 +445,9 @@ def assemble_context_block(
       7. With ``per_key_cap`` > 0, at most that many tier-1 rows share one
          (namespace, memory_key); the rest of the key's rows yield their slot to the
          next key in rank order. Above a cap of 1 the key's newest row is one of those
-         kept, in the seat of the lowest-ranked one when rank alone leaves it out
-         (`cap_rows_per_key`). Tier-0 rows and the timeline section are not counted.
+         kept, in the seat and with the score of the lowest-ranked one when rank alone
+         leaves it out (`cap_rows_per_key`). Tier-0 rows and the timeline section are
+         not counted.
       8. With ``per_session_cap`` > 0, at most that many tier-1 rows share one
          (namespace, session_id); the rest of the session's rows yield their
          slot to the next session in rank order. The session
@@ -455,8 +483,7 @@ def assemble_context_block(
 
     # Per-key cap: the (k+1)-th row of a key steps aside for the next key, and the key's
     # newest row is one of those kept.
-    if int(per_key_cap) > 0:
-        ranked = cap_rows_per_key(ranked, int(per_key_cap))
+    ranked = cap_rows_per_key(ranked, int(per_key_cap))
 
     # Per-speaker quota: each speaker's best rows first, up to the quota, in
     # order of the speakers' first appearance; then the remainder by rank.
