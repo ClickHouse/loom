@@ -10,6 +10,7 @@ import type {
   NamespaceAuditResult,
   NamespaceInventory,
   NamespaceTune,
+  NamespaceWorklist,
 } from "../../../api";
 import { Loading, SectionHeading, Unavailable } from "../../../components/ui";
 import { ListTime } from "../../../components/ui/ListTime";
@@ -33,6 +34,7 @@ import { askNow, asks, useStarterPrefs } from "./prefs";
 import { AUDIT_WINDOWS, MENTOR_WINDOWS, DEFAULT_WINDOW, starterOf } from "./starterCatalog";
 import { TuneBody } from "./TuneBody";
 import type { CardArgs, CardOp, TurnCard } from "./types";
+import { WorklistBody } from "./WorklistBody";
 
 // A card's sections sit one level under its level-3 heading.
 const SECTION_LEVEL = 4;
@@ -205,6 +207,8 @@ function Body({
       return <DocumentInspection result={card.data as KnowledgeInspection} />;
     case "namespace.tune":
       return <TuneBody tune={card.data as NamespaceTune} fresh={isFresh(turn.id)} readAt={card.readAt} />;
+    case "namespace.worklist":
+      return <WorklistBody result={card.data as NamespaceWorklist} namespace={namespace} />;
     case "graph":
       return null;
   }
@@ -293,13 +297,16 @@ export function Card({ turn }: { turn: Turn }) {
               <ListTime time={new Date(card.readAt).toISOString()} />
             </span>
           )}
-          <Unavailable reason={gate(card.op)}>
-            {/* Never disabled while it reads: a read again replaces the one in flight, and the
-                focus stays on the button. */}
-            <Button type="secondary" htmlType="button" onClick={() => reread()}>
-              Read again
-            </Button>
-          </Unavailable>
+          {/* A server that does not serve the op answers the same to a second read. */}
+          {!card.absent && (
+            <Unavailable reason={gate(card.op)}>
+              {/* Never disabled while it reads: a read again replaces the one in flight, and
+                  the focus stays on the button. */}
+              <Button type="secondary" htmlType="button" onClick={() => reread()}>
+                Read again
+              </Button>
+            </Unavailable>
+          )}
           {linked && footer(card)}
         </div>
       )}

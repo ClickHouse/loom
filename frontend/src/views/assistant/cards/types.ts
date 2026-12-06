@@ -11,6 +11,7 @@ export type CardOp =
   | "memory.inspect"
   | "knowledge.inspect"
   | "namespace.tune"
+  | "namespace.worklist"
   | "graph";
 
 /** The arguments a card's read takes; its starter's question names the first ones. */
@@ -36,6 +37,9 @@ export interface TurnCard {
   error?: string;
   /** `error` is a failed read, not a refusal before it. */
   failed?: boolean;
+  /** The deployment does not serve the card's op: `error` says so, and there is nothing to
+   *  read again (never stored: a later visit may find the op served). */
+  absent?: boolean;
   /** Why the assistant could not answer when the starter was chosen: the card stands alone. */
   unanswered?: string;
   /** A read is on its way (never stored). */
@@ -49,7 +53,7 @@ export const CARD_SNAPSHOT_MAX = 32 * 1024;
 
 /** A card as a conversation stores it: no read in flight, the snapshot only when small. */
 export function storedCard(card: TurnCard): TurnCard {
-  const { busy: _busy, ...rest } = card;
+  const { busy: _busy, absent: _absent, ...rest } = card;
   if (rest.data === undefined) return rest;
   let size = Number.POSITIVE_INFINITY;
   try {

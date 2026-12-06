@@ -1018,7 +1018,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "plugin_hook",
     ),
-    "namespace.worklist": ("sdk_method",),
+    "namespace.worklist": (
+        "sdk_method",
+        "dashboard",
+    ),
     "observe.crystallize": (
         "sdk_method",
         "plugin_hook",
