@@ -55,7 +55,7 @@ class _Store:
         self.rows: dict[str, dict[str, Any]] = {}
         self.parts: dict[tuple[str, int], bytes] = {}
         self.orgs: set[tuple[str, str]] = set()
-        self.erased: dict[str, Any] = {}  # erasure id: when it was requested
+        self.erased: dict[str, Any] = {}  # erasure id: (when it was requested, its orgs)
         self.fleet = h.TRANSFERS_MIGRATION  # the lowest schema a live replica runs
         self.held: set[str] = set()  # the leases another process holds
         self.pruned: dict[str, int] = {}  # each transfer's last older-version delete bound
@@ -134,10 +134,18 @@ class _Store:
         return [{k: r[k] for k in ("id", "kind", "status", "version")} for r in left][:limit]
 
     async def erased_since(self, orgs: list[str], since: Any) -> list[str]:
-        return sorted(e for e, at in self.erased.items() if at >= since - timedelta(minutes=5))
+        after = since - timedelta(minutes=5)
+        return sorted(
+            e
+            for e, (at, of) in self.erased.items()
+            if at >= after and (of is None or set(of) & set(orgs))
+        )
 
-    def erase(self, erasure_id: str, ago: timedelta = timedelta()) -> None:
-        self.erased[erasure_id] = naive_utc_now() - ago
+    def erase(
+        self, erasure_id: str, ago: timedelta = timedelta(), orgs: list[str] | None = None
+    ) -> None:
+        """An erasure requested `ago`, of `orgs` (by default, of whatever org is asked)."""
+        self.erased[erasure_id] = (naive_utc_now() - ago, orgs)
 
 
 @pytest.fixture
@@ -345,7 +353,7 @@ async def test_an_export_waits_out_an_erasure_requested_moments_ago(ledger: _Sto
     with pytest.raises(OverloadedError, match="e0") as refused:
         await h.handle_export(InstanceExportInput(orgs=["acme"]))
     assert refused.value.extra["retry_after_s"] == 300 and ledger.rows == {}
-    ledger.erased = {"e0": naive_utc_now() - timedelta(minutes=11)}
+    ledger.erased = {"e0": (naive_utc_now() - timedelta(minutes=11), None)}
     assert (await h.handle_export(InstanceExportInput(orgs=["acme"]))).status == "queued"
 
 
@@ -558,7 +566,7 @@ async def _imported(
     assert t.orgs == ["a"] and t.bundle_id == bundle
     assert ("a", t.id) in ledger.orgs  # the map names the source's subjects
     if erase:
-        ledger.erase("e1")
+        ledger.erase("e1", orgs=["t"])  # of the target org, which only the plan names
     await _pass()
     # The plan names the target's too: an erasure of either org drops the transfer.
     assert {("a", t.id), ("t", t.id)} <= ledger.orgs
@@ -634,6 +642,32 @@ async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_coul
     monkeypatch.setattr(store, "drop_older_versions", pruned)
     assert await _pass() == 0
     assert t.id not in ledger.mapped and ledger.pruned[t.id] == ledger.rows[t.id]["version"]
+
+
+async def test_an_import_whose_index_write_failed_is_named_and_ended_by_the_worker(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The queue-time write naming the import's source orgs failed, and an erasure of one
+    was requested before the worker ran it: its step could not find the import, so the
+    worker names it and ends it with no map."""
+    bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    indexed = ledger.index_orgs
+
+    async def timeout(transfer_id: str, orgs: list[str], expires_at: Any) -> None:
+        raise ConnectionError("the insert timed out")
+
+    monkeypatch.setattr(store, "index_orgs", timeout)
+    with pytest.raises(ConnectionError):
+        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}"))
+    (tid,) = [i for i, r in ledger.rows.items() if r["kind"] == "import"]
+    assert not any(t == tid for _org, t in ledger.orgs)
+    monkeypatch.setattr(store, "index_orgs", indexed)
+    ledger.erase("e1", orgs=["a"])
+    assert await _pass() == 1
+    row = ledger.rows[tid]
+    assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
+    assert ("a", tid) in ledger.orgs and ledger.pruned[tid] == row["version"]
 
 
 async def test_a_transfer_that_keeps_stopping_fails_after_three_runs(

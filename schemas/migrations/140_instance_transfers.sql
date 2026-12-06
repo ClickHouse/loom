@@ -52,9 +52,9 @@ ORDER BY (transfer_id, seq)
 TTL toDateTime(expires_at)
 SETTINGS non_replicated_deduplication_window = 1000;
 
--- One row for each org a transfer's bundle or plan names, for as long as its ledger row
--- lives: the erasure saga's census and its `instance_transfers.drop` step find the
--- transfer by its orgs here.
+-- One row for each org a transfer's bundle or plan names, kept a day past its ledger
+-- row (each table's TTL removes rows at its own merges): the erasure saga's census and
+-- its `instance_transfers.drop` step find the transfer by its orgs here.
 CREATE TABLE IF NOT EXISTS loom.instance_transfer_orgs
 (
     `org` LowCardinality(String),
@@ -63,5 +63,5 @@ CREATE TABLE IF NOT EXISTS loom.instance_transfer_orgs
 )
 ENGINE = ReplacingMergeTree
 ORDER BY (org, transfer_id)
-TTL toDateTime(expires_at) + INTERVAL 30 DAY
+TTL toDateTime(expires_at) + INTERVAL 31 DAY
 SETTINGS non_replicated_deduplication_window = 1000;

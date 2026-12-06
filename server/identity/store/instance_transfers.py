@@ -223,8 +223,9 @@ async def bundle_bytes(transfer_id: str, *, ch: Any = None) -> AsyncIterator[Asy
 async def index_orgs(
     transfer_id: str, orgs: Sequence[str], expires_at: datetime, *, ch: _CHClient | None = None
 ) -> None:
-    """Name each org the transfer's bundle or plan carries, for an erasure of it: kept
-    as long as a ledger row expiring at `expires_at`."""
+    """Name each org the transfer's bundle or plan carries, for an erasure of it: kept a
+    day past a ledger row expiring at `expires_at`, since each table's TTL removes rows at
+    its own merges."""
     ch = ch or _default_client()
     await ch.insert(
         ORGS,

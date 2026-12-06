@@ -67,7 +67,8 @@ async def run_pass() -> int:
         try:
             if left["status"] == "deleted" or left["kind"] == "import":
                 await store.drop_older_versions(left["id"], left["version"])
-            await store.drop_parts(left["id"])
+            if left["kind"] in BUNDLES:
+                await store.drop_parts(left["id"])
         except Exception:  # one leftover must not stop the queue: the next pass retries it
             log.exception("instance transfer %s keeps its leftovers for now", left["id"])
     for row in await store.open_transfers(_SCAN, _idle_before()):
@@ -229,6 +230,16 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     }
 
 
+def _erased(orgs: list[str], erased: list[str]) -> dict[str, Any]:
+    """The end of an import an erasure in its orgs reached: unapplied, keeping no map or
+    plan, as the bundle may carry what the erasure deletes."""
+    error = (
+        f"erasures in {', '.join(orgs)} were requested since the import was queued "
+        f"({', '.join(erased)}): import it again once they complete"
+    )
+    return {"status": "failed", "error": error, "map_yaml": "", "result": ""}
+
+
 async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     import yaml
 
@@ -238,6 +249,12 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.blacklist_guard import whole_checks
 
+    # Named again, as the write at queue time may have failed: an erasure of the source
+    # orgs from now on finds the import, and one requested since it was queued, whose
+    # step may not have, ends it with no map.
+    await store.index_orgs(row["id"], row["orgs"], row["expires_at"])
+    if erased := await store.erased_since(row["orgs"], row["created_at"]):
+        return _erased(row["orgs"], erased)
     source = await store.get(row["bundle_id"])
     if source is None or status_of(source) != "ready":
         state = "gone" if source is None else status_of(source)
@@ -261,11 +278,7 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         # orgs were named, and the bundle may carry what it deletes: the transfer ends,
         # keeping no map or plan.
         if erased := await store.erased_since(orgs, row["created_at"]):
-            error = (
-                f"erasures in {', '.join(orgs)} were requested since the import was queued "
-                f"({', '.join(erased)}): import it again once they complete"
-            )
-            return {"status": "failed", "error": error, "map_yaml": "", "result": ""}
+            return _erased(orgs, erased)
         p = planned.plan
         result: dict[str, Any] = {"plan": planned.lines, "digest": p.digest}
         if p.problems:
