@@ -6,6 +6,7 @@ and said so."""
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
@@ -579,17 +580,25 @@ async def test_a_tracker_side_or_issue_read_that_raised_is_named(
 async def test_handler_orders_test_files_by_the_deployments_run_templates(
     wired, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    recipes = '[{"pattern": "^tests/test_parts", "run": "./run {path}"}]'
+    # the ledger lists the fixture first; only the deployment's template runs the case
+    monkeypatch.setitem(PRS[0], "files", [PATH, "spec/parts.expected", "spec/parts.case"])
+    recipes = '[{"pattern": "^spec/.+[.]case$", "run": "./run-case {path}"}]'
     monkeypatch.setattr(h.settings, "code_test_gate_run_templates", recipes)
-    seen: list[str] = []
-    real = sh.regression_prs
-
-    def spy(rows: list[sh.PrRow], **kw: Any) -> list[dict[str, Any]]:
-        seen.append(kw["run_templates"])
-        return real(rows, **kw)
-
-    monkeypatch.setattr(h.sh, "regression_prs", spy)
-    await h.handle_code_symbol_history(
+    out = await h.handle_code_symbol_history(
         CodeSymbolHistoryInput(org=ORG, namespace=NS, name="DB::MergeTreeData::loadDataParts")
     )
-    assert seen == [recipes]
+    assert out.regression_prs[0]["test_gate"]["files"] == ["spec/parts.case", "spec/parts.expected"]
+
+
+def test_a_template_that_does_not_format_counts_as_no_recipe() -> None:
+    row = sh.PrRow(
+        pr_number=9,
+        title="Fix overflow",
+        merged_at="2026-09-01T00:00:00",
+        is_fix=True,
+        touches_symbol="true",
+        files=["spec/a.case"],
+    )
+    for run in ("./run {path", "./run {path.x}"):
+        recipes = json.dumps([{"pattern": "^spec/", "run": run}])
+        assert _evidence([row], run_templates=recipes)[0]["test_gate"]["files"] == ["spec/a.case"]

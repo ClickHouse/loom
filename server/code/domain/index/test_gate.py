@@ -190,8 +190,8 @@ def run_command_for(test_path: str, overrides_json: str = "") -> tuple[str, bool
             groups = {f"g{i}": g or "" for i, g in enumerate(m.groups(), start=1)}
             try:
                 return tpl.format(**ctx, **groups), False
-            except (KeyError, IndexError):
-                continue
+            except (KeyError, IndexError, ValueError, AttributeError):
+                continue  # a template that does not format (a field it lacks, a stray brace)
     return "", True
 
 

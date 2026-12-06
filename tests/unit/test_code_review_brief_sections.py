@@ -3677,3 +3677,9 @@ async def test_history_rows_name_no_pr_a_restricted_tracker_read(
         assert "regression_prs" not in hist["rows"][0]
     else:
         assert hist["rows"][0]["regression_prs"] == evidence
+    # an unread classification keeps the brief unstored, deciding no verdict
+    unread = "unclassified" in (bound, read)
+    assert rb.failed_reads({"history": hist}) == (
+        ["history:tracker_classification_unread"] if unread else []
+    )
+    assert hist["causes"] == []
