@@ -27,9 +27,10 @@ class CodeTestGateInput(_CodeIdentity):
     call other definitions of the edited files — each row saying why it is there and how to
     run it (or `run_unknown` when the harness is not derivable from the path; never a
     guessed command). At most four leads (a call-chain row whose test uses no touched
-    definition itself, a test-map row, a neighbour) are named beside the other rows, with a
-    lower bound on the rest in `tests_unnamed`. Each row says `must_run`: the rows tied to
-    the change itself come first, and `must_run_total` counts them."""
+    definition itself, or only from a teardown, a test-map row, a neighbour) are named
+    beside the other rows, with a lower bound on the rest in `tests_unnamed`. Each row says
+    `must_run`: the rows tied to the change itself come first, and `must_run_total` counts
+    them."""
 
     # Changed file paths; a test file here is itself a test to run. Unioned with the
     # diff's paths; files and/or `diff` must be given.
@@ -249,15 +250,15 @@ class CodeTestGateOutput(BaseModel):
     # Rows of `tests` before `limit` that say `must_run: true`: the tests to run first.
     must_run_total: int = 0
     # At least this many test files are left out of `tests` as leads: a `static_call` row
-    # whose test uses no touched definition itself, a `test_map` row or a `file_neighbor`
-    # row, as for a base class every test reaches through its subclasses or a suite that
-    # runs every function of a directory; the file named after an edited module is never
-    # one. At most four leads are named, the strongest first, beside every row of another
-    # kind. Of `file_neighbor` rows the order cannot tell apart at the cut none is named
-    # (seven files that each call one definition of the edited file name none);
-    # `static_call` and `test_map` rows of one strength are cut by path. A lower bound: at
-    # most 200 test-map rows and 200 neighbour files are read, and no neighbour is counted
-    # beside four or more other rows. 0 when four or fewer rows are leads.
+    # whose test uses no touched definition itself, or only from a teardown, a `test_map`
+    # row or a `file_neighbor` row, as for a base class every test reaches through its
+    # subclasses or a suite that runs every function of a directory; the file named after an
+    # edited module is never one. At most four leads are named, the strongest first, beside
+    # every row of another kind. Of `file_neighbor` rows the order cannot tell apart at the
+    # cut none is named (seven files that each call one definition of the edited file name
+    # none); `static_call` and `test_map` rows of one strength are cut by path. A lower
+    # bound: at most 200 test-map rows and 200 neighbour files are read, and no neighbour is
+    # counted beside four or more other rows. 0 when four or fewer rows are leads.
     tests_unnamed: int = 0
     # Rows of `untested` before `limit`.
     untested_total: int = 0

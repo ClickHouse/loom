@@ -252,23 +252,24 @@ async def _teardowns(
     compiler tier gives a call to the nearest definition before its line, so a C++ test
     macro that declares a class, its destructor and its test body on one line has the body's
     calls given to the destructor. The parser tier knows where each body ends: a node says
-    `teardown` only when a parser-tier teardown (`_tears_down`) is the innermost definition
-    holding every one of its uses. A use the parser tier holds in a definition that is no
+    `teardown` only when a parser-tier teardown (`_tears_down`) holds every one of its uses,
+    the innermost test or teardown that holds a use deciding (`_holder`: a function nested
+    in a body is that body's). A use the parser tier holds in a definition that is no
     teardown is that definition's, which the node names in `caller`; a use no parser row
-    read holds (a file the parser tier lacks, a read the store cut) keeps the compiler
-    tier's attribution, and the node stays a test."""
+    read holds (a file the parser tier lacks, a read the store cut, a file past the first
+    200) keeps the compiler tier's attribution, and the node stays a test."""
     if not lines:
         return
     paths = sorted({str(impacted[sid]["path"]) for sid in lines})
     rows = await repo.functions_for_paths(
-        org, ns, paths, kinds=(*FUNCTION_KINDS, "test"), source_only=True, per_statement=len(paths)
+        org, ns, paths, kinds=(*FUNCTION_KINDS, "test"), source_only=True, per_statement=200
     )
     by_path: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         by_path.setdefault(str(row["path"]), []).append(row)
     for sid, at in lines.items():
         node = impacted[sid]
-        held = [_innermost(by_path.get(str(node["path"]), []), line) for line in sorted(at)]
+        held = [_holder(by_path.get(str(node["path"]), []), line) for line in sorted(at)]
         if all(h is not None and _tears_down(h) for h in held):
             node["teardown"] = True
             continue
@@ -283,16 +284,20 @@ def _tears_down(row: dict[str, Any]) -> bool:
     return str(row.get("kind")) != "test" and is_teardown(str(row["qualified_name"]))
 
 
-def _innermost(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
-    """The row of `rows` with the shortest span that holds `line`, None when none does."""
-    holding = [r for r in rows if int(r["start_line"] or 0) <= line <= int(r["end_line"] or 0)]
-    return min(
-        holding,
+def _holder(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
+    """The row of `rows` that holds `line` for a test: the innermost test or teardown that
+    holds it (a nested function inside a test body or a teardown is that one's), else the
+    innermost row that does; None when none does."""
+    holding = sorted(
+        (r for r in rows if int(r["start_line"] or 0) <= line <= int(r["end_line"] or 0)),
         key=lambda r: (
             int(r["end_line"] or 0) - int(r["start_line"] or 0),
             -int(r["start_line"] or 0),
         ),
-        default=None,
+    )
+    return next(
+        (r for r in holding if str(r.get("kind")) == "test" or _tears_down(r)),
+        holding[0] if holding else None,
     )
 
 

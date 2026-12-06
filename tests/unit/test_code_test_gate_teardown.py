@@ -34,6 +34,10 @@ from tests.unit.test_code_test_gate import intel as intel  # the handler tests t
         ("TestCache::teardown_class", True),
         ("Spec::teardown", True),
         ("Spec::tear_down", True),
+        ("CacheSuite.TearDownTest", True),
+        ("CacheSuite.TearDownSuite", True),
+        ("CacheSuite.TearDownSubTest", True),
+        ("CacheSuite.TearDownTestsFlush", False),
         ("oneTimeTearDown", True),
         ("teardown_file", True),
         ("Repo::~Repo", True),
@@ -252,8 +256,8 @@ def test_a_file_whose_test_uses_the_change_through_a_helper_is_no_teardown_row()
 
 async def test_a_teardown_named_node_with_a_call_in_a_test_body_is_that_test(intel) -> None:
     """A node whose calls the parser tier holds partly in a teardown and partly in a test
-    body is the test, named by the body; of two nested definitions holding a line, the
-    shorter holds it."""
+    body is the test, named by the body, though a function nested in the body holds the
+    line; a function nested in a teardown is the teardown's."""
     repo = _TeardownRepo()
     path = "src/tests/gtest_split.cpp"
     repo.callers = {
@@ -270,7 +274,15 @@ async def test_a_teardown_named_node_with_a_call_in_a_test_body_is_that_test(int
     out = await _gate(intel, repo, diff=_DIFF, depth=1)
     [row] = out.tests
     assert row["must_run"] is True
-    assert row["evidence"] == "Split::x::check reaches the change in 1 hop(s)"
+    assert row["evidence"] == "Split::x reaches the change in 1 hop(s)"
+    nested = _TeardownRepo()
+    nested.callers = {"sA": [_at(_edge("d1", "sA", "Split_x_Test::~Split_x_Test", path), 4)]}
+    nested.parser = [
+        _parser("p1", "Split::TearDown", path, 2, 8, "function"),
+        _parser("p2", "Split::TearDown::release", path, 3, 5, "function"),
+    ]
+    [alone] = (await _gate(intel, nested, diff=_DIFF, depth=1)).tests
+    assert alone["must_run"] is False
 
 
 async def test_a_teardowns_call_of_a_helper_leaves_it_a_teardown(intel) -> None:
