@@ -354,6 +354,18 @@ each. A run in the proposal's namespace counts toward its trial when it names th
 proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
 
+A copy rule's run writes proposals too: each memory the rule newly selects is stored in the
+rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whose
+`source_trace` is `copy_rule:<rule_id>@<revision>`. It is listed and decided like any
+other proposal, and the owner cannot accept it. See
+[copy rules](../namespaces-and-sharing.md#run-a-rule).
+
+Each listed proposal that a copy rule's run wrote names where it came from: `copied_from`
+is the source namespace stored on the row and `copy_rule` is `<rule_id>@<revision>`. Both
+are empty for every other proposal. A proposal rewritten at the key of a run's proposal
+names neither: text that a writer proposed there again, or revised, is the writer's and
+not the rule's. A server a release behind answers neither field.
+
 `memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
 after its commit, and the `memory.set` of a key with no live row can answer before that: its
 proposal is listed once it is published
@@ -408,6 +420,14 @@ one. The reasons come from the fields the answer serves its caller: a token narr
 the namespace reads no `contradicts_fact` for a conflict outside its read scope.
 `count_only` computes no advice.
 
+Each listed proposal whose key a [regression suite](../regression-suites.md) covers also
+carries `checks`: the suite, its current revision, the state of the row's stored content
+(`satisfied`, `failed`, `missing` or `outdated`) and the deciding result set's cases by
+outcome, as [`knowledge.suites.results`](../regression-suites.md#read-the-results-of-a-proposal)
+answers them for that key and hash. `checks` is null for a key no suite covers, for a
+token narrowed below the namespace, and when the checks could not be read, which the
+answer's `degraded` names as `checks_unread`.
+
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
 Service accounts and anonymous callers cannot approve. Either decision supplies
@@ -419,7 +439,8 @@ A pending row cannot be moved to another key. The **Proposals** tab of the **Rev
 at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it and, under
 its text, the advice on it and the reasons. A
 proposal's key opens its review, and `&key=<key>` in the address, the key percent-encoded,
-opens the pending proposal under that key. The review shows the key, the proposer, the
+opens the pending proposal under that key. The review shows the key, for a copy the
+namespace it came from with the copy rule and revision that proposed it, the proposer, the
 agent, when the fact was first proposed, its graded runs and the advice above the complete
 text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
 and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
@@ -447,10 +468,10 @@ the hashes of those reads. Every surface reaches the same three operations.
 
 | Step                       | HTTP                              | CLI                                  | Python                                  | TypeScript                     | MCP                           | Dashboard                                        |
 | -------------------------- | --------------------------------- | ------------------------------------ | --------------------------------------- | ------------------------------ | ----------------------------- | ------------------------------------------------ |
-| Select the proposals       | `POST /v1/memory.proposals`       | `loom call memory.proposals`         | `agent.client.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       | The row checkboxes of the **Proposals** tab      |
-| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom call memory.get_by_id`         | `agent.memory.get_by_id()`              | `loom.memory.getById()`        | `loom_memory_get_by_id`       | **Accept…** reads and shows each text            |
-| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom call memory.proposal_decide`   | `agent.client.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` | The plan's **Accept** or **Reject** button       |
-| Read each key's outcome    | `results[].code`                  | `results[].code` in the printed JSON | `out["results"]`                        | `out.results`                  | `results` in the tool result  | The result's line for each proposal left pending |
+| Select the proposals       | `POST /v1/memory.proposals`       | `loom proposals list`                | `agent.client.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       | The row checkboxes of the **Proposals** tab      |
+| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom proposals show <key>`          | `agent.memory.get_by_id()`              | `loom.memory.getById()`        | `loom_memory_get_by_id`       | **Accept…** reads and shows each text            |
+| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom proposals accept`, `reject`    | `agent.client.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` | The plan's **Accept** or **Reject** button       |
+| Read each key's outcome    | `results[].code`                  | Each key's line, and the exit status | `out["results"]`                        | `out.results`                  | `results` in the tool result  | The result's line for each proposal left pending |
 
 An acceptance sends the hash of the full read (`memory.get_by_id`), because the reviewer
 read the whole text. A rejection sends that hash or the one `memory.proposals` listed
@@ -506,6 +527,46 @@ $ loom call memory.proposal_decide memory_keys:='["deploy_window"]' decision=acc
 
 The answers are cut to the fields the route reads. `loom call` exits 0 for every answered
 call, so a script reads `results[].code` for each key.
+
+`loom proposals` is the same route as one command, for a person at a terminal or a
+scheduled job:
+
+```console
+$ loom proposals list --namespace platform-team
+deploy_window  process:release-bot  3d  2 pass, 0 fail  <listed hash>
+1 pending
+$ loom proposals show deploy_window --namespace platform-team
+deploy_window
+  proposer        process:release-bot
+  proposed        2027-01-12 09:00:00.000 (3d ago)
+  graded runs     2 pass, 0 fail
+  content_sha256  <hash of the read>
+
+Deploys run on Tuesday mornings before ten
+$ loom proposals accept deploy_window --namespace platform-team \
+    --sha256 <hash of the read> --apply
+accept: 1 of 1 decided
+  active: deploy_window
+```
+
+`list` prints each pending proposal's key, proposer, age, graded runs and listed hash,
+and takes `--key` (repeatable), `--order`, `--limit` and `--json`. `show` prints each
+pending proposal under the key whole, with the `content_sha256` that `memory.get_by_id`
+answered for that read: the command computes no hash. `accept` and `reject` send the key
+with the hash given in `--sha256` and fill none from a read, so a key with no hash is
+not sent. Without `--apply` a decision prints the keys and hashes it would send, or with
+`--json` the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
+input) decides a batch: JSON lines, each an object with `key` and `sha256`, sent in file
+order as one call. The server refuses a file with more keys than
+`memory.proposal_decide` takes, and decides none of them. The file is read whole first,
+and a line that is not such an object, or a key named twice, sends nothing. `reject`
+takes `--reason`.
+
+A decision prints one line per key, the status of a decided key or the `code` and
+`reason` of one left pending, and `--json` prints `decided` and `results`. The command
+exits 0 when every key named was decided, 1 when a key stays undecided, when no pending
+proposal holds the key `show` names or when the server refuses the call, and 2 when a
+key has no hash or the batch file cannot be read.
 
 ```python
 from loom import Agent
@@ -579,8 +640,10 @@ The same batch sent again answers `not_proposed` for each key it decided and wri
 nothing; a decided key that still holds a pending proposal of other text answers
 `changed`, because the hash names none of what is left. When a row of the batch changes
 between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
-writes no row of the batch; the retry answers each key. One call's decisions are one
-insert into the audit log.
+writes no row of the batch; the retry answers each key. A decision sent while another
+call decides the same row can also answer `changed` for its key and writes nothing for
+it; the row then reads as decided, and the same decision sent again answers
+`not_proposed`. One call's decisions are one insert into the audit log.
 
 ### The labelled proposal set
 
@@ -687,7 +750,12 @@ opinions: 2
 
 The calls are the namespace's spend, under the operation `worker.curator`, and stop at
 `LOOM_CURATOR_CAP_SHARE` of its daily cost cap
-([the model step](../../architecture/curator.md#the-model-step)).
+([the model step](../../architecture/curator.md#the-model-step)). When no opinion was
+given, the `setup` list of `curator.status` says which prerequisite is not met and who
+can change it ([what the curator needs](../../architecture/curator.md#what-the-curator-needs)),
+and its `budget` section says what the curator spent of its share. In the dashboard an
+admin reads an opinion on the proposal's row of the **Review queue**'s **Proposals** tab
+and in its review.
 
 [Curator status](../../architecture/curator.md) describes what each section reads, its
 bounds and its codes. In the dashboard the same findings are on the **Review queue**'s

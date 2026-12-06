@@ -885,7 +885,7 @@ async def _held_uris(ch: Any, org: str, namespace: str, uris: list[str]) -> set[
         )
     }
     if pg.enabled():
-        held |= await pg_documents.held_uris(org, namespace, uris)
+        held |= set(await pg_documents.head_versions(org, namespace, uris))
     return held
 
 

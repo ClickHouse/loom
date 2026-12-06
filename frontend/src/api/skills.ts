@@ -1,8 +1,12 @@
 // The skills client, behind the `api.ts` barrel: the catalog of the skills a server holds,
-// the check of a folder against its package rules, and the two writes of a namespace's
-// skill: a save of a draft and a delete.
+// the check of a folder against its package rules, and the three writes of a namespace's
+// skill: a save of a draft, a delete and a decision.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import { WAITING_DRAFTS } from "./skillDrafts";
+
+// The badge's count of the drafts that wait, which the boot chunk holds.
+export { countSkillDrafts } from "./skillDrafts";
 
 // ===== Skills =====
 
@@ -15,8 +19,11 @@ export type SkillState = "published" | "unpublished" | "archived";
 export interface SkillOpenDraft {
   revision: number;
   content_sha256: string;
-  /** Who saved it; empty when sign-in is off. */
+  /** Who saved it, as `human:<subject>` or, for a service account's token,
+   *  `process:<subject>`; empty when sign-in is off. */
   author: string;
+  /** The class the save recorded: `asserted`, or the downgrade its writer declared. */
+  source_class?: string;
   saved_at: string | null;
 }
 
@@ -33,6 +40,8 @@ export interface SkillRow {
   /** The highest revision the skill holds; 0 for a built-in. For a caller who may not write to
    *  the namespace, the served revision's number. */
   latest_revision?: number;
+  /** False when the skill's frontmatter keeps it out of a session's listing. */
+  listed?: boolean;
   /** Answered only where the caller may read the draft. */
   open_draft?: SkillOpenDraft | null;
   /** When the last act on the skill was recorded. For a caller who may not write to the
@@ -47,6 +56,9 @@ export interface SkillListResponse {
   next_cursor: string;
   /** The caller's namespaces the read left out. */
   namespaces_skipped?: string[];
+  /** The namespaces read whose skills no session of the caller is listed: the caller may
+   *  read them and has not taken them up. */
+  namespaces_not_listed?: string[];
 }
 
 export interface SkillListOpts {
@@ -57,6 +69,8 @@ export interface SkillListOpts {
   state?: SkillState | "all";
   /** Keep only the skills whose latest revision is a draft. */
   openDraftOnly?: boolean;
+  /** Skills a page; the server's default without one. */
+  limit?: number;
 }
 
 /** POST /v1/skill.list: the skills the server holds, the addressed namespace's first. */
@@ -76,9 +90,33 @@ export async function listSkills(
       state: opts.state ?? "all",
       open_draft_only: opts.openDraftOnly ?? false,
       query: opts.query ?? "",
+      ...(opts.limit ? { limit: opts.limit } : {}),
     },
     opts.signal,
   );
+}
+
+/** One page of the skills of `id.namespace` whose draft waits for review: the read
+ *  `countSkillDrafts` counts, with its rows. `cursor` is the previous page's `next_cursor`. */
+export async function listSkillDrafts(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: { cursor?: string } & RequestOpts = {},
+): Promise<SkillListResponse> {
+  return post<SkillListResponse>(
+    "/v1/skill.list",
+    { org: id.org, namespace: id.namespace, ...WAITING_DRAFTS, ...(opts.cursor ? { cursor: opts.cursor } : {}) },
+    opts.signal,
+  );
+}
+
+/** How many published skills of `id.namespace` a session's listing can hold. A namespace
+ *  holds no more skills than one page of the read. */
+export async function countListedSkills(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: RequestOpts = {},
+): Promise<number> {
+  const answer = await listSkills(id, { ...opts, kind: "team", scope: "this", state: "published", limit: 200 });
+  return (answer.skills ?? []).filter((row) => row.listed !== false).length;
 }
 
 export interface SkillFileEntry {
@@ -97,6 +135,15 @@ export interface SkillHistoryEntry {
   revision: number;
   actor: string;
   at: string;
+  /** The note its writer left. */
+  note?: string;
+}
+
+/** Where a revision's files come from, as its saver declared it: Loom fetched none of it. */
+export interface SkillSource {
+  repo: string;
+  path: string;
+  commit: string;
 }
 
 export interface SkillDetail {
@@ -107,6 +154,9 @@ export interface SkillDetail {
   name: string;
   kind: SkillKind | "";
   description: string;
+  /** The line a session's context lists the answered revision by, as the server cuts it;
+   *  empty for a skill that is not listed, and for a built-in. */
+  listing_line?: string;
   /** What to know before reading the text: how this server serves the skill, or whether
    *  the revision was reviewed. */
   notice: string;
@@ -118,6 +168,10 @@ export interface SkillDetail {
   /** The revision answered; 0 for a built-in, and when none was asked and none is
    *  published. */
   revision?: number;
+  /** The server's hash of the answered revision's files: what a publish approves. The
+   *  page sends back the one it drew and computes none. */
+  content_sha256?: string;
+  origin?: { source?: SkillSource };
   state?: SkillState | "";
   /** The answered revision's state; `published` for the served one. */
   revision_state?: string;
@@ -129,6 +183,9 @@ export interface SkillDetail {
   author?: string;
   contributors?: string[];
   open_draft?: SkillOpenDraft | null;
+  /** The operations and tools the answered revision named when it was saved, against the
+   *  serving build. A stored name has no place in the text. */
+  operations?: SkillOperation[];
   /** With `history`, every act recorded on the skill, oldest first. */
   history?: SkillHistoryEntry[];
 }
@@ -237,6 +294,9 @@ export interface SkillCheckResponse {
   findings: SkillNote[];
   name: string;
   description: string;
+  /** The line a session's context would list the folder by; empty when its frontmatter
+   *  keeps it out of the listing, and when it has no name or no description. */
+  listing_line?: string;
   content_sha256: string;
   bytes: number;
   file_count: number;
@@ -310,6 +370,47 @@ export async function deleteSkill(
   return post<SkillDeleteResponse>(
     "/v1/skill.delete",
     { org: id.org, namespace: id.namespace, name, revision },
+    opts.signal,
+  );
+}
+
+/** A decision on a namespace's skill: publish the revision whose files hash to
+ *  `approvedSha256`, reject the open draft with a note, or archive the skill. */
+export type SkillDecision =
+  | { decision: "publish"; revision: number; approvedSha256: string }
+  | { decision: "reject"; revision: number; note: string }
+  | { decision: "archive"; note?: string };
+
+export interface SkillDecideResponse {
+  /** The revision decided; 0 for an archive of a skill that was archived before. */
+  revision: number;
+  /** The skill's state after the call. */
+  state: SkillState;
+  /** The state of `revision` after the call. */
+  revision_state: string;
+  /** The served revision's number after the call; 0 when none is served. */
+  published_revision: number;
+}
+
+/** POST /v1/skill.decide: one decision on a namespace's skill. Each decision sends its own
+ *  fields and no other: the server refuses a field the decision does not take. */
+export async function decideSkill(
+  id: Pick<Identity, "org" | "namespace">,
+  name: string,
+  decision: SkillDecision,
+  opts: RequestOpts = {},
+): Promise<SkillDecideResponse> {
+  const fields =
+    decision.decision === "publish"
+      ? { revision: decision.revision, approved_sha256: decision.approvedSha256 }
+      : decision.decision === "reject"
+        ? { revision: decision.revision, note: decision.note }
+        : decision.note
+          ? { note: decision.note }
+          : {};
+  return post<SkillDecideResponse>(
+    "/v1/skill.decide",
+    { org: id.org, namespace: id.namespace, name, decision: decision.decision, ...fields },
     opts.signal,
   );
 }

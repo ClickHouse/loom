@@ -976,6 +976,26 @@
               "body",
               "options"
             ],
+            "reports_evidence": [
+              "body",
+              "options"
+            ],
+            "reports_get": [
+              "body",
+              "options"
+            ],
+            "reports_list": [
+              "body",
+              "options"
+            ],
+            "reports_submit": [
+              "body",
+              "options"
+            ],
+            "reports_update": [
+              "body",
+              "options"
+            ],
             "restore": [
               "body",
               "options"
@@ -1085,6 +1105,14 @@
               "options"
             ],
             "source_worker_unlink": [
+              "body",
+              "options"
+            ],
+            "suites_add_draft": [
+              "body",
+              "options"
+            ],
+            "suites_dismiss_drafts": [
               "body",
               "options"
             ],
@@ -1199,6 +1227,10 @@
               "options"
             ],
             "copy_rule_list": [
+              "body",
+              "options"
+            ],
+            "copy_rule_run": [
               "body",
               "options"
             ],
@@ -1898,6 +1930,10 @@
               "options"
             ],
             "list": [
+              "body",
+              "options"
+            ],
+            "review": [
               "body",
               "options"
             ]

@@ -9,6 +9,7 @@ import type {
   MemoryProposal,
   MyNamespaceEntry,
   ReviewCounts,
+  SkillRow,
   WhoAmI,
 } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
@@ -44,6 +45,8 @@ vi.mock("../../api", async (importOriginal) => {
     listDocumentDuplicates: vi.fn(async () => ({ doc_clusters: [] })),
     listMemoryAgents: vi.fn(async () => []),
     listMine: vi.fn(async () => []),
+    // The Skills tab's read, which no other tab makes.
+    listSkillDrafts: vi.fn(async () => ({ skills: [], total: 0, next_cursor: "" })),
   };
 });
 // The page's yes/no probe is shared with the sidebar and lives in api/audit.
@@ -51,11 +54,17 @@ vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
 }));
+// The count of the skill drafts that wait is shared with the sidebar too: none waits.
+vi.mock("../../api/skillDrafts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/skillDrafts")>()),
+  countSkillDrafts: vi.fn(async () => 0),
+}));
 // The Stewardship tab's read, which no other tab makes.
 vi.mock("../../api/stewardship", () => ({
   listStewardship: vi.fn(async () => ({ items: [], counts: { total: 0 } })),
   getStewardship: vi.fn(),
   assignStewardship: vi.fn(),
+  reviewStewardship: vi.fn(),
 }));
 // The Definitions tab's reads, which no other tab makes.
 vi.mock("../../api/definitions", () => ({
@@ -79,6 +88,7 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toast,
 }));
 import { hasAutoResolved } from "../../api/audit";
+import { countSkillDrafts } from "../../api/skillDrafts";
 import { listStewardship } from "../../api/stewardship";
 import { curatorStatus } from "../../api/curator";
 import { listDefinitionDisputes, listDefinitions } from "../../api/definitions";
@@ -92,6 +102,7 @@ import {
   listMemoryDuplicates,
   listDocumentDuplicates,
   listProposals,
+  listSkillDrafts,
   listUnsuperseded,
   proposeRevision,
   removeAllowlist,
@@ -508,6 +519,22 @@ describe("ReviewQueue", () => {
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
   });
 
+  // Fails when the address a writer's nav entry opens lands on Conflicts, or the tab it
+  // names reads nothing until it is clicked.
+  it("the tab comes from the address", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listStewardship).mockClear();
+    window.history.replaceState(null, "", `${QUEUE}?tab=stewardship`);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
+    selected(/Stewardship/);
+    expect(listStewardship).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    // The address keeps the tab, so a reload opens it again.
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
+  });
+
   it("shows Definitions to every role, its list read for an admin and its differing names for a reader", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
     vi.mocked(listDefinitions).mockClear();
@@ -600,6 +627,111 @@ describe("ReviewQueue", () => {
     expect(curatorStatus).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("tab", { name: /Curator/ }));
     await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1), WAIT);
+  });
+
+  /** A skill of ns-a whose draft waits, as an administrator of the namespace lists it. */
+  const waiting = (name: string): SkillRow => ({
+    namespace: "ns-a",
+    name,
+    kind: "team",
+    description: "",
+    state: "published",
+    published_revision: 1,
+    latest_revision: 2,
+    open_draft: { revision: 2, content_sha256: "d".repeat(64), author: "human:bob", saved_at: "2026-01-02 03:04:05" },
+  });
+
+  // Fails if `?tab=skills` opens another tab, if the tab sits anywhere but right after
+  // Proposals, or if the drafts are read with the page instead of when the tab opens.
+  it("opens the Skills tab from its address", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listSkillDrafts).mockClear();
+    vi.mocked(listSkillDrafts).mockResolvedValue({ skills: [waiting("deploy-notes")], total: 1, next_cursor: "" });
+    onTestFinished(() => {
+      vi.mocked(listSkillDrafts).mockImplementation(async () => ({ skills: [], total: 0, next_cursor: "" }));
+    });
+    window.history.replaceState(null, "", `${QUEUE}?tab=skills`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    selected(/Skills/);
+    const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+    expect(tabs.indexOf("Skills")).toBe(tabs.indexOf("Proposals") + 1);
+    // Read when the tab opens, for the namespace on screen.
+    expect(await screen.findByRole("link", { name: "deploy-notes" }, WAIT)).toBeInTheDocument();
+    expect(listSkillDrafts).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listSkillDrafts).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    cleanup();
+
+    // A visit that asks for no tab reads no draft until the tab is picked.
+    window.history.replaceState(null, "", QUEUE);
+    vi.mocked(listSkillDrafts).mockClear();
+    render(<ReviewQueue />);
+    await screen.findByText("No conflicts", {}, WAIT);
+    expect(listSkillDrafts).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("tab", { name: /Skills/ }));
+    await waitFor(() => expect(listSkillDrafts).toHaveBeenCalledTimes(1), WAIT);
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("skills");
+  });
+
+  // Fails if the page stays on Conflicts when only a skill draft waits, opens on Skills over
+  // a waiting proposal or an open conflict, moves a tab picked while the draft count was
+  // out, or counts drafts for a role that cannot decide on one.
+  it("opens on Skills when only drafts wait", async () => {
+    const visit = (counts: ReviewCounts, rows: ConflictRow[] = []) => {
+      cleanup();
+      window.history.replaceState(null, "", QUEUE);
+      invalidateShared();
+      vi.mocked(countReview).mockClear();
+      vi.mocked(countSkillDrafts).mockClear();
+      vi.mocked(countReview).mockResolvedValue(counts);
+      vi.mocked(listConflicts).mockResolvedValue({ rows, next_before_version: null });
+      render(<ReviewQueue />);
+    };
+    // Every read the first count starts has answered.
+    const counted = async () => {
+      await waitFor(() => expect(countReview).toHaveBeenCalled(), WAIT);
+      await act(async () => {});
+    };
+    vi.mocked(countSkillDrafts).mockResolvedValue(2);
+    onTestFinished(() => {
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
+      vi.mocked(countSkillDrafts).mockImplementation(async () => 0);
+    });
+    seed("ns-a", "admin");
+    visit({ total: 0, proposals: 0 });
+    await waitFor(() => selected(/Skills/), WAIT);
+    expect(countSkillDrafts).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" });
+    // The page's own move is not a pick: the address names no tab.
+    expect(address()).toBe(QUEUE);
+
+    // A proposal that waits comes first, and no draft is counted.
+    visit({ total: 0, proposals: 1 });
+    await waitFor(() => selected(/Proposals/), WAIT);
+    expect(countSkillDrafts).not.toHaveBeenCalled();
+
+    // An open conflict keeps Conflicts.
+    visit({ total: 1, proposals: 0 }, [conflict("city")]);
+    await screen.findByText("value of city", {}, WAIT);
+    await counted();
+    selected(/Conflicts/);
+    expect(countSkillDrafts).not.toHaveBeenCalled();
+
+    // A tab picked while the draft count is out stays.
+    let answer: (n: number) => void = () => {};
+    vi.mocked(countSkillDrafts).mockImplementationOnce(() => new Promise<number>((r) => (answer = r)));
+    visit({ total: 0, proposals: 0 });
+    await waitFor(() => expect(countSkillDrafts).toHaveBeenCalledTimes(1), WAIT);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    await act(async () => answer(2));
+    selected(/Duplicates/);
+
+    // A writer decides on no draft: none is counted, and the page stays on Conflicts.
+    seed("ns-a", "writer");
+    visit({ total: 0, proposals: 0 });
+    await screen.findByText("No conflicts", {}, WAIT);
+    await counted();
+    selected(/Conflicts/);
+    expect(countSkillDrafts).not.toHaveBeenCalled();
   });
 
   it("offers no suggestion on a sensitive conflict", async () => {

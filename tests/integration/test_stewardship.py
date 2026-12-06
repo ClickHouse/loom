@@ -1,14 +1,16 @@
 """Stewardship against a running server: an admin names who answers for a shared
-memory, every viewer reads who maintains what, a lost grant shows as a problem, both
-erasure scopes cover the table, eight assignments at once leave one steward, and a list
-at the ceiling answers inside its budget."""
+memory, every viewer reads who maintains what, a lost grant shows as a problem, a person
+records a review of the content they read and an edit outdates it, an overdue item is
+served as before, both erasure scopes cover the table, eight assignments or eight
+reviews at once leave one steward and one newest review, and a list at the ceiling
+answers inside its budget."""
 
 from __future__ import annotations
 
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -17,6 +19,7 @@ import pytest
 from server.memory.domain.stewardship import MAX_ITEMS
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from tests.integration._resources import unique_org
+from tests.integration.test_pg_authority import pg_authority as pg_authority
 
 AGENT = "docs"
 
@@ -63,6 +66,33 @@ class _Team:
 
     def assign(self, key: str, **fields: Any) -> dict[str, Any]:
         return self.call("stewardship.assign", **self.target(key), **fields)
+
+    def person(self, subject: str, role: str = "writer") -> str:
+        """A token of a signed-in person: the fixture's tokens are service accounts,
+        which record no review."""
+        from server.auth.jwt import mint_token
+
+        return mint_token(
+            subject=subject,
+            org=self.org,
+            namespaces=[self.ns],
+            roles=[role],
+            ttl_seconds=600,
+            is_service_account=False,
+        )
+
+    def read(self, key: str) -> dict[str, Any]:
+        """The memory as memory.get serves it, with the hash a review binds."""
+        return self.call("memory.get", agent=AGENT, memory_key=key)
+
+    def review(self, token: str, key: str, sha: str, result: str = "confirmed") -> httpx.Response:
+        return self.refused(
+            "stewardship.review", token, **self.target(key), result=result, if_match_sha256=sha
+        )
+
+    def item(self, key: str) -> dict[str, Any]:
+        (item,) = (i for i in self.call("stewardship.list")["items"] if i["target_key"] == key)
+        return dict(item)
 
 
 _LETTERS = str.maketrans("0123456789", "ghijklmnop")
@@ -434,3 +464,409 @@ def test_a_list_at_the_ceiling_stays_inside_its_budget(
     assert f"{team.ns} has {MAX_ITEMS} items under stewardship; end one first" in refused.text
     # An item already under stewardship still changes at the ceiling.
     assert team.assign(keys[0], review_every_days=120)["changed"] is True
+
+
+def _review_rows(ch_client: Any, org: str) -> list[tuple[Any, ...]]:
+    return list(
+        ch_client.query(
+            "SELECT target_key, toString(result), sha256, target_version, actor "
+            "FROM loom.stewardship_events "
+            "WHERE org = {org:String} AND event = 'review' ORDER BY at",
+            parameters={"org": org},
+        ).result_rows
+    )
+
+
+def test_review_round_trip_and_an_edit_outdates_it(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A person confirms the content they read: the item reads current with a next
+    review date and the memory reads verified by them. A service account and a viewer
+    record nothing. An edit outdates the review, the old hash is refused with the live
+    one, and a correction request on the new content removes its verification and
+    changes no value."""
+    team = _Team(control_plane_url, mint_test_token, "steward-review")
+    key = "glossary/sla"
+    team.remember(key)
+    team.grant("ana@example.com")
+    team.assign(key, steward="ana@example.com", review_every_days=90)
+    ana = team.person("ana@example.com")
+    first = team.read(key)
+    sha = first["content_sha256"]
+
+    bot = mint_test_token(org=team.org, namespaces=[team.ns], roles=["writer"], subject="agent")
+    as_bot = team.review(bot, key, sha)
+    assert as_bot.status_code == 403 and "A review needs an authenticated person." in as_bot.text
+    assert team.review(team.person("reader@example.com", "viewer"), key, sha).status_code == 403
+    unassigned = team.refused(
+        "stewardship.review",
+        ana,
+        **team.target("glossary/other"),
+        result="confirmed",
+        if_match_sha256=sha,
+    )
+    assert unassigned.status_code == 422 and "is not under stewardship" in unassigned.text
+    assert team.review(ana, key, "not-a-hash").status_code == 422
+    assert _review_rows(ch_client, team.org) == []
+    assert team.read(key)["verification"] == "none"
+
+    before = datetime.now(UTC)
+    confirmed = team.review(ana, key, sha)
+    assert confirmed.status_code == 200, confirmed.text
+    item = confirmed.json()["item"]
+    review = item["last_review"]
+    reviewed_at = datetime.fromisoformat(review["reviewed_at"])
+    assert abs((reviewed_at - before).total_seconds()) < 60
+    assert (item["state"], item["problem"]) == ("current", None)
+    assert datetime.fromisoformat(item["next_review_at"]) == reviewed_at + timedelta(days=90)
+    assert (review["reviewed_by"], review["result"]) == ("human:ana@example.com", "confirmed")
+    attested = team.read(key)
+    assert (attested["verification"], attested["verified_by"]) == (
+        "human",
+        "human:ana@example.com",
+    )
+    assert review["target_version_text"] == str(review["target_version"])
+    assert review["target_version_text"] == attested["version_text"]
+    assert team.item(key) == item
+    got = team.call("stewardship.get", **team.target(key))
+    assert [(r["result"], r["of_current_content"]) for r in got["reviews"]] == [("confirmed", True)]
+    assert sha not in confirmed.text and sha not in str(got)
+    assert team.call("stewardship.list", state=["current"])["counts"]["by_state"] == {"current": 1}
+    assert team.call("stewardship.list", state=["overdue", "due"])["items"] == []
+
+    # An edit outdates the review, and the hash that was read reviews nothing.
+    team.call("memory.set", agent=AGENT, memory_key=key, value="An SLA is what we promise.")
+    edited = team.read(key)
+    assert edited["content_sha256"] != sha and edited["verification"] == "stale"
+    outdated = team.item(key)
+    assert (outdated["state"], outdated["next_review_at"]) == ("out_of_date", None)
+    stale = team.review(ana, key, sha)
+    assert stale.status_code == 409, stale.text
+    detail = stale.json()["detail"]
+    assert detail["code"] == "PRECONDITION_FAILED"
+    assert detail["current_sha256"] == edited["content_sha256"]
+    assert edited["content_sha256"] not in detail["message"]
+    assert len(_review_rows(ch_client, team.org)) == 1
+    history = team.call("stewardship.get", **team.target(key))["reviews"]
+    assert [(r["result"], r["of_current_content"]) for r in history] == [("confirmed", False)]
+
+    # A confirm of the new content, then a correction request on it.
+    assert team.review(ana, key, edited["content_sha256"]).json()["item"]["state"] == "current"
+    assert team.read(key)["verification"] == "human"
+    asked = team.review(ana, key, edited["content_sha256"], "correction_requested")
+    assert asked.status_code == 200, asked.text
+    assert asked.json()["item"]["state"] == "correction_requested"
+    assert asked.json()["item"]["next_review_at"] is None
+    after = team.read(key)
+    assert (after["verification"], after["verified_by"]) == ("none", "")
+    assert (after["value"], after["content_sha256"]) == (edited["value"], edited["content_sha256"])
+    assert [r[1] for r in _review_rows(ch_client, team.org)] == [
+        "confirmed",
+        "confirmed",
+        "correction_requested",
+    ]
+    assert {r[4] for r in _review_rows(ch_client, team.org)} == {"human:ana@example.com"}
+    listed = team.call("stewardship.list", state=["correction_requested"])
+    assert [i["target_key"] for i in listed["items"]] == [key]
+
+
+def test_an_overdue_item_keeps_its_status_pin_expiry_and_rank(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """Overdue is about attention: a pinned memory with an expiry whose review ran out
+    100 days ago reads exactly as it did before the review existed, by key and in a
+    search beside two other memories."""
+    team = _Team(control_plane_url, mint_test_token, "steward-overdue")
+    key = "glossary/sla"
+    team.call(
+        "memory.pin",
+        agent=AGENT,
+        memory_key=key,
+        value=f"The SLA for premium support is four hours, note {uuid.uuid4().hex}.",
+        ttl_seconds=30 * 86400,
+    )
+    team.remember("glossary/slo")
+    team.remember("glossary/support")
+    team.grant("ana@example.com")
+    team.assign(key, steward="ana@example.com", review_every_days=90)
+
+    def served() -> tuple[dict[str, Any], list[tuple[str, float]]]:
+        row = team.read(key)
+        kept = {f: row[f] for f in ("status", "pinned", "expires_at", "version_text", "value")}
+        hits = team.call(
+            "memory.search", agent=AGENT, query="SLA for premium support", auto_touch=False
+        )["results"]
+        return kept, [(h["memory_key"], round(h["similarity"], 3)) for h in hits]
+
+    before = served()
+    assert before[0]["pinned"] is True and before[0]["expires_at"] is not None
+    assert before[1] and before[1][0][0] == key
+    ch_client.insert(
+        "loom.stewardship_events",
+        [
+            [
+                team.org,
+                team.ns,
+                "memory",
+                key,
+                AGENT,
+                datetime.now(UTC).replace(tzinfo=None) - timedelta(days=190),
+                "review",
+                "confirmed",
+                team.read(key)["content_sha256"],
+                "human:ana@example.com",
+            ]
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "target_kind",
+            "target_key",
+            "agent",
+            "at",
+            "event",
+            "result",
+            "sha256",
+            "actor",
+        ],
+    )
+    item = team.item(key)
+    assert item["state"] == "overdue"
+    assert datetime.fromisoformat(item["next_review_at"]) < datetime.now(UTC) - timedelta(days=99)
+    assert team.call("stewardship.list")["counts"]["by_state"] == {"overdue": 1}
+    assert served() == before
+
+
+def test_two_reviews_of_one_item_at_once_record_one_current_review(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Eight people review one item together, half confirming and half asking for a
+    correction. Each call is answered 200 or a retryable 503 raised before its review
+    row: the memory's write fence, or its head read while the others write. Nothing is
+    read after the row, so a call answered 503 recorded none. The item's newest review
+    is one a call that was answered 200 sent, the history holds one row per such call,
+    and a memory that reads verified was confirmed by the person it names: no
+    attestation is left without its review."""
+    team = _Team(control_plane_url, mint_test_token, "steward-review-race")
+    key = "glossary/sla"
+    team.remember(key)
+    people = [f"p{n}@example.com" for n in range(8)]
+    team.grant(people[0])
+    team.assign(key, steward=people[0], review_every_days=90)
+    sha = team.read(key)["content_sha256"]
+    sent = {p: "confirmed" if n % 2 == 0 else "correction_requested" for n, p in enumerate(people)}
+    tokens = {p: team.person(p) for p in people}
+
+    def review(person: str) -> int:
+        return team.review(tokens[person], key, sha, sent[person]).status_code
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        statuses = dict(zip(people, pool.map(review, people), strict=True))
+    assert set(statuses.values()) <= {200, 503}, statuses
+    recorded = {(f"human:{p}", sent[p]) for p, status in statuses.items() if status == 200}
+    assert recorded, statuses
+
+    got = team.call("stewardship.get", **team.target(key))
+    history = [(r["reviewed_by"], r["result"]) for r in got["reviews"]]
+    assert sorted(history) == sorted(recorded)
+    assert all(r["of_current_content"] for r in got["reviews"])
+    newest = got["item"]["last_review"]
+    assert (newest["reviewed_by"], newest["result"]) == history[0]
+    item = team.item(key)
+    assert item["last_review"] == newest
+    assert item["state"] == ("current" if newest["result"] == "confirmed" else newest["result"])
+    memory = team.read(key)
+    if memory["verification"] == "human":
+        assert (memory["verified_by"], "confirmed") in recorded
+
+
+@pytest.mark.usefixtures("pg_authority")
+def test_a_confirm_reads_current_on_the_next_list_under_the_postgres_authority(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Under the Postgres memory authority the attestation commits in Postgres and
+    ClickHouse follows: the list right after a confirm waits for the published head and
+    reads the item current, never out of date or unavailable from a head that lags."""
+    team = _Team(control_plane_url, mint_test_token, "steward-review-pg")
+    key = "glossary/sla"
+    team.remember(key)
+    team.grant("ana@example.com")
+    team.assign(key, steward="ana@example.com", review_every_days=90)
+    ana = team.person("ana@example.com")
+    for _ in range(3):
+        sha = team.read(key)["content_sha256"]
+        confirmed = team.review(ana, key, sha)
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json()["item"]["state"] == "current"
+        assert team.item(key)["state"] == "current"
+        assert team.read(key)["verification"] == "human"
+        team.call("memory.set", agent=AGENT, memory_key=key, value=f"Note {uuid.uuid4().hex}.")
+        assert team.item(key)["state"] == "out_of_date"
+
+
+class _Library:
+    """The documents of a team's namespace, and their stewardship targets."""
+
+    def __init__(self, team: _Team) -> None:
+        self.team = team
+
+    def write(self, uri: str, title: str, content: str, token: str | None = None) -> dict[str, Any]:
+        """Write the document and answer it as knowledge.get serves it."""
+        self.team.call("knowledge.add", token, source_uri=uri, title=title, content=content)
+        return self.team.call("knowledge.get", source_uri=uri)
+
+    def target(self, uri: str) -> dict[str, str]:
+        return {"target_kind": "document", "target_key": uri}
+
+    def assign(self, uri: str, **fields: Any) -> httpx.Response:
+        fields = {"steward": "ana@example.com", "review_every_days": 90, **fields}
+        return self.team.refused("stewardship.assign", **self.target(uri), **fields)
+
+    def review(self, token: str, uri: str, sha: str, result: str = "confirmed") -> httpx.Response:
+        return self.team.refused(
+            "stewardship.review", token, **self.target(uri), result=result, if_match_sha256=sha
+        )
+
+    def item(self, uri: str) -> dict[str, Any]:
+        items = self.team.call("stewardship.list")["items"]
+        (item,) = (i for i in items if (i["target_kind"], i["target_key"]) == ("document", uri))
+        return dict(item)
+
+
+def test_a_document_takes_a_steward_and_a_review_of_its_stored_hash(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A document of the namespace is assigned and reviewed by the hash knowledge.get
+    serves. A write of the same title and text, and an edit to spacing alone, keep the
+    review; a changed word outdates it and the old hash is refused with the live one.
+    A review writes one row and leaves the document as it was. knowledge.dedup_list
+    answers the same hash for the document, and a deleted one reads missing."""
+    team = _Team(control_plane_url, mint_test_token, "steward-document")
+    library = _Library(team)
+    uri, title = "handbook/refunds.md", "Refunds"
+    text = f"A refund is paid within 30 days. Case note {uuid.uuid4().hex}."
+    team.grant("ana@example.com")
+    ana = team.person("ana@example.com")
+    read = library.write(uri, title, text)
+    sha = read["content_sha256"]
+    assert len(sha) == 64 and set(sha) <= set("0123456789abcdef")
+
+    assigned = library.assign(uri, agent=AGENT)
+    assert assigned.status_code == 200, assigned.text
+    item = assigned.json()["item"]
+    assert (item["target_kind"], item["target_key"], item["agent"]) == ("document", uri, "-")
+    assert (item["state"], item["steward"]) == ("never_reviewed", "ana@example.com")
+    assert team.refused("stewardship.assign", ana, **library.target(uri)).status_code == 403
+
+    bot = mint_test_token(org=team.org, namespaces=[team.ns], roles=["writer"], subject="agent")
+    assert library.review(bot, uri, sha).status_code == 403
+    confirmed = library.review(ana, uri, sha)
+    assert confirmed.status_code == 200, confirmed.text
+    item = confirmed.json()["item"]
+    assert (item["state"], item["last_review"]["reviewed_by"]) == (
+        "current",
+        "human:ana@example.com",
+    )
+    assert library.item(uri) == item
+    # The review wrote no document: the same version is served, whole.
+    assert team.call("knowledge.get", source_uri=uri) == read
+    got = team.call("stewardship.get", **library.target(uri))
+    assert [(r["result"], r["of_current_content"]) for r in got["reviews"]] == [("confirmed", True)]
+    assert sha not in confirmed.text and sha not in str(got)
+
+    # The same title and text again, then spacing and line breaks alone: a new version
+    # of the document under the hash that was reviewed.
+    again = library.write(uri, title, text)
+    assert (again["content_sha256"], again["doc_id"] != read["doc_id"]) == (sha, True)
+    assert library.item(uri)["state"] == "current"
+    respaced = library.write(uri, f" {title} ", text.replace(" ", "  ") + "\n\n")
+    assert respaced["content_sha256"] == sha and respaced["content"] != text
+    assert library.item(uri) == item
+
+    # A changed word outdates the review, and the hash that was read reviews nothing.
+    edited = library.write(uri, title, text.replace("30 days", "14 days"))
+    assert edited["content_sha256"] != sha
+    outdated = library.item(uri)
+    assert (outdated["state"], outdated["next_review_at"]) == ("out_of_date", None)
+    stale = library.review(ana, uri, sha)
+    assert stale.status_code == 409, stale.text
+    detail = stale.json()["detail"]
+    assert detail["code"] == "PRECONDITION_FAILED"
+    assert detail["current_sha256"] == edited["content_sha256"]
+    asked = library.review(ana, uri, edited["content_sha256"], "needs_evidence")
+    assert asked.status_code == 200, asked.text
+    assert asked.json()["item"]["state"] == "needs_evidence"
+    reviews = _review_rows(ch_client, team.org)
+    assert [(r[0], r[1]) for r in reviews] == [(uri, "confirmed"), (uri, "needs_evidence")]
+    assert {r[1] for r in _rows(ch_client, team.org)} == {"document"}
+
+    # One document, one value: the duplicate cluster carries the hash the get serves.
+    copy = library.write("handbook/refunds-copy.md", title, text.replace("30 days", "14 days"))
+    (cluster,) = team.call("knowledge.dedup_list")["doc_clusters"]
+    assert cluster["content_sha256"] == copy["content_sha256"] == edited["content_sha256"]
+    assert {d["source_uri"] for d in cluster["docs"]} == {uri, "handbook/refunds-copy.md"}
+
+    team.call("knowledge.delete", source_uri=uri)
+    assert library.item(uri)["state"] == "missing"
+    gone = library.review(ana, uri, edited["content_sha256"])
+    assert gone.status_code == 422 and f"{uri} is unavailable for review" in gone.text
+    assert len(_review_rows(ch_client, team.org)) == 2
+
+
+def test_a_users_document_answers_as_a_missing_one(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A document one user wrote is not the namespace's own: an assignment answers as
+    for a document that does not exist, in the same words, and writes nothing. A target
+    that a user's write replaces reads missing and takes no review."""
+    team = _Team(control_plane_url, mint_test_token, "steward-document-user")
+    library = _Library(team)
+    team.grant("ana@example.com")
+    as_user = mint_test_token(org=team.org, namespaces=[team.ns], read_user_id="u-7")
+    mine = library.write("notes/mine.md", "Mine", f"A private note {uuid.uuid4().hex}.", as_user)
+    assert mine["found"] and mine["content_sha256"]
+
+    owned, absent = library.assign("notes/mine.md"), library.assign("notes/absent.md")
+    assert (owned.status_code, absent.status_code) == (404, 404)
+    assert owned.json()["detail"]["code"] == absent.json()["detail"]["code"]
+    assert owned.json()["detail"]["message"] == f"no live document notes/mine.md in {team.ns}"
+    assert absent.json()["detail"]["message"] == f"no live document notes/absent.md in {team.ns}"
+    assert _rows(ch_client, team.org) == []
+
+    shared = library.write("notes/shared.md", "Shared", f"A team note {uuid.uuid4().hex}.")
+    assert library.assign("notes/shared.md").status_code == 200
+    taken = library.write(
+        "notes/shared.md", "Shared", f"A user's note {uuid.uuid4().hex}.", as_user
+    )
+    assert taken["content_sha256"] != shared["content_sha256"]
+    assert library.item("notes/shared.md")["state"] == "missing"
+    ana = team.person("ana@example.com")
+    refused = library.review(ana, "notes/shared.md", taken["content_sha256"])
+    assert refused.status_code == 422 and "is unavailable for review" in refused.text
+
+
+@pytest.mark.usefixtures("pg_authority")
+def test_a_document_review_reads_the_committed_head_under_the_postgres_authority(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Under the Postgres authority a document's write commits its head in Postgres and
+    ClickHouse follows: the review and the list right after a write read the committed
+    head, so a fresh hash is never refused as stale and an edit outdates at once."""
+    team = _Team(control_plane_url, mint_test_token, "steward-document-pg")
+    library = _Library(team)
+    uri = "handbook/oncall.md"
+    team.grant("ana@example.com")
+    ana = team.person("ana@example.com")
+
+    def rewrite() -> str:
+        note = f"Page the lead first. Note {uuid.uuid4().hex}."
+        return str(library.write(uri, "On call", note)["content_sha256"])
+
+    sha = rewrite()
+    assert library.assign(uri).status_code == 200
+    for _ in range(3):
+        confirmed = library.review(ana, uri, sha)
+        assert confirmed.status_code == 200, confirmed.text
+        assert library.item(uri)["state"] == "current"
+        sha = rewrite()
+        assert library.item(uri)["state"] == "out_of_date"

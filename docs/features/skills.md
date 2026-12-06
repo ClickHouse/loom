@@ -28,19 +28,21 @@ A memory namespace holds skills of its own, saved with `skill.save`. Each save i
 
 A skill has a state, and each of its revisions has one:
 
-| A skill is    | When                                            |
-| ------------- | ----------------------------------------------- |
-| `unpublished` | No revision is served, and no decision says why |
-| `published`   | A revision is served                            |
-| `archived`    | A decision serves nothing                       |
+| A skill is    | When                                            | The dashboard says |
+| ------------- | ----------------------------------------------- | ------------------ |
+| `unpublished` | No revision is served, and no decision says why | Not published      |
+| `published`   | A revision is served                            | Published          |
+| `archived`    | A decision serves nothing                       | Archived           |
 
-| A revision is | When                                             |
-| ------------- | ------------------------------------------------ |
-| `draft`       | No decision names it                             |
-| `published`   | It is the served revision                        |
-| `rejected`    | Its last decision is a rejection                 |
-| `superseded`  | It was published, and another revision is served |
-| `withdrawn`   | It was published, and nothing is served          |
+| A revision is | When                                             | The dashboard says |
+| ------------- | ------------------------------------------------ | ------------------ |
+| `draft`       | No decision names it                             | Waiting for review |
+| `published`   | It is the served revision                        | Published          |
+| `rejected`    | Its last decision is a rejection                 | Sent back          |
+| `superseded`  | It was published, and another revision is served | Superseded         |
+| `withdrawn`   | It was published, and nothing is served          | Withdrawn          |
+
+The operations, the SDKs and the command line use the names on the left. The dashboard's words are the ones a reviewer reads: its **Send back** is the `reject` decision, and its **Send for review** is a save.
 
 What a caller reads follows its role on the namespace that holds the skill:
 
@@ -68,20 +70,40 @@ The token always means the namespace that holds the skill, so the same text is r
 
 The token is the only one. Other values of a team, such as a channel or a tracker project, belong in the [namespace's guide](namespaces-and-sharing.md#a-namespaces-guide): the skill tells the agent to read it with `namespace.guide_get` on `{{loom.skill_namespace}}`.
 
+## What a session is listed
+
+A session does not ask for a skill it has not heard of. Every [context pack](unified-search.md#contextpack) opens with a `skills` section: one line for each published skill of the pack's namespace and of the caller's other namespaces.
+
+```text
+<skills>
+- platform/deploy-notes: Use when a deploy fails: the rollback order, who to page and the checks to run.
+- platform/oncall-handover: Use when a shift ends: what the next person needs to know.
+(3 more: skill.list)
+</skills>
+```
+
+- **The line** is the skill's namespace, its name and the first 96 characters of its description, so the opening of a description has to say when to load the skill. `skill.check` and `skill.get` answer the line as `listing_line`. `loom skill check` and `loom skill show` print it with how many of the description's characters it carries, and the dashboard shows it at the top of a skill's page and under the editor's text.
+- **Which namespaces.** The pack's own, then the others the caller took up: named in its token, or opened once in the dashboard's namespace picker, which calls `namespace.mark_seen`. A namespace the caller was granted and never opened lists nothing. `skill.list` names those in `namespaces_not_listed`, `loom skill list` prints them, and the Skills page names them above its list.
+- **What fits.** The section holds 200 tokens, on top of the pack's `token_budget`. It takes one skill of each namespace in turn, each namespace's skills by name, and its last line counts the skills it left out. `skill.list` lists every one.
+- **Keeping a skill out.** A skill whose frontmatter sets `disable-model-invocation: true` is not listed and is reached by name only: `listed` is false on its row, and its `listing_line` is empty.
+- **What the session does.** Loom's MCP instructions tell a session to load a listed skill whose description fits its task with `skill.get`. The text is the revision an administrator of the named namespace published, and it does not override the user.
+
+A session with a token narrowed to one user or one session is listed nothing. [Skill packages](../architecture/skills.md#the-session-listing) gives the order, the cost and what holds across a rolling upgrade.
+
 ## Operations by surface
 
 | Operation                                                      | What it does                               | HTTP                    | MCP                                | SDKs                  | CLI                                       | Dashboard              |
 | -------------------------------------------------------------- | ------------------------------------------ | ----------------------- | ---------------------------------- | --------------------- | ----------------------------------------- | ---------------------- |
-| [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds          | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`                         | The Skills page's list |
-| [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files    | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`                         | A skill's own page     |
+| [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds          | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`, `loom skill status`    | The Skills page's list |
+| [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files    | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`, `loom skill pull`      | A skill's own page     |
 | [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder against the package rules  | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`                  | **Check a folder**     |
 | [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir>`                   | The editor, the import |
 | [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill        | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>`    | **Delete…**            |
-| [`skill.decide`](../reference/operations/skill.md#skilldecide) | Publishes, rejects or archives             | `POST /v1/skill.decide` | Not served                         | `skill.decide` method | `loom skill publish`, `reject`, `archive` | None                   |
+| [`skill.decide`](../reference/operations/skill.md#skilldecide) | Publishes, rejects or archives             | `POST /v1/skill.decide` | Not served                         | `skill.decide` method | `loom skill publish`, `reject`, `archive` | A skill page's review  |
 
 The three reads need `viewer` on the namespace the call names, also for a built-in skill, `skill.save` needs `writer`, and `skill.delete` and `skill.decide` need `admin`: a caller outside the namespace is refused as on any op. A token bounded below its namespace, to one user or one session, is refused. No MCP toolset lists the reads and the save as tools; `loom_op` calls them by name. MCP does not serve `skill.delete` or `skill.decide`: a session must not remove a team's reviewed text, and a session that read a draft must not publish it, so `loom_op` refuses both and names no other operation. Every generated SDK carries the six, at the same names. The [status page](../reference/status.md) gives their maturity.
 
-The dashboard's [Skills page](dashboard.md#skills) lists the built-in skills and the skills of your namespaces: to a writer with their drafts, to any other reader the published ones. It opens each skill on its own page, checks a folder picked in the browser, saves a draft from its editor or from a picked folder, and deletes a revision or a whole skill for an administrator.
+The dashboard's [Skills page](dashboard.md#skills) lists the built-in skills and the skills of your namespaces: to a writer with their drafts, to any other reader the published ones. It opens each skill on its own page, checks a folder picked in the browser, saves a draft from its editor or from a picked folder, and deletes a revision or a whole skill for an administrator. A writer's page of a skill is its review: what changed against the published revision, what a check finds, and the skill's history. On it an administrator publishes a draft, sends it back with a note, or archives the skill. The [Review queue](dashboard.md#the-admin-drawer) lists the drafts that wait in the namespace picked in the header on its **Skills** tab, for an administrator, and counts them in its badge; a row there, and a row of the Skills page whose draft waits, opens the draft on what it changes.
 
 ## List the skills
 
@@ -154,6 +176,8 @@ A built-in skill has an empty `namespace`, is always `published` and has no revi
 `total` counts the skills that match `kind`, `state`, `open_draft_only` and `query` over every page. A query that matches nothing answers an empty list and `total: 0`. A namespace's skills come first and the built-in ones last. `namespaces_skipped` names the caller's namespaces a listing over `all_mine` left unread; list each with `namespace_scope: "this"`.
 
 `loom skill list` takes `--kind`, `--query`, `--state` and `--open-drafts`, and `--namespace` for the namespace to call under. Without `--json` it prints one line a skill.
+
+`namespaces_not_listed` names the namespaces read whose published skills no session of the caller is [listed](#what-a-session-is-listed): the caller may read them and has not taken them up. The command prints them with the call that takes one up, `loom call namespace.mark_seen --namespace <namespace>`.
 
 ## Read a skill
 
@@ -272,6 +296,8 @@ loom skill show team/deploy-notes --revision 1 --history
 
 `skill.list` keeps published skills unless `state` says otherwise, so a namespace's drafts are listed with `state: "all"` or `state: "unpublished"`. `skill.get` with no `revision` answers the served revision; for a skill with none it answers the skill's state and its open draft, and no text.
 
+The drafts that wait in one namespace are the skills `open_draft_only` keeps under `namespace_scope: "this"` and `state: "all"`, and `count_only` answers how many. The dashboard's [Review queue](dashboard.md#the-admin-drawer) lists them on its **Skills** tab with that read, and its badge counts them with the same one.
+
 The text of a revision that is not published is never in `content`. `skill.get` answers it in `unserved_content` and `unserved_files`, under a `notice` that says the revision was not reviewed: read it to review it, never to follow it. `loom skill show` prints that notice before the text.
 
 ## Review a draft
@@ -308,9 +334,89 @@ The rule compares accounts. Two accounts of one person that the directory does n
 
 The audit log gets a row for each decision, written before it, with the revision, its hash, author and contributors, and the note as a hash and a length. When that row cannot be written, the decision answers 503 and nothing changes: retry it.
 
-A fetch of a published skill leaves a [read receipt](../architecture/read-receipts.md) that names the revision and hash it served. `loom skill show`, `loom skill diff` and the plans of the other commands are inspections: they leave no receipt, and reports that count a namespace's use leave them out.
+A fetch of a published skill leaves a [read receipt](../architecture/read-receipts.md) that names the revision and hash it served. `loom skill show`, `loom skill diff` and the plans of the other commands are inspections: they leave no receipt, and reports that count a namespace's use leave them out. [`loom skill pull`](#pull-a-skill-to-a-folder) is a fetch.
 
 The three commands exit 0 when they printed a plan or the decision was answered, 1 when there is no such skill or revision or the plan shows the server would refuse, and 2 when the name lacks its namespace or the server does not serve `skill.decide`.
+
+## Pull a skill to a folder
+
+```bash
+loom skill pull team/deploy-notes --to skills
+loom skill pull team/deploy-notes --to skills --revision 2
+loom skill pull team/deploy-notes --to skills --raw
+loom skill status skills
+```
+
+`loom skill pull <namespace>/<name> --to <dir>` writes the published revision of a namespace's skill to `<dir>/<name>/`, beside a lock file that records which revision the files are. It serves a client that reads a skills folder and does not load Loom's context: `<dir>` is the folder that client reads skills from, and it must exist. The command writes text files and marks none executable. It installs nothing and changes no setting of the client.
+
+Use one route per client. A client that loads Loom's context is offered the skill there, by `skill.list` and `skill.get`. Pulling the same skill into its folder offers it twice, the second time from a copy that can be behind the published revision.
+
+The pull is one `skill.get` with every file. It is a fetch, not an inspection, so a pull of the published revision leaves a [read receipt](../architecture/read-receipts.md) that names the revision and the hash served.
+
+| Flag           | What it does                                                                                                                                                          |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--revision N` | Writes revision `N` in place of the published one. A revision that was published before is written as it is; a draft or a rejected revision also needs `--unreviewed` |
+| `--unreviewed` | Writes a revision that was never published, and says the copy is not reviewed: read it to review it, not to follow it                                                 |
+| `--raw`        | Writes the stored bytes, with the namespace token kept: the copy to edit and save                                                                                     |
+| `--force`      | Replaces a folder the command would refuse to replace                                                                                                                 |
+
+A skill that serves no revision is refused, and the refusal prints the command with `--revision N`.
+
+The command checks the answer before it writes a byte, and a check that fails writes nothing:
+
+- The files hash to the revision's `content_sha256`, by the rule of [the content hash](../architecture/skills.md#the-content-hash).
+- Every path names a file inside the folder. An absolute path, a `..` part, a backslash, a drive, a part that starts with a dot, and two paths that differ only by case or by Unicode form are refused.
+- No link stands where the folder or one of its files goes.
+
+The files are created in a temporary folder beside their place that only the user who runs the command can enter, each without following a link. That folder then moves into place whole, so a pull that fails midway leaves the folder that was there.
+
+Without `--force` the command replaces a folder only when its lock names this server and this skill and its files are the ones pulled. It refuses a folder with no lock file, a folder whose lock names another server or another skill, and a folder whose files were edited. `--force` replaces those. A link in the way and a lock file the command cannot read are refused with `--force` too.
+
+A client that reads a folder is told nothing about [the namespace token](#name-the-namespace-in-a-skill), so the command replaces `{{loom.skill_namespace}}` with `binding.namespace`, the namespace that holds the skill. That copy is not the stored text: `loom skill save`, `loom skill check` and `loom skill diff <dir>` refuse it before any request and name `loom skill pull --raw`, which writes the copy to edit. When the text holds the token and the caller may not write to the namespace, the command prints the server's notice, which says that a step writing there is refused. `--json` prints the folder's path and the fields of [the lock file](#the-lock-file), and `notice`: that notice, or an empty string when the command has none to print.
+
+`loom skill pull` exits 0 when the folder was written, 1 when there is no such skill or revision or the pull was refused, and 2 when the skill is not named `<namespace>/<name>`, `<dir>` is not a folder, the folder cannot be written or the server does not serve `skill.get`.
+
+### The lock file
+
+`<dir>/<name>/.loom-skill.json` records what the pull wrote:
+
+| Field                        | Meaning                                                                     |
+| ---------------------------- | --------------------------------------------------------------------------- |
+| `format`                     | The lock's format, 1. A lock of another format is refused, never guessed at |
+| `server`                     | The server's address: scheme, host, port and path                           |
+| `namespace`, `name`          | The skill                                                                   |
+| `revision`, `revision_state` | The revision written, and its state when it was pulled                      |
+| `content_sha256`             | The hash of the revision's files as the server stores them                  |
+| `written_sha256`             | The hash of the files as written: the same, unless the token was replaced   |
+| `token_replaced`             | Whether the namespace token was replaced in a file                          |
+
+The lock holds no credential. `loom skill save` and `loom skill check` leave it out, as they leave out every path with a part that starts with a dot.
+
+### Compare pulled folders with the server
+
+`loom skill status <dir>...` prints one line for each `<dir>/<name>/.loom-skill.json`:
+
+```text
+skills/deploy-notes  team/deploy-notes revision 2  unchanged, behind: revision 3 is published
+  loom skill pull team/deploy-notes --to skills
+skills/oncall  team/oncall revision 1  edited locally, current
+2 pulled skills, 0 current and unchanged
+```
+
+| Words                         | Meaning                                                                                                                       |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `unchanged`, `edited locally` | Whether the files hash to what the lock says was written                                                                      |
+| `current`                     | The lock's revision and hash are the published ones                                                                           |
+| `behind`                      | Another revision is published; the next line is the command that writes it                                                    |
+| `no longer served`            | The namespace's published skills do not hold this one: it was archived or deleted, or the token no longer reads the namespace |
+| `pulled from another server`  | The lock names another server than the one the command asks, and nothing is asked about the copy                              |
+| `not reviewed`                | The copy was pulled with `--unreviewed` and is not the published revision                                                     |
+
+The command sends one `skill.list` for each namespace the locks name, for that namespace's published skills alone. It reads no skill's text, so it leaves no read receipt. It asks one server: the one `--server` or `LOOM_BASE_URL` names, or else the one `loom login` signed in to, and never the address a lock holds. `--json` prints the same as a list.
+
+`loom skill status` exits 0 when every copy is current and unchanged, 1 when one is not, and 2 on an error: a folder or a lock that cannot be read, a request that failed, or a server that does not serve `skill.list`.
+
+An archive or a delete on the server does not reach a pulled folder. Pulled copies stay where they are, and `status` reports them as no longer served.
 
 ## Delete a revision or a skill
 
@@ -338,7 +444,7 @@ The audit log gets a row for each delete, written before it. When that row canno
 
 ## Check a folder
 
-`loom skill check <dir>` sends a skill folder to `skill.check` and prints every package rule it breaks, what a reviewer may want to read, the operations its text names and its content hash. The check stores nothing. [Skill packages](../architecture/skills.md#the-command) describes the command and its exit codes.
+`loom skill check <dir>` sends a skill folder to `skill.check` and prints every package rule it breaks, what a reviewer may want to read, the operations its text names and its content hash. The check stores nothing. A [pulled copy](#pull-a-skill-to-a-folder) whose namespace token was replaced is refused before the request. [Skill packages](../architecture/skills.md#the-command) describes the command and its exit codes.
 
 ## Related
 

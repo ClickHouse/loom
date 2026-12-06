@@ -37,7 +37,7 @@ from server.identity.api.models_skills import (
 )
 from server.identity.app.caller_home import is_memory_home
 from server.identity.app.namespace_kinds import kind_map
-from server.identity.app.skills import checked, loaded_frontmatter, notes
+from server.identity.app.skills import asks_to_be_listed, checked, notes
 from server.identity.domain.skill_drafts import (
     NOTE_CHARS_MAX,
     SOURCE_CHARS_MAX,
@@ -110,7 +110,6 @@ def _row(
     """The `save` row: the next revision and `seq` of the name, the files, and who is
     behind them."""
     content = next(f.text for f in input.files if f.path == SKILL_FILE)
-    frontmatter = loaded_frontmatter(content) or {}
     latest = state.revisions.get(state.latest_revision)
     source = input.source.model_dump()
     return {
@@ -122,8 +121,7 @@ def _row(
         "revision": state.next_revision,
         "content_sha256": report.content_sha256,
         "description": report.description,
-        # `disable-model-invocation` is the format's key for "a person asks for this one".
-        "listed": 0 if frontmatter.get("disable-model-invocation") is True else 1,
+        "listed": int(asks_to_be_listed(content)),
         "content": content,
         "files": {f.path: f.text for f in input.files if f.path != SKILL_FILE},
         "op_names": [op.name for op in operations],

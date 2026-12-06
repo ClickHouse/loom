@@ -152,8 +152,10 @@ _SKIP_OPS = {
     # brief as tenant A; a delete would remove the canary).
     "session.brief_save",
     "session.brief_delete",
-    # The stewardship plane's write, behind the admin gate test_stewardship covers.
+    # The stewardship plane's writes, behind the admin and writer gates
+    # test_stewardship covers.
     "stewardship.assign",
+    "stewardship.review",
     # The code plane's writes.
     "code.refresh",
     "code.reindex",
@@ -1512,6 +1514,61 @@ def test_a_copy_rule_is_listed_and_deleted_only_with_the_role(
     assert r.status_code == 200 and r.json()["deleted"] is True, r.text
 
 
+def test_a_copy_rule_preview_reads_the_source_only_for_its_readers(
+    control_plane_url, seed, tokens, mint_test_token
+) -> None:
+    """A copy rule of namespace A reads a source that holds a canary, and its owner's
+    preview names the canary's key. A principal with no role on A is refused in the same
+    words for a rule that exists and one that does not, a viewer of both namespaces is
+    refused by the role, and an administrator of A with no role on the source gets no
+    count and no key."""
+    from server.auth.jwt import mint_token
+
+    nonce, row = _canary(), _canary()
+    seed.nonces.extend([nonce, row])
+    source, scope = f"tenant-src-{nonce}", {"org": seed.org, "namespace": seed.ns_a}
+    owner = mint_token(
+        subject=f"{nonce}-owner",
+        org=seed.org,
+        namespaces=[seed.ns_a, source],
+        roles=["writer"],
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+    fact = {"agent": "a", "memory_key": f"shared/{row}", "value": f"canary {row}"}
+    in_source = {"org": seed.org, "namespace": source, "tags": ["share"]}
+    r = _post(control_plane_url, owner, "memory.set", {**in_source, **fact})
+    assert r.status_code == 200, r.text
+    rule = {"rule_id": nonce, "from_namespace": source, "conditions": {"tags_all": ["share"]}}
+    r = _post(control_plane_url, owner, "memory.copy_rule.set", {**scope, **rule})
+    assert r.status_code == 200, r.text
+    by_id = {**scope, "rule_id": nonce}
+    control = _post(control_plane_url, owner, "memory.copy_rule.run", by_id)
+    assert control.status_code == 200 and control.json()["matched"] == 1, control.text
+    assert row in control.text
+
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        refusals = []
+        for body in (by_id, {**scope, "rule_id": "absent"}):
+            r = _post(control_plane_url, tokens[who], "memory.copy_rule.run", body)
+            assert r.status_code == 403, f"{who}: {r.status_code} {r.text[:200]}"
+            assert not seed.leaked(r.text), f"{who}: {r.text[:200]}"
+            refusals.append(r.json()["detail"]["message"])
+        assert refusals[0] == refusals[1], f"{who}: {refusals}"
+
+    viewer = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a, source], roles=["viewer"], subject="sa:rule-reader"
+    )
+    r = _post(control_plane_url, viewer, "memory.copy_rule.run", by_id)
+    assert r.status_code == 403 and row not in r.text, r.text[:200]
+    # Alice administers A and holds no role on the source.
+    r = _post(control_plane_url, tokens["a_writer"], "memory.copy_rule.run", by_id)
+    assert r.status_code == 403 and set(r.json()) == {"detail"}, r.text[:200]
+    assert row not in r.text and "matched" not in r.text, r.text[:200]
+    r = _post(control_plane_url, tokens["a_writer"], "memory.copy_rule.delete", by_id)
+    assert r.status_code == 200 and r.json()["deleted"] is True, r.text
+
+
 def _conflicted_pair(base: str, owner: str, org: str, ns: str) -> tuple[str, str]:
     """Two memories in `ns` flagged as conflicting with each other; their ids."""
     ident = {"org": org, "namespace": ns, "agent": "a"}
@@ -2100,6 +2157,88 @@ def test_a_pack_serves_no_other_principals_namespace(control_plane_url, mint_tes
     for who, r in (("bob", pack(bob, bob_home)), ("cat", cat_pack)):
         for leaked in (guide_nonce, pin_nonce, team):
             assert leaked not in r.text, f"{who}'s pack carries {leaked}"
+
+
+def test_a_pack_lists_no_skill_of_a_namespace_its_caller_never_opened(
+    control_plane_url, mint_test_token
+) -> None:
+    """`context.pack` lists the published skills of the caller's namespaces in a session
+    unasked (`skills`). Fails when a caller's pack lists a skill of a namespace the
+    caller was granted and never opened, when `skill.list` over the caller's namespaces
+    does not show that skill or does not name the namespace in `namespaces_not_listed`,
+    or when the line stays out once the caller takes the namespace up."""
+    from server.auth.jwt import mint_token
+
+    org = unique_org("skill-listing")
+    tag = uuid.uuid4().hex[:6]
+    team, ann_home, bob_home = f"team-{tag}", f"ann-{tag}", f"bob-{tag}"
+    name, nonce = f"notes-{tag}", _canary()
+    ann = mint_test_token(
+        org=org, namespaces=[team, ann_home], roles=["admin", "writer"], subject=f"ann-{tag}"
+    )
+    bob = mint_test_token(org=org, namespaces=[bob_home], roles=["writer"], subject=f"bob-{tag}")
+    reviewer = mint_token(
+        subject=f"reviewer-{tag}@example.test",
+        org=org,
+        namespaces=[team],
+        roles=["admin"],
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+    scope = {"org": org, "namespace": team}
+    line = f"- {team}/{name}: Deploys {nonce}."
+
+    def ok(token: str, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        r = _post(control_plane_url, token, op, payload)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    def pack(token: str, namespace: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "agent": "a", "mode": "startup"}
+        r = _post(control_plane_url, token, "context.pack", body)
+        assert r.status_code == 200, r.text[:300]
+        return r
+
+    def bob_lists() -> dict[str, Any]:
+        mine = {"org": org, "namespace": bob_home, "kind": "team", "namespace_scope": "all_mine"}
+        return ok(bob, "skill.list", mine)
+
+    ok(ann, "namespace.register", {**scope, "owner_email": f"ann-{tag}"})
+    text = f"---\nname: {name}\ndescription: Deploys {nonce}.\n---\n\nRun the deploy.\n"
+    saved = ok(ann, "skill.save", {**scope, "files": [{"path": "SKILL.md", "text": text}]})
+    approved = {"revision": saved["revision"], "approved_sha256": saved["content_sha256"]}
+    ok(reviewer, "skill.decide", {**scope, "name": name, "decision": "publish", **approved})
+    assert ok(ann, "skill.get", {**scope, "name": name})["listing_line"] == line
+    # bob holds a grant ann made and has not opened the namespace.
+    ok(ann, "grants.create", {**scope, "subject": f"bob-{tag}", "role": "viewer"})
+    acl_change_adopted()
+
+    # Positive control: ann's token names the namespace, so her pack elsewhere lists it.
+    def ann_is_listed() -> bool:
+        return line in pack(ann, ann_home).json()["sections"].get("skills", "")
+
+    wait_until(ann_is_listed, interval=0.5, description="the owner's pack to list the skill")
+
+    # bob reads the skill when he asks, and is told the namespace is not listed to him.
+    def bob_reads_it() -> dict[str, Any] | None:
+        answer = bob_lists()
+        return answer if [row["name"] for row in answer["skills"]] == [name] else None
+
+    asked = wait_until(bob_reads_it, interval=0.5, description="the grant to reach skill.list")
+    assert asked["namespaces_not_listed"] == [team]
+    unasked = pack(bob, bob_home)
+    assert "skills" not in unasked.json()["sections"]
+    for leaked in (nonce, name, team):
+        assert leaked not in unasked.text, f"bob's pack carries {leaked}"
+
+    # Once bob takes the namespace up, his packs list its skill.
+    ok(bob, "namespace.mark_seen", scope)
+
+    def bob_is_listed() -> bool:
+        return pack(bob, bob_home).json()["sections"].get("skills", "") == line
+
+    wait_until(bob_is_listed, interval=0.5, description="bob's pack to list the skill")
+    assert bob_lists()["namespaces_not_listed"] == []
 
 
 def test_positive_control_tenant_a_reads_its_canaries_in_the_task_and_agent_planes(

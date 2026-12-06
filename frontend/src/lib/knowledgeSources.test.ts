@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   accessRuleWords,
+  copiesExpired,
   detailsHidden,
   credentialLabel,
   emptySourceForm,
@@ -128,6 +129,27 @@ describe("syncBadge", () => {
       tip: "2 documents not imported: the source is at its limit of 2000. 1 document not imported: the namespace's document budget is spent.",
     });
     expect(notImported(sync({ status: "ok", unconverted_reasons: { too_large: 4 } }), 2000)).toEqual([]);
+  });
+
+  it("says an assigned source's copies were removed until a turn ends after it", () => {
+    const created = "2026-03-01 09:00:00";
+    const gone = sync({
+      status: "needs_reconnect",
+      last_synced_at: "2026-03-02T09:00:00+00:00",
+      verified_at: "2026-03-02T09:00:00+00:00",
+      copies_expired_at: "2026-03-09T09:20:00+00:00",
+    });
+    expect(copiesExpired(gone, created)).toBe(
+      "Copies removed: the connection was not checked for 7 days. They are imported again at the next sync.",
+    );
+    // Never verified: counted from the source's creation. A short bound reads in hours.
+    expect(copiesExpired({ ...gone, verified_at: "", last_synced_at: "" }, created)).toContain("for 8 days.");
+    expect(copiesExpired({ ...gone, copies_expired_at: "2026-03-02T10:05:00+00:00" }, created)).toContain(
+      "for 1 hour.",
+    );
+    // A turn that ended after the removal imported again; a source never expired says nothing.
+    expect(copiesExpired({ ...gone, last_synced_at: "2026-03-09T09:40:00+00:00" }, created)).toBe("");
+    expect(copiesExpired(sync({ status: "ok", verified_at: "2026-03-02T09:00:00+00:00" }), created)).toBe("");
   });
 });
 

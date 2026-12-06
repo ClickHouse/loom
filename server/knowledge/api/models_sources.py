@@ -72,6 +72,11 @@ class KnowledgeSourceSync(BaseModel):
     # When an assigned source's worker last completed a turn without an error, ISO UTC;
     # '' = never, and for every other source.
     verified_at: str = ""
+    copies_expired_at: str = Field(
+        default="",
+        description="When the source's copies were last retired because its connection had "
+        "not been verified within the bound, ISO UTC; empty when never.",
+    )
     # When an assigned source's next turn is due, ISO UTC; '' while it waits for a
     # person or is paused, and for every other source.
     next_due_at: str = ""
@@ -581,6 +586,12 @@ class KnowledgeSourceInspectOutput(BaseModel):
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
+    # To a connected source's owner whose standing holds, whether the read check holds a
+    # current listing of the provider's permissions: `fresh`, `stale` (none, so nobody
+    # reads the copies) or `unknown` (it could not be read); '' to anyone else. `stale` is
+    # one code for any cause. '' is also what a source with no such state answers (a
+    # shared or crawl source), so it confirms nothing.
+    permission_evidence: str = ""
     # The subject whose token syncs a source assigned to a worker subject; '' for every
     # other source.
     worker_subject: str = ""

@@ -5,7 +5,8 @@ namespace's regression suite, the highest revision current
 A suite's current revision is read as one aggregate: the columns are taken together,
 as a tuple, from the row of the highest revision, so no read mixes two rows. Only
 `head` selects `cases`, the column that holds case text; `heads` reads no text and no
-case id, and `heads_with_ids` adds the ids for the results of a suite's cases."""
+case id, `selections` reads what each suite covers and nothing else, and
+`heads_with_ids` adds the ids for the results of a suite's cases."""
 
 from __future__ import annotations
 
@@ -45,6 +46,20 @@ async def heads(org: str, namespace: str, *, ch: _CHClient | None = None) -> lis
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         _head_select(_HEAD_COLUMNS, _SCOPE) + " ORDER BY suite LIMIT {lim:UInt32}",
+        params={"org": org, "ns": namespace, "lim": MAX_SUITES},
+    )
+    return rows
+
+
+async def selections(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The current revision of every suite of the namespace, by name, with the memory
+    keys and key prefixes it covers: what says which suite covers a key."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        _head_select(("memory_keys", "memory_key_prefixes"), _SCOPE)
+        + " ORDER BY suite LIMIT {lim:UInt32}",
         params={"org": org, "ns": namespace, "lim": MAX_SUITES},
     )
     return rows

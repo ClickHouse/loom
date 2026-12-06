@@ -5,8 +5,10 @@ A proposal is written with `memory.set(proposed=true)`; the read path serves
 it only under `include_proposed`. `memory.proposals` answers "which facts are
 on trial and how are they doing": each row carries the graded runs that
 relied on it (from `run.grade`), the self-reported usage counters, what the
-namespace owner's policy thresholds say (`ready`), and `advice` with the reasons
-for it: advice, not a decision. `memory.proposal_decide`
+namespace owner's policy thresholds say (`ready`), `advice` with the reasons
+for it: advice, not a decision, the state of the checks of the regression suite
+that covers its key (`checks`), and for text a copy rule's run wrote the namespace and
+the rule it came from (`copied_from`, `copy_rule`). `memory.proposal_decide`
 requires an administrator; acceptance requires an authenticated human independent
 of the proposer. An automatic policy may reject, but cannot accept.
 """
@@ -56,6 +58,20 @@ class ProposalAdviceReason(BaseModel):
     title: str
 
 
+class ProposalChecks(BaseModel):
+    # The regression suite that covers the proposal's key, and its current revision.
+    suite: str
+    revision: int
+    # `satisfied`, `failed` and `missing` describe the newest result set for this content
+    # at the current revision; `missing` is also the state when the key has no result
+    # set, and `outdated` when its only sets are for other content or an earlier revision.
+    state: Literal["satisfied", "failed", "missing", "outdated"]
+    # Cases of the deciding set by their outcome with this content; zeros without one.
+    passed: int
+    failed: int
+    unavailable: int
+
+
 class MemoryProposal(BaseModel):
     memory_key: str
     memory_id: str
@@ -94,6 +110,18 @@ class MemoryProposal(BaseModel):
     # Why, in a fixed order: what decides, what blocks an acceptance, what informs. Never
     # empty on a listed proposal.
     advice_reasons: list[ProposalAdviceReason] = Field(default_factory=list)
+    # The covering suite's state for this content, as `knowledge.suites.results` answers
+    # it for the row's stored hash; a `high` row lists it too. None when no regression
+    # suite covers the key, when the checks could not be read (`degraded` then names
+    # `checks_unread`), and for a token narrowed below the namespace.
+    checks: ProposalChecks | None = None
+    # The namespace a copy rule's run copied the proposal's text from, as stored on its
+    # row. "" for a proposal no rule's run wrote, and for text proposed again or revised
+    # at the key of a run's proposal.
+    copied_from: str = ""
+    # `<rule_id>@<revision>` of the copy rule whose run wrote the proposal's text. Set
+    # and "" with `copied_from`.
+    copy_rule: str = ""
 
 
 class MemoryProposalsOutput(BaseModel):

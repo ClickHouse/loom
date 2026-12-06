@@ -10,7 +10,7 @@ Every op is `POST /v1/<op>` over HTTP and the MCP tool `loom_<op>`. The identity
 
 ## `stewardship.assign`
 
-Name who answers for a shared memory and how often it is reviewed, or the namespace's fallback steward.
+Name who answers for a shared memory or a document and how often it is reviewed, or the namespace's fallback steward.
 
 `POST /v1/stewardship.assign` · MCP `loom_stewardship_assign` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -18,9 +18,9 @@ Name who answers for a shared memory and how often it is reviewed, or the namesp
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `target_kind` | `Literal['memory', 'namespace']` | required | 'memory': a shared memory of the namespace. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
-| `target_key` | `str` | `''` | The memory key; leave it empty for the namespace. |
-| `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for the namespace, which is one row whatever agent the call carries. |
+| `target_kind` | `Literal['memory', 'document', 'namespace']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
+| `target_key` | `str` | `''` | The memory key, or the document's `source_uri`; leave it empty for the namespace. |
+| `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for a document or the namespace, each of which is one row whatever agent the call carries. |
 | `steward` | `str \| None` | `None` | A Loom account that holds a writer or admin grant on the namespace, or `group:<id>` of a live group. '' names nobody. |
 | `review_every_days` | `int \| None` | `None` | Days between reviews: 30 to 730, or 0 to end stewardship of the item. |
 
@@ -39,9 +39,9 @@ One target's assignment, state and newest reviews.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `target_kind` | `Literal['memory', 'namespace']` | required | 'memory': a shared memory of the namespace. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
-| `target_key` | `str` | `''` | The memory key; leave it empty for the namespace. |
-| `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for the namespace, which is one row whatever agent the call carries. |
+| `target_kind` | `Literal['memory', 'document', 'namespace']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
+| `target_key` | `str` | `''` | The memory key, or the document's `source_uri`; leave it empty for the namespace. |
+| `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for a document or the namespace, each of which is one row whatever agent the call carries. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -72,5 +72,25 @@ The namespace's items under stewardship: who maintains what, and what needs atte
 | `counts` | `StewardshipCounts` |  |
 | `fallback_steward` | `str` | The namespace's fallback steward; '' when none is named. |
 | `fallback_problem` | `Literal['unassigned', 'steward_revoked', 'steward_no_grant', 'group_inactive'] \| None` | What keeps the fallback steward from acting; null when nothing does or none is named. |
+
+## `stewardship.review`
+
+Record a person's review of the content they read: that it is still right, that it needs a correction, or that it needs evidence.
+
+`POST /v1/stewardship.review` · MCP `loom_stewardship_review` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `target_kind` | `Literal['memory', 'document', 'namespace']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
+| `target_key` | `str` | `''` | The memory key, or the document's `source_uri`; leave it empty for the namespace. |
+| `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for a document or the namespace, each of which is one row whatever agent the call carries. |
+| `result` | `Literal['confirmed', 'correction_requested', 'needs_evidence']` | required | 'confirmed' also attests a memory, as memory.verify does. |
+| `if_match_sha256` | `str` | required | The `content_sha256` served with the text that was read: memory.get's for a memory, knowledge.get's for a document. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `item` | `StewardshipItem` | The target as it reads after the review. |
 
 <!-- prettier-ignore-end -->

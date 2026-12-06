@@ -1,18 +1,23 @@
 """A namespace's copy rules: saved criteria for copying memories from another namespace
-of the org. A person saves one; the destination's viewers list them."""
+of the org. A person saves one; the destination's viewers list them, its writers preview
+what one would propose, and its owner runs it."""
 
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
     MemoryCopyRuleDeleteOutput,
     MemoryCopyRuleListInput,
     MemoryCopyRuleListOutput,
+    MemoryCopyRuleRunInput,
+    MemoryCopyRuleRunOutput,
     MemoryCopyRuleSetInput,
     MemoryCopyRuleSetOutput,
 )
 from server.memory.app.copy_rules import (
     handle_copy_rule_delete,
     handle_copy_rule_list,
+    handle_copy_rule_run,
     handle_copy_rule_set,
+    run_audit_subject,
 )
 from server.operations.base import Operation, Role
 
@@ -47,4 +52,24 @@ memory_copy_rule_delete = Operation(
     required_role=Role.WRITER,
     audit=True,
 )
-OPERATIONS = [memory_copy_rule_set, memory_copy_rule_list, memory_copy_rule_delete]
+memory_copy_rule_run = Operation(
+    name="memory.copy_rule.run",
+    maturity="experimental",
+    input_model=MemoryCopyRuleRunInput,
+    output_model=MemoryCopyRuleRunOutput,
+    handler=handle_copy_rule_run,
+    # Never replayed from an idempotency key: each call answers from what the two
+    # namespaces hold when it runs. A repeat of a run finds its proposals and writes
+    # nothing.
+    idempotent=False,
+    required_role=Role.WRITER,
+    # The counts, and for a run that wrote the key, id and hash of each proposal.
+    audit=True,
+    audit_subject=run_audit_subject,
+)
+OPERATIONS = [
+    memory_copy_rule_set,
+    memory_copy_rule_list,
+    memory_copy_rule_delete,
+    memory_copy_rule_run,
+]

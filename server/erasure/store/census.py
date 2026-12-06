@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import object_store, pg
-from server.core.ch import class_timeout_s, statement_timeout
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import (
     namespaces_of,
@@ -36,6 +36,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     RECEIPT_READER_UP_TO,
+    REPORT_PERSON,
     STEWARD_OR_ACTOR,
     UID,
     USER_CHUNKS,
@@ -96,6 +97,9 @@ class Substrate:
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
     # asked in the namespace or quoting its memory; None → the namespace predicate.
     ns_pred: str | None = None
+    # Counted with sequential consistency: a replica behind an acknowledged write would
+    # count zero and pass the census with the row live.
+    sequential: bool = False
 
     def counted_in(self, scope_type: str) -> bool:
         return scope_type == "namespace" or self.user_pred is not None
@@ -365,6 +369,16 @@ _CENSUS: tuple[Substrate, ...] = (
     # A gap names no user, so the census counts it in the namespace scope only; the
     # user's search_misses.delete step also deletes the builds of the user's namespaces.
     Substrate("loom.knowledge_gaps", "1", None, "knowledge_gaps.delete", None),
+    # A report holds its reporter's words; the user scope also counts the reports the user
+    # took, until the step clears their name from them.
+    Substrate(
+        "loom.knowledge_reports",
+        "1",
+        REPORT_PERSON,
+        "knowledge_reports.delete",
+        "knowledge_reports.delete",
+        sequential=True,
+    ),
     # When each mirrored source last listed, under its mirror's name: names and times.
     Substrate(
         "loom.knowledge_source_listings", "1", None, "knowledge_source_listings.delete", None
@@ -449,6 +463,10 @@ _CENSUS: tuple[Substrate, ...] = (
     # The results a runner recorded for a suite's cases: no case text, but `config`
     # values are free text the runner wrote. No user axis.
     Substrate("loom.knowledge_suite_results", "1", None, "knowledge_suites.delete", None),
+    # The draft cases writers filed for a suite: each holds a prompt and an expected
+    # answer, and a dismissed draft's text stays until this step. No user axis: a
+    # user's erasure does not reach a draft.
+    Substrate("loom.knowledge_suite_drafts", "1", None, "knowledge_suites.delete", None),
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace, no user axis.
     Substrate("loom.tasks", "is_deleted = 0", None, "tasks.delete", None),
@@ -736,8 +754,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "sweep's cursor names an org, a namespace and an agent, never a user or a memory "
         "key; the document_blob_gc cursor is a bucket key: an org, a namespace and an "
         "original's sha256, no bytes; the knowledge_source_requests cursor names an org, a "
-        "namespace and a document source, no document; no user axis, no memory row; "
-        "30-day TTL."
+        "namespace and a document source, no document; the knowledge_source_retire cursor "
+        "names a queued source's id and its org's hash, and for the copy age scan an org's "
+        "hash, a namespace and an assigned document source, no document; no user axis, no "
+        "memory row; 30-day TTL."
     ),
     "loom.qa_link_candidates": (
         "issue and PR numbers of the public tracker record with scores and titles, keyed by "
@@ -923,8 +943,6 @@ async def worker_source_residue(
 ) -> int:
     """An owner's worker rows in every namespace, counted raw with sequential
     consistency, so a namespace the erasure's listing missed still counts."""
-    from server.core.ch import sequential_reads
-
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM loom.knowledge_sources WHERE {worker_owner_rows(before)}",
@@ -1075,7 +1093,10 @@ async def table_residue(
         if purge:
             live = "1"
         final = " FINAL" if live != "1" and sub.final else ""
-        with _count_deadline(scope_type):
+        with (
+            _count_deadline(scope_type),
+            sequential_reads() if sub.sequential else contextlib.nullcontext(),
+        ):
             row = await ch.query_one(
                 f"SELECT count() AS n FROM {table}{final} "
                 f"WHERE org = {{org:String}} AND {pred} AND {live}",
@@ -1157,7 +1178,7 @@ async def _owned_on_first_page(bucket: str, org: str, namespace: str) -> int:
 async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
     """Offline restore purges all account and connected-source history in this deployment;
     worker rows are counted too, so the census cannot pass while worker history exists."""
-    from server.core.ch import sequential_reads, set_query_tag
+    from server.core.ch import set_query_tag
 
     set_query_tag("erasure.connected_accounts.restore")
     client = ch or _default_client()

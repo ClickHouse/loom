@@ -16,6 +16,10 @@ operation named. A check costs what one package costs, whatever the request hold
 It reads no registry: the caller passes the op groups of the serving build, so a
 repository test and the server take the same names from one text.
 
+`listing_line` is the one line a session's listing carries for a published skill, and
+`listing` chooses the lines that fit a budget. A check, a read and a context pack all
+call them, so the line a reviewer is shown is the line a session is served.
+
 Pure: no I/O. Every limit here is a constant, because the content hash, a stored
 package and the answer of another build all depend on it.
 """
@@ -27,10 +31,12 @@ import re
 import unicodedata
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from typing import Any, Literal
 
 import yaml
 
+from server.memory.domain.context_layout import escape_data
 from server.memory.domain.okf_bundle import split_frontmatter
 from server.memory.domain.sensitivity import HIGH, detect_sensitivity
 
@@ -57,6 +63,10 @@ NAMESPACE_TOKEN = "{{loom.skill_namespace}}"
 LITERAL_NAMESPACE_CHARS_MIN = 4
 # not a setting: a finding's definition, not a bound on work
 LITERAL_NAMESPACE_PLACES_MAX = 5
+# How much of a description a session's listing carries: its opening has to say when to
+# load the skill.
+# not a setting: the line a reviewer read is the line every build serves
+LISTING_DESCRIPTION_CHARS = 96
 # The keys of the open skill format that Loom accepts; a strict reader of the format
 # accepts no other.
 FORMAT_KEYS = ("name", "description", "license", "compatibility", "metadata")
@@ -711,3 +721,47 @@ def package_mentions(files: Sequence[tuple[str, str]], op_groups: Collection[str
         for mention in operation_mentions(text, op_groups, path=path):
             found.setdefault((mention.kind, mention.name), mention)
     return list(found.values())
+
+
+def listing_line(namespace: str, name: str, description: str, *, listed: bool = True) -> str:
+    """The line a session's listing carries for a published skill:
+    `- <namespace>/<name>: <description>`, the description on one line and cut to its
+    first `LISTING_DESCRIPTION_CHARS` characters. `<` and `>` are escaped as a context
+    pack escapes recalled text, so the line a check or a read answers is, byte for byte,
+    the line a pack renders. '' for a skill that is not listed
+    (`disable-model-invocation: true`) and for one with no name or no description."""
+    said = " ".join(description.split())[:LISTING_DESCRIPTION_CHARS].rstrip()
+    if not (listed and name and said):
+        return ""
+    return escape_data(f"- {namespace}/{name}: {said}")
+
+
+@dataclass(frozen=True)
+class Listing:
+    """The lines a session's listing serves, in order, and how many skills have none."""
+
+    lines: tuple[str, ...] = ()
+    left_out: int = 0
+
+    @property
+    def body(self) -> str:
+        """The lines, then the line that counts the skills left out and names the
+        operation that lists them."""
+        more = (f"({self.left_out} more: skill.list)",) if self.left_out else ()
+        return "\n".join((*self.lines, *more))
+
+
+def listing(groups: Sequence[Sequence[str]], char_budget: int) -> Listing:
+    """The lines of `groups` that fit `char_budget`. Each group holds one namespace's
+    lines; the groups and the lines of each are in the order they are served. A round
+    takes one line of each group, so a namespace with many skills never crowds out the
+    first skill of another. The rounds stop at the first line that does not fit beside
+    the line that counts the rest, so the same groups always give the same bytes."""
+    order = [line for round_ in zip_longest(*groups) for line in round_ if line]
+    kept: list[str] = []
+    for at, line in enumerate(order):
+        candidate = Listing((*kept, line), len(order) - at - 1)
+        if len(candidate.body) > char_budget:
+            break
+        kept.append(line)
+    return Listing(tuple(kept), len(order) - len(kept))

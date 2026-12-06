@@ -83,6 +83,9 @@ export const OP_MIN_ROLE = {
   "knowledge.gaps.list": ADMIN,
   // Proposal acceptance requires an authenticated human administrator.
   "memory.proposal_decide": ADMIN,
+  // The Review queue badge counts the skill drafts that wait only for a role that decides
+  // on them, and the queue's Skills tab lists them for the same role.
+  "skill.decide": ADMIN,
   // The assistant's draft of a namespace guide opens the guide editor.
   "namespace.guide_set": WRITER,
   // The header bell polls `task.counts` only for a known role.

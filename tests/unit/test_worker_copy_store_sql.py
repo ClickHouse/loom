@@ -49,10 +49,26 @@ def _seed_documents(ch: KeptCH, count: int) -> list[str]:
 def test_every_selected_copy_is_found_past_a_page_of_documents(tmp_path: Path) -> None:
     ch = KeptCH(tmp_path, ddl("documents"))
     uris = _seed_documents(ch, store.DOCUMENTS_LIMIT + 41)
-    asked = [*uris[1:], "never-written", "other", "gone"]
+    asyncio.run(
+        ch.execute(
+            "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version, "
+            "actor, metadata) VALUES ('org', {mirror:String}, 'named', 't', [{tag:String}], 1, "
+            "{actor:String}, {named:String}), ('org', {mirror:String}, 'unnamed', 't', "
+            "[{tag:String}], 1, {actor:String}, {unnamed:String})",
+            {
+                "mirror": _MIRROR,
+                "tag": _TAG,
+                "actor": SYNC_WORKER_ACTOR,
+                "named": json.dumps({"source_document_id": "doc:one"}),
+                "unnamed": json.dumps({"source_document_id": ""}),
+            },
+        )
+    )
+    asked = [*uris[1:], "never-written", "other", "gone", "named", "unnamed"]
     found = asyncio.run(store.copies_at("org", _MIRROR, _TAG, asked, ch=ch))
-    assert found == set(uris[1:])
-    assert asyncio.run(store.copies_at("org", _MIRROR, _TAG, [], ch=ch)) == set()
+    # Each copy says whether its metadata names the host's document: only a non-empty id.
+    assert found == {**dict.fromkeys(uris[1:], False), "named": True, "unnamed": False}
+    assert asyncio.run(store.copies_at("org", _MIRROR, _TAG, [], ch=ch)) == {}
 
 
 def _worker_row(name: str, source_id: int, **fields: object) -> dict[str, object]:

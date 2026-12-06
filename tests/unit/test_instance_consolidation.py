@@ -1238,13 +1238,13 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
             if key in params.get("keys", [key]) and uri in params.get("uris", [uri])
         ]
 
-    async def held_uris(org: str, ns: str, uris: list[str]) -> set[str]:
-        return {u for u in uris if u == "held.md"}
+    async def head_versions(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+        return {u: object() for u in uris if u == "held.md"}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "held_in", held_in)
     monkeypatch.setattr(imp, "PG_PAGE", 2)  # a full page reads on; a short one is the last
-    monkeypatch.setattr(pg_documents, "held_uris", held_uris)
+    monkeypatch.setattr(pg_documents, "head_versions", head_versions)
     ch: Any = SimpleNamespace(query_all=query_all)
     every = ["k-ch", "k-def", "k0", "k1", "k2", "k3", "k-none"]
     held = await imp._held_keys(ch, "o", "n", keys=every)

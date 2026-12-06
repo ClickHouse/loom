@@ -392,7 +392,13 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
 
                 {/* The server takes a mode on a memory namespace only. */}
                 {(ns.kind ?? "memory") === "memory" && (
-                  <NamespaceCuratorControl namespace={ns} locked={locked} save={save} />
+                  <NamespaceCuratorControl
+                    key={`${key}:${open}`}
+                    org={org}
+                    namespace={ns}
+                    locked={locked}
+                    save={save}
+                  />
                 )}
               </>
             )}

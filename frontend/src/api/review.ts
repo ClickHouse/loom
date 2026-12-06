@@ -254,6 +254,29 @@ export interface MemoryProposal {
   advice_reasons?: ProposalAdviceReason[];
   /** The facts it contradicted while on trial: accepted, it waits in Conflicts. */
   conflict_with?: string[];
+  /** The state of the regression suite that covers the key, for this content. Null when no
+   *  suite covers the key or the server could not read the checks; absent from a server a
+   *  release behind. */
+  checks?: SuiteChecks | null;
+  /** The namespace a copy rule's run copied the text from; "" for a proposal no rule's run
+   *  wrote, and absent from a server a release behind. */
+  copied_from?: string;
+  /** `<rule_id>@<revision>` of the copy rule whose run wrote the text; set and empty with
+   *  `copied_from`. */
+  copy_rule?: string;
+}
+
+/** `server/memory/api/models_proposals.py::ProposalChecks`: the covering suite, its current
+ *  revision, the state of the proposal's content under it, and the deciding result set's
+ *  cases by outcome. */
+export interface SuiteChecks {
+  suite: string;
+  revision: number;
+  /** `satisfied`, `failed`, `missing` or `outdated`; a later server may send another word. */
+  state: string;
+  passed: number;
+  failed: number;
+  unavailable: number;
 }
 
 /** One key's outcome, the fields of
@@ -281,11 +304,11 @@ export type ProposalOrder = "newest" | "oldest";
 /** POST /v1/memory.proposals: the newest pending proposals, with `order: "oldest"` the ones
  *  that waited longest, or with `keys` only those under these keys. A server a release
  *  behind lists every proposal newest first and names `memory_keys` and `order` in
- *  `ignored_args`. */
+ *  `ignored_args`. `degraded` names what the server could not read for this answer. */
 export async function listProposals(
   id: Scope,
   opts: RequestOpts & { keys?: string[]; order?: ProposalOrder } = {},
-): Promise<{ proposals: MemoryProposal[]; total: number; ignored_args?: string[] }> {
+): Promise<{ proposals: MemoryProposal[]; total: number; ignored_args?: string[]; degraded?: string[] }> {
   return post(
     "/v1/memory.proposals",
     {

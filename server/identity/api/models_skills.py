@@ -85,6 +85,11 @@ class SkillCheckOutput(BaseModel):
     name: str = ""
     # The frontmatter's `description`; empty when the frontmatter did not load.
     description: str = ""
+    # The line a session's context would list this skill by once it is published in
+    # `namespace`: `- <namespace>/<name>: ` and the first 96 characters of the
+    # description on one line. Empty when the frontmatter sets
+    # `disable-model-invocation: true`, and when `name` or `description` is empty.
+    listing_line: str = ""
     # SHA-256 of the manifest `<sha256 of the file's UTF-8 bytes>  <path>\n` over every
     # file, sorted by the path's UTF-8 bytes; empty when a path rule refused or the
     # package is over its byte or file limit.
@@ -192,6 +197,10 @@ class SkillListOutput(BaseModel):
     next_cursor: str = ""
     # The caller's namespaces the fan-out's cap left unread.
     namespaces_skipped: list[str] = Field(default_factory=list)
+    # The namespaces read here whose published skills no context pack lists to the
+    # caller: the caller may read them and has not taken them up. `namespace.mark_seen`
+    # takes them up. Never the addressed namespace; empty with `kind="builtin"`.
+    namespaces_not_listed: list[str] = Field(default_factory=list)
 
 
 class SkillGetInput(BaseModel):
@@ -286,6 +295,11 @@ class SkillGetOutput(BaseModel):
     kind: Literal["", "team", "builtin"] = ""
     # The frontmatter's `description`.
     description: str = ""
+    # The line a session's context lists the answered revision by while it is the
+    # published one: `- <namespace>/<name>: ` and the first 96 characters of the
+    # description on one line. Empty for a revision whose frontmatter sets
+    # `disable-model-invocation: true`, which is reached by name only, and for a built-in.
+    listing_line: str = ""
     # The mapping the frontmatter of `SKILL.md` loads to.
     frontmatter: dict[str, Any] = Field(default_factory=dict)
     # What to know before reading the text: for a built-in, the server's version and how

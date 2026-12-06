@@ -31,6 +31,8 @@ _CREATE = {
     "memory.import_curated",
     "memory.copy_to",
     "memory.copy_rule.set",
+    # A run proposes each new match; its default is a preview that writes no memory.
+    "memory.copy_rule.run",
     "memory.demonstrate",
     "context.offload",
 }

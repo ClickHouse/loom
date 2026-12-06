@@ -92,9 +92,11 @@ _PROJECT_SLUG_ID_RE = re.compile(r"[0-9a-f]{12}")
 # the row names the calling subject in its metadata (`source_worker_subject`). A
 # source's documents are the live documents tagged `source:<name>` that this actor
 # wrote; an assigned source's are those at its own addresses. Their `source:*` tags
-# belong to the worker: a write by anyone else that keeps the worker as the author (a
-# re-save of the same text, a tag edit) may not change them (SOURCE_TAGS_LOCKED). A
-# caller tags its own documents freely, and such a document is never a source's.
+# and `source_*` metadata belong to the worker: a write by anyone else that keeps the
+# worker as the author (a re-save of the same text, a tag edit) may not change them
+# (SOURCE_TAGS_LOCKED, SOURCE_METADATA_LOCKED), so what a row of this actor says of its
+# source is what the sync recorded. A caller tags its own documents freely, and such a
+# document is never a source's.
 SYNC_WORKER_ACTOR = "worker:knowledge-source-sync"
 
 # The sync state of a source lives in loom.code_index_state under this key.
@@ -248,6 +250,13 @@ def home(src: KnowledgeSource) -> tuple[str, str]:
 def source_tags(tags: list[str]) -> set[str]:
     """The `source:*` tags among `tags`."""
     return {t for t in tags if t.startswith("source:")}
+
+
+def source_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The `source_*` keys of a document's `metadata`: what a sync records about its
+    copy (the source, the revision, for an assigned source's upload or an MCP worker
+    copy the host's id and link, and for an upload the uploader)."""
+    return {key: value for key, value in metadata.items() if key.startswith("source_")}
 
 
 def parse_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -753,8 +762,9 @@ def json_object(raw: str) -> dict[str, Any]:
 
 
 # The parts of a stored sync state a reader sees, with their types. The rest
-# (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`, and
-# a page store's `child_pages`) is the worker's own bookkeeping.
+# (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
+# `request_idle_at`, `push_delivered_at`, and a page store's `child_pages`) is the
+# worker's own bookkeeping.
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -782,18 +792,29 @@ def sync_of(detail: str) -> dict[str, Any]:
     return {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
 
 
-def prompt_not_before(detail: dict[str, Any], *, gap_s: float) -> datetime | None:
+def prompt_not_before(detail: dict[str, Any], *, gap_s: float, hold_s: float) -> datetime | None:
     """The earliest time the request worker may start a turn on a source with the sync
     state `detail`: `gap_s` after its last turn finished, so a source gets one turn per
-    gap however often it is asked for. None for a source no turn has finished on, which
-    may start at once."""
+    gap however often it is asked for, and `hold_s` after a turn that served a request
+    found nothing to write (`request_idle_at`), so requests that concern none of the
+    source's documents start one turn per hold. None for a source no turn has finished
+    on, which may start at once."""
+    waits = (("last_synced_at", gap_s), ("request_idle_at", hold_s))
+    times = [
+        at + timedelta(seconds=wait_s)
+        for key, wait_s in waits
+        if (at := _aware(detail.get(key))) is not None
+    ]
+    return max(times, default=None)
+
+
+def _aware(stored: Any) -> datetime | None:
+    """A stored ISO time with its offset, or None when it is not one."""
     try:
-        last = datetime.fromisoformat(str(detail.get("last_synced_at") or ""))
+        at = datetime.fromisoformat(str(stored or ""))
     except ValueError:
         return None
-    if last.tzinfo is None:
-        return None
-    return last + timedelta(seconds=gap_s)
+    return at if at.tzinfo is not None else None
 
 
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
@@ -870,6 +891,7 @@ __all__ = [
     "served",
     "shown",
     "source_id_tag",
+    "source_metadata",
     "source_tag",
     "source_tags",
     "state_key",

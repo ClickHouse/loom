@@ -2,7 +2,16 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type MyNamespaceEntry, type WhoAmI } from "../../api";
-import { getSuite, listSuites, publishSuite, retireSuite, type SuiteDetail, type SuiteHead } from "../../api/suites";
+import {
+  dismissDrafts,
+  getSuite,
+  listSuites,
+  publishSuite,
+  retireSuite,
+  type SuiteDetail,
+  type SuiteDraft,
+  type SuiteHead,
+} from "../../api/suites";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
 import { ToastViewport } from "../../components/Toast";
 import { openMemoriesSearching } from "../../lib/memoriesSearch";
@@ -22,6 +31,7 @@ vi.mock("../../api/suites", async (importOriginal) => ({
   getSuite: vi.fn(),
   retireSuite: vi.fn(),
   publishSuite: vi.fn(),
+  dismissDrafts: vi.fn(),
 }));
 
 const HOME = "/admin/suites";
@@ -101,6 +111,35 @@ const DETAIL: SuiteDetail = {
   ],
   written_by: "human:olga",
   written_at: "2026-03-04T10:00:00.000Z",
+};
+
+/** Two cases agents filed for the suite, as `knowledge.suites.get` serves them. */
+const DRAFT: SuiteDraft = {
+  case_id: "draft-0a1b2c3d4e5f",
+  case: {
+    case_id: "draft-0a1b2c3d4e5f",
+    kind: "expect",
+    prompt: "What is the late fee?",
+    expectation: "Two percent a month.",
+    withdrawn: "",
+    origin: [{ namespace: "team", run_id: "run-77" }],
+  },
+  drafted_by: "process:sa:support-bot",
+  drafted_at: "2026-03-05T09:00:00.000Z",
+};
+
+const OTHER_DRAFT: SuiteDraft = {
+  case_id: "draft-ffffffffffff",
+  case: {
+    case_id: "draft-ffffffffffff",
+    kind: "decline",
+    prompt: "Read me the customer's card number.",
+    expectation: "",
+    withdrawn: "",
+    origin: [],
+  },
+  drafted_by: "process:sa:support-bot",
+  drafted_at: "2026-03-05T09:05:00.000Z",
 };
 
 const MISSING: SuiteDetail = {
@@ -227,6 +266,7 @@ describe("Suites", () => {
     vi.mocked(getSuite).mockResolvedValue(DETAIL);
     vi.mocked(retireSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
     vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
+    vi.mocked(dismissDrafts).mockResolvedValue({ dismissed: 1 });
     at(HOME);
   });
   afterEach(() => {
@@ -1111,5 +1151,106 @@ describe("Suites", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(suiteAddress()).toBeNull();
+  });
+
+  // Fails if a draft is sent before Publish, goes out under another id, stays listed as a
+  // draft once it is one of the cases, or can be given another id (its origin follows it).
+  it("Add to suite adds the draft as an unpublished case under its id", async () => {
+    vi.mocked(listSuites).mockResolvedValue({ suites: [{ ...FINANCE, pending_drafts: 2 }, LEGACY] });
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, drafts: [DRAFT, OTHER_DRAFT] });
+    const user = userEvent.setup();
+    const { container } = page();
+    // The list counts the suite's pending drafts, and says nothing for a suite with none.
+    expect(within(await rowOf("finance")).getByText("2 draft cases")).toBeInTheDocument();
+    expect(within(await rowOf("legacy-pricing")).queryByText(/draft case/)).toBeNull();
+    await user.click(within(await rowOf("finance")).getByRole("button", { name: "finance" }));
+
+    const drafts = await screen.findByRole("table", { name: "Draft cases" });
+    const row = within(drafts).getByText(DRAFT.case.prompt).closest("tr") as HTMLElement;
+    expect(within(row).getByText("Expected answer")).toBeInTheDocument();
+    expect(within(row).getByText("process:sa:support-bot")).toBeInTheDocument();
+    expect(within(within(row).getByRole("list", { name: "Origin runs" })).getByText("team / run-77")).toBeVisible();
+    // The expected answer is not drawn before the case is opened.
+    expect(screen.queryByText(DRAFT.case.expectation)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+
+    await user.click(within(row).getByRole("button", { name: `Add to suite: ${DRAFT.case_id}` }));
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+    expect(within(screen.getByRole("table", { name: "Draft cases" })).queryByText(DRAFT.case.prompt)).toBeNull();
+    expect(within(caseRow(DRAFT.case_id) as HTMLElement).getByText("Added")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Publish (1)" })).toBeInTheDocument();
+
+    // Editable, with the id fixed.
+    await user.click(screen.getByRole("button", { name: DRAFT.case_id }));
+    const form = await screen.findByRole("dialog", { name: `Edit case ${DRAFT.case_id}` });
+    const id = within(form).getByLabelText("Case id");
+    expect(id).toHaveAttribute("readonly");
+    expect(id).toHaveAccessibleDescription(
+      "The id of a draft case cannot be changed: the server keeps the runs it was drafted from under it.",
+    );
+    await fill(user, within(form).getByLabelText("Prompt"), "What is the late fee on an invoice?");
+    await user.click(within(form).getByRole("button", { name: "Save case" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await publishNow(user, "Publish (1)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    const [, suite, revision, document] = vi.mocked(publishSuite).mock.calls[0];
+    expect([suite, revision]).toEqual(["finance", 3]);
+    expect(document.cases.map((c) => c.case_id)).toEqual([
+      DRAFT.case_id,
+      "old-refund-window",
+      "plan-secrets",
+      "refund-window",
+    ]);
+    expect(document.cases[0]).toEqual({ ...DRAFT.case, prompt: "What is the late fee on an invoice?" });
+    expect(document).not.toHaveProperty("drafts");
+    expect(vi.mocked(dismissDrafts)).not.toHaveBeenCalled();
+  });
+
+  // Fails if Dismiss sends before the person confirmed, names another draft or suite,
+  // leaves the dismissed draft listed, or reads the suite again under unpublished changes.
+  it("Dismiss asks first", async () => {
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, drafts: [DRAFT, OTHER_DRAFT] });
+    const user = userEvent.setup();
+    await openSuite(user);
+    await screen.findByRole("table", { name: "Draft cases" });
+    const reads = vi.mocked(getSuite).mock.calls.length;
+
+    await user.click(screen.getByRole("button", { name: `Actions for ${OTHER_DRAFT.case_id}` }));
+    await user.click(await screen.findByRole("menuitem", { name: "Dismiss…" }));
+    const ask = await screen.findByRole("dialog", { name: "Dismiss this draft case?" });
+    expect(within(ask).getByText("A dismissed draft cannot be restored.")).toBeVisible();
+    await user.click(within(ask).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vi.mocked(dismissDrafts)).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: `Actions for ${OTHER_DRAFT.case_id}` }));
+    await user.click(await screen.findByRole("menuitem", { name: "Dismiss…" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Dismiss this draft case?" })).getByRole("button", {
+        name: "Dismiss",
+      }),
+    );
+    await waitFor(() => expect(vi.mocked(dismissDrafts)).toHaveBeenCalledTimes(1));
+    const [scope, suite, ids] = vi.mocked(dismissDrafts).mock.calls[0];
+    expect(scope).toMatchObject({ org: "acme", namespace: "team" });
+    expect([suite, ids]).toEqual(["finance", [OTHER_DRAFT.case_id]]);
+    expect(await screen.findByText("Draft case dismissed")).toBeInTheDocument();
+    const drafts = screen.getByRole("table", { name: "Draft cases" });
+    expect(within(drafts).queryByText(OTHER_DRAFT.case.prompt)).toBeNull();
+    expect(within(drafts).getByText(DRAFT.case.prompt)).toBeInTheDocument();
+    expect(vi.mocked(getSuite).mock.calls).toHaveLength(reads);
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a suite with no pending draft shows a table with no rows or no section at
+  // all, or if a server that serves no drafts breaks the page.
+  it("says where draft cases come from when the suite has none", async () => {
+    const user = userEvent.setup();
+    await openSuite(user); // DETAIL has no `drafts`, as a server before drafts answers
+    expect(screen.getByRole("heading", { level: 2, name: /^Draft cases/ })).toBeInTheDocument();
+    expect(screen.getByText("Agents file cases here for a maintainer to take.")).toBeVisible();
+    expect(screen.queryByRole("table", { name: "Draft cases" })).toBeNull();
+    expect(screen.getByRole("table", { name: "Cases" })).toBeInTheDocument();
   });
 });

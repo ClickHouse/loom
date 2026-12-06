@@ -1871,12 +1871,12 @@ async def test_an_open_brief_maps_the_lines_of_a_function_its_overlay_adds() -> 
 
 @pytest.mark.parametrize("open_pr", [False, True])
 @pytest.mark.asyncio
-async def test_a_pr_whose_source_changes_are_blank_lines_has_nothing_to_check(
+async def test_a_pr_whose_source_changes_are_blank_or_comment_lines_has_nothing_to_check(
     open_pr: bool,
 ) -> None:
-    """Blank lines above the class, in no function, merged or open: no function is
-    touched, no cause is left, and there is nothing to check."""
-    diff = _file_diff(_SHIFT, "@@ -0,0 +1,2 @@\n+\n+    \n")
+    """Blank lines and line comments above the class, in no function, merged or open:
+    no function is touched, no cause is left, and there is nothing to check."""
+    diff = _file_diff(_SHIFT, "@@ -0,0 +1,4 @@\n+\n+    \n+/// Shifts.\n+// By one step.\n")
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT], open=open_pr)
     payload = await review_brief_build.build_brief(
         inp,
@@ -1924,7 +1924,8 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
         # a shell script's environment
         _file_diff(_RUN, "@@ -1,0 +2 @@\n+export PATH=/opt/bin:$PATH\n"),
         # an access specifier, a member with no value, a static with one, a value behind a
-        # block comment, an initializer's continuation, a block comment
+        # block comment, an initializer's continuation, a block comment, which can end one
+        # the diff leaves as it was
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+  private:\n"),
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    int b;\n"),
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+static Int64 counter(0);\n"),
@@ -1942,15 +1943,15 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
         _file_diff(_SHIFT, "@@ -33,0 +34 @@\n+    int k();\n"),
         # a call in a class body, which a macro can expand to a member
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    check(table);\n"),
-        # whole-line comments: one the compiler reads (a Go build constraint, an export, a
-        # cgo preamble, a TypeScript reference), and any other
+        # whole-line comments outside C++: one the compiler reads (a Go build constraint,
+        # an export, a cgo preamble, a TypeScript reference), a shell one, and a Python one,
+        # which may sit inside a module's string
+        _file_diff(_CONF, "@@ -2 +2,2 @@\n import os\n+# why\n"),
         _file_diff(_GO, "@@ -1 +1 @@\n-//go:build linux\n+//go:build linux || darwin\n"),
         _file_diff(_GO, "@@ -1,0 +2 @@\n+// +build linux\n"),
         _file_diff(_GO, "@@ -8,0 +9 @@\n+//export Run\n"),
         _file_diff(_GO, '@@ -2,0 +3,2 @@\n+// #include <stdio.h>\n+import "C"\n'),
         _file_diff(_TS, '@@ -1,0 +2 @@\n+/// <reference path="./globals.d.ts" />\n'),
-        _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    // the step\n"),
-        _file_diff(_CONF, "@@ -1,0 +2 @@\n+# why\n"),
         _file_diff(_RUN, "@@ -2 +2 @@\n-# old note\n+    # new note\n"),
         # an interpreter, an import the PR inserts, a future statement
         _file_diff(_RUN, "@@ -1 +1 @@\n-#!/bin/bash\n+#!/bin/sh\n"),
@@ -1960,25 +1961,35 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
 )
 @pytest.mark.asyncio
 async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: str) -> None:
-    """A line in no function that is not blank stays `unmapped_changes`, and the brief
-    cannot settle: a comment can be one the compiler reads, and a prototype or a call in a
-    class body can change what the class holds."""
+    """A line in no function that is neither blank nor a C++ `//`, prose or doxygen
+    comment line stays `unmapped_changes`, and the brief cannot settle: a comment in
+    another language can be one the compiler reads or sit inside a string, and a
+    prototype or a call in a class body can change what the class holds."""
     sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert sym["causes"] == ["unmapped_changes"]
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        # blank and whitespace lines in a C++, a Python, a shell and a Go file
+        _file_diff(_SHIFT, "@@ -17 +27,3 @@\n \n+\n+    \n"),
+        _file_diff(_CONF, "@@ -2 +2,3 @@\n import os\n+\n+\t\n"),
+        _file_diff(_RUN, "@@ -1,2 +1,2 @@\n #!/bin/sh\n-\n+  \n"),
+        _file_diff(_GO, "@@ -1 +1,2 @@\n package main\n+\n"),
+        # a C++ line comment, and a prose and a doxygen line inside a block comment the
+        # diff leaves open
+        _file_diff(_SHIFT, "@@ -17 +27,2 @@\n \n+    // the step\n"),
+        _file_diff(_SHIFT, "@@ -17,2 +27,3 @@\n /* the step\n+ * per call\n */\n"),
+        _file_diff(_SHIFT, "@@ -17,2 +27,3 @@\n /** Doc.\n+ * @param step the step\n */\n"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_blank_line_in_no_function_is_no_change() -> None:
-    """The controls of the test above: blank and whitespace lines in a C++, a Python, a
-    shell and a Go file leave no cause."""
-    diff = (
-        _SHIFT_DIFF
-        + _file_diff(_SHIFT, "@@ -17,0 +28,2 @@\n+\n+    \n")
-        + _file_diff(_CONF, "@@ -1,0 +2,2 @@\n+\n+\t\n")
-        + _file_diff(_RUN, "@@ -2 +2 @@\n-\n+  \n")
-        + _file_diff(_GO, "@@ -1,0 +2 @@\n+\n")
-    )
-    sym = await _shift_symbols(diff, _LaneRepo(ts_rows=True))
+async def test_a_line_in_no_function_that_holds_no_code_is_no_change(change: str) -> None:
+    """The controls of the test above, one change each below a line the hunk shows:
+    blank lines in any language, and a C++ `//`, prose or doxygen comment line,
+    leave no cause."""
+    sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert ([r["qualified_name"] for r in sym["rows"]], sym["causes"]) == (["DB::Shift::k"], [])
 
 
@@ -2043,7 +2054,7 @@ async def test_a_read_the_symbols_section_rests_on_that_raised_keeps_the_brief_o
     lists and folds: a read of them that raised is a cause and a failed read, so the brief
     is `unsettled` and not stored, and the next read builds it again. (The callers of a
     factory or constructor: in the wiring test.)"""
-    diff = _SHIFT_DIFF + _file_diff(_CONF, "@@ -1,0 +2 @@\n+\n")
+    diff = _SHIFT_DIFF + _file_diff(_CONF, "@@ -2,0 +3 @@\n+\n")
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT, _CONF])
 
     async def sections(down: str) -> dict[str, Any]:

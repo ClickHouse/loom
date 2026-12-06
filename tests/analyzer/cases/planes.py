@@ -672,6 +672,24 @@ async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
         pg_documents.head_revisions = real  # type: ignore[assignment]
 
 
+async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Stewardship's read of a document target's head. Under the Postgres authority it
+    reads deleted rows too and then asks Postgres for the heads, which this drive
+    answers with none."""
+    from server.knowledge.store import documents as D
+    from server.knowledge.store import pg_documents
+
+    async def _no_heads(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    real = pg_documents.head_hashes
+    pg_documents.head_hashes = _no_heads  # type: ignore[assignment]
+    try:
+        await D.document_heads(ORG, NS, ["doc://a"], ch=ch)
+    finally:
+        pg_documents.head_hashes = real  # type: ignore[assignment]
+
+
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
@@ -1059,12 +1077,16 @@ async def _namespace_in_use(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `loom.skills`: the acts a listing or a save folds over its
-    namespaces, one skill's acts, and the text of one revision; and what `skill.delete`
-    issues: the check for its unfinished removal and the removal of one revision's rows
-    and of a whole skill's."""
+    namespaces, the `delete` rows and last deciding acts a pack's listing folds, one
+    skill's acts, and the text of one revision; and what `skill.delete` issues: the
+    check for its unfinished removal and the removal of one revision's rows and of a
+    whole skill's."""
     from server.identity.store import skills as skills_repo
 
     await skills_repo.namespace_acts(ORG, [NS, "n2"], ch=ch)
+    await skills_repo.last_acts_but(
+        ORG, [NS, "n2"], ("save", "reject", "delete"), every=("delete",), ch=ch
+    )
     await skills_repo.skill_acts(ORG, NS, "deploy-notes", ch=ch)
     await skills_repo.body(ORG, NS, "deploy-notes", 1, 1, "0" * 64, ch=ch)
     await skills_repo.removal_unfinished(ORG, NS, "deploy-notes", 4, revision=2, ch=ch)
@@ -1228,12 +1250,44 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
-    cap reads and the list."""
+    cap reads and the list; then an evaluation's three reads, the source memories a rule
+    selects (one condition, then all eight, then under a narrowed scope), the
+    destination's rows at their keys and the copies the rule's runs proposed."""
+    from server.memory.domain.copy_rules import CopyRuleConditions
     from server.memory.store import copy_rules as store
+    from server.memory.store.reads import rows_at_keys
 
     await store.find(ORG, NS, "runbooks", ch=ch)
     await store.live_count(ORG, NS, ch=ch)
     await store.list_live(ORG, NS, 100, ch=ch)
+    every = {
+        "memory_type": "semantic",
+        "key_prefix": "runbook/",
+        "tags_all": ["runbook"],
+        "tags_any": ["oncall"],
+        "pinned": True,
+        "verified": True,
+        "updated_within_days": 30,
+        "agent": AGENT,
+    }
+    own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    for conditions, scope in (
+        ({"pinned": True}, WHOLE_NAMESPACE),
+        (every, WHOLE_NAMESPACE),
+        (every, own_user),
+    ):
+        await store.candidates(
+            ORG,
+            NS,
+            CopyRuleConditions.model_validate(conditions),
+            now=_DT,
+            scope=scope,
+            limit=1001,
+            ch=ch,
+        )
+    await rows_at_keys(ORG, "n2", ["k1", "k2"], ch=ch)
+    source_id = "00000000-0000-4000-8000-000000000001"
+    await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
 
 
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
@@ -1302,12 +1356,30 @@ async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads behind a suite's results: the heads with their case ids (every suite,
-    one suite) and the sets of one memory key under its suite."""
+    one suite) and the sets of one memory key under its suite. Then the reads behind a
+    proposal listing's checks: what each suite covers, and the counts of the listed
+    keys' sets."""
     from server.knowledge.store import suite_results, suites
 
     await suites.heads_with_ids(ORG, NS, ch=ch)
     await suites.heads_with_ids(ORG, NS, "billing", ch=ch)
     await suite_results.sets_for(ORG, NS, "billing/refunds", "billing", "a" * 64, 2, ch=ch)
+    await suites.selections(ORG, NS, ch=ch)
+    await suite_results.newest_counts(ORG, NS, ["billing/refunds", "billing/plans/pro"], ch=ch)
+
+
+async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a suite's pending drafts: one suite's with their text (all of them,
+    the ids a publish names), the count for every suite and for one, and the ids a
+    dismissal names."""
+    from server.knowledge.store import suite_drafts
+
+    ids = ["draft-0123456789ab", "draft-ba9876543210"]
+    await suite_drafts.pending(ORG, NS, "billing", ch=ch)
+    await suite_drafts.pending(ORG, NS, "billing", ids, ch=ch)
+    await suite_drafts.pending_counts(ORG, NS, ch=ch)
+    await suite_drafts.pending_counts(ORG, NS, "billing", ch=ch)
+    await suite_drafts.pending_ids(ORG, NS, "billing", ids, ch=ch)
 
 
 def cases() -> list[Case]:
@@ -1510,6 +1582,12 @@ def cases() -> list[Case]:
             {"storage_authority": ("clickhouse", "postgres")},
         ),
         Case(
+            "knowledge_document_heads",
+            "server.knowledge.store.documents",
+            _document_heads,
+            {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
             "session_brief_revision",
             "server.memory.store.session_briefs",
             _brief_revision,
@@ -1519,6 +1597,7 @@ def cases() -> list[Case]:
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),
+        Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
         Case(
             "plane_services",

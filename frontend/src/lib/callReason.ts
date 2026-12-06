@@ -51,11 +51,12 @@ export const PAGE_OP_MIN_ROLE = {
   // namespace may ask.
   "namespace.audit": "viewer",
   "mentor.brief": "viewer",
-  // The Assistant page's four reads.
+  // The Assistant page's five reads.
   "namespace.inventory": "viewer",
   "memory.inspect": "viewer",
   "knowledge.inspect": "viewer",
   "namespace.tune": "viewer",
+  "namespace.worklist": "viewer",
   // The Assistant page's chat: its route admits whom `assistant.ask` admits.
   "assistant.ask": "viewer",
   // The inspector's Rename and Pin; its and the Memories list's Restore, and the Review
@@ -149,10 +150,18 @@ export const PAGE_OP_MIN_ROLE = {
   "skill.save": "writer",
   "skill.delete": "admin",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
-  // an admin assigns from it.
+  // an admin assigns from it; the review dialog records a writer's review.
   "stewardship.list": "viewer",
   "stewardship.get": "viewer",
   "stewardship.assign": "admin",
+  "stewardship.review": "writer",
+  // The Copy rules page reads on open. A writer saves a rule and deletes their own; the
+  // server also lets an admin delete any rule. A writer previews a rule, and the server
+  // lets only its owner run it.
+  "memory.copy_rule.list": "viewer",
+  "memory.copy_rule.set": "writer",
+  "memory.copy_rule.delete": "writer",
+  "memory.copy_rule.run": "writer",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

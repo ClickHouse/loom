@@ -628,6 +628,51 @@ async def assigned_to(
     return [_source(r) for r in rows]
 
 
+# Rows one scan of the assigned sources returns; the scan resumes past the last.
+ASSIGNED_PAGE_SIZE = 1000  # not a setting: a bound on one statement
+
+
+class AssignedRow(NamedTuple):
+    """An active assigned source as the copy age scan reads it: its identity, when it
+    was created, and its org's SHA-256 in hex, which the scan orders and resumes by (an
+    org is up to 2,048 bytes, a worker's resume cursor 512 characters)."""
+
+    org: str
+    namespace: str
+    name: str
+    source_id: str
+    created_at: datetime
+    org_cursor: str
+
+
+async def assigned_sources_page(
+    after: tuple[str, str, str], *, ch: _CHClient | None = None
+) -> list[AssignedRow]:
+    """The active sources assigned to a worker subject, of every org, past `after` (an
+    org's hash, a namespace, a name) in that order, ASSIGNED_PAGE_SIZE at most: the
+    retirement worker's discovery, which reads no config, item or subject."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor "
+        f"FROM {TABLE} FINAL "
+        f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject != '' "
+        "AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) "
+        f"ORDER BY org_cursor, namespace, name LIMIT {ASSIGNED_PAGE_SIZE}",
+        params={"org_hash": after[0], "ns": after[1], "name": after[2]},
+    )
+    return [
+        AssignedRow(
+            str(r["org"]),
+            str(r["namespace"]),
+            str(r["name"]),
+            str(r["source_id"]),
+            as_aware_utc(r["created_at"]),
+            str(r["org_cursor"]),
+        )
+        for r in rows
+    ]
+
+
 class TurnHolder(NamedTuple):
     """Who holds a source's turn lease, since when, and whether the hold has lapsed, all
     on the lease store's clock."""
@@ -820,13 +865,15 @@ async def source_documents(
 
 async def copies_at(
     org: str, namespace: str, tag: str, uris: list[str], *, ch: _CHClient | None = None
-) -> set[str]:
-    """Which of `uris` hold a live document the sync wrote under `tag`: every one asked
-    for, however many the namespace holds."""
+) -> dict[str, bool]:
+    """Which of `uris` hold a live document the sync wrote under `tag`, every one asked
+    for however many the namespace holds, each with whether its metadata names the
+    host's document (`source_document_id`), which a search hit's `synced_from` needs."""
     if not uris:
-        return set()
+        return {}
     rows = await (ch or _default_client()).query_all(
-        "SELECT source_uri FROM loom.documents FINAL "
+        "SELECT source_uri, JSONExtractString(metadata, 'source_document_id') != '' AS named "
+        "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri IN {uris:Array(String)} AND has(tags, {tag:String}) "
         "AND actor = {actor:String} AND superseded_at IS NULL "
@@ -840,7 +887,7 @@ async def copies_at(
             "limit": len(set(uris)),
         },
     )
-    return {str(r["source_uri"]) for r in rows}
+    return {str(r["source_uri"]): bool(r["named"]) for r in rows}
 
 
 # A reference definition whose destination is a picture's bytes, as a native
@@ -1115,6 +1162,40 @@ async def assigned_held(
     return [str(r["source_uri"]) for r in rows]
 
 
+async def uploaded_copies(
+    org: str, addresses: list[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[dict[str, str]]:
+    """The live documents the sync wrote at these `(namespace, source_uri)` addresses,
+    each with its title and metadata, in one keyed read for a page of search hits. No
+    document text is read, and a document a member wrote at one of the addresses is
+    left out: only the sync's own row says where a copy came from."""
+    wanted = sorted(set(addresses))
+    if not wanted:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_uri, title, metadata FROM loom.documents FINAL "
+        "WHERE org = {org:String} "
+        "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
+        "AND actor = {actor:String} AND superseded_at IS NULL "
+        "LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "addresses": wanted,
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(wanted),
+        },
+    )
+    return [
+        {
+            "namespace": str(r["namespace"]),
+            "source_uri": str(r["source_uri"]),
+            "title": str(r.get("title") or ""),
+            "metadata": str(r.get("metadata") or ""),
+        }
+        for r in rows
+    ]
+
+
 async def count_assigned_copies(
     org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
 ) -> int:
@@ -1132,6 +1213,8 @@ async def count_assigned_copies(
 
 
 __all__ = [
+    "ASSIGNED_PAGE_SIZE",
+    "AssignedRow",
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
     "REVISIONS_PAGE",
@@ -1140,6 +1223,7 @@ __all__ = [
     "all_active_sources",
     "assigned_copies",
     "assigned_held",
+    "assigned_sources_page",
     "assigned_stored",
     "copies_at",
     "count_assigned_copies",
@@ -1162,6 +1246,7 @@ __all__ = [
     "source_documents",
     "source_revisions",
     "sources_in",
+    "uploaded_copies",
     "worker_history_exists",
     "worker_history_owners",
     "write_state",
