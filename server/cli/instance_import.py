@@ -973,7 +973,7 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     """The landing and row of source head `m`; None, counted, when the run leaves it out:
     a dropped user's, one a merge does not carry (`_live`), one whose key the target
     namespace holds or has held ("Held keys" in docs/operations/consolidation.md), one a
-    refusal refuses."""
+    refusal refuses, one too long for the target's regex patterns to check."""
     from server.memory.app import blacklist_guard
 
     if (d := run.by_source.get((m["org"], m["namespace"]))) is None:
@@ -988,9 +988,12 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     if _holds(run.held[t], run.reach.get(t, set()) if d.action == "merge" else set(), row):
         run.count(d, "memories_the_target_holds")
         return None
-    if await blacklist_guard.find_match(
-        org=d.target_org, namespace=d.target, value=row.value
-    ) or blacklist_guard.match_value(run.refusals.get((d.source_org, d.source), []), row.value):
+    hit = await blacklist_guard.find_match(org=d.target_org, namespace=d.target, value=row.value)
+    if hit is not None and not hit.pattern_id:  # no pattern matched: past the regex budget
+        run.count(d, "memories_too_long_to_check")
+        return None
+    refusals = run.refusals.get((d.source_org, d.source), [])
+    if hit or blacklist_guard.match_value(refusals, row.value):
         run.count(d, "memories_refused")
         return None
     return d, row

@@ -1245,16 +1245,19 @@ async def test_the_export_refuses_before_it_writes(
     """An erasure of a selected org that has not completed, an org or a namespace that
     selects nothing, and under the Postgres authority a namespace whose document
     publications are owed each refuse the export before it writes a bundle; an export that
-    fails after its first section, or that an erasure requested while it read refuses at
-    its end, leaves `--out` empty."""
+    fails after its first section, or that an erasure appearing while it read refuses at
+    its end, however early it was stamped, leaves `--out` empty."""
     from server.cli import instance_export as exp
     from server.core import pg
+    from server.core.ch import sequential_reads_active
     from server.knowledge.store import pg_documents
 
-    def erasure(org: str, status: str, ago: int = 3600) -> str:
+    # A literal id: clickhouse-local runs the setup again for every query. Each is
+    # stamped an hour ago, before the export starts.
+    def erasure(org: str, status: str) -> str:
         return (
             "INSERT INTO loom.erasure_requests (id, org, scope_type, status, requested_at, "
-            f"version) VALUES (generateUUIDv4(), '{org}', 'org', '{status}', now() - {ago}, 1)"
+            f"version) VALUES ('{uuid.uuid4()}', '{org}', 'org', '{status}', now() - 3600, 1)"
         )
 
     setup = [
@@ -1272,6 +1275,7 @@ async def test_the_export_refuses_before_it_writes(
 
     class Local:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            assert "erasure_requests" not in sql or sequential_reads_active()
             return run(setup, sql, params)
 
         async def query_one(self, sql: str, params: Any = None) -> Any:
@@ -1312,13 +1316,14 @@ async def test_the_export_refuses_before_it_writes(
     with pytest.raises(RuntimeError, match="cut off"):
         await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
     assert list(out.iterdir()) == []
-    # An erasure requested while the export reads refuses it at its end, which removes the
-    # bundle: it may hold what the erasure deletes. One requested before does not.
-    since = await exp.refuse_unfinished_erasures(Local(), ["acme"])
-    assert await exp.refuse_unfinished_erasures(Local(), ["acme"], since=since) >= since
+    # An erasure that appears while the export reads refuses it at its end, which removes
+    # the bundle: it may hold what the erasure deletes. One seen before it read does not.
+    seen = await exp.refuse_unfinished_erasures(Local(), ["acme"])
+    assert len(seen) == 1
+    await exp.refuse_new_erasures(Local(), ["acme"], seen)
 
     async def erased_meanwhile(*_: Any) -> Any:
-        setup.append(erasure("acme", "completed", ago=0))
+        setup.append(erasure("acme", "completed"))  # stamped before the export started
         return set()
 
     async def no_users(*_: Any) -> Any:
@@ -2133,6 +2138,60 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     )
     await imp._memories(run)
     assert written == ["k1", "k2"] and counted == ["memories_the_target_holds"]
+
+
+async def test_a_value_too_long_to_check_is_counted_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row the target's blacklist refuses is counted as refused; one too long for its
+    regex patterns to check, which no pattern matched, is counted apart and not written."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.memory.app import blacklist_guard, conflicts
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("memories") as sink:
+        for k in ("long", "secret", "plain"):
+            sink.write(_head("n", k, value=json.dumps(k)))
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    written: list[str] = []
+    counted: list[str] = []
+
+    async def held_keys(*_: Any, **__: Any) -> Any:
+        return {}
+
+    async def write(run: Any, d: Any, rows: list[Any]) -> None:
+        written.extend(r.memory_key for r in rows)
+
+    async def policy(*_: Any, **__: Any) -> str:
+        return "keep_both"
+
+    async def find_match(*, org: str, namespace: str, value: str) -> Any:
+        if "long" in value:
+            return blacklist_guard._over_budget(org, namespace, "org", 9, 9, alone=True)
+        if "secret" in value:
+            return SimpleNamespace(pattern_id="p-1")
+        return None
+
+    monkeypatch.setattr(imp, "_held_keys", held_keys)
+    monkeypatch.setattr(imp, "_write_memories", write)
+    monkeypatch.setattr(conflicts, "namespace_conflict_policy", policy)
+    monkeypatch.setattr(blacklist_guard, "find_match", find_match)
+    run: Any = SimpleNamespace(
+        bundle=Bundle.open(tmp_path / "b"),
+        ch=None,
+        held={},
+        reach={},
+        refusals={},
+        now=datetime(2026, 2, 1),
+        by_source={("acme", "n"): NsDecision("acme", "n", "acme", "n", "create")},
+        user_id=lambda o, u: u,
+        count=lambda d, what, n=1: counted.append(what),
+    )
+    await imp._memories(run)
+    assert written == ["plain"]
+    assert counted == ["memories_too_long_to_check", "memories_refused"]
 
 
 async def test_two_merges_into_one_namespace_land_an_address_once(

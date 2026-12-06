@@ -151,6 +151,10 @@ subjects: # "<org>/<subject>": rule
     merged row updates. The merge writes in calls of up to 500 rows, each oldest first:
     of two statements of one attribute in different calls the older can be written
     second, and then it retires nothing, so the pair stays as a conflict to review.
+- **Refused rows.** A row the target's blacklist or the source's refusals refuse is left
+  out, and the receipt counts it as `memories_refused`. One too long for the target's
+  regex patterns to check is counted as `memories_too_long_to_check`: remove those
+  patterns, or shorten the value on the source and export again, then import again.
 - **Merged rows.** The source's refusals that reach the source namespace refuse the rows
   it brings, and none is stored on the target's namespace. A merge writes the rows reads
   serve, active or conflicted (the target's admission judges the pair again): a row in
