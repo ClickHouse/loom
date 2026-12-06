@@ -196,6 +196,9 @@ class _State:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.head if key == "git_head" else ""
 
+    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        return {}  # no file held: each reads by its path
+
 
 def test_a_batch_reads_the_heads_names_and_answers_under_the_callers(mirror, monkeypatch) -> None:
     asked: list[list[str]] = []

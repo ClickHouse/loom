@@ -785,7 +785,8 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
 
     if input.name or input.names or input.clues:
         raise ValidationError("code.edit_context diff cannot be combined with name, names or clues")
-    names = changed_line_names(input.diff)
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    names = await _source_lines(CodeRepo(), org, ns, changed_line_names(input.diff))
     if not names:
         raise ValidationError(
             "code.edit_context diff changes no line of a source file it keeps: send a unified "
@@ -803,6 +804,24 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
     out = await handle_code_edit_context(asked)
     out.names_not_read = names[EDIT_CONTEXT_MAX_NAMES:]
     return out
+
+
+async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> list[str]:
+    """The `path:line` names in files the index reads definitions from, as the review
+    brief counts source (`is_lane`): by the language the index recorded for the file, or
+    by its path for a file the index does not hold. Docs and plain config take none of
+    the reads a diff's names get."""
+    from server.code.app.index.ingest_parse import detect_lang, is_lane
+
+    paths = {name: name.rsplit(":", 1)[0] for name in names}
+    rows = await repo.file_rows_for_paths(org, ns, list(dict.fromkeys(paths.values())))
+
+    def source(path: str) -> bool:
+        lang = rows[path]["lang"] if path in rows else detect_lang(path, b"")
+        return is_lane(path, lang)
+
+    kept = {path for path in set(paths.values()) if source(path)}
+    return [name for name in names if paths[name] in kept]
 
 
 async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutput:

@@ -108,17 +108,27 @@ def test_a_path_longer_than_a_name_is_refused_by_its_name() -> None:
 
 
 def test_files_without_definitions_name_no_line() -> None:
-    """Files the index reads no definitions from, and paths a `path:line` cannot spell,
-    take none of the eight reads; CMake, which reads as config by extension, keeps its."""
+    """Files the index reads no definitions from take none of the eight reads: by the
+    language it recorded for a file it holds, else by the path. A templated manifest, a
+    YAML only its text marks as one, reads by its recorded language."""
+    import asyncio
+
+    from server.code.app.index.ingest_parse import detect_lang, is_lane
+    from server.code.app.symbol import symbol as h
 
     def changed(path: str) -> str:
         return f"--- a/{path}\n+++ b/{path}\n@@ -3 +3 @@\n-x\n+y\n"
 
-    skipped = ["docs/a.md", "docs/b.mdx", "web/a.html", "notes.txt", "Makefile"]
-    skipped += ["deploy/values.yaml", "schemas/1.sql", "go.mod"]
-    read = ["pkg/a/x.py", "cmake/x.cmake", "CMakeLists.txt", "web/a.ts"]
-    named = changed_line_names("".join(changed(p) for p in skipped + read))
-    assert named == [f"{p}:3" for p in read]
+    template = "deploy/c/templates/pod.yaml"
+    lang = detect_lang(template, b"apiVersion: v1\nkind: Pod\nname: {{ .Values.name }}\n")
+    assert is_lane(template, lang) and not is_lane(template, detect_lang(template, b""))
+    skipped = ["docs/a.md", "docs/b.mdx", "web/a.html", "notes.txt", "deploy/values.yaml"]
+    read = ["pkg/a/x.py", "cmake/x.cmake", "CMakeLists.txt", "web/a.ts", template]
+    names = changed_line_names("".join(changed(p) for p in skipped + read))
+    repo = EditRepo([GET_IN_X], langs={template: lang})
+    assert asyncio.run(h._source_lines(repo, "o", "n", names)) == [f"{p}:3" for p in read]
+    # a path a `path:line` name cannot spell names no line at all
+    assert changed_line_names(changed("Makefile")) == []
     # nine docs hunks ahead of the code: the read still goes to the code's line
     docs = "--- a/docs/a.md\n+++ b/docs/a.md\n" + "".join(
         f"@@ -{n} +{n} @@\n-a\n+b\n" for n in range(1, 18, 2)

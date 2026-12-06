@@ -43,11 +43,13 @@ GET_IN_X = edit_row("get-x", "pkg.a.x::Reader::get", "pkg/a/x.py")
 
 
 class EditRepo:
-    """The code repository reads `code.edit_context` makes, answered from `rows`; it records
-    the names looked up, the bodies read and the files whose definitions were read."""
+    """The code repository reads `code.edit_context` makes, answered from `rows` and the
+    file languages `langs` names; it records the names looked up, the bodies read and
+    the files whose definitions were read."""
 
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
+    def __init__(self, rows: list[dict[str, Any]], langs: dict[str, str] | None = None) -> None:
         self.rows = rows
+        self.langs = langs or {}  # a file's recorded language where its path does not say it
         self.lookups: list[str] = []
         self.bodies: list[str] = []
         self.file_reads: list[str] = []
@@ -68,7 +70,10 @@ class EditRepo:
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[str, dict[str, Any]]:
-        return {p: {} for p in paths if any(r["path"] == p for r in self.rows)}
+        from server.code.app.index.ingest_parse import detect_lang
+
+        held = {r["path"] for r in self.rows} | set(self.langs)
+        return {p: {"lang": self.langs.get(p) or detect_lang(p, b"")} for p in paths if p in held}
 
     async def paths_by_suffix(
         self, org: str, ns: str, suffixes: list[str], **_kw: Any
