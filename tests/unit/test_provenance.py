@@ -78,9 +78,12 @@ def test_capture_origin_is_signed_and_first_write_ignores_body_value(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("schema_version", "expected"), [(124, ""), (125, "claude-code")])
-async def test_capture_origin_waits_until_every_live_replica_understands_it(
-    monkeypatch: pytest.MonkeyPatch, schema_version: int, expected: str
+@pytest.mark.parametrize(
+    ("instance_ids", "expected"),
+    [(["legacy"], ""), (["ccp1-current"], "claude-code"), (["ccp1-current", "legacy"], "")],
+)
+async def test_capture_origin_waits_until_every_live_replica_reports_support(
+    monkeypatch: pytest.MonkeyPatch, instance_ids: list[str], expected: str
 ) -> None:
     from server.core import instances
     from server.memory.app.provenance import capture_origin_for_write
@@ -90,11 +93,17 @@ async def test_capture_origin_waits_until_every_live_replica_understands_it(
     monkeypatch.setattr(settings, "deployment", "rolling-test")
 
     async def live_rows(_ch):
-        return [{"schema_version": schema_version}]
+        return [{"instance_id": instance_id, "schema_version": 128} for instance_id in instance_ids]
 
     monkeypatch.setattr(instances, "read_live", live_rows)
     assert await capture_origin_for_write() == expected
     set_current_auth(None)
+
+
+def test_instance_id_advertises_capture_provenance_capability() -> None:
+    from server.core.instances import CAPTURED_CONFLICT_PROVENANCE_MARKER, instance_id
+
+    assert instance_id().startswith(CAPTURED_CONFLICT_PROVENANCE_MARKER)
 
 
 def test_memory_version_builder_carries_capture_origin() -> None:

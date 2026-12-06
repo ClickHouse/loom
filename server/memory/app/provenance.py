@@ -39,7 +39,7 @@ def capture_origin() -> str:
 
 
 async def capture_origin_for_write() -> str:
-    """Enable captured-row provenance only after a fresh read sees no N-1 replica."""
+    """Enable captured-row provenance only after each live replica reports support."""
     from server.core import instances
     from server.core.ch import get_client
     from server.settings import settings
@@ -50,7 +50,12 @@ async def capture_origin_for_write() -> str:
         except Exception as e:  # noqa: BLE001 — unknown replica versions disable capture provenance
             log.warning("captured memory provenance disabled: replica versions unavailable: %s", e)
             return ""
-        if not live or any(int(row.get("schema_version") or 0) < 125 for row in live):
+        if not live or any(
+            not str(row.get("instance_id") or "").startswith(
+                instances.CAPTURED_CONFLICT_PROVENANCE_MARKER
+            )
+            for row in live
+        ):
             return ""
     return capture_origin()
 

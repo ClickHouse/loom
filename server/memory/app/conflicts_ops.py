@@ -308,6 +308,7 @@ async def handle_conflicts_resolve(
     input: ConflictsResolveInput,
     *,
     expected_sha256: dict[str, str] | None = None,
+    write_fence_locked: set[str] | None = None,
 ) -> ConflictsResolveOutput:
     """Three decision paths:
 
@@ -347,6 +348,13 @@ async def handle_conflicts_resolve(
     # resolve keeps live change only their status, as on memory.verify: no event.
     ns = input.namespace
     if input.decision == "revise":
+
+        def skip_locked(row: Any) -> bool:
+            locked = expected_sha256 is not None and _bulk_loser_is_locked(row, input.memory_id)
+            if locked and write_fence_locked is not None:
+                write_fence_locked.add(str(row.memory_id))
+            return locked
+
         tombstoned = await conflicts_repo.tombstone_ids(
             input.org,
             peers,
@@ -354,13 +362,7 @@ async def handle_conflicts_resolve(
             now,
             namespace=ns,
             expected_sha256=expected_sha256,
-            skip=(
-                lambda row: (
-                    _bulk_loser_is_locked(row, input.memory_id)
-                    if expected_sha256 is not None
-                    else None
-                )
-            ),
+            skip=skip_locked if expected_sha256 is not None else None,
         )
         expected_peers = set(expected_sha256 or {}) & set(peers)
         if expected_sha256 is not None and len(tombstoned) != len(expected_peers):
@@ -577,7 +579,8 @@ async def _resolve_current_bulk_pair(
             return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
         if await resolver_queue.under_erasure(input.org):
             return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
-        return await handle_conflicts_resolve(
+        write_fence_locked: set[str] = set()
+        resolved = await handle_conflicts_resolve(
             ConflictsResolveInput(
                 org=input.org,
                 namespace=input.namespace,
@@ -591,7 +594,15 @@ async def _resolve_current_bulk_pair(
                 item.memory_id: item.memory_sha256,
                 item.peer_id: item.peer_sha256,
             },
+            write_fence_locked=write_fence_locked,
         )
+        if write_fence_locked:
+            return _bulk_accept_result(
+                item,
+                "failed",
+                "A memory lock protects this pair from bulk acceptance",
+            )
+        return resolved
 
 
 async def _bulk_memory_pair(

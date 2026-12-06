@@ -715,11 +715,14 @@ async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(ch: Any
     assert int(audit_rows[0]["n"]) == 1
 
 
-@pytest.mark.parametrize(("schema_version", "expected_origin"), [(124, ""), (125, "claude-code")])
+@pytest.mark.parametrize(
+    ("instance_ids", "expected_origin"),
+    [(["legacy"], ""), (["ccp1-current"], "claude-code"), (["ccp1-current", "legacy"], "")],
+)
 async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(
     ch: Any,
     monkeypatch: pytest.MonkeyPatch,
-    schema_version: int,
+    instance_ids: list[str],
     expected_origin: str,
 ) -> None:
     import server.memory.store as memory_repo
@@ -735,8 +738,8 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(
     from server.memory.store.conflicts import count_conflict_backlog
     from server.settings import settings
 
-    async def current_replicas(_ch: Any) -> list[dict[str, int]]:
-        return [{"schema_version": schema_version}]
+    async def current_replicas(_ch: Any) -> list[dict[str, Any]]:
+        return [{"schema_version": 128, "instance_id": instance_id} for instance_id in instance_ids]
 
     monkeypatch.setattr(instances, "read_live", current_replicas)
     monkeypatch.setattr(settings, "deployment", "resolver-rollout-test")
@@ -902,7 +905,8 @@ async def test_bulk_accept_respects_loser_delete_lock_at_write_fence(
     loser = await memory_repo.get_by_id(
         old["id"], org=org, namespace=NS, scope=WHOLE_NAMESPACE, fresh=True, strong=True
     )
-    assert accepted.results[0].status == "stale"
+    assert accepted.results[0].status == "failed"
+    assert accepted.results[0].reason == "A memory lock protects this pair from bulk acceptance"
     assert loser is not None and loser.tombstoned_at is None
     assert loser.lock_mode == lock_mode
 

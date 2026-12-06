@@ -218,8 +218,12 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
     called: list[tuple[ConflictsResolveInput, dict[str, str] | None]] = []
 
     async def resolve(
-        inp: ConflictsResolveInput, *, expected_sha256: dict[str, str] | None = None
+        inp: ConflictsResolveInput,
+        *,
+        expected_sha256: dict[str, str] | None = None,
+        write_fence_locked: set[str] | None = None,
     ) -> ConflictsResolveOutput:
+        assert write_fence_locked == set()
         called.append((inp, expected_sha256))
         return ConflictsResolveOutput(
             resolved=True, decision="revise", affected_memory_ids=[inp.peer_id or ""]
