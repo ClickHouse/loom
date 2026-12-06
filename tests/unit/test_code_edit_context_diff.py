@@ -96,12 +96,29 @@ def test_a_diff_is_sent_alone(other) -> None:
 def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
     deleted = "--- a/gone.py\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x = 1\n"
     for diff in (deleted, "not a diff"):
-        with pytest.raises(ValidationError, match="changes no line of a file it keeps"):
+        with pytest.raises(ValidationError, match="changes no line of a source file it keeps"):
             run_edit_context(EditRepo([]), diff=diff)
 
 
 def test_a_path_longer_than_a_name_is_refused_by_its_name() -> None:
-    path = "a" * 1025
+    path = "a" * 1022 + ".py"
     diff = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-x\n+y\n"
     with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*at most 1024"):
         run_edit_context(EditRepo([]), diff=diff)
+
+
+def test_files_without_definitions_name_no_line() -> None:
+    """Docs, config, SQL and paths a `path:line` cannot spell take none of the eight reads."""
+
+    def changed(path: str) -> str:
+        return f"--- a/{path}\n+++ b/{path}\n@@ -3 +3 @@\n-x\n+y\n"
+
+    paths = ["docs/a.md", "Makefile", "deploy/values.yaml", "schemas/1.sql", "pkg/a/x.py"]
+    assert changed_line_names("".join(changed(p) for p in paths)) == ["pkg/a/x.py:3"]
+    # nine docs hunks ahead of the code: the read still goes to the code's line
+    docs = "--- a/docs/a.md\n+++ b/docs/a.md\n" + "".join(
+        f"@@ -{n} +{n} @@\n-a\n+b\n" for n in range(1, 18, 2)
+    )
+    out = run_edit_context(EditRepo([GET_IN_X]), diff=docs + changed("pkg/a/x.py"))
+    assert [t.name for t in out.edit_targets] == ["pkg/a/x.py:3"]
+    assert not out.names_not_read

@@ -788,8 +788,8 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
     names = changed_line_names(input.diff)
     if not names:
         raise ValidationError(
-            "code.edit_context diff changes no line of a file it keeps: send a unified diff "
-            "with its file headers (--- a/path, +++ b/path) and hunks"
+            "code.edit_context diff changes no line of a source file it keeps: send a unified "
+            "diff with its file headers (--- a/path, +++ b/path) and hunks"
         )
     try:
         asked = CodeEditContextInput.model_validate(

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from server.code.api.models_symbol import CodeSymbolOutput
+from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolOutput
 from server.observability import degradations
 from server.settings import settings
 
@@ -101,7 +101,6 @@ def run_edit_context(
     repo: EditRepo, after: Callable[[], None] | None = None, **fields: Any
 ) -> CodeSymbolOutput:
     """`code.edit_context` over `repo`; `after()` runs in the same loop once it answers."""
-    from server.code.api.models_symbol import CodeEditContextInput
     from server.code.app.symbol import outline
     from server.code.app.symbol import symbol as h
 
