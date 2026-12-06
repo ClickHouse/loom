@@ -210,6 +210,11 @@ def test_a_subject_spelling_an_account_in_another_case_is_that_account() -> None
     kate = [_account("acme", "kate", "kate@x"), _ns("acme", "team", "x")]
     p = _plan(kate, subjects={"\u212aATE", "x"}, rules={"subjects": {"acme/x": "drop"}})
     assert any("'\u212aATE' holds grants" in x for x in p.problems), p.problems
+    # A subject that keeps an account's non-ASCII capital reaches it by the account's tie.
+    emile = [_account("acme", "Émile", "e@x"), _ns("acme", "team", "x")]
+    p = _plan(emile, subjects={"ÉMILE", "x"}, rules={"subjects": {"acme/x": "drop"}})
+    assert p.problems == []
+    assert p.subject_map()[("acme", "ÉMILE")] == p.subject_map()[("acme", "Émile")] == "Émile"
     # Two accounts that fold alike leave the spelling to the map.
     two = [*rows, _account("acme", "Alice", "alice2@x")]
     p = _plan(two, subjects={"ALICE", "x"}, rules={"subjects": {"acme/x": "drop"}})
@@ -851,6 +856,9 @@ def test_one_namespace_brings_the_accounts_its_grants_name() -> None:
     kelvin = [{"org": "acme", "namespace": "team", "subject": "\u212aATE"}]
     kate = [*rows, _account("acme", "kate", "k@x")]
     assert select_namespaces(kate, kelvin, ["team"]) == {"acme": ["alice", "team"]}
+    # An owner stored as an account with a non-ASCII capital spells it: the account's tie.
+    emile = [*rows, _account("acme", "Émile", "e@x"), _ns("acme", "notes", "Émile")]
+    assert select_namespaces(emile, [], ["notes"]) == {"acme": ["notes", "Émile"]}
 
 
 def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
@@ -1017,6 +1025,7 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         "VALUES ('t', 'team', 'bob', 'viewer', 'active', 1), "
         "('t', 'team', 'Bob', 'viewer', 'active', 1), "  # the gate folds it onto bob
         "('t', 'team', 'émile', 'viewer', 'active', 1), "  # the gate admits Émile by it
+        "('t', 'Émile', 'Émile', 'admin', 'active', 1), "  # and by its own tie
         "('t', 'team', 'eve@x', 'viewer', 'active', 1), "
         "('t', 'team', 'dan@x', 'viewer', 'active', 1), "  # SCIM deactivated, no account
         "('t', 'team', 'cy@x', 'viewer', 'active', 1), "  # the contact of a revoked account

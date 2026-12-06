@@ -268,6 +268,14 @@ def gate_fold(subject: str) -> str:
     return subject.translate(_ASCII_LOWER)
 
 
+def gate_keys(name: str) -> set[str]:
+    """The keys under which the gate matches a stored subject's `gate_fold` to account
+    `name`: the handle a person signs in with, lowered by `str.lower()`, and the account's
+    own tie, lowered as ClickHouse does (`gate_fold`). They differ only for a non-ASCII
+    capital."""
+    return {name.lower(), gate_fold(name)}
+
+
 def is_account(row: Mapping[str, Any]) -> bool:
     """A namespace row someone signs in as: its owner is itself, and it holds a password
     or single sign-on made it."""
@@ -722,7 +730,8 @@ def _plan_subjects(o: _Org, accounts: set[str], subjects: list[str]) -> list[Sub
     accounts' own decisions."""
     folded: dict[str, list[str]] = {}
     for name in accounts:
-        folded.setdefault(name.lower(), []).append(name)
+        for key in gate_keys(name):
+            folded.setdefault(key, []).append(name)
     chosen = {s.subject: s for s in o.plan.subjects if s.source_org == o.org}
     spelled = []
     for subject in subjects:

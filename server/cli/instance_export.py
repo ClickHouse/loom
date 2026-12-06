@@ -161,8 +161,9 @@ def select_namespaces(
     handle or by contact email, so the plan can place every subject they name: on the
     source, single sign-on by an account's contact email reaches that account (a link's
     email is the contact of the account it links). A stored owner or subject is folded as
-    the gate folds it (`gate_fold`)."""
-    from server.cli.instance_plan import gate_fold, is_account
+    the gate folds it (`gate_fold`), and matched to each spelling the gate holds for an
+    account (`gate_keys`)."""
+    from server.cli.instance_plan import gate_fold, gate_keys, is_account
 
     out: dict[str, set[str]] = {}
     for r in rows:
@@ -180,7 +181,7 @@ def select_namespaces(
                 named.setdefault(str(g["org"]), set()).add(gate_fold(str(g["subject"])))
         for r in rows:
             org, name = str(r["org"]), str(r["namespace"])
-            spelled = {name.lower(), str(r.get("contact_email") or "").lower()}
+            spelled = gate_keys(name) | gate_keys(str(r.get("contact_email") or ""))
             if is_account(r) and exported_namespace(r) and (spelled - {""}) & named.get(org, set()):
                 out.setdefault(org, set()).add(name)
     return {org: sorted(names) for org, names in out.items()}
