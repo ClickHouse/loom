@@ -128,6 +128,10 @@ class Note:
 class Extraction:
     entities: list[Entity] = field(default_factory=list)
     relations: list[Relation] = field(default_factory=list)
+    # Relations of a declared type a parser dropped because an endpoint is a span of the
+    # note that the model's answer lists as no entity. An endpoint with no stated type
+    # cannot be checked against the relation's signature, so it is counted, not typed.
+    untyped_endpoint_relations: int = 0
 
 
 class ExtractorUnavailable(RuntimeError):
@@ -564,6 +568,7 @@ class SpansArm:
         self.version = span_model
         self._model: Any = None
         self._schema: Any = None
+        self.extra: dict[str, Any] = {"untyped_endpoint_relations": 0}
 
     def load(self) -> None:
         try:
@@ -583,12 +588,15 @@ class SpansArm:
         found = self._model.extract(
             text, self._schema, threshold=self._threshold, include_spans=True
         )
-        return parse_span_output(text, found)
+        got = parse_span_output(text, found)
+        self.extra["untyped_endpoint_relations"] += got.untyped_endpoint_relations
+        return got
 
 
 def parse_span_output(text: str, found: dict[str, Any]) -> Extraction:
     """The span model's answer as spans of `text`. A relation endpoint keeps the model's
-    own span and takes its type from an entity with the same text; one with none is dropped."""
+    own span and takes its type from an entity with the same text; a relation with an
+    endpoint that has none is dropped and counted."""
     entities = sorted(
         {
             Entity(int(e["start"]), int(e["end"]), kind)
@@ -600,6 +608,7 @@ def parse_span_output(text: str, found: dict[str, Any]) -> Extraction:
     )
     type_of = {text[e.start : e.end].lower(): e.type for e in entities}
     relations: list[Relation] = []
+    untyped = 0
     for key, pairs in (found.get("relation_extraction") or {}).items():
         rel_type = key.split(":", 1)[0].strip()
         if rel_type not in RELATION_SIGNATURE:
@@ -608,13 +617,14 @@ def parse_span_output(text: str, found: dict[str, Any]) -> Extraction:
             head_type = type_of.get(str(pair["head"]["text"]).lower())
             tail_type = type_of.get(str(pair["tail"]["text"]).lower())
             if head_type is None or tail_type is None:
+                untyped += 1  # the model's endpoints are spans of the note
                 continue
             head = Entity(int(pair["head"]["start"]), int(pair["head"]["end"]), head_type)
             tail = Entity(int(pair["tail"]["start"]), int(pair["tail"]["end"]), tail_type)
             relation = Relation(head, rel_type, tail)
             if signature_allows(relation) and relation not in relations:
                 relations.append(relation)
-    return Extraction(entities, relations)
+    return Extraction(entities, relations, untyped)
 
 
 _CHAT_PROMPT = """\
@@ -646,7 +656,7 @@ class ChatArm:
         self.version = model
         self._client: Any = None
         # Each reply, so a parser change can rescore the arm without the model.
-        self.extra: dict[str, Any] = {"chat_replies": []}
+        self.extra: dict[str, Any] = {"chat_replies": [], "untyped_endpoint_relations": 0}
 
     def _ask(self, text: str) -> str:
         body = {
@@ -679,14 +689,18 @@ class ChatArm:
         try:
             reply = self._ask(text)
             self.extra["chat_replies"].append(reply)
-            return parse_chat_reply(text, reply)
+            got = parse_chat_reply(text, reply)
         except Exception as e:  # noqa: BLE001 — one bad reply skips its note, not the run
             raise NoteSkipped(f"{type(e).__name__}: {e}") from e
+        self.extra["untyped_endpoint_relations"] += got.untyped_endpoint_relations
+        return got
 
 
 def parse_chat_reply(text: str, reply: str) -> Extraction:
     """The reply's last non-empty JSON object as spans of `text`; an entity not found in the
-    note is dropped. Some models print an empty object before the answer."""
+    note is dropped. Some models print an empty object before the answer. A relation binds
+    its endpoints to listed entities; one that names a span of the note the reply lists as
+    no entity is dropped and counted."""
     decoder, objects, brace = json.JSONDecoder(), [], reply.index("{")
     while brace >= 0:
         try:
@@ -714,15 +728,20 @@ def parse_chat_reply(text: str, reply: str) -> Extraction:
                 break
             at = lowered.find(surface.lower(), at + 1)
     relations: list[Relation] = []
+    untyped = 0
     for raw in data.get("relations") or []:
-        head = by_surface.get(str(raw.get("head", "")).lower())
-        tail = by_surface.get(str(raw.get("tail", "")).lower())
+        names = [str(raw.get(side, "")).lower() for side in ("head", "tail")]
+        head, tail = by_surface.get(names[0]), by_surface.get(names[1])
         if head is None or tail is None or raw.get("type") not in RELATION_SIGNATURE:
+            unbound = [n for n in names if n not in by_surface]
+            # A tuple compares: a `type` that is no string names no declared relation.
+            if unbound and raw.get("type") in RELATION_TYPES:
+                untyped += all(n and n in lowered for n in unbound)
             continue
         relation = Relation(head, str(raw["type"]), tail)
         if signature_allows(relation) and relation not in relations:
             relations.append(relation)
-    return Extraction(sorted(taken, key=lambda e: e.start), relations)
+    return Extraction(sorted(taken, key=lambda e: e.start), relations, untyped)
 
 
 # Loom stores a relation lemmatised ("owned_by" -> "own_by"); the verbs that state a
@@ -917,6 +936,7 @@ class LoomStatedArm(LoomExtractArm):
         super().__init__(notes, base_url, run)
         self._spans = spans
         self.extra["round_trip_lost"] = []
+        self.extra["untyped_endpoint_relations"] = 0
 
     def load(self) -> None:
         super().load()
@@ -925,6 +945,7 @@ class LoomStatedArm(LoomExtractArm):
 
     def _write(self, note: Note, namespace: str) -> tuple[Entity, ...] | list[Entity]:
         got = self._spans.extract(note.text)
+        self.extra["untyped_endpoint_relations"] += got.untyped_endpoint_relations
         self._written = got.relations[:8]  # memory.set takes at most 8
         self._post(
             "memory.set",

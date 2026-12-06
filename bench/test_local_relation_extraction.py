@@ -15,6 +15,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import local_relation_extraction as lre
 
 E = lre.Entity
+RESULTS = pathlib.Path(__file__).resolve().parent / "results"
+
+
+def _committed(run: str) -> pathlib.Path:
+    return RESULTS / f"local_relation_extraction_{run}.json"
 
 
 def _note(text: str, entities: list[lre.Entity], relations: list[lre.Relation]) -> lre.Note:
@@ -134,6 +139,87 @@ def test_a_span_model_answer_becomes_spans_and_drops_untyped_or_undeclared_relat
     got = lre.parse_span_output(TEXT, found)
     assert got.entities == [API, DB]
     assert got.relations == [lre.Relation(API, "depends_on", DB)]
+    assert got.untyped_endpoint_relations == 1, "the pair whose tail is typed nowhere"
+
+
+UNLISTED_TAIL = json.dumps(
+    {
+        "entities": [{"text": "checkout-api", "type": "service"}],
+        "relations": [
+            {"head": "checkout-api", "type": "depends_on", "tail": "ledger-db"},
+            {"head": "checkout-api", "type": "depends_on", "tail": "orders-postgres"},
+            {"head": "checkout-api", "type": "deployed_to", "tail": "ledger-db"},
+        ],
+    }
+)
+
+
+def test_a_chat_relation_whose_endpoint_is_listed_as_no_entity_is_dropped_and_counted() -> None:
+    got = lre.parse_chat_reply(TEXT, UNLISTED_TAIL)
+    assert got.entities == [API] and got.relations == []
+    # Only the declared relation whose unlisted endpoint the note holds: `orders-postgres`
+    # is not in the note and `deployed_to` is not a declared relation.
+    assert got.untyped_endpoint_relations == 1
+    listed = lre.parse_chat_reply(
+        TEXT, UNLISTED_TAIL.replace("}],", '}, {"text": "ledger-db", "type": "datastore"}],', 1)
+    )
+    assert listed.relations == [lre.Relation(API, "depends_on", DB)]
+    assert listed.untyped_endpoint_relations == 0
+
+
+def test_a_span_relation_whose_endpoint_is_listed_as_no_entity_is_dropped_and_counted() -> None:
+    head = {"text": "checkout-api", "start": 0, "end": 12}
+    tail = {"text": "ledger-db", "start": 24, "end": 33}
+    found = {
+        "entities": {"service": [head]},
+        "relation_extraction": {
+            "depends_on": [{"head": head, "tail": tail}],
+            "deployed_to": [{"head": head, "tail": tail}],
+        },
+    }
+    got = lre.parse_span_output(TEXT, found)
+    assert got.entities == [API] and got.relations == []
+    assert got.untyped_endpoint_relations == 1
+
+
+def test_a_model_arm_reports_the_relations_it_dropped_for_an_untyped_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def model_server(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": UNLISTED_TAIL}}]})
+
+    chat = lre.ChatArm("http://model.test/v1", "m", 5)
+    chat._client = httpx.Client(transport=httpx.MockTransport(model_server))
+    monkeypatch.setattr(lre, "build_arm", lambda name, notes, args: chat)
+    result = lre.run_arm("chat", [GOLD, GOLD], argparse.Namespace())
+    assert result["untyped_endpoint_relations"] == 2
+    assert (result["relation_recall"], result["relation_false_positives"]) == (0.0, 0)
+
+    head = {"text": "checkout-api", "start": 0, "end": 12}
+    tail = {"text": "ledger-db", "start": 24, "end": 33}
+    found = {
+        "entities": {"service": [head]},
+        "relation_extraction": {"depends_on": [{"head": head, "tail": tail}]},
+    }
+    spans = lre.SpansArm("model", 0.5)
+    spans._model = types.SimpleNamespace(extract=lambda text, schema, **kw: found)
+    spans.extract(TEXT)
+    assert spans.extra["untyped_endpoint_relations"] == 1
+
+    # Loom stated writes the span model's candidates, so it reports what that answer lost.
+    stated = lre.LoomStatedArm([GOLD], "http://loom.test", "run", spans)
+    stated._post = lambda op, body: {"rows": []}
+    stated.extract(TEXT)
+    assert stated.extra["untyped_endpoint_relations"] == 1
+
+
+def test_the_committed_chat_replies_hold_twelve_relations_with_an_untyped_endpoint() -> None:
+    notes = lre.load_notes(lre.FIXTURE)
+    arm = json.loads(_committed("chat").read_text())["arms"][0]
+    got = [lre.parse_chat_reply(n.text, r) for n, r in zip(notes, arm["chat_replies"], strict=True)]
+    assert sum(g.untyped_endpoint_relations for g in got) == 12
+    # Each is one reply's, and every such endpoint is a span of its note by the count's rule.
+    assert sum(1 for g in got if g.untyped_endpoint_relations) == 12
 
 
 def test_an_arm_whose_model_cannot_be_loaded_is_reported_unavailable() -> None:
