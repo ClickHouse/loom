@@ -751,19 +751,12 @@ async def _blacklist(run: _Run, d: NsDecision, patterns: list[dict[str, Any]]) -
 
 
 async def _grants(run: _Run) -> None:
-    """Each live source grant under its mapped subject, by the import: on a created
-    namespace, and on a merged one when the map carries its grants. Never written: a
-    dropped subject's, a subject's the source revoked, one the person already holds at
-    that role or higher, one a target admin revoked from them. The person is matched as
-    the gate matches them (`gate_fold`): a grant under a verified spelling admits, and a
-    revocation under any spelling the directory ties to the subject reaches them, as
-    does the row the import would write, in any case of its ASCII letters. A grant is
-    written as `grants.create` writes one: under its subject for the target (a verified
-    email's handle), with a request on that row to raise a grant the person holds past
-    the new role still pending; it answers any other request on the row, a request to
-    join included. One under another spelling stays for the target's admins. Its version
-    is above the row's as read and as this run last wrote it, so a change made since the
-    run began does not outrank it, while one made after the read does."""
+    """Each live source grant under its mapped subject, by the import, on a created
+    namespace and on a merged one that carries its grants, as "Grants" in
+    docs/operations/consolidation.md says: written as `grants.create` writes one, with
+    the person matched as the gate matches them (`gate_fold`). Its version is above the
+    row's as read and as this run last wrote it, so a change made since the run began
+    does not outrank it, while one made after the read does."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
     from server.identity.store import grants as grants_repo
     from server.operations.base import grant_rank
@@ -979,11 +972,8 @@ def _actor(run: _Run, org: str, value: Any) -> str:
 async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     """The landing and row of source head `m`; None, counted, when the run leaves it out:
     a dropped user's, one a merge does not carry (`_live`), one whose key the target
-    namespace holds or has held, one a refusal refuses. So a resumed run writes nothing
-    back over what someone wrote there since, nor a merge over the target's own: under
-    `newest_wins` a merged key counts as held as far as a same-key write reaches, for the
-    same user in any agent and session, and, for a row with no user, for anyone; a
-    namespace definition, which no other write of its key retires, only for itself."""
+    namespace holds or has held ("Held keys" in docs/operations/consolidation.md), one a
+    refusal refuses."""
     from server.memory.app import blacklist_guard
 
     if (d := run.by_source.get((m["org"], m["namespace"]))) is None:
@@ -1232,14 +1222,10 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
 def _deletion_refusal(
     run: _Run, firsts: Mapping[str, NsDecision], r: Mapping[str, Any]
 ) -> tuple[NsDecision, dict[str, Any] | None] | None:
-    """Source refusal `r` where the writes it refuses on the source now land, with the
-    landing it is counted under, or None in place of the row when that landing leaves it
-    out; None when none of this run's landings takes it. One of a namespace and its users
-    lands with the namespace, under the mapped user, and a user's org-wide one in the
-    target org under the mapped user (counted with its namespace's landing, else the org's
-    first): a dropped user's do not land. A merge stores only a named user's: the target
-    namespace's rows with no user, and the namespace as a whole, are not the source's to
-    refuse for."""
+    """Source refusal `r` where the writes it refuses on the source now land ("Deletion
+    refusals" in docs/operations/consolidation.md), with the landing it is counted under
+    (its namespace's, else the org's first), or None in place of the row when that
+    landing leaves it out; None when none of this run's landings takes it."""
     org, kind = str(r["org"]), str(r["scope_kind"])
     org_wide = kind == "user_id"
     d = run.by_source.get((org, str(r["namespace" if org_wide else "scope_value"])))
@@ -1262,13 +1248,11 @@ def _deletion_refusal(
 
 
 async def _deletion_refusals(run: _Run) -> None:
-    """The source's deletion refusals (`_deletion_refusal`), written once the content is:
-    a source row a later deletion's fingerprint matches lands as the source served it,
-    and every write after the import is refused as on the source. A refusal the target
-    holds is not written again, nor one the bundle holds twice (a ClickHouse source keeps
-    repeats) or two source rows land as. The receipt counts each source row of a landing
-    this run writes once: as landed (`deletion_refusals`), as one the target held before
-    the run, or as left out. One of a namespace the run does not land is not counted."""
+    """The source's deletion refusals (`_deletion_refusal`), written once the content is,
+    each once: not one the target holds, nor one the bundle holds twice (a ClickHouse
+    source keeps repeats) or two source rows land as. The receipt counts each source row
+    of a landing this run writes once: landed, held by the target before the run, or
+    left out."""
     firsts: dict[str, NsDecision] = {}
     for (org, _), d in run.by_source.items():
         firsts.setdefault(org, d)

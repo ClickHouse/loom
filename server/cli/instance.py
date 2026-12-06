@@ -57,16 +57,21 @@ def register_instance_cli(sub: Any) -> None:
 
 def _cmd_export(args: argparse.Namespace) -> int:
     from server.cli._ch import reads, run_connected
+    from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
     from server.cli.instance_bundle import BundleError
     from server.cli.instance_export import export
 
     async def _run(ch: Any) -> dict[str, Any]:
-        return await export(ch, orgs=args.orgs, namespaces=args.namespaces, out=args.out)
+        # SIGTERM unwinds the export too, so its writer removes what it wrote.
+        out = export(ch, orgs=args.orgs, namespaces=args.namespaces, out=args.out)
+        return await cancel_on_sigterm(out)
 
     try:
         m = run_connected(_run, org_free=reads("exports the selected orgs' rows"))
     except BundleError as e:
         raise SystemExit(str(e)) from None
+    except Terminated:
+        raise SystemExit(TERMINATED_EXIT) from None
     for org, names in m["namespaces"].items():
         print(f"{org}: {len(names)} namespace(s)")
     for name, s in m["sections"].items():

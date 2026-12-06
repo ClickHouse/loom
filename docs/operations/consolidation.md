@@ -55,8 +55,9 @@ search once the embedding worker's next full pass embeds them
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. An export
-   that fails removes what it wrote. Like a dump, the export writes no audit row per
-   memory it reads.
+   that stops on an error, Ctrl-C or SIGTERM removes what it wrote; one killed outright
+   leaves files no import accepts, so delete that directory. Like a dump, the export
+   writes no audit row per memory it reads.
 
 4. Plan, on the target. The dry run reads the target, prints each decision and refuses
    the plan while anything is unresolved:
