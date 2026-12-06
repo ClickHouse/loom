@@ -9,7 +9,7 @@ from time import monotonic
 from typing import Any
 
 from server.core.ch import CHClient, get_client, query_tag
-from server.core.ch_errors import error_code
+from server.core.ch_errors import error_code, is_shared_memory_limit, is_too_many_queries
 from server.core.ch_names import database, qualify
 from server.core.errors import OverloadedError
 from server.core.leases import LOCK_INSERT, LOCK_RELEASE, key_exists
@@ -51,15 +51,28 @@ class LatchUnavailable(RuntimeError):
 
 
 class LatchUnreadable(LatchUnavailable):
-    """The store was busy or did not answer within the proof's deadline: the proof ended
-    without a decision, and a later one may reach it."""
+    """The proof ran past its deadline, or the store was too busy to run one of its
+    statements (no pool slot; ClickHouse short of shared memory or at its limit of
+    queries). It ended without a decision, and a later proof may reach one."""
 
 
 def _refusal(error: Exception) -> LatchUnavailable:
-    # Out of time or without a pool slot, the proof says nothing about the latch. Every
-    # other failure may be the store's own answer, so it refuses as a set latch does.
-    if isinstance(error, TimeoutError | OverloadedError):
+    # Out of time, or with a statement the store was too busy to run, the proof says
+    # nothing about the latch. Too busy is the client's `OverloadedError` (no pool slot)
+    # or ClickHouse's own answer: short of shared memory, or at its limit of queries. The
+    # client maps only the first of those to `OverloadedError`, and not inside a
+    # coordination session, so both are also read from the driver's error: a busy store
+    # gets the same answer in or out of a session.
+    if (
+        isinstance(error, TimeoutError | OverloadedError)
+        or is_shared_memory_limit(error)
+        or is_too_many_queries(error)
+    ):
         return LatchUnreadable()
+    # Every other failure refuses as a set latch does. A query's own memory limit is that
+    # statement's refusal. Keeper lost, a read-only table and an insert of unknown status
+    # concern the latch's own store and may need an operator. A connection failure or a
+    # lost coordination session leaves unknown what the store answered.
     return LatchUnavailable()
 
 

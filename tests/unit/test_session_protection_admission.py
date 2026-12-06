@@ -7,7 +7,7 @@ from functools import partial
 from unittest.mock import AsyncMock
 
 import pytest
-from clickhouse_connect.driver.exceptions import OperationalError
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.auth.session_protection import request_declaration
 from server.core.ch import acquire_slot
@@ -182,11 +182,47 @@ async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, 
     assert world.counts["barrier"] == 20 and not world.leases
 
 
+async def test_a_store_short_of_shared_memory_refuses_retryably_and_admits_nothing(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when a proof one of whose statements ClickHouse had no shared memory for is
+    answered 409 or admitted. Inside the proof's coordination session that refusal is the
+    driver's error, not the client's `OverloadedError`."""
+    world = mirror_latch_world
+    query_one = world.query_one
+    short = True
+
+    async def read(sql, params=None):
+        if short and sql == mirror_latch._LATCH:
+            world.route("latch")
+            raise DatabaseError(
+                "Code: 241. DB::Exception: (total) memory limit exceeded: private detail. "
+                "(MEMORY_LIMIT_EXCEEDED)"
+            )
+        return await query_one(sql, params)
+
+    monkeypatch.setattr(world, "query_one", read)
+    op = OPERATIONS_BY_NAME["memory.set_from_messages"]
+    with request_declaration({"headers": []}):
+        with pytest.raises(BackendUnavailableError) as caught:
+            await gates.session_content(op, None)
+        refusal = caught.value
+        assert refusal.status_code == 503 and refusal.headers() == {"Retry-After": "5"}
+        assert classified(refusal.to_detail(), refusal.status_code) == UNREADABLE
+        assert refusal.__cause__ is None and refusal.__suppress_context__
+        # The proof stopped at the latch read: no barrier was written and nothing is kept.
+        assert world.calls == ["engines", "latch"] and not world.enabled and not world.leases
+
+        short = False
+        assert await gates.session_content(op, None) is None
+    assert world.counts["barrier"] == 1 and not world.leases
+
+
 async def test_a_connection_lost_mid_proof_keeps_the_constant_refusal(
     monkeypatch, mirror_latch_world
 ):
-    """Fails when a failure other than a deadline or a full pool turns retryable: the store
-    may have answered, so the proof refuses as a set latch does."""
+    """Fails when a connection failure turns retryable: the store may have answered, so the
+    proof refuses as a set latch does."""
     world = mirror_latch_world
     execute = world.execute
 

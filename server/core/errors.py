@@ -443,9 +443,10 @@ class BackendUnavailableError(LoomServerError):
     60 s either way), or a credit retraction's mutation check or a session-protection
     proof that was not read asks for 5 s.
 
-    The proof is not read when it runs past its deadline or one of its statements finds
-    every pooled connection busy. The session-content gate runs it before the body is
-    read, so resending that refusal is safe on any op.
+    The proof is not read when it runs past its deadline, or when the store is too busy
+    to run one of its statements: every pooled connection in use, or ClickHouse short of
+    shared memory or at its limit of simultaneous queries. The session-content gate runs
+    it before the body is read, so resending that refusal is safe on any op.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

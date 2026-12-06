@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from clickhouse_connect.driver.exceptions import OperationalError
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.core import request_work
 from server.core.ch import (
@@ -222,7 +222,8 @@ async def test_diagnostic_logger_failure_cannot_replace_the_privacy_refusal(monk
 @pytest.mark.parametrize("operation", [store.enabled, store.ensure])
 async def test_a_proof_that_timed_out_or_found_no_slot_is_unreadable(operation, monkeypatch):
     """Fails when a proof that read nothing is classed with a refusal of what was read,
-    or when a failure outside the two classes stops being that constant refusal."""
+    or when distrusted evidence, a connection failure, the client's statement deadline or
+    a lost coordination session stops being that constant refusal."""
     for error in (
         TimeoutError("private timeout"),
         OverloadedError("every ClickHouse connection of this process is busy; retry shortly"),
@@ -250,6 +251,42 @@ async def test_a_proof_that_timed_out_or_found_no_slot_is_unreadable(operation, 
         monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=error))
         worlds.append(world)
     for world in worlds:
+        with pytest.raises(store.LatchUnavailable) as refused:
+            await operation(ch=world)
+        assert type(refused.value) is store.LatchUnavailable
+        assert not world.enabled and not world.leases
+
+
+@pytest.mark.parametrize("operation", [store.enabled, store.ensure])
+async def test_a_statement_clickhouse_was_too_busy_to_run_is_unreadable(operation, monkeypatch):
+    """Fails when ClickHouse short of shared memory, or at its limit of queries, answers
+    as a set latch because the statement ran inside a coordination session, where the
+    error stays the driver's; or when the statement's own memory limit, or a state of the
+    latch's own store, turns retryable."""
+    for busy in (
+        "Code: 241. DB::Exception: (total) memory limit exceeded: private detail",
+        "Code: 241. DB::Exception: Memory limit (for user) exceeded: private detail",
+        "Code: 241. DB::Exception: User memory limit exceeded: private detail",
+        "Code: 202. DB::Exception: Too many simultaneous queries. Maximum: 100",
+    ):
+        world = KeeperWorld()
+        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=DatabaseError(busy)))
+        with pytest.raises(
+            store.LatchUnreadable, match="^Session protection state could not be confirmed$"
+        ):
+            await operation(ch=world)
+        assert not world.enabled and not world.leases
+
+    for own in (
+        "Code: 241. DB::Exception: Query memory limit exceeded: private detail",
+        "Code: 241. DB::Exception: Memory limit (for query) exceeded: private detail",
+        "Code: 225. DB::Exception: Cannot use any of provided ZooKeeper nodes",
+        "Code: 999. DB::Exception: Session expired",
+        "Code: 242. DB::Exception: Table is in readonly mode",
+        "Code: 319. DB::Exception: Unknown status, client must retry",
+    ):
+        world = KeeperWorld()
+        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=DatabaseError(own)))
         with pytest.raises(store.LatchUnavailable) as refused:
             await operation(ch=world)
         assert type(refused.value) is store.LatchUnavailable
