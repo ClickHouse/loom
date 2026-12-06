@@ -27,6 +27,10 @@ from tests.unit.test_code_test_gate import intel as intel  # the handler tests t
         ("TestCache::teardown_method", True),
         ("teardown_module", True),
         ("Handle::__del__", True),
+        ("CacheTest::tearDownAfterClass", True),
+        ("oneTimeTearDown", True),
+        ("teardown_file", True),
+        ("Repo::~Repo", True),
         ("CacheTest::asyncTearDown", True),
         ("CacheTest::test_teardown_flushes", False),
         ("Suite_case_Test::TestBody", False),
@@ -66,7 +70,7 @@ def test_only_a_test_that_uses_the_change_itself_says_must_run() -> None:
     # the brief's run_first lists the one test tied to the change and counts the leads
     out = tg.run_first(g.tests, tests_total=g.tests_total, must_run_total=1, tests_unnamed=0)
     assert [t["test_path"] for t in out["tests"]] == ["tests/test_close.py"]
-    assert out["leads_left_out"] == 2
+    assert out["others_left_out"] == 2
     # a coverage run and a changed test file keep their rows `must_run`
     measured = tg.build_gate(
         tg.GateInputs(

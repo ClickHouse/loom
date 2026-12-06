@@ -604,8 +604,8 @@ run commands are never one test. A test of several files names its first five in
 (`run`, with `run_unknown: true` when the gate knows none) and the gate's `why` and
 `evidence` for its first file. The brief reads the gate's first 200 rows.
 `must_run_left_out` counts the `must_run` files the gate holds under none of the five, and
-`leads_left_out` the gate's other test files under none of them, every one that does not say
-`must_run` (its leads, and the stem partners that are not named after an edited module),
+`others_left_out` the gate's other test files under none of them, every one that does not
+say `must_run` (its leads, and the stem partners that are not named after an edited module),
 which `code.test_gate` lists or counts. `note` says both, and says plainly when no test is
 tied to the change itself. A file past those 200 rows and a lead the gate cut are counted
 whatever their run command, and the gate's count of cut leads is a lower bound. The row says
@@ -623,7 +623,7 @@ among those the brief reads is neither listed nor counted. The row is advice no 
 rests on: a read of the gate that raised keeps the brief unstored, and a refused read, or a
 gate that lists and counts no test, leaves the row out. A gate that names no `must_run`
 test, or only deleted ones, but counts other tests or the leads it cut gives a row with no
-tests, their count in `leads_left_out` and a `note` that no test is tied to the change
+tests, their count in `others_left_out` and a `note` that no test is tied to the change
 itself. A brief stored with no `run_first` row says nothing of the tests to run first:
 `code.test_gate` lists them.
 

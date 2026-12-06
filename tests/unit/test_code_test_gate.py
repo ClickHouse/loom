@@ -265,7 +265,7 @@ def test_run_first_lists_only_tests_tied_to_the_change_in_the_gates_order() -> N
     # a test of one file names no `test_paths`
     assert "test_paths" not in out["tests"][1] and out["tests"][1]["run_unknown"]
     # 5 of the 9 rows are listed; 4 leads and the 3 cut ones are left out
-    assert (out["must_run_left_out"], out["leads_left_out"]) == (0, 7)
+    assert (out["must_run_left_out"], out["others_left_out"]) == (0, 7)
     assert (
         out["note"]
         == "3 test(s) tied to the change; 7 other test file(s) left out: code.test_gate lists or counts them"
@@ -273,12 +273,12 @@ def test_run_first_lists_only_tests_tied_to_the_change_in_the_gates_order() -> N
     # with more must-run tests than the list holds, the rest are counted
     must = [_gate_row(f"pkg/m{i}/m_test.go", "coverage", True) for i in range(7)]
     many = tg.run_first(must, tests_total=7, must_run_total=7, tests_unnamed=0)
-    assert (many["must_run_left_out"], many["leads_left_out"]) == (2, 0)
+    assert (many["must_run_left_out"], many["others_left_out"]) == (2, 0)
     assert many["note"] == "5 test(s) tied to the change, 2 more tied file(s) left out"
     # a gate cut by its own limit: the rows it did not return are left out too
     cut = tg.run_first(rows[:2], tests_total=9, must_run_total=4, tests_unnamed=3)
     assert len(cut["tests"]) == 1
-    assert (cut["must_run_left_out"], cut["leads_left_out"]) == (2, 8)
+    assert (cut["must_run_left_out"], cut["others_left_out"]) == (2, 8)
 
 
 def test_run_first_of_leads_only_names_none_and_says_so() -> None:
@@ -289,7 +289,7 @@ def test_run_first_of_leads_only_names_none_and_says_so() -> None:
         _gate_row("src/x/tests/check_x.cpp", "static_call", False),
     ]
     out = tg.run_first(leads, tests_total=2, must_run_total=0, tests_unnamed=4)
-    assert out["tests"] == [] and (out["must_run_left_out"], out["leads_left_out"]) == (0, 6)
+    assert out["tests"] == [] and (out["must_run_left_out"], out["others_left_out"]) == (0, 6)
     assert out["note"] == (
         "no test is tied to the change itself; 6 other test file(s) left out: code.test_gate lists or counts them"
     )
@@ -329,7 +329,7 @@ def test_run_first_counts_a_row_past_the_gates_tests_whatever_its_command() -> N
     pkg = [_gate_row(f"pkg/a/f{i}_test.go", "changed_test", True) for i in range(3)]
     past = tg.run_first(pkg, tests_total=5, must_run_total=5, tests_unnamed=0)
     assert len(past["tests"]) == 1
-    assert (past["must_run_left_out"], past["leads_left_out"]) == (2, 0)
+    assert (past["must_run_left_out"], past["others_left_out"]) == (2, 0)
 
 
 def test_run_first_names_five_paths_of_a_test_and_counts_all() -> None:

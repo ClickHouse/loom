@@ -864,7 +864,7 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
         ],
         "test_paths_total": 2,
     }
-    assert (first["must_run_left_out"], first["leads_left_out"]) == (0, 9)
+    assert (first["must_run_left_out"], first["others_left_out"]) == (0, 9)
     assert first["note"] == (
         "1 test(s) tied to the change; 9 other test file(s) left out: code.test_gate lists or counts them"
     )
@@ -1257,12 +1257,12 @@ async def test_a_test_file_the_pr_deletes_is_neither_listed_nor_counted() -> Non
     for deletion in (_DELETING, bare, renamed):
         row = await _run_first_of(with_deleted, dataclasses.replace(_OPEN, diff=deletion))
         assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
-        assert (row["must_run_left_out"], row["leads_left_out"]) == (0, 9)
+        assert (row["must_run_left_out"], row["others_left_out"]) == (0, 9)
     only_deleted = _answering(
         tests=[_DELETED_ROW], tests_total=4, must_run_total=2, tests_unnamed=0
     )
     row = await _run_first_of(only_deleted, dataclasses.replace(_OPEN, diff=_DELETING))
-    assert row["tests"] == [] and (row["must_run_left_out"], row["leads_left_out"]) == (1, 2)
+    assert row["tests"] == [] and (row["must_run_left_out"], row["others_left_out"]) == (1, 2)
 
 
 @pytest.mark.asyncio
@@ -1277,7 +1277,7 @@ async def test_a_merged_prs_deleted_tests_are_read_off_its_own_diff() -> None:
         diff=rb.reversed_diff(_DELETING),
     )
     assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
-    assert (row["must_run_left_out"], row["leads_left_out"]) == (0, 9)
+    assert (row["must_run_left_out"], row["others_left_out"]) == (0, 9)
 
 
 @pytest.mark.asyncio
@@ -1285,7 +1285,7 @@ async def test_a_gate_that_names_no_test_but_counts_cut_leads_gives_a_row_of_the
     row = await _run_first_of(
         _answering(tests=[], tests_total=0, must_run_total=0, tests_unnamed=7)
     )
-    assert row["tests"] == [] and row["leads_left_out"] == 7
+    assert row["tests"] == [] and row["others_left_out"] == 7
     assert row["note"].startswith("no test is tied to the change itself; 7 other test file(s)")
 
 

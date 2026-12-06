@@ -788,10 +788,11 @@ test reaches the change only through another definition says `false`: a test hel
 of two or more calls, a call of the function a touched nested function is defined in (which
 need not run the nested one), or an override or a subclass, as a test double is. So does one
 whose only use of the change is a teardown: a destructor (`~Name` in C++), Python's
-`__del__` or an xUnit teardown hook (`tearDown`, `TearDown`, `teardown_method`), matched by
-its whole name. A teardown runs under every test of its class, so its use of the change
-points at no one test to run first. In a shell test, the `tearDown` of shunit2 and the
-`teardown` of bats match by name too. The other `stem_partner` rows, and the `test_map` and
+`__del__` or a test framework's teardown hook (`tearDown`, `TearDown`, `tearDownClass`,
+`tearDownAfterClass`, `teardown_method`), matched by its whole name. A teardown runs under
+every test of its class, so its use of the change points at no one test to run first. In a
+shell test, shunit2's `tearDown` and `oneTimeTearDown` and bats' `teardown` and
+`teardown_file` match by name too. The other `stem_partner` rows, and the `test_map` and
 `file_neighbor` rows, say `false` too. Those rows may not run the changed code, and a caller
 with a budget can leave them out. A coverage run or a changed test file makes a row `true`
 whatever the call chains say.

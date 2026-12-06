@@ -1676,7 +1676,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "in `collapsed`), "
         "tests (first a run_first row: the first five must_run tests "
         "code.test_gate lists for the diff, one per test with its why and "
-        "evidence, `must_run_left_out` and `leads_left_out` counting the "
+        "evidence, `must_run_left_out` and `others_left_out` counting the "
         "must_run and the other test files (the leads and stem partners) "
         "under none of them (code.test_gate lists up to 200 rows, and counts "
         "the leads it cuts), a `note` saying both or that no test is tied to "

@@ -116,17 +116,18 @@ def is_test_named(path: str) -> bool:
 
 # the whole name: `TearDownReleasesConnections` is a test of a teardown, not one
 _TEARDOWN_RE = re.compile(
-    r"~.+|__del__|(async)?tear_?down(class|module|testsuite|testcase)?"
-    r"|teardown_(method|function|class|module)",
+    r"~.+|__del__|(async|onetime)?tear_?down(class|module|testsuite|testcase|afterclass)?"
+    r"|teardown_(method|function|class|module|file)",
     re.IGNORECASE,
 )
 
 
 def is_teardown(qualified_name: str) -> bool:
     """Whether a definition tears an object or a test down, by the rule of its language: a
-    C++ destructor (`~Name`: no other language puts `~` in a name), Python's `__del__`, and
-    an xUnit teardown hook (`tearDown`, `TearDown`, `tearDownClass`, `teardown_method`,
-    `asyncTearDown`), by its whole name."""
+    C++ destructor or a C# finalizer (`~Name`), Python's `__del__`, and a test framework's
+    teardown hook (`tearDown`, `TearDown`, `tearDownClass`, `tearDownAfterClass`,
+    `teardown_method`, `asyncTearDown`, and shell's `oneTimeTearDown` and `teardown_file`),
+    by its whole name."""
     name = re.split(r"::|\.", qualified_name or "")[-1]
     return bool(_TEARDOWN_RE.fullmatch(name))
 
@@ -325,7 +326,7 @@ def run_first(
     runs by the same command. A test carries its first row's path, `why` and `evidence`, and
     its run command; a test of several files names the first `_PATHS_SHOWN` and counts them
     all. `must_run_left_out` counts the gate's `must_run` files under no listed test, and
-    `leads_left_out` its other test files under none, every one that does not say
+    `others_left_out` its other test files under none, every one that does not say
     `must_run`, which `code.test_gate` lists or counts; `note` says both, and says plainly
     when no test is tied to the change. `tests_total`, `must_run_total` and `tests_unnamed`
     are the gate's counts of the rows `tests` was cut from: a row past `tests` and a lead
@@ -334,14 +335,14 @@ def run_first(
     shown = [r for rows in listed for r in rows]
     tied = sum(1 for r in shown if r.get("must_run"))
     left = must_run_total - tied
-    leads = tests_total + tests_unnamed - must_run_total - (len(shown) - tied)
+    others = tests_total + tests_unnamed - must_run_total - (len(shown) - tied)
     if listed:
         note = f"{len(listed)} test(s) tied to the change"
         note += f", {left} more tied file(s) left out" if left else ""
     else:
         note = "no test is tied to the change itself"
-    if leads:
-        note += f"; {leads} other test file(s) left out: code.test_gate lists or counts them"
+    if others:
+        note += f"; {others} other test file(s) left out: code.test_gate lists or counts them"
     return {
         "tests": [
             {
@@ -362,7 +363,7 @@ def run_first(
             for rows in listed
         ],
         "must_run_left_out": left,
-        "leads_left_out": leads,
+        "others_left_out": others,
         "note": note,
     }
 
@@ -433,23 +434,23 @@ def use_nodes(impacted: dict[str, dict[str, Any]]) -> set[str]:
     return uses - helpers
 
 
-def _is_lead(row: dict[str, Any], uses: set[str]) -> bool:
+def _is_lead(row: dict[str, Any], must: set[str]) -> bool:
     """Whether a row is a lead (the module docstring says why): a neighbour, a test-map
-    row, or a `static_call` row outside `uses` (the files with a test that uses the change
+    row, or a `static_call` row outside `must` (the files with a test that uses the change
     itself); never the named file."""
     if "named_for" in row:
         return False
     return row["why"] in (FILE_NEIGHBOR, TEST_MAP) or (
-        row["why"] == STATIC_CALL and row["test_path"] not in uses
+        row["why"] == STATIC_CALL and row["test_path"] not in must
     )
 
 
-def _must_run(row: dict[str, Any], uses: set[str]) -> bool:
+def _must_run(row: dict[str, Any], must: set[str]) -> bool:
     """Whether a row's test is tied to the change itself: not a lead, and not a stem
     partner (tied by a file name alone) unless it is the file named after an edited
     module. A lead may be cut at `SHORT_LIST`; a row that says `must_run` never is, and
     the order puts every such row first."""
-    return not _is_lead(row, uses) and (row["why"] != STEM_PARTNER or "named_for" in row)
+    return not _is_lead(row, must) and (row["why"] != STEM_PARTNER or "named_for" in row)
 
 
 # What ties a test-map row's test to the edited file, the surest first: the two changed
@@ -520,7 +521,7 @@ def _test_rows(
             add(p, CHANGED_TEST, evidence="in the diff")
     static, linked = static_test_files(inp.impacted)
     chains = {f["path"]: f for f in static}
-    uses = {str(f["path"]) for f in static if f["must"]}  # their rows are no leads
+    must = {str(f["path"]) for f in static if f["must"]}  # their rows are no leads
     # a lead whose test uses the change through a helper comes before a longer chain or a
     # teardown
     helped = {str(f["path"]) for f in static if f["uses"] and not f["node"].get("teardown")}
@@ -578,7 +579,7 @@ def _test_rows(
     # 7. tests that call other definitions of the edited files, while the list is short:
     # about the file, not about any touched definition. Beside a stronger row they fill
     # the list; with nothing but leads every one is a candidate for the cut below.
-    only_leads = all(_is_lead(r, uses) for r in rows.values())
+    only_leads = all(_is_lead(r, must) for r in rows.values())
     for n in inp.neighbors if len(rows) < SHORT_LIST else ():
         if not only_leads and len(rows) >= SHORT_LIST:
             break
@@ -590,11 +591,11 @@ def _test_rows(
             callees=callees,
         )
 
-    order = partial(_row_order, rank=rank, map_class=map_class, uses=uses, helped=helped)
+    order = partial(_row_order, rank=rank, map_class=map_class, must=must, helped=helped)
     ordered = sorted(rows.values(), key=order)
     for r in ordered:
-        r["must_run"] = _must_run(r, uses)
-    leads = [r for r in ordered if _is_lead(r, uses)]
+        r["must_run"] = _must_run(r, must)
+    leads = [r for r in ordered if _is_lead(r, must)]
     if len(leads) <= SHORT_LIST:
         return ordered, linked, 0
     # More than a short list of leads: the strongest are named beside every other row. A
@@ -604,7 +605,7 @@ def _test_rows(
     shown = {
         id(r) for r in leads[:SHORT_LIST] if r["why"] != FILE_NEIGHBOR or order(r)[:-1] != tied
     }
-    kept = [r for r in ordered if not _is_lead(r, uses) or id(r) in shown]
+    kept = [r for r in ordered if not _is_lead(r, must) or id(r) in shown]
     return kept, linked, len(ordered) - len(kept)
 
 
@@ -613,7 +614,7 @@ def _row_order(
     *,
     rank: dict[str, tuple[int, int]],
     map_class: dict[str, int],
-    uses: set[str],
+    must: set[str],
     helped: set[str],
 ) -> tuple[Any, ...]:
     """A row named after an edited module stands at `_NAMED_ORDER` unless its kind is
@@ -630,8 +631,8 @@ def _row_order(
     hop = _COCHANGE_HOP if cochange else r.get("hop")
     return (
         min(kind, _NAMED_ORDER) if "named_for" in r else kind,
-        _is_lead(r, uses),
-        _is_lead(r, uses) and r["test_path"] not in helped,
+        _is_lead(r, must),
+        _is_lead(r, must) and r["test_path"] not in helped,
         hop is None,
         float(hop or 0),
         -rank.get(r["test_path"], (0, 0))[0],
