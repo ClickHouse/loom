@@ -1368,3 +1368,21 @@ async def test_cross_agent_import_does_not_overwrite_foreign_saved_embedding(
     out = await h.handle_conversation_import(req)
     assert out.stored is True
     assert stored_embs == []
+
+
+def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
+    """Quoted secret assignments containing escaped quotes or trailing escaped
+    backslashes must be redacted in full without leaking the suffix."""
+    from server.cli._transcript_exports import redact_secrets
+
+    s1 = redact_secrets('{"password": "prefix\\"remaining-secret", "ok": "yes"}')
+    assert "remaining-secret" not in s1
+    assert '"ok": "yes"' in s1
+
+    s2 = redact_secrets("{'token': 'pre\\'suf', 'safe': '1'}")
+    assert "suf" not in s2
+    assert "'safe': '1'" in s2
+
+    s3 = redact_secrets('{"secret": "abc\\\\", "next": "keep"}')
+    assert "abc" not in s3
+    assert '"next": "keep"' in s3
