@@ -538,34 +538,35 @@ unchanged text included). A snapshot copy whose resource changed upstream since 
 copied takes the current text on that read, and its `copied_at` moves. A source with more
 such copies than the bound takes several passes, its turns marking `pass bound reached`
 (the dashboard's Incomplete) meanwhile. A copy whose rewrite the store refuses keeps its
-older text, and its entry records `refused_at`: it is read again at its refresh interval
-from then, never on every turn, and a snapshot's is not read again for the keys alone.
-The entry's `copied_at` is when the stored text last matched the worker's, which an
-access check never moves; a search hit serves it as the copy's `synced_from.synced_at`. A
-process runs up to `knowledge_source_worker_turn_concurrency` worker sources' turns at
-once (default 1, one after another), and a turn sends up to
-`knowledge_source_worker_copy_concurrency` copies and checks at once (default 1, one at a
-time), in one channel share per worker of the two settings' product, which Loom's live
-reads never wait on. Once a request ends the turn, no new one starts; those in flight
-finish and their answers apply, but an upstream denial retires its copy only when no
-other request ended the turn before its authority was read again. That share guards only
-Loom's own channel slots: on the worker, a copy, a check and a live read take the same
-`read_limits.concurrent` and `concurrent_per_org` slots. Raising either setting is the
-operator's step, sized so that each worker's `concurrent_per_org` is at least the turn
-concurrency times the copy concurrency plus room for the org's live reads and setup
-proofs, and twice that product where a manual `loom knowledge sync` runs beside the
-background pass (or a lease handover overlaps two passes); below that, live reads answer
-`overloaded`, and a turn whose own request answers `overloaded` ends. Every other copy
-whose access was last confirmed more than half of `knowledge_source_acl_stale_seconds`
-ago is checked with `/v1/check-access`, which returns the digest only. Resources without
-a copy go first, then the stored copies by oldest confirmation, in that order of
-starting. Copies count against the pass's mirror document bound, each taking its place
-before it is sent and giving it back when no document arrives, so the copies in flight
-never spend more than the bound has left; checks count against its time alone, so a
-worker source's turn still starts once other mirrored sources have used up the bound, and
-only its due copies wait for a pass with room. A copy's address is fixed by its source ID
-and its resource, and a registration's selection never changes, so every stored copy
-belongs to a selected resource.
+older text, and its entry records `refused_at`: while that is newer than its `copied_at`,
+it is read again at its refresh interval from the refusal, never on every turn, and a
+snapshot's is not read again for the keys alone; a `refused_at` older than `copied_at`
+(an older build wrote the copy since, keeping the entry) is ignored. The entry's
+`copied_at` is when the stored text last matched the worker's, which an access check
+never moves; a search hit serves it as the copy's `synced_from.synced_at`. A process runs
+up to `knowledge_source_worker_turn_concurrency` worker sources' turns at once (default
+1, one after another), and a turn sends up to `knowledge_source_worker_copy_concurrency`
+copies and checks at once (default 1, one at a time), in one channel share per worker of
+the two settings' product, which Loom's live reads never wait on. Once a request ends the
+turn, no new one starts; those in flight finish and their answers apply, but an upstream
+denial retires its copy only when no other request ended the turn before its authority
+was read again. That share guards only Loom's own channel slots: on the worker, a copy, a
+check and a live read take the same `read_limits.concurrent` and `concurrent_per_org`
+slots. Raising either setting is the operator's step, sized so that each worker's
+`concurrent_per_org` is at least the turn concurrency times the copy concurrency plus
+room for the org's live reads and setup proofs, and twice that product where a manual
+`loom knowledge sync` runs beside the background pass (or a lease handover overlaps two
+passes); below that, live reads answer `overloaded`, and a turn whose own request answers
+`overloaded` ends. Every other copy whose access was last confirmed more than half of
+`knowledge_source_acl_stale_seconds` ago is checked with `/v1/check-access`, which
+returns the digest only. Resources without a copy go first, then the stored copies by
+oldest confirmation, in that order of starting. Copies count against the pass's mirror
+document bound, each taking its place before it is sent and giving it back when no
+document arrives, so the copies in flight never spend more than the bound has left;
+checks count against its time alone, so a worker source's turn still starts once other
+mirrored sources have used up the bound, and only its due copies wait for a pass with
+room. A copy's address is fixed by its source ID and its resource, and a registration's
+selection never changes, so every stored copy belongs to a selected resource.
 
 Capacity: within the mirrored phase of each `knowledge_source_sync` pass, which native
 mirrored sources share, a process runs up to `knowledge_source_worker_turn_concurrency`

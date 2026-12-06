@@ -389,6 +389,30 @@ async def test_a_snapshot_copy_read_for_its_keys_takes_the_current_text(world) -
     assert datetime.fromisoformat(kept["copied_at"]) >= before
 
 
+@pytest.mark.parametrize("refused_after_copy", [True, False])
+def test_a_refusal_holds_back_a_copy_without_its_keys_only_until_a_later_write(
+    refused_after_copy,
+) -> None:
+    """Fails when a `refused_at` older than `copied_at` (an older build wrote the copy
+    since, without the keys, and kept the entry) still holds the copy back for a full
+    interval, or when a refusal newer than the copy no longer does."""
+    now = datetime.now(UTC)
+    copied, refused = now - timedelta(seconds=120), now - timedelta(seconds=60)
+    if not refused_after_copy:
+        copied, refused = refused, copied
+    entry = {
+        "sha": _sha("text of doc:one"),
+        "copied_at": copied.isoformat(),
+        "verified_at": copied.isoformat(),
+        source_sync_worker._REFUSED_AT: refused.isoformat(),
+    }
+    copy = source_sync_worker._Copy(
+        ResourceIdentity(type="resource", id="doc:one"), _uri("doc:one"), True, entry
+    )
+    for interval in (None, 600):
+        assert copy.copy_due(interval, now) is not refused_after_copy
+
+
 @pytest.mark.asyncio
 async def test_a_refused_rewrite_for_the_keys_alone_is_not_read_again(world, monkeypatch) -> None:
     """Fails when a stored copy whose rewrite the store refuses is read again on every

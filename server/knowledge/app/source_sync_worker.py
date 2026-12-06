@@ -206,11 +206,16 @@ class _Copy:
         if not self.stored:
             retry = _at(self.entry.get("retry_at"))
             return retry is None or now >= retry
+        copied = _at(self.entry.get("copied_at"))
         refused = _at(self.entry.get(_REFUSED_AT))
+        if refused is not None and copied is not None and refused <= copied:
+            # Written since the refusal: this build clears `refused_at` on every write it
+            # makes, so only an older build's write, which keeps the entry, leaves it.
+            refused = None
         if not self.named and refused is None:
             return True
         # The text was last read when it was last copied, or refused since.
-        read = max((t for t in (refused, _at(self.entry.get("copied_at"))) if t), default=None)
+        read = max((t for t in (refused, copied) if t), default=None)
         return interval is not None and (read is None or now - read >= timedelta(seconds=interval))
 
     def check_due(self, now: datetime) -> bool:

@@ -1592,8 +1592,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     and spends the pass's document bound, so a source with more such copies than the
     bound takes several passes and its turns mark `pass bound reached` (shown as
     Incomplete) meanwhile. N also records `refused_at` on the entry of a copy whose
-    rewrite the store refused, which N-1 ignores. A rollback leaves the keys in place,
-    and N-1 reads none of them. No gate holds the rollout.
+    rewrite the store refused. N-1 ignores it but keeps it in the entry, so N honours it
+    only while it is newer than `copied_at`: a copy N-1 rewrote without the keys after
+    the refusal is read again on N's next turn, not a full interval later. N-1 sets
+    `copied_at` after every read of a stored copy, a refused or skipped write included,
+    so in the mixed window N can serve a `synced_at` newer than the copy's text, until
+    N's next write of that copy. A rollback leaves the keys in place, and N-1 reads none
+    of them. No gate holds the rollout.
     `tests/unit/test_worker_source_copies.py` and
     `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the
     mixed-version gate does not check this rule.
