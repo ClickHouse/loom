@@ -13,8 +13,8 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
 - then booting: a live instance with no cell row yet, no tenancy mode yet, `marked` null,
   or `router` null where `serves` is true, is waited on; `marked` false, or `router` false
   where `serves` is true, refuses, naming the process and the router's cause;
-- once the mode is committed, a live process that still reports another mode is waited on
-  too: it serves from that read until its next refresh and beat;
+- in the final checks, once the mode is committed, a live process that still reports
+  another mode is waited on too: it serves from that read until its next refresh and beat;
 - and the fingerprint: each live process's matches `loom.cell_self`'s current or next.
 """
 
@@ -95,10 +95,10 @@ def _decoded(text: str) -> dict[str, Any] | None:
 
 @dataclass
 class Verdict:
-    """What one read found: the refusals, the processes waited on (booting, still reporting
-    a mode other than the committed `enforced` with the mode they report, or a stopped
-    process with `LOOM_CELL` unset aging out), the live processes judged, their `keys_fp`
-    values, and whether one reports SCIM on."""
+    """What one read found: the refusals; the processes waited on (`booting`; `reading`,
+    each live process that still reports a mode other than the committed `enforced`, with
+    that mode; and `aging`, a stopped process with `LOOM_CELL` unset); the live processes
+    judged, their `keys_fp` values, and whether one reports SCIM on."""
 
     refusals: list[Refusal] = field(default_factory=list)
     booting: list[str] = field(default_factory=list)
@@ -250,8 +250,8 @@ async def _settle(
             + [
                 Refusal(
                     f"process {i}",
-                    f"still reports mode {mode!r}, not 'enforced', at the end of --wait: "
-                    "check its log for a failed mode read",
+                    f"still reports mode {mode!r}, not 'enforced', at the end of the final "
+                    "checks: check its log for 'cell state: read failed'",
                 )
                 for i, mode in verdict.reading.items()
             ]

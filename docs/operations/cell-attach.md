@@ -94,14 +94,17 @@ user directory, object and replica that may write the configured databases with 
 Postgres role besides attach's own that may make an org held with `--pg-allow-role`; each
 list is audited by the router. `--wait` (default 600 s) is the wall time the waits share;
 every lock try runs at least once, with a lock wait of at least 100 ms, so `--wait 0` runs
-one try of each wait with no retry. The final heartbeat checks get at least two heartbeats
-plus the router timeout, and at least one `LOOM_TENANCY_MODE_CACHE_S` plus one heartbeat,
-with one extension for a process first seen booting; this floor is not charged to
-`--wait`. They wait until every live process of the cell reports `enforced`: a process
-answers cell administration from its cached mode. One still reporting `recording` at the
-end of the floor refuses, naming the process; the cell stays `enforced` and `attaching`,
-and a rerun resumes. `--scan-budget` (default 7200 s) bounds each full scan, and step 2
-must take at most half of it, since step 4 reads the same tables again.
+one try of each wait with no retry. `--scan-budget` (default 7200 s) bounds each full
+scan, and step 2 must take at most half of it, since step 4 reads the same tables again.
+
+The final heartbeat checks get at least two heartbeats plus the router timeout, and at
+least one `LOOM_TENANCY_MODE_CACHE_S` plus one heartbeat, with one extension for a process
+first seen booting; this floor is not charged to `--wait`. They wait until every live
+process of the cell reports `enforced`, since cell administration and SCIM's provisioning
+check read each process's cached mode. A process still reporting `recording` at the end
+of the floor refuses, and the cell stays `enforced` and `attaching`. Check that process's
+log for `cell state: read failed` and its Postgres connection, then rerun attach: it
+resumes from the durable read of the mode.
 Each Postgres mode or trigger try reserves cleanup time inside its client deadline.
 
 With SCIM on, `--scan-budget` also bounds each complete provisioning census. It checks

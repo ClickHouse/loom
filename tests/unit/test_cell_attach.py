@@ -158,8 +158,8 @@ async def test_a_process_that_never_reads_enforced_is_refused_by_its_mode(clock:
             extend_s=10,
         )
     assert [str(r) for r in e.value.refusals] == [
-        "process a: still reports mode 'recording', not 'enforced', at the end of --wait: "
-        "check its log for a failed mode read"
+        "process a: still reports mode 'recording', not 'enforced', at the end of the final "
+        "checks: check its log for 'cell state: read failed'"
     ]
     assert clock.now == 3  # only a booting process extends the wait
 
@@ -1044,23 +1044,49 @@ async def test_a_root_secret_change_during_attach_refuses_at_the_end(
     await run.final_checks(beats.Watch(None, "", "first"))
 
 
-@pytest.mark.asyncio
-async def test_the_final_checks_wait_for_every_live_process_to_read_enforced(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _final_run() -> Any:
     run = cell_attach.Run(None, _args(), None, lambda _t: None)  # type: ignore[arg-type]
     run.owner = _owner(FakeConn())
     run.begun_keys_fp = "k"
     run.own_fp = (CURRENT, NEXT)
-    judged: list[beats.Verdict] = []
+    return run
 
-    async def settle(_read: Any, judge: Any, *_a: Any, **_kw: Any) -> beats.Verdict:
-        judged.append(judge([_beat("a", mode="recording"), _beat("b", mode="enforced")]))
+
+@pytest.mark.asyncio
+async def test_the_final_checks_wait_for_every_live_process_to_read_enforced(
+    monkeypatch: pytest.MonkeyPatch, clock: _Clock
+) -> None:
+    reads = [[_beat("a", mode="recording")], [_beat("a", mode="enforced")]]
+
+    async def read(*_a: Any, **_kw: Any) -> list[beats.Beat]:
+        return reads.pop(0)
+
+    monkeypatch.setattr(beats, "read_beats", read)
+    await _final_run().final_checks(beats.Watch(None, "", "first"))
+    assert reads == []
+
+
+@pytest.mark.asyncio
+async def test_the_final_checks_floor_covers_a_mode_refresh_and_a_beat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in (
+        ("tenancy_mode_cache_s", 60.0),
+        ("instance_heartbeat_seconds", 10.0),
+        ("cell_router_timeout_s", 5.0),
+    ):
+        monkeypatch.setattr(settings, name, value)
+    run = _final_run()
+    run.wait = apg.Wait(0)
+    floors: list[float] = []
+
+    async def settle(_read: Any, _judge: Any, wait: apg.Wait, **_kw: Any) -> beats.Verdict:
+        floors.append(wait.seconds)
         return beats.Verdict(live=1, keys_fps={"k"})
 
     monkeypatch.setattr(beats, "settle", settle)
     await run.final_checks(beats.Watch(None, "", "first"))
-    assert [(v.reading, v.live) for v in judged] == [({"a": "recording"}, 1)]
+    assert floors == [70.0]  # over the boot allowance, 2 * 10 + 5
 
 
 @pytest.mark.asyncio

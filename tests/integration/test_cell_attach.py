@@ -208,8 +208,7 @@ async def cell_stores(
         async def durable(self: Any) -> int:
             # The prepared process rereads the mode, as a live one does, once it commits.
             xmax = await real_durable(self)
-            if "pid" in stores:
-                await _beat(stores, stores["pid"], mode="enforced")
+            await _beat(stores, stores["pid"], mode="enforced")
             return xmax
 
         monkeypatch.setattr(cell_attach.Run, "durable", durable)
