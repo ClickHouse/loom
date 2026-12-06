@@ -1246,9 +1246,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
-    cap reads and the list; then a preview's two reads, the source memories a rule
-    selects (one condition, then all eight, then under a narrowed scope) and the
-    destination's rows at their keys."""
+    cap reads and the list; then an evaluation's three reads, the source memories a rule
+    selects (one condition, then all eight, then under a narrowed scope), the
+    destination's rows at their keys and the copies the rule's runs proposed."""
     from server.memory.domain.copy_rules import CopyRuleConditions
     from server.memory.store import copy_rules as store
     from server.memory.store.reads import rows_at_keys
@@ -1282,6 +1282,8 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
             ch=ch,
         )
     await rows_at_keys(ORG, "n2", ["k1", "k2"], ch=ch)
+    source_id = "00000000-0000-4000-8000-000000000001"
+    await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
 
 
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
@@ -1350,12 +1352,16 @@ async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads behind a suite's results: the heads with their case ids (every suite,
-    one suite) and the sets of one memory key under its suite."""
+    one suite) and the sets of one memory key under its suite. Then the reads behind a
+    proposal listing's checks: what each suite covers, and the counts of the listed
+    keys' sets."""
     from server.knowledge.store import suite_results, suites
 
     await suites.heads_with_ids(ORG, NS, ch=ch)
     await suites.heads_with_ids(ORG, NS, "billing", ch=ch)
     await suite_results.sets_for(ORG, NS, "billing/refunds", "billing", "a" * 64, 2, ch=ch)
+    await suites.selections(ORG, NS, ch=ch)
+    await suite_results.newest_counts(ORG, NS, ["billing/refunds", "billing/plans/pro"], ch=ch)
 
 
 def cases() -> list[Case]:

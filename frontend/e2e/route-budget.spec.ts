@@ -16,9 +16,16 @@ const LONG_TASK_BUDGET_MS = 1500;
 // plus one read of headroom, so a second new read on any route fails here.
 const CALL_BUDGET = 13;
 
+// A read a route makes exactly once on load: none means the page did not read what it
+// shows, and a second is a duplicate read.
+const ONE_READ: Record<string, string> = {
+  "/copy-rules": "memory.copy_rule.list",
+};
+
 const ROUTES: Array<[string, string]> = [
   ["Memories", "/memories"],
   ["Recall", "/recall"],
+  ["Copy rules", "/copy-rules"],
   ["Settings", "/settings"],
   ["Connected accounts", "/settings/connected-accounts"],
   ["Repositories", "/repositories"],
@@ -98,5 +105,11 @@ for (const [name, path] of ROUTES) {
       calls.length,
       `${name}: ${calls.length} reads (${calls.join(", ")}) over ${CALL_BUDGET}`,
     ).toBeLessThanOrEqual(CALL_BUDGET);
+    const once = ONE_READ[path];
+    if (once)
+      expect(
+        calls.filter((c) => c === once),
+        `${name}: ${once} is read once on load (${calls.join(", ")})`,
+      ).toHaveLength(1);
   });
 }

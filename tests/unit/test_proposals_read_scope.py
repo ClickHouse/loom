@@ -82,7 +82,8 @@ def trial(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def _empty(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {}
 
-    ch = LocalCH(ddl("memory"), ddl("agent_runs"), _MEMORY, _RUNS)
+    # The namespace holds no regression suite: no proposal lists checks.
+    ch = LocalCH(ddl("memory"), ddl("agent_runs"), ddl("knowledge_suites"), _MEMORY, _RUNS)
     monkeypatch.setattr(proposals, "policy_for", _policy)
     monkeypatch.setattr(proposals_ops, "_usage_counts", _empty)
     monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)

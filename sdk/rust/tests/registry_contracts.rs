@@ -5580,6 +5580,26 @@ fn memory_copy_rule_run() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.copy_rule.run:rows"
     );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "memory.copy_rule.run:dry_run"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.copy_rule.run:applied"
+    );
+    assert_eq!(
+        encoded["failed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.copy_rule.run:failed"
+    );
+    assert_eq!(
+        encoded["pending"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.copy_rule.run:pending"
+    );
 }
 #[test]
 fn learnings_list() {

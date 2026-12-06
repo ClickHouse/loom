@@ -307,11 +307,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
     },
     # ---- copy rules
-    dict.fromkeys(
-        ("memory.copy_rule.set", "memory.copy_rule.list", "memory.copy_rule.delete"),
-        "copy rules are kept through the API, an SDK or the CLI; the dashboard has no "
-        "page for them",
-    ),
     {
         "memory.copy_rule.run": (
             "called through the API, an SDK or the CLI; the dashboard has no control for it"

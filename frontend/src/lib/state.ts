@@ -9,6 +9,7 @@ import { patchEntry, readPlace, rememberPlace, type InspectedOwner, type Place }
 export type View =
   | "memories"
   | "recall"
+  | "copy-rules"
   | "profile"
   | "knowledge"
   | "skills"
@@ -35,6 +36,7 @@ export type View =
 export const ALL_VIEWS: View[] = [
   "memories",
   "recall",
+  "copy-rules",
   "profile",
   "knowledge",
   "skills",

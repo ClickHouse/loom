@@ -2906,6 +2906,9 @@ type ProjectionFailureRow = wire.ProjectionFailureRow
 // ProposalAdviceReason is a model used by Loom operations.
 type ProposalAdviceReason = wire.ProposalAdviceReason
 
+// ProposalChecks is a model used by Loom operations.
+type ProposalChecks = wire.ProposalChecks
+
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy = wire.ProposalPolicy
 

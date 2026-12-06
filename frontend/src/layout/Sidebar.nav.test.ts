@@ -62,9 +62,9 @@ describe("the rail reads as groups", () => {
     expect(SETTINGS_ITEM).toMatchObject({ id: "setup", label: "Settings" });
   });
 
-  it("Recall, Namespaces in your org, Graph and Flow are not rail destinations but stay resolvable views", () => {
+  it("Recall, Copy rules, Namespaces in your org, Graph and Flow are not rail destinations but stay resolvable views", () => {
     const rail = MAIN.map((m) => m.id);
-    for (const v of ["recall", "browse", "graph", "sharing"] as const) {
+    for (const v of ["recall", "copy-rules", "browse", "graph", "sharing"] as const) {
       expect(rail, v).not.toContain(v);
       expect(ALL_VIEWS, v).toContain(v);
     }

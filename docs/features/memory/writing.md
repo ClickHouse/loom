@@ -354,6 +354,12 @@ each. A run in the proposal's namespace counts toward its trial when it names th
 proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
 
+A copy rule's run writes proposals too: each memory the rule newly selects is stored in the
+rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whose
+`source_trace` is `copy_rule:<rule_id>@<revision>`. It is listed and decided like any
+other proposal, and the owner cannot accept it. See
+[copy rules](../namespaces-and-sharing.md#run-a-rule).
+
 `memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
 after its commit, and the `memory.set` of a key with no live row can answer before that: its
 proposal is listed once it is published
@@ -407,6 +413,14 @@ also after a rejection, keeps that date, and a key deleted and proposed again st
 one. The reasons come from the fields the answer serves its caller: a token narrowed below
 the namespace reads no `contradicts_fact` for a conflict outside its read scope.
 `count_only` computes no advice.
+
+Each listed proposal whose key a [regression suite](../regression-suites.md) covers also
+carries `checks`: the suite, its current revision, the state of the row's stored content
+(`satisfied`, `failed`, `missing` or `outdated`) and the deciding result set's cases by
+outcome, as [`knowledge.suites.results`](../regression-suites.md#read-the-results-of-a-proposal)
+answers them for that key and hash. `checks` is null for a key no suite covers, for a
+token narrowed below the namespace, and when the checks could not be read, which the
+answer's `degraded` names as `checks_unread`.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
