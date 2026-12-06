@@ -778,6 +778,25 @@ test("a report whose first case names a data file is the run's when the case's c
       note(classname);
       assert.equal(runs()?.files, undefined, classname);
     }
+    // A case pytest collected from a data file has that file's path as its
+    // class: one under a folder or a name with the test file's stem is not
+    // the test file's, from pytest's root at the checkout or at the folder.
+    for (const source of ["tests/test_big/cases.yaml", "tests/test_big.yaml", "test_big/cases.yaml"]) {
+      note(source.replaceAll("/", "."), source);
+      assert.equal(runs()?.files, undefined, source);
+    }
+    // Nor is it a pending run's: the run stays pending.
+    noteCommand(SESSION, { command: `pytest ${FILE} -q`, output: STARTED, report: null, cwd });
+    const collected = report({
+      tests: 9000,
+      time: "300.1",
+      file: "tests/test_big/cases.yaml",
+      classname: "tests.test_big.cases.yaml",
+    });
+    noteCommand(SESSION, { command: "pgrep -f pytest", output: "", report: read(collected), cwd });
+    assert.equal(runs().files, undefined);
+    assert.equal(runs().pending.file, file);
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
     // A case in a Python file is that file's, whatever its class: one a class
     // of this file's module takes from another file is not counted.
     note("tests.test_big.Suite", "tests/test_other.py");
