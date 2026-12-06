@@ -1606,21 +1606,45 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_context_pack_skills.py` and `tests/unit/test_skill_listing.py`
     check N's side, and the mixed-version gate does not check this rule.
 
-99. **Namespace invitations** (`loom.namespace_invites`, migration
-    `136_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
-    `grants.cancel_invite` and `grants.accept_invite`, and answers one routed to it as an
-    unknown operation. N's dashboard sends a person's add to `grants.invite`, so while N-1
-    serves, an add or an acceptance can fail on an N-1 replica and succeed on a retry that
-    reaches N. N-1's in-use check of a new name does not count an open invitation: a name
-    retired with one outstanding can be registered as new on an N-1 replica, and the link
-    would then grant on the new owner's namespace; cancel open invitations before retiring
-    a name during the rollout. N-1's user erasure does not take the user off the
-    invitations they made: one an N-1 replica runs leaves their `user:<id>` as an
-    invitation's `created_by` until the TTL drops the row, a week after the link expires.
-    Those links admit nobody, since the erasure revoked the user's grants, and the
-    erasure's residue check does not count the table. After a rollback the table stays,
-    its rows dropped by TTL a week after they expire. No gate holds the rollout, and the
-    mixed-version gate does not check this rule.
+99. **An MCP worker copy's `synced_from` keys** (no migration): N's copy turn writes
+    `source_document_id` and `source_link` in a copy's metadata, and N's search reads them
+    for a hit's `synced_from`. N decides from the stored row whether a copy has them, so a
+    copy N-1 writes or rewrites without them reads `synced_from: null` until N's next turn
+    of its source, which reads it through the worker once more and writes it with the keys.
+    A snapshot copy whose resource changed upstream since it was copied takes the current
+    text on that read, and its copy time moves. N-1's search serves `null` for every MCP
+    worker copy. That rewrite chunks and embeds each such copy again and spends the pass's
+    document bound, so a source with more such copies than the bound takes several passes
+    and its turns mark `pass bound reached` (shown as Incomplete) meanwhile. N also records
+    `refused_at` on the entry of a copy whose rewrite the store refused, or whose read for
+    the keys the worker answered `unsupported`, and `retry_at` on one whose read for the
+    keys timed out (tried again half the stale window later), so the copy goes back to its
+    access checks meanwhile. N-1 ignores both but keeps them in the entry. N honours
+    `refused_at` only while it is newer than `copied_at`, so a copy N-1 rewrote without the
+    keys after the refusal is read again on N's next turn, not a full interval later; a
+    `retry_at` holds until it passes, whatever N-1 does meanwhile. N-1 sets `copied_at`
+    after every read of a stored copy, a refused or skipped write included, so in the mixed
+    window N can serve a `synced_at` newer than the copy's text, until N's next write of
+    that copy. A rollback leaves the keys, `refused_at` and `retry_at` in place, and N-1
+    reads none of them. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
+    and `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the
+
+100. **Namespace invitations** (`loom.namespace_invites`, migration
+     `136_namespace_invites.sql`): N-1 serves none of `grants.invite`,
+     `grants.list_invites`, `grants.cancel_invite` and `grants.accept_invite`, and
+     answers one routed to it as an unknown operation. N's dashboard sends a person's
+     add to `grants.invite`, so while N-1 serves, an add or an acceptance can fail on an
+     N-1 replica and succeed on a retry that reaches N. N-1's in-use check of a new name
+     does not count an open invitation: a name retired with one outstanding can be
+     registered as new on an N-1 replica, and the link would then grant on the new
+     owner's namespace; cancel open invitations before retiring a name during the
+     rollout. N-1's user erasure does not take the user off the invitations they made:
+     one an N-1 replica runs leaves their `user:<id>` as an invitation's `created_by`
+     until the TTL drops the row, a week after the link expires. Those links admit
+     nobody, since the erasure revoked the user's grants, and the erasure's residue
+     check does not count the table. After a rollback the table stays, its rows dropped
+     by TTL a week after they expire. No gate holds the rollout, and the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
