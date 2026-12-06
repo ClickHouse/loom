@@ -25,7 +25,10 @@ class BotKey:
     key_file: Path
 
 
-def _refuse() -> ValueError:
+def _refuse(where: str = "?", detail: object = None) -> ValueError:
+    import sys
+
+    print(f"DIAG-REFUSE {where} {detail!r}"[:800], file=sys.stderr)
     return ValueError("Bot provisioning proof refused")
 
 
@@ -90,7 +93,7 @@ _WHOAMI_KEYS = frozenset(
 
 def _whoami(answer: dict[str, Any], name: str) -> str:
     if not _WHOAMI_KEYS <= answer.keys():
-        raise _refuse()
+        raise _refuse("whoami-keys", sorted(answer))
     expires, issued = answer["exp"], answer["iat"]
     # The token is judged by its own lifetime, not by this machine's wall clock.
     if (
@@ -105,7 +108,16 @@ def _whoami(answer: dict[str, Any], name: str) -> str:
         or type(issued) is not int
         or not transport.DISPATCH_NEEDS_S <= expires - issued <= transport.TOKEN_LIFETIME_S
     ):
-        raise _refuse()
+        raise _refuse(
+            "whoami-fields",
+            {
+                k: (answer[k] if k in ("authenticated", "is_service_account", "namespaces", "roles") else None)
+                for k in answer
+            }
+            | {"exp_minus_iat": expires - issued if type(expires) is int and type(issued) is int else None,
+               "subject_ok": answer["subject"] == "sa:" + name,
+               "bounds": (transport.DISPATCH_NEEDS_S, transport.TOKEN_LIFETIME_S)},
+        )
     org: str = answer["org"]
     return org
 
@@ -123,11 +135,15 @@ def _registration(
         "active",
         "platform_admin",
     } <= answer.keys() or not transport.known_version(answer["version"]):
-        raise _refuse()
+        raise _refuse("registration-keys", sorted(answer))
     expected = (cell, deployment_id, bot.name, org, bot.thumbprint)
     actual = tuple(answer[key] for key in ("cell", "deployment_id", "name", "org", "thumbprint"))
     if actual != expected or answer["active"] is not True or answer["platform_admin"] is not True:
-        raise _refuse()
+        raise _refuse(
+            "registration-fields",
+            [a == e for a, e in zip(actual, expected, strict=True)]
+            + [answer["active"], answer["platform_admin"]],
+        )
 
 
 async def _one(
@@ -159,13 +175,13 @@ async def _one(
         },
     )
     if status != 200:
-        raise _refuse()
+        raise _refuse("token", (status, answer))
     token, _expires = transport.bot_access(answer, bot.name, issued)
     status, answer = await transport.request_json(
         client, "GET", origin + "/v1/whoami", bearer=token, limit=2048, deadline=deadline
     )
     if status != 200:
-        raise _refuse()
+        raise _refuse("whoami-status", (status, answer))
     org = _whoami(answer, bot.name)
     status, answer = await transport.request_json(
         client,
@@ -177,7 +193,7 @@ async def _one(
         deadline=deadline,
     )
     if status != 200:
-        raise _refuse()
+        raise _refuse("bot-identity-status", (status, answer))
     _registration(answer, cell, deployment_id, bot, org)
 
 
@@ -203,7 +219,7 @@ async def prove_pair(inputs: Inputs) -> list[dict[str, str]]:
                 or metadata.get("token_endpoint") != origin + "/oauth/token"
                 or (metadata.get("issuer", origin) != origin)
             ):
-                raise _refuse()
+                raise _refuse("metadata", status)
             # Both purposes require their own key proof, never a fallback for an action.
             automation_pem, recovery_pem = inputs.pems
             await _one(
