@@ -830,7 +830,7 @@ def test_a_warm_up_that_was_not_started_caches_nothing(monkeypatch: pytest.Monke
     assert set(m._cache) == {(*identity, m.WINDOW_SECONDS_DEFAULT) for identity in started}
 
 
-@pytest.mark.parametrize(("pool", "limit"), [(64, 8), (8, 1), (0, 8)])
+@pytest.mark.parametrize(("pool", "limit"), [(64, 8), (8, 1), (4, 1), (0, 8)])
 def test_the_limit_follows_the_pool_size(
     monkeypatch: pytest.MonkeyPatch, pool: int, limit: int
 ) -> None:
@@ -883,6 +883,8 @@ def test_a_request_statement_gets_its_slot_during_a_burst_of_warm_ups(
 
     asyncio.run(_scenario())
     assert ch_mod.pool_reading()["in_use"] == before["in_use"]
+    # A warm-up cancelled in a read gives its place back, as one that finished does.
+    assert not m._inflight
 
 
 # --- rendering ------------------------------------------------------------------
