@@ -24,7 +24,8 @@ from server.code.domain.lines_since import Hunk, hunks, placed
 from server.core.errors import ValidationError
 
 _OP = "code.edit_context"
-# deleted, or no longer a regular file (a symlink or a submodule now): nothing to read
+# deleted, or its type changed (a regular file, symlink or submodule became another):
+# no two texts to place lines between
 _GONE = ("D", "T")
 # The hunks of one file's diff read to place its lines; a cut list cannot place them.
 # not a setting: a bound on one git read, not a tunable
@@ -44,11 +45,11 @@ def _path_of(name: str) -> tuple[str, str, int] | None:
 async def names_at_head(
     at: at_commit.AtCommit, names: list[str]
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """(each of `names` as the head reads it, every `path:symbol` anchored as
-    `./path:symbol`, '' for a name of a file the head no longer holds, which resolves
-    nothing; a row {name, at_head, changed_since_at} for each one that differs at the
-    head). A name's path is the file's repository path: one the commit does not hold at
-    that path is refused."""
+    """(each of `names` as the head reads it, below the head every `path:symbol`
+    anchored as `./path:symbol`, '' for a name of a file the head no longer holds or holds
+    as another type, which resolves nothing; a row {name, at_head, changed_since_at} for
+    each one that differs at the head). A name's path is the file's repository path: one
+    the commit does not hold at that path is refused."""
     spelled = {name: parts for name in names if (parts := _path_of(name))}
     if not at.past or not spelled:
         return list(names), []
