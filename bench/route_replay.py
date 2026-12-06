@@ -51,8 +51,10 @@ Four sub-commands, run in order:
            (or another judge) without re-synthesizing. The summary is
            validated as the replay's is, with the same --gate* flags, over
            the questions the replay ran (`config.qids`) and on the regraded
-           verdict of each row. A file that records no questions is read by
-           the union of its arms' rows, and the output says so.
+           verdict of each row. A repeated replay saved the answer of its
+           first run: a row whose first run errored stays an errored ask.
+           A file that records no questions is read by the union of its
+           arms' rows, and the output says so.
 
 `sample`, `replay` and `rejudge` construct LLM clients in-process, so they need the
 provider keys in the environment (OPENAI_API_KEY / ANTHROPIC_API_KEY) and
@@ -77,6 +79,7 @@ import statistics
 import sys
 import time
 from collections import Counter, defaultdict
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -683,27 +686,35 @@ ACCURACY_DENOMINATOR = "graded = correct + wrong; abstained and errored asks are
 GATE_DENOMINATOR = "correct + wrong + abstained; an abstention counts wrong, as in the gate"
 
 
-def _accuracy_fields(rows: list[ArmResult], graded: list[ArmResult]) -> dict[str, Any]:
+def _accuracy_fields(
+    rows: list[ArmResult], graded: list[ArmResult], unjudged: Collection[str] = ()
+) -> dict[str, Any]:
     """Accuracy over two stated denominators. `accuracy` reads only the
-    judged answers; `accuracy_abstain_wrong` also counts every abstention as
-    wrong, which is the verdict `--gate` reads (errored asks are out of both)."""
+    judged answers; `accuracy_abstain_wrong` also counts an abstention as
+    wrong, which is the verdict `--gate` reads (errored asks are out of both).
+    A question in `unjudged` was never to be judged, because judging is off
+    or it has no reference, and is no item of the gate: an abstention on it
+    is in `abstained` and out of that denominator."""
     correct = sum(1 for r in graded if r.verdict == "correct")
-    abstained = sum(1 for r in rows if r.verdict == "abstained")
-    with_abstain = len(graded) + abstained
+    abstained = [r for r in rows if r.verdict == "abstained"]
+    with_abstain = len(graded) + sum(1 for r in abstained if r.qid not in unjudged)
     return {
         "graded": len(graded),
         "correct": correct,
         "accuracy": round(correct / len(graded), 3) if graded else None,
         "accuracy_denominator": ACCURACY_DENOMINATOR,
-        "abstained": abstained,
+        "abstained": len(abstained),
         "accuracy_abstain_wrong": round(correct / with_abstain, 3) if with_abstain else None,
         "accuracy_abstain_wrong_denominator": GATE_DENOMINATOR,
         "errors": sum(1 for r in rows if r.verdict == "error"),
     }
 
 
-def summarize(results: dict[str, list[ArmResult]]) -> dict[str, Any]:
-    """Pure aggregation, so the numbers in the report are testable."""
+def summarize(
+    results: dict[str, list[ArmResult]], unjudged: Collection[str] = ()
+) -> dict[str, Any]:
+    """Pure aggregation, so the numbers in the report are testable. `unjudged`
+    names the questions that were never to be judged (`_accuracy_fields`)."""
     summary: dict[str, Any] = {"arms": {}}
     for arm, rows in results.items():
         graded = [r for r in rows if r.verdict in ("correct", "wrong")]
@@ -749,7 +760,7 @@ def summarize(results: dict[str, list[ArmResult]]) -> dict[str, Any]:
             "cost_usd": round(sum(r.cost_usd for r in rows), 4),
             "cost_per_ask": round(sum(r.cost_usd for r in rows) / len(rows), 5) if rows else 0.0,
             "latency_p50_ms": int(statistics.median(r.latency_ms for r in rows)) if rows else 0,
-            **_accuracy_fields(rows, graded),
+            **_accuracy_fields(rows, graded, unjudged),
             # Per-item flip rate over --repeats verdicts.
             "flip_rate": flip_rate(
                 [normalize_label(v) for v in (r.repeat_verdicts or "").split("|") if v]
@@ -987,7 +998,9 @@ def validated_summary(
     cost saved against accuracy lost is one comparison, and neither half is
     published without the other. Published pairs keep the whole summary over
     the rows left: a question any pair excluded leaves every table, so the
-    arms stay comparable row for row."""
+    arms stay comparable row for row. A question that was never to be judged
+    keeps its row in the tables, judged replay or not, and an abstention on
+    it is out of `accuracy_abstain_wrong`, the denominator the gate reads."""
     judging = bool(getattr(a, "judge", ""))
     judged = [fz.q.qid for fz in frozen if fz.q.reference] if judging else []
     items = set(judged)
@@ -997,7 +1010,7 @@ def validated_summary(
         print(f"\n  not judged: {len(unjudged)} of {len(frozen)} question(s) {why}")
     others = [arm for arm in results if arm != "strong"]
     if not (judged and others and "strong" in results):
-        return summarize(results)
+        return summarize(results, unjudged)
     capture_errors = {
         fz.q.qid: "capture_error"
         for fz in frozen
@@ -1028,7 +1041,8 @@ def validated_summary(
         return blocks
     excluded = items - set.intersection(*(set(g.keys) for g in gates.values()))
     summary = summarize(
-        {arm: [r for r in rows if r.qid not in excluded] for arm, rows in results.items()}
+        {arm: [r for r in rows if r.qid not in excluded] for arm, rows in results.items()},
+        unjudged,
     )
     if excluded:
         summary["excluded_qids"] = sorted(excluded)
@@ -1138,9 +1152,14 @@ async def cmd_rejudge(a: argparse.Namespace) -> int:
         for r in rs:
             # One label per question. A repeated replay saved every run's
             # verdict of its own judge; the regraded verdict of the one saved
-            # answer replaces them.
+            # answer replaces them. That answer is the first run's, so a row
+            # whose first run errored keeps `error`, as the row of a single
+            # run does: the later runs' answers were not saved.
+            first_run = (r.repeat_verdicts or "").split("|")[0]
             r.repeat_verdicts, r.repeat_agreement = "", 1.0
-            if r.verdict in ("correct", "wrong"):
+            if first_run == "error":
+                r.verdict = "error"
+            elif r.verdict in ("correct", "wrong"):
                 r.verdict, r.detail = "", ""
         judge_cost += await _judge(rs, by_qid, a)
     summary = validated_summary(results, frozen, a)

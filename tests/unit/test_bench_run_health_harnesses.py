@@ -540,6 +540,37 @@ def test_a_question_with_no_reference_is_no_item_of_the_replay_gate(capsys):
     assert "WITHHELD" not in printed
 
 
+def test_an_abstention_on_a_question_with_no_reference_is_out_of_the_gate_denominator():
+    judged = dict.fromkeys(_QIDS[:10], "correct")
+    results = {
+        # The strong arm abstains on q03 and on q07, which has no reference.
+        "strong": _replay_rows("strong", {**judged, "q03": "abstained", "q07": "abstained"}, 0.04),
+        "cheap": _replay_rows("cheap", {**judged, "q07": ""}, 0.01),
+    }
+    summary = route_replay.validated_summary(
+        results,
+        _replay_frozen(_QIDS[:10], no_reference=("q07",)),
+        argparse.Namespace(judge="fixture"),
+    )
+    gate = summary["cheap_gate"]
+    assert (gate["n"], gate["accuracy_a"], gate["accuracy_b"]) == (9, 0.8889, 1.0)
+    strong, cheap = summary["arms"]["strong"], summary["arms"]["cheap"]
+    # The table counts both abstentions; the gate's denominator holds the one
+    # on a question the gate reads.
+    assert (strong["n"], strong["graded"], strong["abstained"]) == (10, 8, 2)
+    assert strong["accuracy_abstain_wrong"] == round(gate["accuracy_a"], 3) == 0.889
+    assert cheap["accuracy_abstain_wrong"] == round(gate["accuracy_b"], 3) == 1.0
+    # With judging off no question is judged: an abstention is counted, and no
+    # accuracy is read from it.
+    asked = {**dict.fromkeys(_QIDS[:10], ""), "q03": "abstained"}
+    results = {arm: _replay_rows(arm, asked, 0.01) for arm in ("strong", "cheap")}
+    summary = route_replay.validated_summary(
+        results, _replay_frozen(_QIDS[:10]), argparse.Namespace(judge="")
+    )
+    arm = summary["arms"]["strong"]
+    assert (arm["abstained"], arm["accuracy"], arm["accuracy_abstain_wrong"]) == (1, None, None)
+
+
 def test_replay_within_the_failure_limit_keeps_its_report_over_the_rows_left(capsys):
     strong = {**dict.fromkeys(_QIDS, "correct"), "q00": "abstained"}
     cheap = {**strong, **dict.fromkeys(_QIDS[1:5], "wrong")}
@@ -749,6 +780,44 @@ async def test_rejudge_gates_on_the_regraded_verdict_of_each_row(tmp_path, monke
     assert data["summary"]["arms"]["cheap"]["accuracy"] == 1.0
     assert data["summary"]["arms"]["cheap"]["flip_rate"] is None
     assert {r["repeat_verdicts"] for r in data["rows"]["cheap"]} == {""}
+
+
+@pytest.mark.asyncio
+async def test_rejudge_keeps_an_ask_that_raised_on_its_first_run_an_errored_ask(
+    tmp_path, monkeypatch
+):
+    _stub_synthesis(monkeypatch, lambda arm, qid: "correct")
+    answer_all = route_replay._run_arm
+    asked: list[str] = []
+
+    async def run(arm, frozen, args):
+        rows = await answer_all(arm, frozen, args)
+        if arm == "cheap" and arm not in asked:
+            # The first of the three cheap asks of q00 raised: it has no answer.
+            rows[0].answer, rows[0].verdict, rows[0].detail = "", "error", "TimeoutError: ask"
+        asked.append(arm)
+        return rows
+
+    monkeypatch.setattr(route_replay, "_run_arm", run)
+    out = await _replay(tmp_path, _replay_frozen(_QIDS), repeats=3)
+    saved = _saved(out)
+    row = saved["rows"]["cheap"][0]
+    # The two later asks outvote the error, and the saved answer is the first run's.
+    assert (row["qid"], row["answer"], row["verdict"]) == ("q00", "", "correct")
+    assert row["repeat_verdicts"] == "error|correct|correct"
+    gate = saved["summary"]["cheap_gate"]
+    assert (gate["n"], gate["excluded"]) == (20, 0)
+    data = await _rejudge(out)
+    gate = data["summary"]["cheap_gate"]
+    # There is no answer to regrade: the row is an errored ask, not a wrong answer.
+    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 19, 1)
+    assert gate["health_a"]["reasons"] == {}
+    assert gate["health_b"]["reasons"] == {"all_repeats_errored": 1}
+    assert (gate["accuracy_a"], gate["accuracy_b"], gate["delta_pp"]) == (1.0, 1.0, 0.0)
+    row = data["rows"]["cheap"][0]
+    assert (row["verdict"], row["detail"]) == ("error", "TimeoutError: ask")
+    assert row["repeat_verdicts"] == ""
+    assert data["summary"]["excluded_qids"] == ["q00"]
 
 
 @pytest.mark.asyncio

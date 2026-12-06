@@ -355,8 +355,10 @@ All of these must match. If one differs, label the comparison non-comparable.
 
 **Abstentions.** The judged gate counts an abstention as wrong. `route_replay.py` reports
 both: `accuracy` = correct / (correct + wrong), and `accuracy_abstain_wrong` = correct /
-(correct + wrong + abstained), the gate's denominator. Errored asks are out of both. Quote
-the one the verdict reads, and name it.
+(correct + wrong + abstained), the gate's denominator. Errored asks are out of both, and
+an abstention on a question that was never to be judged, because judging is off or the
+question has no reference, is out of the second as it is out of the gate. Quote the one
+the verdict reads, and name it.
 
 **Upper bounds and placebos.** Mined code lanes run against an index that contains every
 fix (`fix_in_index` on each ablation task): quote paired deltas, not absolutes. Recall
