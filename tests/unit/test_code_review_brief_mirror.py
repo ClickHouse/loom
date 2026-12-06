@@ -1012,7 +1012,7 @@ async def test_an_older_build_reads_a_newer_builds_marker_without_building(
 DEMO_HEAD = "c3" * 20
 
 
-async def _open_stale_row(demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+async def _open_stale_row(demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """An open PR's brief of payload version 2, stored under (PR, head): its payload names
     no merge commit."""
     stale = await _stale_row(demo)
@@ -1024,7 +1024,7 @@ async def _open_stale_row(demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch)
 
 
 def _open_at_head(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The open PR's head as the tracker names it."""
+    """The open PR's head as the mirror's refs/pull/N/head names it."""
 
     async def _head(repo: Any, org: str, ns: str, pr_number: int) -> tuple[str, str]:
         return DEMO_HEAD, ""
