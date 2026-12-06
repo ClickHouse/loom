@@ -610,6 +610,9 @@ records its progress and its outcome. Only the worker subject's own token is ans
 turn; any other caller is answered `status: none`, as a worker with nothing due. A
 commit whose turn ran past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or whose source
 was changed, paused or removed since the claim, answers `CLAIM_LOST` (409): claim again.
+The worker package runs these turns for an agent beside an account host, through the
+host's tool channel alone:
+[a document worker beside an account host](../guides/document-worker-beside-a-host.md).
 
 Inside a turn the worker subject uploads each document with
 `knowledge.source.worker.put` (experimental) and reads what Loom holds with
@@ -850,6 +853,32 @@ them, beside the same number the sync worker's pass handles, and a source they l
 part-way is finished by the sync worker's pass. They mine nothing: a document such a
 turn writes is [mined](#mining-decisions) by the sync worker's next pass, which also
 updates `sync.pending_extract`.
+
+`loom knowledge source sync-now` records the request from the command line (`--full`
+asks for every document) and prints the source, whether the server runs the sync worker,
+and when the turn starts:
+
+```bash
+loom knowledge source sync-now --namespace docs --name design-docs
+```
+
+```text
+source: design-docs
+sync enabled on the server: yes
+starts: after 2026-01-01T00:02:00+00:00
+```
+
+| `starts`                             | The answer                                                            | What happens                                                                                                                                                         |
+| ------------------------------------ | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `after <time>`                       | `starts_after` holds a time                                           | The request worker starts the turn within a minute of that time. A time that has passed is a turn about to start; a later one is the end of the gap described above. |
+| `at the sync worker's next pass`     | `starts_after` is empty, or an older server answers without the field | The sync worker's next pass starts the turn. For a source assigned to a worker subject, that subject's next claim does.                                              |
+| `once sync is enabled on the server` | `enabled` is `false`                                                  | The request is recorded, and nothing runs until `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` is on.                                                                          |
+
+The command exits 0 once the request is recorded. A refusal prints one line, as the
+other source commands print theirs, and exits 1. Sync now in the dashboard says the same
+after a request: that the sync starts within a minute, the time it starts at, that it
+starts at the next scheduled pass (for an assigned source, that its worker starts it at
+its next check), or that sync is off on the deployment.
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and

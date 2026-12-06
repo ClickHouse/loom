@@ -418,6 +418,29 @@ document takes no review until it is written again.
 The last column is for a memory. A document has no attestation, so its review records
 the review and nothing else.
 
+A review holds no text, so what a correction request finds wrong goes into a
+[knowledge report](../knowledge.md#knowledge-reports) on the content that was read,
+filed before the review:
+
+```bash
+loom call knowledge.reports.submit namespace=<ns> agent=<agent> kind=incorrect \
+  target_kind=memory target_key=glossary/sla target_version=<version_text> \
+  target_sha256=<content_sha256> problem="The response time is 4 hours, not 8."
+loom call stewardship.review namespace=<ns> target_kind=memory target_key=glossary/sla \
+  agent=<agent> result=correction_requested if_match_sha256=<content_sha256>
+```
+
+`target_version` is the `version_text` and `target_sha256` the `content_sha256` that
+`memory.get` returned. A document's report names `target_doc_id`, the `doc_id` that
+`knowledge.get` returned, and its `revision` as `target_version`. A memory or a document
+written since the read answers 409 and files nothing: read it again, then report and
+review what it says. The same words from the same reporter about the same item return
+the report already filed, in the `state` it is in now: when that is `resolved` or
+`dismissed`, say what is wrong now in other words to file a new one. The review does not
+require a report. The dashboard's review dialog makes both calls in this order, so a
+review it records as `correction_requested` has its report, and a refused report or a
+closed earlier one records no review.
+
 A review needs the writer role on the namespace and a signed-in person: sign in with
 `loom login`, or mint the token with `--user-token`. A service account answers 403.
 Being named the steward grants nothing, and any person who can write the namespace

@@ -217,6 +217,71 @@ for an agent's subject, or in a shared namespace for a service account that is n
 agent's
 ([where an assigned source lives](document-sources.md#where-an-assigned-source-lives)).
 
+### The host backend
+
+The worker package holds that implementation for an assigned source's stored copies.
+`run_once` (`source_worker/loom_source_worker/host.py`) runs the
+[sync engine's turns](source-mapping.md#the-engines-turn) over `HostBackend`
+(`host_backend.py`), which holds no credential and opens no listener. The host's job
+calls it and gives it:
+
+| The host gives                    | What it is                                                                                                                                                                                 |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `call_tool(ref, tool, arguments)` | One tool call on the connection `ref`, to which the host adds the credential. For a Loom op the worker passes the ref `loom` and the tool `loom_op`, which the host calls as its identity. |
+| `list_tools(ref)`                 | The tool definitions the connection advertises. The reader checks them against the mapping's pinned digests before it calls a tool.                                                        |
+| The mappings                      | A directory of [read mappings](source-mapping.md), one a JSON file. The worker claims only a source whose `profile_digest` is the digest of one of them.                                   |
+| The allow-list                    | The ids of the connections the host allowed for indexing.                                                                                                                                  |
+| The home namespace                | The host identity's own namespace, the only one whose sources the worker syncs.                                                                                                            |
+
+Both functions raise `ReaderError` with one of the reader's
+[failure codes](source-mapping.md#failure-codes) and nothing else. Turning the host's own
+errors into those codes is the host adapter's work, so Loom holds no error text of a
+host. A failed `list_tools` is classified exactly as a failed `call_tool`, and no tool is
+called after it:
+
+| What the host's channel answered                | Code                                                                                 |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Sign-in needed, a credential refused or not set | `reconnect_required`                                                                 |
+| The server is not enabled for the agent         | `server_off`                                                                         |
+| The tool is refused by policy                   | `tool_not_allowed`                                                                   |
+| Retry later, a time-out, a limit                | `upstream_unavailable`, `timeout`, `rate_limited`                                    |
+| A call's result refused for its size            | `too_large`: the engine counts that one document and the turn goes on                |
+| Anything the adapter does not know              | `upstream_unavailable`: the turn fails and backs off, and nothing is read or retired |
+
+An exception that is not `ReaderError` is read as `upstream_unavailable` as well, whether
+a function raises it when it is called or when its answer is awaited, and the worker
+logs its type name and none of its text. So is a `list_tools` that raises `too_large`,
+`protocol` or `denied`: the engine counts those codes on one document, and a tool
+listing reads none. `HostLimits.request_bytes` is the
+channel's request cap: a `put` whose arguments are longer than the cap less 4,096 bytes
+is counted `too_large` and not sent.
+
+The backend refuses a claimed source before a tool is listed or called, and the refusal
+is the turn's last commit:
+
+- `tool_not_allowed`: a `ref` outside the allow-list, a `ref` that is not a lower-case
+  letter or digit followed by at most 31 lower-case letters, digits or `-` (the stricter
+  of that bound and the server's), or a namespace other than the home namespace.
+- `mapping_changed`: a `profile_digest` the worker holds no mapping for, or a
+  `selection` or `changed_since` the mapping does not serve. A `listed` source needs the
+  mapping's `list`, with the same `changed_since`; a `selected` source needs a mapping
+  without it.
+
+Either one leaves the source `blocked` with its copies, which are served until its
+registrant removes the source or the
+[copy age bound](document-sources.md#copies-of-a-connection-nobody-verified) passes.
+
+The trust of a host connection: anything that holds the host identity's token can upload
+a copy under a source assigned to that identity. Four things bound it. A claim reads the
+home namespace alone, and the backend refuses any other. Only the subject that assigned
+a source changes its registration, and the worker subject never assigns one to itself. A
+turn writes inside its source's key range (`source-doc:<source id>:`) and nowhere else.
+Every hit of a copy names the uploader as `uploaded_by` in its `synced_from`.
+
+The host never puts a server its platform runs for itself in the allow-list: the list
+holds what a person turned on for indexing. The worker drops its own route to Loom, the
+ref `loom`, from the list it is given.
+
 ## Live read statuses
 
 A live read answers one `status`. `ok` carries the document. `denied` means the caller
