@@ -155,9 +155,9 @@ class DefinitionClaim(BaseModel):
     # compared by its whole value.
     body: str | None = None
     # The team or product the definition says it applies to: the `team` and `product` of
-    # its value's `applies_to`, as written. Empty when it declares none, and when
-    # `applies_to` is not an object of those two keys with string values of at most 64
-    # characters.
+    # its value's `applies_to`, as written, trimmed; a blank one is left out. Empty when it
+    # declares none, and when `applies_to` is not an object of those two keys with string
+    # values of at most 64 characters.
     applies_to: dict[str, str] = Field(default_factory=dict)
 
 

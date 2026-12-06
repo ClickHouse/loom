@@ -461,12 +461,13 @@ narrows the answer to the dispute that holds one name.
 A definition says which team or product it is for in its value's `applies_to`: an object
 of `team`, `product` or both, each a string of at most 64 characters. A claim's
 `applies_to` carries the declared keys with their values as written, trimmed. It is empty
-when the definition declares none, and when its `applies_to` is anything else: another
-key, a value that is no string, is longer or is blank declares nothing, so a misspelled
-key separates no definitions. Two claims are separated when both declare `team`, or both
-declare `product`, with values that differ once folded as names are (case and spacing make
-no difference). A scope on one side only, and `team` on one side with `product` on the
-other, separate nothing.
+when the definition declares none, and when its `applies_to` is anything else: with
+another key, a value that is no string or a longer value, the whole object declares
+nothing, so a misspelled key separates no definitions. A blank value declares nothing for
+its key only, and the other key still counts. Two claims are separated when both declare
+`team`, or both declare `product`, with values that differ once folded as names are (case
+and spacing make no difference). A scope on one side only, and `team` on one side with
+`product` on the other, separate nothing.
 
 A dispute's `state` is `alternatives` when every two of its claims whose texts differ are
 separated: the definitions are for different teams or products, and a caller asks which
@@ -480,9 +481,11 @@ when they are meant to differ. A writer settles a dispute with one of three call
 - **A declared scope** on each definition that is meant to differ: `memory.set` on its key
   with `applies_to` added to its value and the claim's `content_sha256` as
   `if_match_sha256`, so a definition edited since the read is refused (409
-  `PRECONDITION_FAILED`). This is an edit: a governed definition lapses (`changed`) until
-  an admin promotes the edited text with its hash. The name keeps one shared definition,
-  and promoting a second is refused (409 `DEFINITION_NAME_TAKEN`).
+  `PRECONDITION_FAILED`). `memory.set` writes a whole new version, so read the definition
+  and send the fields it should keep (its type, tags, entities, validity and source) back
+  with the value. This is an edit: a governed definition lapses (`changed`) until an admin
+  promotes the edited text with its hash. The name keeps one shared definition, and
+  promoting a second is refused (409 `DEFINITION_NAME_TAKEN`).
 
 - **An edit** of one definition to say what the other says: `memory.set` on its key, or
   `memory.update_by_id`. An edited definition that was governed lapses (`changed`) until

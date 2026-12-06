@@ -472,6 +472,10 @@ async def test_a_key_both_declare_with_different_values_reads_as_alternatives(
     # separates nothing.
     spaced = {**NINETY, "applies_to": {"team": "  FINANCE "}}
     assert _state(FINANCE, spaced) == ("suspected", 1)
+    # A blank value declares nothing for its key alone: the other key still separates.
+    half = {**THIRTY, "applies_to": {"team": "Finance", "product": " "}}
+    assert _state(half, GROWTH) == ("alternatives", 1)
+    assert _claims(("definition/a", half))[0].applies_to == (("team", "Finance"),)
 
     _put(namespace, ("definition/a", FINANCE), ("definition/b", {**GROWTH, "aliases": ["AU"]}))
     (dispute,) = (await _read()).disputes

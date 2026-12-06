@@ -753,6 +753,26 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
     }
   });
 
+  it("stays open with its reason and the names typed when the read after a refusal fails", async () => {
+    await showDiffering([OPEN]);
+    vi.mocked(declareAppliesTo).mockRejectedValueOnce(new ApiError({ status: 409, code: "PRECONDITION_FAILED" }));
+    vi.mocked(listDefinitionDisputes).mockRejectedValueOnce(new ApiError({ status: 503 }));
+    const dialog = await openDialog("definition/churn");
+    await userEvent.type(within(dialog).getByLabelText("Team"), "Support");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    // The section behind the dialog shows the failed read.
+    expect(await screen.findByText("Couldn't load names with definitions that differ")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/^This definition changed after the list was read/);
+    expect(within(dialog).getByLabelText("Team")).toHaveValue("Support");
+    // Closed, it stays closed when the read is tried again.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(within(section()).getByRole("button", { name: "Retry" }));
+    expect(await within(section()).findByRole("button", { name: "Open definition/churn" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("stays open with the server's reason on any other failure, and reads nothing again", async () => {
     vi.mocked(declareAppliesTo).mockRejectedValueOnce(new ApiError({ status: 500 }));
     await showDiffering([OPEN]);

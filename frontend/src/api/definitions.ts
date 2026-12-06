@@ -2,7 +2,7 @@
 // barrel: only the Review queue's Definitions tab calls it.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
-import { getMemory, setMemory } from "./memory";
+import { getMemory, rowFields } from "./memory";
 
 /** A name a governed definition loses to another governed definition that holds it. */
 export interface LostName {
@@ -103,11 +103,14 @@ export async function listDefinitionDisputes(
 /** The definition's stored value is no longer an object to declare a scope in: nothing is written. */
 export class NotADefinition extends Error {}
 
+/** The mark of a copy rule's run on a row's `source_trace`: the run wrote the row's text. */
+const COPY_RULE_TRACE = "copy_rule:";
+
 /**
  * Declares what a definition applies to: reads its stored value, replaces `applies_to` in it
  * (removes it when both names are empty) and writes the value back under the claim's hash,
  * so a definition edited since the claim was read is refused with 409 PRECONDITION_FAILED.
- * The row's type, tags and character limit go back with it, as a write of a new version needs.
+ * The row's other fields go back with it (`rowFields`): only the scope changes.
  */
 export async function declareAppliesTo(
   id: Pick<Identity, "org" | "namespace">,
@@ -123,10 +126,15 @@ export async function declareAppliesTo(
   const declared = Object.fromEntries(Object.entries(scope).filter(([, name]) => name));
   if (Object.keys(declared).length > 0) next.applies_to = declared;
   else delete next.applies_to;
-  await setMemory(row, claim.memory_key, next, {
-    memoryType: stored.memory_type ?? "definition",
-    tags: stored.tags,
-    charLimit: stored.char_limit,
-    ifMatchSha256: claim.content_sha256,
+  const fields = rowFields(stored);
+  // An edited value is no longer the text the rule's run wrote, and memory.set refuses the
+  // mark from a caller.
+  if (stored.source_trace?.startsWith(COPY_RULE_TRACE)) delete fields.source_trace;
+  await post("/v1/memory.set", {
+    ...row,
+    memory_key: claim.memory_key,
+    value: next,
+    ...fields,
+    if_match_sha256: claim.content_sha256,
   });
 }

@@ -3,10 +3,25 @@ import { declareAppliesTo, NotADefinition } from "./definitions";
 
 // What a definition applies to is written into its stored value: read with memory.get, the
 // `applies_to` key replaced, and written back with memory.set under the hash the claim was
-// read with, so the server refuses a definition edited in between.
+// read with, so the server refuses a definition edited in between. memory.set builds the
+// whole new version from its input, so the row's other fields go back with the value.
 
 const ID = { org: "acme", namespace: "team" };
 const CLAIM = { memory_key: "definition/active-user", content_sha256: "a".repeat(64) };
+/** The fields of the row that the write sends back as it read them. */
+const KEPT = {
+  memory_type: "definition",
+  tags: ["metrics"],
+  entities: ["active user"],
+  confidence: 0.7,
+  sensitivity: "low",
+  source_trace: "curated_doc://glossary",
+  source_resource_id: "doc-7",
+  source_class: "imported",
+  valid_at: "2000-01-01T00:00:00Z",
+  valid_to: "2000-12-31T00:00:00Z",
+  char_limit: 4000,
+};
 const STORED = {
   found: true,
   value: {
@@ -14,9 +29,10 @@ const STORED = {
     body: "Signed in during the last 30 days.",
     applies_to: { team: "Growth", region: "EU" },
   },
-  memory_type: "definition",
-  tags: ["metrics"],
-  char_limit: 4000,
+  ...KEPT,
+  version: 3,
+  pinned: false,
+  created_at: "2000-01-01T00:00:00Z",
   content_sha256: "c".repeat(64),
 };
 
@@ -55,10 +71,33 @@ describe("declareAppliesTo", () => {
       memory_key: CLAIM.memory_key,
       // The other fields stay; the scope is the one declared, with no key left from before.
       value: { term: "Active user", body: "Signed in during the last 30 days.", applies_to: { team: "Finance" } },
-      memory_type: "definition",
-      tags: ["metrics"],
-      char_limit: 4000,
+      // A field the body leaves out is reset on the new version: a definition would lose
+      // its end date, its entities, its label and where it came from.
+      ...KEPT,
       // The claim's hash, not the one the read just answered.
+      if_match_sha256: CLAIM.content_sha256,
+    });
+  });
+
+  it("leaves out a class the server decides, a copy rule's mark and an end date the row does not have", async () => {
+    const calls = serve({
+      ...STORED,
+      // memory.set refuses both from a caller: the class of a row a person wrote is the
+      // server's to set, and the mark says the rule's run wrote the text, which an edited
+      // value no longer is.
+      source_class: "asserted",
+      source_trace: "copy_rule:glossary@3",
+      valid_to: null,
+    });
+    await declareAppliesTo(ID, CLAIM, { team: "Finance" });
+    const left = ["source_class", "source_trace", "valid_to"];
+    expect(calls[1][1]).toEqual({
+      ...ID,
+      agent: "-",
+      memory_key: CLAIM.memory_key,
+      value: { term: "Active user", body: "Signed in during the last 30 days.", applies_to: { team: "Finance" } },
+      // The rest goes back as read.
+      ...Object.fromEntries(Object.entries(KEPT).filter(([field]) => !left.includes(field))),
       if_match_sha256: CLAIM.content_sha256,
     });
   });

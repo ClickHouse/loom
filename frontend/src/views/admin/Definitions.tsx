@@ -500,9 +500,6 @@ function DisputesSection({
               ))}
             </div>
           )}
-          {scoping && (
-            <AppliesToDialog claim={scoping} governed={governed(scoping.memory_key)} onClose={() => setScoping(null)} />
-          )}
           <div className="mt-2 space-y-1 text-xs text-text-muted">
             <p className="m-0">
               Compared: definitions saved for the whole namespace under a definition key. A definition an agent saved
@@ -537,6 +534,10 @@ function DisputesSection({
             )}
           </div>
         </>
+      )}
+      {/* Outside the read's states: a read that fails behind the open dialog keeps it, with what was typed. */}
+      {scoping && (
+        <AppliesToDialog claim={scoping} governed={governed(scoping.memory_key)} onClose={() => setScoping(null)} />
       )}
     </section>
   );
