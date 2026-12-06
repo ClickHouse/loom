@@ -242,6 +242,38 @@ with or without `--gate`: the excluded count, or `withheld` and no accuracy when
 has an item with no result or more broken runs than `--gate-failure-limit` allows.
 `--gate` adds the statistical verdict block.
 
+### Document search
+
+`knowledge_retrieval.py` scores `knowledge.search` on the committed fixture
+(`bench/fixtures/knowledge_retrieval/`). To compare two arms, ingest once into a namespace
+you name, search it once per arm and pass, and compare the reports:
+
+```bash
+.venv/bin/python bench/knowledge_retrieval.py --org dev \
+  --namespace knowledge-retrieval-eval --phase ingest
+.venv/bin/python bench/knowledge_retrieval.py --org dev \
+  --namespace knowledge-retrieval-eval --phase search --out /tmp/kr_baseline.json
+.venv/bin/python bench/knowledge_retrieval.py --org dev \
+  --namespace knowledge-retrieval-eval --phase search \
+  --param rerank=builtin:openai --out /tmp/kr_rerank_1.json
+.venv/bin/python bench/knowledge_retrieval.py \
+  --compare /tmp/kr_baseline.json /tmp/kr_rerank_1.json
+```
+
+An arm that names no reranker sends `rerank: "none"`, whatever the deployment default, and
+an arm whose answers contradict what it sent fails. A reranked search calls the server's
+`llm_model` once. The named namespace is kept: the ingest prints the `loom namespaces-gc`
+command that erases it.
+
+`--compare` reads reports and asks no server. The first report is the baseline and each
+other one a pass of the treatment. It prints every report's metrics, overall and by query
+kind, and with a treatment the mean of the treatments minus the baseline per query, with
+its paired bootstrap interval over the fixture's clusters
+([the bootstrap](./methodology.md#paired-clustered-bootstrap)). One report prints its
+metrics and no interval. Reports that differ in corpus, query set, chunk count or embedder
+are refused. The committed reports and their comparison are in
+[results](./results.md#document-search-with-and-without-a-model-reranker).
+
 ### Corrections and time
 
 `make bench-revision` runs four harnesses on one generated corpus: the episodes of

@@ -76,12 +76,13 @@ vi.mock("../../api/definitions", () => ({
     capped: false,
     unread_names: [],
   })),
+  allowBoth: vi.fn(),
 }));
 // The Curator tab's read, which no other tab makes.
 vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn(async () => ({})) }));
 // A proposal's review reads its suite checks: no suite covers the key.
 vi.mock("../../api/suiteResults", () => ({ readSuiteResults: vi.fn(async () => ({ covered: false })) }));
-vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: async () => true }));
+vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/Toast")>()),
@@ -91,7 +92,8 @@ import { hasAutoResolved } from "../../api/audit";
 import { countSkillDrafts } from "../../api/skillDrafts";
 import { listStewardship } from "../../api/stewardship";
 import { curatorStatus } from "../../api/curator";
-import { listDefinitionDisputes, listDefinitions } from "../../api/definitions";
+import { allowBoth, listDefinitionDisputes, listDefinitions } from "../../api/definitions";
+import { confirmAction } from "../../components/ConfirmDialog";
 import {
   countReview,
   getMemoryById,
@@ -2475,6 +2477,94 @@ describe("ReviewQueue", () => {
     await userEvent.click(await screen.findByRole("button", { name: /Remove exception/ }, WAIT));
     expect(await screen.findByText("Couldn't load allowed exceptions", {}, WAIT)).toBeInTheDocument();
     expect(screen.queryByText("No allowed exceptions")).toBeNull();
+  });
+
+  it("probes the exceptions again after an Allow both on a conflict, and shows the tab it fills", async () => {
+    vi.mocked(resolveConflict).mockResolvedValue({ resolved: true, affected_memory_ids: [] });
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [conflict("city"), conflict("town")],
+      next_before_version: null,
+    });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    expect(listAllowlist).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("tab", { name: /Exceptions/ })).toBeNull();
+    // Another decision allows no pair: nothing is probed.
+    vi.mocked(resolveConflict).mockClear();
+    await user.click(screen.getByRole("button", { name: /Keep A/ }));
+    await screen.findByText("value of town", {}, WAIT);
+    expect(resolveConflict).toHaveBeenCalledTimes(1);
+    expect(listAllowlist).toHaveBeenCalledTimes(1);
+    vi.mocked(listAllowlist).mockResolvedValue({ rows: [exception("town", "village")] });
+    await user.click(screen.getByRole("button", { name: /Allow both/ }));
+    expect(await screen.findByRole("tab", { name: /Exceptions/ }, WAIT)).toBeInTheDocument();
+    expect(listAllowlist).toHaveBeenCalledTimes(2);
+    // The tab opens on the pair the probe found, with no read of its own.
+    await user.click(screen.getByRole("tab", { name: /Exceptions/ }));
+    expect(await screen.findByRole("button", { name: "Remove exception town and village" }, WAIT)).toBeTruthy();
+    expect(listAllowlist).toHaveBeenCalledTimes(2);
+  });
+
+  it("probes the exceptions again after two definitions are allowed, and keeps them when that probe fails", async () => {
+    const held = (key: string, body: string) => ({
+      memory_key: key,
+      memory_id: `id-${key}`,
+      version: 1,
+      content_sha256: "a".repeat(64),
+      term: "Churn",
+      aliases: [],
+      body,
+    });
+    const dispute = {
+      names: ["churn"],
+      claims: [held("definition/churn", "Cancelled."), held("definition/churn-sales", "Did not renew.")],
+      state: "suspected",
+    };
+    const differing = { disputes: [dispute], compared: 2, skipped: 0, capped: false, unread_names: [] };
+    vi.mocked(listDefinitionDisputes).mockResolvedValueOnce(differing).mockResolvedValueOnce(differing);
+    vi.mocked(allowBoth).mockResolvedValue(true);
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAllowlist).mockResolvedValueOnce({ rows: [exception("k/a", "k/b")] });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByRole("tab", { name: /Exceptions/ }, WAIT);
+    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    // The probe after the decision fails: the tab stays, on what the first probe found.
+    vi.mocked(listAllowlist).mockRejectedValueOnce(new ApiError({ status: 503 }));
+    await user.click(await screen.findByRole("button", { name: "Allow both… churn" }, WAIT));
+    const dialog = await screen.findByRole("dialog", { name: "Allow both definitions" }, WAIT);
+    await user.type(within(dialog).getByLabelText("Reason"), "Sales counts renewals");
+    await user.click(within(dialog).getByRole("button", { name: "Allow both" }));
+    await waitFor(() => expect(listAllowlist).toHaveBeenCalledTimes(2), WAIT);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
+    expect(vi.mocked(allowBoth).mock.calls[0][0]).toEqual(expect.objectContaining({ org: ORG, namespace: "ns-a" }));
+    expect(screen.getByRole("tab", { name: /Exceptions/ })).toBeInTheDocument();
+  });
+
+  it("words the Exceptions tab for memories and definitions alike", async () => {
+    vi.mocked(confirmAction).mockClear();
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAllowlist).mockResolvedValueOnce({ rows: [exception("k/a", "k/b")] });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Exceptions/ }, WAIT));
+    await userEvent.click(await screen.findByRole("button", { name: /Remove exception/ }, WAIT));
+    expect(await screen.findByText("No allowed exceptions", {}, WAIT)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Pairs of memories or of definitions that an admin said may coexist. A pair is added by Allow both, on a conflict or on a name whose two definitions differ.",
+      ),
+    ).toBeInTheDocument();
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Remove this exception?",
+        message:
+          "Two memories are flagged as a conflict again on their next write. Two definitions need review again at once.",
+      }),
+    );
   });
 
   // The first read waits 300 ms before its loader shows, like every loader
