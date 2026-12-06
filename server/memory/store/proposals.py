@@ -6,6 +6,12 @@ scans, not for the page it keeps (181.5 MB for a page of 50 in a namespace of 60
 rows of 8,000 bytes). The listing locates the rows under FINAL with no value, then reads
 a preview by (memory_id, version) without FINAL for the rows it returns (13.4 MB for
 the same page).
+
+The locate statement does read the two columns of a proposal's origin,
+`cross_promoted_from_namespace` and `source_trace`: a `high` row has an origin too, and
+the preview read names no `high` row. With a 49-byte trace on every row of such a
+namespace they add at most 0.7 MB to the 2.3 MB the statement reads, and a 1,024-byte
+trace on every row adds up to 12.4 MB.
 """
 
 from __future__ import annotations
@@ -86,7 +92,7 @@ async def locate_pending(
     """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
     the oldest `cap`, oldest first. Each comes without its text: the key, the id (`mid`),
     the version, the stored hash, agent, actor, type, sensitivity, tags, `created`,
-    `conflict_with`, the namespace it was copied from (`copied_from`) and `source_trace`."""
+    `conflict_with`, the namespace in its lineage (`copied_from`) and `source_trace`."""
     where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
     params["cap"] = int(cap)
     return await ch.query_all(

@@ -258,10 +258,11 @@ export interface MemoryProposal {
    *  suite covers the key or the server could not read the checks; absent from a server a
    *  release behind. */
   checks?: SuiteChecks | null;
-  /** The namespace it was copied from; "" for a proposal that is no copy, and absent from a
-   *  server a release behind. */
+  /** The namespace a copy rule's run copied the text from; "" for a proposal no rule's run
+   *  wrote, and absent from a server a release behind. */
   copied_from?: string;
-  /** `<rule_id>@<revision>` of the copy rule that proposed the copy; "" when no rule did. */
+  /** `<rule_id>@<revision>` of the copy rule whose run wrote the text; set and empty with
+   *  `copied_from`. */
   copy_rule?: string;
 }
 

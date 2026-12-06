@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
@@ -96,7 +97,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             continue
         used, harm = (usage or {}).get(mid, (0, 0))
         sensitivity = str(r.get("sensitivity") or "")
-        copied_from = str(r.get("copied_from") or "")
+        copied_from, copy_rule = _copy_origin(r)
         stored[mid] = hash_text(r.get("content_sha256"))
         proposal = MemoryProposal(
             memory_key=key,
@@ -117,9 +118,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             ready=ready,
             conflict_with=[str(x) for x in (r.get("conflict_with") or []) if x],
             copied_from=copied_from,
-            # A rule's run stores the source namespace with its marker, so the marker on
-            # a row that names no source is not a rule's.
-            copy_rule=copy_rule_of(r.get("source_trace")) if copied_from else "",
+            copy_rule=copy_rule,
         )
         out.append((proposal, int(r["version"])))
     kept = out[: input.limit]
@@ -153,6 +152,18 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     for p in page:
         _advise(p, usage_read=usage is not None, now=now)
     return MemoryProposalsOutput(proposals=page, total=len(rows), policy=policy)
+
+
+def _copy_origin(row: Mapping[str, Any]) -> tuple[str, str]:
+    """`(copied_from, copy_rule)` of a located row: the source namespace and the
+    `<rule_id>@<revision>` of the copy rule's run that wrote its text, or two blanks.
+
+    A run stores the source namespace with its marker, and the answer names both or
+    neither. A row with the lineage alone holds text written at a copy's key, which
+    keeps the copy's lineage under the writer's trace. The marker on a row that names no
+    source is not a rule's."""
+    source, rule = str(row.get("copied_from") or ""), copy_rule_of(row.get("source_trace"))
+    return (source, rule) if source and rule else ("", "")
 
 
 def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:

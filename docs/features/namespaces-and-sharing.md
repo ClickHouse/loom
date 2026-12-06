@@ -331,8 +331,11 @@ copies and never deletes one.
 
 Every copy a rule proposed carries the origin `copy_rule:<rule_id>@<revision>` in
 `source_trace`, which only the server writes: a request whose `source_trace` starts with
-`copy_rule:` is refused. To remove the copies one revision made, an administrator deletes
-by that origin. The call previews by default and deletes with `dry_run:=false`:
+`copy_rule:` is refused. A copy keeps the origin while it holds the text the run wrote. A
+copy that a member rewrote with other text, and a row restored from a snapshot, is the
+destination's own and carries no origin. To remove the copies one revision made, an
+administrator deletes by that origin. The call previews by default and deletes with
+`dry_run:=false`:
 
 ```console
 $ loom call memory.apply --namespace team-support agent=- action=delete \

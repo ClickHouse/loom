@@ -1,5 +1,6 @@
-"""`memory.proposals` names where a proposed copy came from: the source namespace stored
-on the row, and the copy rule and revision whose run proposed it.
+"""`memory.proposals` names where a proposal a copy rule's run wrote came from: the source
+namespace stored on the row, and the rule and revision of the run. A row without the
+rule's marker and its lineage names neither.
 
 Each test runs the handler over the listing's own statements on the production table."""
 
@@ -45,9 +46,10 @@ _SETUP = (
             _row(1, "share/deploys", source="notes", trace="copy_rule:shared@2"),
             _row(1, "share/deploys", source="notes", trace="copy_rule:shared@3", version=2),
             _row(2, "share/pager", source="on-call", trace="copy_rule:on-call_notes@12"),
-            # A copy no rule proposed: a trace a caller wrote, and none.
-            _row(3, "by_hand", source="notes", trace="conversation:copy_rule:shared@3"),
-            _row(4, "by_hand_untraced", source="notes"),
+            # Text a writer proposed at the key of a run's proposal: the row keeps the copy's
+            # lineage under the writer's trace, or under none.
+            _row(3, "rewritten", source="notes", trace="conversation:copy_rule:shared@3"),
+            _row(4, "rewritten_untraced", source="notes"),
             # No copy: written into the namespace, with and without a trace.
             _row(5, "own", agent="w"),
             _row(6, "own_traced", trace="ticket 12, see copy_rule:shared@3", agent="w"),
@@ -86,13 +88,13 @@ async def test_a_rule_made_proposal_names_its_source_and_rule(
     assert origins["share/pager"] == ("on-call", "on-call_notes@12")
 
 
-async def test_a_copy_no_rule_proposed_names_its_source_alone(
+async def test_text_written_at_a_copys_key_names_neither(
     origins: dict[str, tuple[str, str]],
 ) -> None:
-    """Fails when a copy without the rule's marker loses its source, or when a trace that
-    only contains the marker names a rule."""
-    assert origins["by_hand"] == ("notes", "")
-    assert origins["by_hand_untraced"] == ("notes", "")
+    """Fails when lineage without the rule's marker names a source, or when a trace that
+    only contains the marker names a rule: no run wrote that row's text."""
+    assert origins["rewritten"] == ("", "")
+    assert origins["rewritten_untraced"] == ("", "")
 
 
 async def test_a_proposal_that_is_no_copy_names_neither(

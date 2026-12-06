@@ -7,8 +7,10 @@ from a plain memory.delete's by it. Every other version drops the marker when it
 a row's trace forward.
 
 A copy rule's run stamps the rule and the revision that proposed a copy
-(`copy_rule:<rule_id>@<revision>`). The row keeps it for its whole life, and a copy made
-from that row drops it: only a rule's own run says a rule made a row.
+(`copy_rule:<rule_id>@<revision>`). The row keeps it through every version that keeps
+the run's text and carries the row's trace, an accepted one included. A version that
+holds another text, a copy of the row in another namespace and a restored row drop it
+(`copied_trace`): only a rule's own run says a rule wrote a row's text.
 
 No caller may write either prefix.
 """
@@ -53,7 +55,8 @@ def carried_trace(trace: str | None) -> str:
 
 
 def copied_trace(trace: str | None) -> str:
-    """A row's `source_trace` as a copy of the row in another namespace carries it:
-    neither marker, so a copy of a rule-made copy does not claim the rule."""
+    """A row's `source_trace` as a row no rule's run wrote carries it: a copy of the row
+    in another namespace, a revision that holds another text, a restored row. Neither
+    marker, so none of them claims the rule."""
     trace = carried_trace(trace)
     return "" if trace.startswith(COPY_RULE_TRACE) else trace

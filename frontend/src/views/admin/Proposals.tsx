@@ -629,18 +629,20 @@ function ProposalOpinion({ opinion }: { opinion: CuratorOpinion | undefined }) {
   );
 }
 
-/** Where a copy came from: its source namespace, and for a copy a rule proposed the rule
- *  and its revision, which the server answers as `<rule_id>@<revision>`. */
-function copySource(proposal: MemoryProposal): string {
+/** Where the text a copy rule's run proposed came from: the source namespace, the rule and
+ *  its revision, which the server answers as `<rule_id>@<revision>`. Null unless the answer
+ *  names both: the server names a source only with the rule whose run wrote the text. */
+function copySource(proposal: MemoryProposal): string | null {
   const rule = proposal.copy_rule ?? "";
   const at = rule.lastIndexOf("@");
-  if (at < 1) return proposal.copied_from ?? "";
+  if (!proposal.copied_from || at < 1) return null;
   return `${proposal.copied_from} by copy rule ${rule.slice(0, at)}, revision ${rule.slice(at + 1)}`;
 }
 
-/** What the reviewer weighs before the text: the key a decision names, the namespace a
- *  copy came from, who proposed it, through which agent, since when, how the graded runs
- *  that used its key went, the advice on it and, for an administrator, the model's opinion. */
+/** What the reviewer weighs before the text: the key a decision names, the namespace and
+ *  the copy rule a rule-made copy came from, who proposed it, through which agent, since
+ *  when, how the graded runs that used its key went, the advice on it and, for an
+ *  administrator, the model's opinion. */
 function ProposalFacts({
   proposal,
   reader,
@@ -652,12 +654,13 @@ function ProposalFacts({
 }) {
   const actor = proposal.actor ?? "";
   const graded = proposal.graded_passes + proposal.graded_fails > 0;
+  const source = copySource(proposal);
   return (
     <MetaList className="mb-4">
       <MetaRow label="Key" mono>
         {proposal.memory_key}
       </MetaRow>
-      {proposal.copied_from && <MetaRow label="Copied from">{copySource(proposal)}</MetaRow>}
+      {source && <MetaRow label="Copied from">{source}</MetaRow>}
       {actor && (
         <MetaRow label="Proposed by">
           <Proposer actor={actor} reader={reader} />

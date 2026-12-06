@@ -765,11 +765,12 @@ has one: a line **Model opinion** under the advice, apart from it, and the same 
 reason in the review, which says that an opinion is not evidence. An opinion given under
 an earlier revision of the guide says so. Below admin the tab shows no opinion.
 
-The review of a proposal that is a copy has a line **Copied from** under the key: the
-namespace the copy came from, and for a copy a
-[copy rule](namespaces-and-sharing.md#run-a-rule) proposed, the rule and its revision
-("field-notes by copy rule shared, revision 3"). A proposal that is no copy has no such
-line, and the list row shows none.
+The review of a proposal that the run of a
+[copy rule](namespaces-and-sharing.md#run-a-rule) wrote has a line **Copied from** under
+the key: the namespace the copy came from, the rule and its revision ("field-notes by copy
+rule shared, revision 3"). Every other proposal has no such line, and neither has a
+proposal rewritten at the key of a run's proposal, whose text is its writer's. The list
+row shows none.
 
 When a listed proposal's key is covered by a regression suite, the tab has a **Suite
 checks** column beside **Graded runs**: the state of the suite's checks for each proposal's

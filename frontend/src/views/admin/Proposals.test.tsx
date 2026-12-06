@@ -719,12 +719,10 @@ describe("ProposalsPanel", () => {
   });
 
   it("shows where a copy came from", async () => {
-    const byRule = { ...P, copied_from: "field-notes", copy_rule: "shared@3" };
-    const noRule = { ...P, memory_id: "m2", memory_key: "standup_time", copied_from: "field-notes", copy_rule: "" };
-    await show([byRule, noRule]);
+    await show([{ ...P, copied_from: "field-notes", copy_rule: "shared@3" }]);
     // Nothing is added to the list row.
     expect(screen.getByRole("table")).not.toHaveTextContent("field-notes");
-    let dialog = await open();
+    const dialog = await open();
     const line = fact(dialog, "Copied from");
     expect(line).toHaveTextContent(/^field-notes by copy rule shared, revision 3$/);
     // Directly after the key.
@@ -735,24 +733,21 @@ describe("ProposalsPanel", () => {
     for (const stored of [...names, "copied_from", "copy_rule", "shared@3"]) {
       expect(line.textContent).not.toContain(stored);
     }
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    // A copy no rule proposed names its source alone.
-    dialog = await open("standup_time");
-    expect(fact(dialog, "Copied from")).toHaveTextContent(/^field-notes$/);
   });
 
-  it("omits the line when the server answers no source", async () => {
-    // A server a release behind sends neither field, and a proposal that is no copy has both empty.
+  it("omits the line when the server names no rule's run", async () => {
+    // A server a release behind sends neither field, and a proposal no rule's run wrote has
+    // both empty. A source without a rule is no answer of the server: no line either.
     const written = { ...P, memory_id: "m2", memory_key: "standup_time", copied_from: "", copy_rule: "" };
-    await show([P, written]);
-    let dialog = await open();
-    expect(within(dialog).queryByText("Copied from")).toBeNull();
-    expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Proposed by$/);
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    dialog = await open("standup_time");
-    expect(within(dialog).queryByText("Copied from")).toBeNull();
+    const sourceAlone = { ...P, memory_id: "m3", memory_key: "pager_rota", copied_from: "field-notes", copy_rule: "" };
+    await show([P, written, sourceAlone]);
+    for (const key of [P.memory_key, "standup_time", "pager_rota"]) {
+      const dialog = await open(key);
+      expect(within(dialog).queryByText("Copied from")).toBeNull();
+      expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Proposed by$/);
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
   });
 
   it("Reject sends the hash of the text shown and the reason", async () => {

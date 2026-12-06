@@ -216,6 +216,31 @@ def test_proposals_name_the_source_namespace_and_rule(
     assert origins["share/a"] == origins["share/b"] == (pair.source, "shared@1")
 
 
+def test_text_proposed_over_a_runs_proposal_names_no_source(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Fails when `memory.proposals` names a source namespace or a rule for text a writer
+    of the destination proposed at the key of a run's proposal."""
+    pair = _proposed(control_plane_url, ch_client, "share/a", "share/b")
+    ran = pair.copies()["share/a"]
+    other = {"agent": "-", "memory_key": "share/a", "value": "the writer's own text"}
+    ok(control_plane_url, pair.bob, "memory.set", {**pair.scope, **other, "proposed": True})
+
+    # The same row, still undecided, with the copy's lineage under the writer's name.
+    row = pair.copies()["share/a"]
+    assert {name: row[name] for name in ("memory_id", "status", "from_id", "from_namespace")} == {
+        "memory_id": ran["memory_id"],
+        "status": "proposed",
+        "from_id": ran["from_id"],
+        "from_namespace": pair.source,
+    }
+    assert (row["actor"], row["source_trace"]) == ("human:bob", "")
+    assert row["content_sha256"] != ran["content_sha256"]
+    listed = ok(control_plane_url, pair.bob, "memory.proposals", pair.scope)["proposals"]
+    origins = {p["memory_key"]: (p["copied_from"], p["copy_rule"]) for p in listed}
+    assert origins == {"share/a": ("", ""), "share/b": (pair.source, "shared@1")}
+
+
 def test_the_owner_cannot_accept_what_the_rule_proposed(
     control_plane_url: str, ch_client: Any
 ) -> None:
