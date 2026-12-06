@@ -292,32 +292,24 @@ def test_a_typescript_definitions_tiers_join_across_commits():
     )
 
 
-def test_tiers_that_spell_a_name_apart_join_by_bare_name_in_the_file():
+def _scoped(sid: str, qualified: str, tier: str, start: int, end: int, commit: str) -> dict:
+    return {
+        **_fn(sid, qualified.rsplit("::", 1)[-1], tier, start, end, commit),
+        "qualified_name": qualified,
+    }
+
+
+def test_tiers_that_scope_a_name_apart_join_by_the_name_below_the_scope():
     """An index written by an older converter scopes a Go name by its module path; what no
-    qualified name matched pairs by bare name within the file, one row in each tier. Two
-    rows of a bare name in a tier stay apart."""
+    qualified name matched pairs by the name below its first scope within the file, one
+    row in each tier."""
     path = "svc/internal/store/store.go"
     rows = [
-        {
-            **_fn("p1", "x", "treesitter", 10, 30, "new"),
-            "qualified_name": "svc.internal.store.store::DB::Get",
-        },
-        {
-            **_fn("c1", "x", "scip", 10, 25, "old"),
-            "qualified_name": "example.com/svc/internal/store::DB::Get",
-        },
-        {
-            **_fn("p2", "x", "treesitter", 40, 50, "new"),
-            "qualified_name": "svc.internal.store.store::DB::Put",
-        },
-        {
-            **_fn("p3", "x", "treesitter", 60, 70, "new"),
-            "qualified_name": "svc.internal.store.store::Cache::Put",
-        },
-        {
-            **_fn("c2", "x", "scip", 40, 48, "old"),
-            "qualified_name": "example.com/svc/internal/store::DB::Put",
-        },
+        _scoped("p1", "svc.internal.store.store::DB::Get", "treesitter", 10, 30, "new"),
+        _scoped("c1", "example.com/svc/internal/store::DB::Get", "scip", 10, 25, "old"),
+        _scoped("p2", "svc.internal.store.store::DB::Put", "treesitter", 40, 50, "new"),
+        _scoped("p3", "svc.internal.store.store::Cache::Put", "treesitter", 60, 70, "new"),
+        _scoped("c2", "example.com/svc/internal/store::DB::Put", "scip", 40, 48, "old"),
     ]
     for r in rows:
         r["path"] = path
@@ -331,7 +323,28 @@ def test_tiers_that_spell_a_name_apart_join_by_bare_name_in_the_file():
     (get,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", path, 20))
     assert (get["symbol_id"], get["tier_ids"], get["end_line"]) == ("c1", ["c1", "p1"], 30)
     (put,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", path, 45))
-    assert put["symbol_id"] == "p2" and not put.get("tier_ids")
+    assert (put["symbol_id"], put["tier_ids"]) == ("c2", ["c2", "p2"])
+    (cache_put,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", path, 65))
+    assert cache_put["symbol_id"] == "p3" and not cache_put.get("tier_ids")
+
+
+def test_a_stale_compiler_row_of_another_class_lends_nothing_to_a_new_one():
+    """`A::size` the compiler last saw and `B::size` the parser reads now are two
+    definitions: the new one keeps its own name and ids."""
+    rows = [
+        _scoped("p1", "app::B::size", "treesitter", 10, 20, "new"),
+        _scoped("c1", "app::A::size", "scip", 10, 18, "old"),
+    ]
+
+    class _Rows:
+        async def functions_for_paths(self, org, ns, paths, **_kw):
+            return [dict(r) for r in rows if r["path"] in paths]
+
+    from server.code.app.symbol.resolve import _symbols_at_location
+
+    (size,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", "app/jobs.cc", 15))
+    assert (size["symbol_id"], size["qualified_name"]) == ("p1", "app::B::size")
+    assert not size.get("tier_ids")
 
 
 def test_a_template_member_and_a_file_local_name_join_across_the_tiers_spellings():

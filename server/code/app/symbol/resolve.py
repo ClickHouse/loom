@@ -174,32 +174,32 @@ def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             finished[id(named[0])] = _twin(named[0], lenders[0])
         elif lenders:
             finished.update((id(row), _with_ids(row, lenders)) for row in named)
-    # A name the tiers spell apart (an index written by an older converter scopes a Go
-    # name by its module path): the rows no key matched pair by bare name in the file,
-    # one row in each tier.
-    unpaired_parsers = _by_bare_name(
+    # A name the tiers scope apart (an index written by an older converter scopes a Go
+    # name by its module path): the rows no key matched pair by the name below their
+    # first scope and their kind, in the file, one row in each tier.
+    unpaired_parsers = _by_scoped_name(
         named for key, named in parsers.items() if key not in compilers
     )
-    unpaired_compilers = _by_bare_name(
+    unpaired_compilers = _by_scoped_name(
         named for key, named in compilers.items() if key not in parsers
     )
-    for key, named in unpaired_parsers.items():
-        lenders = unpaired_compilers.get(key, [])
+    for scoped, named in unpaired_parsers.items():
+        lenders = unpaired_compilers.get(scoped, [])
         if len(named) == len(lenders) == 1:
             finished[id(named[0])] = _twin(named[0], lenders[0])
     return [finished.get(id(row)) or dict(row) for row in rows]
 
 
-def _by_bare_name(
+def _by_scoped_name(
     groups: Iterable[list[dict[str, Any]]],
-) -> dict[tuple[str, str], list[dict[str, Any]]]:
-    """The rows of `groups` by (path, the last segment of the name in either tier's
-    spelling: `a.b::Recv.Name` and `example.com/a::Recv::Name` are both `Name`)."""
-    out: dict[tuple[str, str], list[dict[str, Any]]] = {}
+) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
+    """The rows of `groups` by (path, kind, the qualified name below its first scope:
+    `svc.store::DB::Get` and `example.com/svc/store::DB::Get` are both `DB::Get`)."""
+    out: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for named in groups:
         for row in named:
-            bare = str(row.get("qualified_name") or "").rsplit("::", 1)[-1].rsplit(".", 1)[-1]
-            out.setdefault((str(row["path"]), bare), []).append(row)
+            scoped = str(row.get("qualified_name") or "").split("::", 1)[-1]
+            out.setdefault((str(row["path"]), str(row.get("kind") or ""), scoped), []).append(row)
     return out
 
 
