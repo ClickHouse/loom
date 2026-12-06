@@ -59,6 +59,8 @@ const COVERED: MemoryProposal = { ...P, checks: checks() };
 /** A reason as the server words it. */
 const READY = { code: "policy_ready", title: "Meets the evidence thresholds" };
 const SCOPE = { org: "acme", namespace: "team" };
+/** Why a text is not decided while another listed proposal of its key lists its hash. */
+const SAME_TEXT = "Another pending proposal of this key holds this text, so a decision cannot name this one.";
 const HOME = "/admin/review_queue?tab=proposals";
 const address = () => window.location.pathname + window.location.search;
 
@@ -865,6 +867,43 @@ describe("ProposalsPanel", () => {
     );
   });
 
+  it("offers no decision on a text that another listed proposal of its key lists", async () => {
+    // Fails when a review sends, for the row it read, the hash the list serves for another
+    // row of the key: the server decides that row, or neither.
+    const other = { ...P, memory_id: "m2", agent: "nightly-agent", content_sha256: "d".repeat(64) };
+    // The full read of the first row answers the hash listed for the second.
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
+      id === "m1" ? whole(P, { content_sha256: other.content_sha256 }) : whole(other),
+    );
+    await show([P, other]);
+    const dialog = await open();
+    for (const name of ["Reject", "Accept reviewed fact"]) {
+      const button = within(dialog).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(SAME_TEXT);
+      await userEvent.click(button);
+    }
+    expect(api.decideProposals).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    // The read of the second row answers its own listed hash, which names it.
+    await userEvent.click(screen.getAllByRole("button", { name: "deploy_window" })[1]);
+    await within(await screen.findByRole("dialog", { name: "Review proposal" })).findByText(
+      "The complete proposal text",
+    );
+    for (const name of ["Reject", "Accept reviewed fact"])
+      expect(screen.getByRole("button", { name })).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window"],
+        "reject",
+        { deploy_window: other.content_sha256 },
+        "",
+      ),
+    );
+  });
+
   it("opening a proposal writes its key to the address and closing drops it", async () => {
     await show([P]);
     const length = window.history.length;
@@ -1353,6 +1392,30 @@ describe("a batch of proposals", () => {
     );
     // The result counts what was sent.
     expect(await within(dialog).findByText("Accepted 1 of 1")).toBeInTheDocument();
+  });
+
+  it("leaves out of the acceptance a text that another listed proposal of its key lists", async () => {
+    // Fails when an acceptance sends, for a row it read, the hash the list serves for an
+    // unselected row of the key: the server accepts that row, or neither.
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
+      id === "m1" ? whole(P, { content_sha256: TWIN.content_sha256 }) : whole(SECOND, { value: "Standup is at ten" }),
+    );
+    await show([P, TWIN, SECOND]);
+    await userEvent.click(siblings()[0]);
+    await pick("standup_time");
+    const dialog = await plan("Accept");
+    await within(dialog).findByText("Standup is at ten");
+    expect(item(dialog, "deploy_window")).toHaveTextContent(`Left out. ${SAME_TEXT}`);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept 1 proposal" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["standup_time"],
+        "accept",
+        { standup_time: SECOND.content_sha256 },
+        "",
+      ),
+    );
   });
 
   it("the result lists each undecided row with its words, and decided rows leave the selection", async () => {

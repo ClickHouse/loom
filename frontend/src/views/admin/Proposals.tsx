@@ -53,6 +53,9 @@ const SELECT_HEADERS = [{ label: <span className="sr-only">Select</span>, width:
 const SENSITIVE_ALONE = "Sensitive proposals are decided one at a time.";
 // A decision takes one pending row per key and call.
 const SIBLING_SELECTED = "Another proposal of this key is selected; decide them one batch at a time.";
+// Among several pending rows of a key the server names one by the hash the list serves,
+// and a review and an acceptance send the hash of the full read.
+const SAME_TEXT = "Another pending proposal of this key holds this text, so a decision cannot name this one.";
 
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
@@ -82,10 +85,23 @@ interface Review extends Read {
   proposal: MemoryProposal;
 }
 
-/** A decision on the selected rows, as the list held them when its plan opened. */
+/** A decision on the selected rows, as the list held them when its plan opened, and every
+ *  row the list held then. */
 interface Batch {
   decision: "accept" | "reject";
   proposals: MemoryProposal[];
+  listed: MemoryProposal[];
+}
+
+/** Whether a row of `listed` other than `proposal` holds its key and lists `sha`, the hash
+ *  of the full read of `proposal`: a decision sent with it lands on that row, or on neither. */
+function listedElsewhere(listed: MemoryProposal[], proposal: MemoryProposal, sha: string | undefined): boolean {
+  return (
+    !!sha &&
+    listed.some(
+      (p) => p.memory_id !== proposal.memory_id && p.memory_key === proposal.memory_key && p.content_sha256 === sha,
+    )
+  );
 }
 
 /** The read behind a review and behind each text of an acceptance: the complete row of
@@ -257,8 +273,15 @@ export function ProposalsPanel() {
     [identity.org, identity.namespace, linked],
   );
 
+  // Why the review holds no decision on the text it read: another listed row of the key
+  // lists the hash that would be sent.
+  const sameText =
+    review && !review.error && listedElsewhere(rows ?? [], review.proposal, review.row?.content_sha256)
+      ? SAME_TEXT
+      : null;
+
   const decide = async (decision: "accept" | "reject") => {
-    if (!review?.row?.content_sha256) return;
+    if (!review?.row?.content_sha256 || sameText) return;
     const key = review.proposal.memory_key;
     // The hash served with the text on screen goes with either decision.
     const read = { [key]: review.row.content_sha256 };
@@ -359,7 +382,8 @@ export function ProposalsPanel() {
     wasSelecting.current = selecting;
   }, [selecting, barShown]);
   const openBatch = (decision: Batch["decision"]) => {
-    setBatch({ decision, proposals: (rows ?? []).filter((p) => selected.has(p.memory_id)) });
+    const listed = rows ?? [];
+    setBatch({ decision, proposals: listed.filter((p) => selected.has(p.memory_id)), listed });
     setBatchNo((n) => n + 1);
   };
   const batchAnswered = (decided: string[]) => {
@@ -436,12 +460,12 @@ export function ProposalsPanel() {
           <Button type="secondary" htmlType="button" disabled={busy} onClick={closeReview}>
             Cancel
           </Button>
-          <Unavailable reason={decideReason}>
+          <Unavailable reason={decideReason ?? sameText}>
             <Button type="danger" htmlType="button" disabled={busy || unread} onClick={() => void decide("reject")}>
               Reject
             </Button>
           </Unavailable>
-          <Unavailable reason={acceptReason ?? checksReason}>
+          <Unavailable reason={acceptReason ?? sameText ?? checksReason}>
             <Button htmlType="button" disabled={busy || unread} onClick={() => void decide("accept")}>
               Accept reviewed fact
             </Button>
@@ -840,15 +864,17 @@ function BatchDialog({
   const cancel = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
 
-  // An acceptance reads every text whole as its plan opens, through the review's read.
+  // An acceptance reads every text whole as its plan opens, through the review's read. A
+  // text whose hash another listed row of its key lists is left out like one not read.
   const { org, namespace } = scope;
   useEffect(() => {
     if (plan?.decision !== "accept") return;
     let live = true;
     for (const p of plan.proposals)
-      void readProposal({ org, namespace }, p).then(
-        (read) => live && setReads((prev) => ({ ...prev, [p.memory_id]: read })),
-      );
+      void readProposal({ org, namespace }, p).then((read) => {
+        const error = read.error ?? (listedElsewhere(plan.listed, p, read.row?.content_sha256) ? SAME_TEXT : undefined);
+        if (live) setReads((prev) => ({ ...prev, [p.memory_id]: { ...read, error } }));
+      });
     return () => {
       live = false;
     };
