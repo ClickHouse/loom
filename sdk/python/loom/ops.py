@@ -15881,6 +15881,7 @@ class MemoryDefinitionsDisputesOutput(TypedDict, total=False):
 class DefinitionDispute(TypedDict, total=False):
     names: Required[list[str]]
     claims: Required[list["DefinitionClaim"]]
+    state: NotRequired[Literal["suspected", "alternatives"]]
 
 
 class DefinitionClaim(TypedDict, total=False):
@@ -15893,6 +15894,7 @@ class DefinitionClaim(TypedDict, total=False):
     term: Required[str]
     aliases: NotRequired[list[str]]
     body: NotRequired[Optional[str]]
+    applies_to: NotRequired[dict[str, str]]
 
 
 class MemoryDefinitionsListInput(TypedDict, total=False):
