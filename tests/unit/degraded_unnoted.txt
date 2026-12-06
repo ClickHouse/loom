@@ -276,6 +276,7 @@ server/memory/app/consolidate.py::_record_consolidation_run::1                  
 server/memory/app/consolidate.py::_retire_merged::1                                    write
 server/memory/app/consolidate.py::_write_canonical._lineage::1                         write
 server/memory/app/context_pack.py::_value_text::1                                      full_answer_fallback
+server/memory/app/copy_rules.py::_propose::1                                           write
 server/memory/app/coverage_sweep_gate.py::_load::1                                     settings
 server/memory/app/curation.py::quotes_a_redacted_key::1                                cache_fallback
 server/memory/app/curator_opinions.py::run_step::1                                     logged_only_nonanswer  # the curator pass's model step: the proposal gets no opinion, and the pass row's `model` says how the calls ended
