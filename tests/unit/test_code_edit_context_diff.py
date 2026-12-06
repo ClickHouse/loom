@@ -3,13 +3,21 @@ diff's old side and read as `names`; past eight, the rest are listed, not read."
 
 from __future__ import annotations
 
-import asyncio
-
 import pytest
 
+from server.code.api.models_symbol import DIFF_NAMES_LISTED
+from server.code.app.index.ingest_parse import detect_lang, is_lane
 from server.code.app.symbol.diff import changed_line_names
+from server.code.domain.index import repos
 from server.core.errors import ValidationError
+from server.settings import settings
 from tests.unit.code_edit_fakes import GET_IN_X, EditRepo, code_plane_on, edit_row, run_edit_context
+from tests.unit.code_fixtures import repo_config
+
+
+def _read(out) -> list[str]:
+    """The names a diff's answer read, then the ones it listed to send next."""
+    return [t.name for t in out.edit_targets] + out.names_not_read
 
 
 @pytest.fixture(autouse=True)
@@ -134,9 +142,6 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     language it recorded for a file it holds, else by the path and the ingest's denylist.
     A templated manifest, a YAML only its text marks as one, reads by its recorded
     language."""
-    from server.code.app.index.ingest_parse import detect_lang, is_lane
-    from server.code.app.symbol import symbol as h
-    from server.settings import settings
 
     monkeypatch.setattr(settings, "code_ingest_denylist_builtin", True)
 
@@ -150,9 +155,9 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     skipped += ["vendor/lib/x.go", "web/app.min.js"]  # files the ingest's denylist refuses
     read = ["pkg/a/x.py", "cmake/x.cmake", "CMakeLists.txt", "web/a.ts", template]
     read += ["web/api.generated.ts"]  # refused only as generated: the ingest declares it
-    names = changed_line_names("".join(changed(p) for p in skipped + read))
-    repo = EditRepo([GET_IN_X], langs={template: lang})
-    assert asyncio.run(h._source_lines(repo, "o", "n", names)) == [f"{p}:3" for p in read]
+    diff = "".join(changed(p) for p in skipped + read)
+    out = run_edit_context(EditRepo([GET_IN_X], langs={template: lang}), diff=diff)
+    assert _read(out) == [f"{p}:3" for p in read]
     # a path a `path:line` name cannot spell names no line at all
     assert changed_line_names(changed("Makefile")) == []
     # nine docs hunks ahead of the code: the read still goes to the code's line
@@ -165,21 +170,21 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
 
 
 def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) -> None:
-    from server.code.app.symbol import symbol as h
-    from server.code.domain.index import repos
-    from tests.unit.code_fixtures import repo_config
 
     entry = repo_config(path_prefixes=("src/",), exclude=("src/gen/**",))
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: entry)
-    names = ["utils/tool.py:3", "src/gen/api.py:3", "src/app.py:3"]
-    assert asyncio.run(h._source_lines(EditRepo([]), "o", "n", names)) == ["src/app.py:3"]
-    outside = "--- a/utils/tool.py\n+++ b/utils/tool.py\n@@ -3 +3 @@\n-x\n+y\n"
+
+    def changed(path: str) -> str:
+        return f"--- a/{path}\n+++ b/{path}\n@@ -3 +3 @@\n-x\n+y\n"
+
+    diff = "".join(changed(p) for p in ["utils/tool.py", "src/gen/api.py", "src/app.py"])
+    assert _read(run_edit_context(EditRepo([]), diff=diff)) == ["src/app.py:3"]
+    outside = changed("utils/tool.py")
     with pytest.raises(ValidationError, match="a path the repository entry leaves out"):
         run_edit_context(EditRepo([]), diff=outside)
 
 
 def test_names_past_the_listed_bound_are_counted() -> None:
-    from server.code.api.models_symbol import DIFF_NAMES_LISTED
 
     count = 8 + DIFF_NAMES_LISTED + 5
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * count, 2))
