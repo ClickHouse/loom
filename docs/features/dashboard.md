@@ -706,12 +706,21 @@ has one: a line **Model opinion** under the advice, apart from it, and the same 
 reason in the review, which says that an opinion is not evidence. An opinion given under
 an earlier revision of the guide says so. Below admin the tab shows no opinion.
 
-For an administrator of the namespace the review also holds **Suite checks**, between the
-text and the reason field: how the regression suite that covers the key went for the text
-shown. It gives the state, who recorded the results, with which model and when, and one row
-a case with its baseline outcome, its outcome with the proposed text and the change between
-the two; a case's id opens its prompt and its expected behaviour. A key no suite covers says
-so. The panel decides nothing, and a failed read of it leaves both decisions as they are.
+When a listed proposal's key is covered by a regression suite, the tab has a **Suite
+checks** column beside **Graded runs**: the state of the suite's checks for each proposal's
+content, such as **4 of 4 passed**, **1 failed**, **No results yet** or **Results
+outdated**, and an empty cell for a key no suite covers. It says **Checks unavailable** on
+every row when the server could not read the checks. See
+[The state on each pending proposal](regression-suites.md#the-state-on-each-pending-proposal).
+
+The review of a proposal with checks also holds **Suite checks**, between the text and the
+reason field. For an administrator of the namespace it shows how the regression suite that
+covers the key went for the text shown: the state, who recorded the results, with which
+model and when, and one row a case with its baseline outcome, its outcome with the proposed
+text and the change between the two; a case's id opens its prompt and its expected
+behaviour. A role below `admin` reads the state the list shows, with the suite's name and
+revision, and no case. The panel decides nothing, and a failed read of it leaves both
+decisions as they are.
 See [Suite checks in a proposal's review](regression-suites.md#suite-checks-in-a-proposals-review).
 
 The Proposals tab's toolbar lists the queue **Newest first** or **Oldest first**, the

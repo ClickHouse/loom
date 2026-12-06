@@ -938,6 +938,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "passes for a person to review, `reject` = at the fail limit. "
         "`advice` is `ready` with `accept` emptied by a blocker, and "
         "`advice_reasons` says why: advice, not a decision. "
+        "Each proposal lists the state of its regression suite's checks "
+        "(`checks`), when a suite covers its key. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."

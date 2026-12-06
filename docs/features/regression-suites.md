@@ -8,9 +8,9 @@ and fetches the suite with `knowledge.suites.get`. For a proposed change to a co
 key, the job records how each case went with `knowledge.suites.submit_results`, and a
 reviewer reads the outcome with `knowledge.suites.results`.
 
-Only an administrator of the namespace reads or publishes a suite, or records or reads
-its results, so the agents under test cannot read the expected answers or state their
-own outcome:
+Only an administrator of the namespace reads or publishes a suite, or records its results
+or reads them case by case, so the agents under test cannot read the expected answers or
+state their own outcome:
 
 - The five operations need the `admin` role on the namespace. A writer, a viewer and a
   token narrowed to one user or session are refused.
@@ -19,6 +19,9 @@ own outcome:
   not pull a case into its context that way.
 - Case text is in no memory row, embedding or search index. Search, recall, context
   packs and exports do not return it.
+
+A reader of the namespace sees the state of a pending proposal's checks and no case
+([What others can see](#what-others-can-see)).
 
 A token with `admin` on every namespace (`*`) reads the cases of every suite of its org.
 
@@ -293,13 +296,40 @@ The graded runs of a proposal are a different measure: they count the runs that 
 on the key and were graded with `run.grade`, for whatever content the key held then.
 Results are the suite's cases for this exact content.
 
+### The state on each pending proposal
+
+[`memory.proposals`](memory/writing.md#proposals) lists the same state on each proposal
+it returns, as `checks`: the suite, its current revision, the state and the deciding
+set's `passed`, `failed` and `unavailable`, for the content hash stored with the row. A
+`high` row, whose hash the listing does not serve, lists its state too. `checks` is null
+for a key no suite covers. The listing serves it to every reader of the namespace and
+holds no case id or text; a token narrowed to one user or session gets no `checks`. When
+the checks cannot be read the listing still answers, with `checks` null on every row and
+`checks_unread` in `degraded`.
+
+In the dashboard the **Proposals** tab of the
+[Review queue](dashboard.md#the-admin-drawer) shows it in a **Suite checks** column,
+beside **Graded runs**. The column is drawn when a listed proposal has checks:
+
+| `checks`                        | The cell says        | Drawn as                             |
+| ------------------------------- | -------------------- | ------------------------------------ |
+| null                            | nothing              | an empty cell                        |
+| `satisfied`                     | **4 of 4 passed**    | a neutral mark, never a success      |
+| `failed`                        | **1 failed**         | a danger mark                        |
+| `missing`, no set               | **No results yet**   | a warning mark                       |
+| `missing`, a case could not run | **1 could not run**  | a warning mark                       |
+| `outdated`                      | **Results outdated** | a warning mark                       |
+| not read (`checks_unread`)      | Checks unavailable   | plain text, on every row of the list |
+
 ### Suite checks in a proposal's review
 
-The dashboard shows these results to an administrator of the namespace. A proposal's
-review, in the [Review queue](dashboard.md#the-admin-drawer), holds **Suite checks**
-between the fact's text and the reason field. The panel reads the results for the
-`content_sha256` the review read with the text it shows, which is the hash an accept
-sends. A role below `admin` gets no panel.
+The dashboard shows the results case by case to an administrator of the namespace. The
+review of a proposal that lists `checks` holds **Suite checks** between the fact's text
+and the reason field. The panel reads the results for the `content_sha256` the review
+read with the text it shows, which is the hash an accept sends. A role below `admin`
+reads there the state the list served on the row, with the suite's name and revision,
+and no case: the review sends no call it would be refused. A proposal with no `checks`
+has no panel.
 
 The panel opens with the state, then names the suite and its current revision:
 
@@ -321,9 +351,9 @@ the statement it withdraws, read from the revision the results name.
 
 Under the table the panel names each kind the suite holds no case of, and says what a
 pass does and does not say. Without a deciding set it says that a runner records
-results and links to [Record results from a runner](#record-results-from-a-runner). For
-a key no suite covers it says **No regression suite covers this key** and links to the
-Regression suites page.
+results and links to [Record results from a runner](#record-results-from-a-runner). When
+the suite stopped covering the key after the list was read, it says **No regression
+suite covers this key** and links to the Regression suites page.
 
 The panel decides nothing: both decisions work the same whatever it shows. When its
 read fails it says so in its own line, and on a server that does not serve the results
@@ -337,6 +367,12 @@ the length and a keyed hash of the cases, never a case's id or text. A suite's n
 therefore not carry an expectation. Each submit of results is recorded with the suite's
 name, the revision, the memory key, the content hash, the number of cases by outcome and
 the names of the `config` pairs, never a case's id or a `config` value.
+
+Every reader of the namespace also sees, on each pending proposal `memory.proposals`
+lists, the name of the suite that covers its key, the suite's revision, the state of the
+proposal's content and the number of cases by outcome
+([The state on each pending proposal](#the-state-on-each-pending-proposal)). An agent
+that proposed a fact learns from it why the proposal waits, and no case.
 
 ## Storage and erasure
 

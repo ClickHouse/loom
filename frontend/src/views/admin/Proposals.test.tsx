@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import { curatorStatus, type CuratorOpinion } from "../../api/curator";
 import { toast, toastError } from "../../components/Toast";
-import type { MemoryById, MemoryProposal } from "../../api";
+import type { MemoryById, MemoryProposal, SuiteChecks } from "../../api";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
@@ -44,6 +44,18 @@ const P: MemoryProposal = {
   graded_fails: 0,
   ready: "accept",
 };
+/** The checks of a proposal whose key a suite covers; `over` names another state. */
+const checks = (over: Partial<SuiteChecks> = {}): SuiteChecks => ({
+  suite: "finance",
+  revision: 5,
+  state: "satisfied",
+  passed: 4,
+  failed: 0,
+  unavailable: 0,
+  ...over,
+});
+/** `P` under a key a suite covers. */
+const COVERED: MemoryProposal = { ...P, checks: checks() };
 /** A reason as the server words it. */
 const READY = { code: "policy_ready", title: "Meets the evidence thresholds" };
 const SCOPE = { org: "acme", namespace: "team" };
@@ -97,10 +109,15 @@ function whole(p: MemoryProposal, over: Partial<MemoryById> = {}): MemoryById {
   };
 }
 
-/** Renders the panel over `rows` (of `total`), as its read on open answers them. */
-async function show(rows: MemoryProposal[], total = rows.length) {
+/** Renders the panel over `rows` (of `total`), as its read on open answers them, with
+ *  what the server could not read for the answer in `degraded`. */
+async function show(rows: MemoryProposal[], total = rows.length, degraded?: string[]) {
   listed = rows;
-  vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: rows, total });
+  vi.mocked(api.listProposals).mockResolvedValueOnce({
+    proposals: rows,
+    total,
+    ...(degraded ? { degraded } : {}),
+  });
   render(<ProposalsPanel />);
   await screen.findAllByText(rows[0].memory_key);
 }
@@ -1547,24 +1564,24 @@ describe("the review's suite checks", () => {
     // Fails when the panel reads for the hash the list served, which an edit since leaves
     // behind, or is drawn away from the text it is about.
     const currentHash = "b".repeat(64);
-    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { content_sha256: currentHash }));
-    await show([P]);
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(COVERED, { content_sha256: currentHash }));
+    await show([COVERED]);
     const dialog = await open();
-    const checks = await within(dialog).findByRole("region", { name: "Suite checks" });
-    expect(await within(checks).findByText("No regression suite covers this key.")).toBeInTheDocument();
+    const panel = await within(dialog).findByRole("region", { name: "Suite checks" });
+    expect(await within(panel).findByText("No regression suite covers this key.")).toBeInTheDocument();
     expect(vi.mocked(readSuiteResults).mock.calls.map((call) => call.slice(0, 3))).toEqual([
       [SCOPE, P.memory_key, currentHash],
     ]);
     const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(after(within(dialog).getByText("The complete proposal text"), checks)).toBe(true);
-    expect(after(checks, within(dialog).getByRole("textbox", { name: "Reason for rejecting" }))).toBe(true);
+    expect(after(within(dialog).getByText("The complete proposal text"), panel)).toBe(true);
+    expect(after(panel, within(dialog).getByRole("textbox", { name: "Reason for rejecting" }))).toBe(true);
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
   it("a failed read of the checks leaves both decisions as they are", async () => {
     // Fails when the review cannot be decided because its checks could not be read.
     vi.mocked(readSuiteResults).mockRejectedValueOnce(new api.ApiError({ status: 500, message: "boom" }));
-    await show([P]);
+    await show([COVERED]);
     const dialog = await open();
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't load the suite checks: /);
     expect(within(dialog).getByRole("button", { name: "Reject" })).not.toHaveAttribute("aria-disabled");
@@ -1576,12 +1593,120 @@ describe("the review's suite checks", () => {
 
   it("are not read for a proposal the review could not show", async () => {
     // Fails when checks are asked for, or drawn, under a text that is not on screen.
-    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { found: false }));
-    await show([P]);
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(COVERED, { found: false }));
+    await show([COVERED]);
     await userEvent.click(screen.getAllByRole("button", { name: P.memory_key })[0]);
     const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
     await within(dialog).findByText("This proposal is no longer available. Refresh the list.");
     expect(within(dialog).queryByRole("region", { name: "Suite checks" })).toBeNull();
     expect(readSuiteResults).not.toHaveBeenCalled();
+  });
+
+  it("are not read for a row that lists no checks", async () => {
+    // Fails when the review asks for the results of a key the list says no suite covers,
+    // or of a row whose checks the server could not read.
+    await show([P]);
+    const dialog = await open();
+    expect(within(dialog).queryByRole("region", { name: "Suite checks" })).toBeNull();
+    expect(readSuiteResults).not.toHaveBeenCalled();
+  });
+
+  it("a viewer reads the row's state line in the dialog and no panel call is made", async () => {
+    // Fails when a role below admin gets a role line, a refused call or nothing in place
+    // of the state the list served on the row.
+    signIn("viewer");
+    await show([{ ...P, checks: checks({ state: "failed", passed: 3, failed: 1 }) }]);
+    const dialog = await open();
+    const panel = within(dialog).getByRole("region", { name: "Suite checks" });
+    expect(panel).toHaveTextContent(/^Suite checks1 failedSuite finance, revision 5$/);
+    expect(readSuiteResults).not.toHaveBeenCalled();
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+});
+
+describe("the Suite checks column", () => {
+  /** The cells of the row under `key`, by the name of their column. */
+  function cell(key: string, column: string): HTMLElement {
+    const at = screen.getAllByRole("columnheader").findIndex((th) => th.textContent === column);
+    if (at < 0) throw new Error(`no ${column} column`);
+    const row = screen.getByRole("button", { name: key }).closest("tr") as HTMLElement;
+    return within(row).getAllByRole("cell")[at];
+  }
+
+  /** The state Click UI's class names the badge that draws `text` with. */
+  function badgeState(text: string): string {
+    const badge = screen.getByText(text).closest("[class*='typestate']");
+    return /typestate_[a-z]+-([a-z]+)/.exec(badge?.className ?? "")?.[1] ?? "";
+  }
+
+  /** A row under `key` with `state`, or with no checks. */
+  const row = (key: string, state: SuiteChecks | null): MemoryProposal => ({
+    ...P,
+    memory_id: key,
+    memory_key: key,
+    checks: state,
+  });
+
+  // One case per state the server lists. Fails when a state is drawn in other words, as
+  // colour alone, or a pass as a success.
+  it.each([
+    ["satisfied", checks(), "4 of 4 passed", "neutral"],
+    ["failed", checks({ state: "failed", passed: 3, failed: 1 }), "1 failed", "danger"],
+    ["missing with no result set", checks({ state: "missing", passed: 0 }), "No results yet", "warning"],
+    [
+      "missing with a case that could not run",
+      checks({ state: "missing", passed: 3, unavailable: 1 }),
+      "1 could not run",
+      "warning",
+    ],
+    ["outdated", checks({ state: "outdated", passed: 0 }), "Results outdated", "warning"],
+    // A state a later server sends shows under the server's word for it.
+    ["a state this build does not hold", checks({ state: "waived", passed: 0 }), "waived", "neutral"],
+  ])("draws %s", async (_name, state, text, badge) => {
+    await show([row("billing/plans/pro", state)]);
+    expect(cell("billing/plans/pro", "Suite checks")).toHaveTextContent(new RegExp(`^Suite checks${text}$`));
+    expect(badgeState(text)).toBe(badge);
+  });
+
+  it("stands beside Graded runs, and a row no suite covers has an empty cell", async () => {
+    // Fails when the column is drawn elsewhere, has no header, or a key no suite covers
+    // shows a state.
+    await show([row("billing/plans/pro", checks()), row("lesson_deploy", null)]);
+    const headers = screen.getAllByRole("columnheader").map((th) => th.textContent);
+    expect(headers.slice(-3)).toEqual(["Graded runs", "Suite checks", "Written"]);
+    expect(cell("billing/plans/pro", "Graded runs")).toHaveTextContent("4 passed · 0 failed");
+    // The table repeats the column's name in each cell for a narrow screen; nothing follows it.
+    expect(cell("lesson_deploy", "Suite checks")).toHaveTextContent(/^Suite checks$/);
+    expect(await axeViolations(screen.getByRole("table", { name: "Proposals" }))).toEqual([]);
+  });
+
+  it("draws no Suite checks column when no listed row has checks", async () => {
+    // Fails when a namespace with no suite, or a server a release behind, gets a sixth
+    // column of empty cells.
+    const { checks: _none, ...older } = row("standup_time", null);
+    await show([row("lesson_deploy", null), older]);
+    expect(screen.queryByRole("columnheader", { name: "Suite checks" })).toBeNull();
+    signIn("viewer");
+    cleanup();
+    resetNamespaceRoleCache();
+    await show([P]);
+    expect(screen.getAllByRole("columnheader")).toHaveLength(5);
+  });
+
+  it("says the checks are unavailable when the server could not read them", async () => {
+    // Fails when an unread state is drawn as no suite, as a state, or in a badge.
+    await show([row("billing/plans/pro", null), row("lesson_deploy", null)], 2, [
+      "memory.proposals: usage_unread (RuntimeError)",
+      "memory.proposals: checks_unread (RuntimeError)",
+    ]);
+    for (const key of ["billing/plans/pro", "lesson_deploy"]) {
+      const unread = cell(key, "Suite checks");
+      expect(unread).toHaveTextContent(/^Suite checksChecks unavailable$/);
+      expect(unread.querySelector("[class*='typestate']")).toBeNull();
+    }
+    // Another degradation of the answer draws no column.
+    cleanup();
+    await show([row("lesson_deploy", null)], 1, ["memory.proposals: usage_unread (RuntimeError)"]);
+    expect(screen.queryByRole("columnheader", { name: "Suite checks" })).toBeNull();
   });
 });

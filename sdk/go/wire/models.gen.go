@@ -8641,25 +8641,26 @@ type MemoryPromoteOutput struct {
 
 // MemoryProposal is a model used by Loom operations.
 type MemoryProposal struct {
-	MemoryKey     string                  `json:"memory_key"`
-	MemoryID      string                  `json:"memory_id"`
-	ContentSHA256 *string                 `json:"content_sha256,omitempty"`
-	Agent         *string                 `json:"agent,omitempty"`
-	Actor         *string                 `json:"actor,omitempty"`
-	MemoryType    *string                 `json:"memory_type,omitempty"`
-	ValuePreview  *string                 `json:"value_preview,omitempty"`
-	Sensitivity   *string                 `json:"sensitivity,omitempty"`
-	Tags          *[]string               `json:"tags,omitempty"`
-	CreatedAt     *string                 `json:"created_at,omitempty"`
-	GradedPasses  *int64                  `json:"graded_passes,omitempty"`
-	GradedFails   *int64                  `json:"graded_fails,omitempty"`
-	LastGradedAt  *string                 `json:"last_graded_at,omitempty"`
-	UsedCount     *int64                  `json:"used_count,omitempty"`
-	HarmCount     *int64                  `json:"harm_count,omitempty"`
-	Ready         *string                 `json:"ready,omitempty"`
-	ConflictWith  *[]string               `json:"conflict_with,omitempty"`
-	Advice        *string                 `json:"advice,omitempty"`
-	AdviceReasons *[]ProposalAdviceReason `json:"advice_reasons,omitempty"`
+	MemoryKey     string                   `json:"memory_key"`
+	MemoryID      string                   `json:"memory_id"`
+	ContentSHA256 *string                  `json:"content_sha256,omitempty"`
+	Agent         *string                  `json:"agent,omitempty"`
+	Actor         *string                  `json:"actor,omitempty"`
+	MemoryType    *string                  `json:"memory_type,omitempty"`
+	ValuePreview  *string                  `json:"value_preview,omitempty"`
+	Sensitivity   *string                  `json:"sensitivity,omitempty"`
+	Tags          *[]string                `json:"tags,omitempty"`
+	CreatedAt     *string                  `json:"created_at,omitempty"`
+	GradedPasses  *int64                   `json:"graded_passes,omitempty"`
+	GradedFails   *int64                   `json:"graded_fails,omitempty"`
+	LastGradedAt  *string                  `json:"last_graded_at,omitempty"`
+	UsedCount     *int64                   `json:"used_count,omitempty"`
+	HarmCount     *int64                   `json:"harm_count,omitempty"`
+	Ready         *string                  `json:"ready,omitempty"`
+	ConflictWith  *[]string                `json:"conflict_with,omitempty"`
+	Advice        *string                  `json:"advice,omitempty"`
+	AdviceReasons *[]ProposalAdviceReason  `json:"advice_reasons,omitempty"`
+	Checks        Optional[ProposalChecks] `json:"checks,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -11837,6 +11838,16 @@ type ProjectionFailureRow struct {
 type ProposalAdviceReason struct {
 	Code  string `json:"code"`
 	Title string `json:"title"`
+}
+
+// ProposalChecks is a model used by Loom operations.
+type ProposalChecks struct {
+	Suite       string `json:"suite"`
+	Revision    int64  `json:"revision"`
+	State       string `json:"state"`
+	Passed      int64  `json:"passed"`
+	Failed      int64  `json:"failed"`
+	Unavailable int64  `json:"unavailable"`
 }
 
 // ProposalPolicy is a model used by Loom operations.

@@ -154,8 +154,9 @@ for (const width of [1400, 375]) {
   });
 }
 
-// A proposal for a key the first suite covers, and the results a runner recorded for its
-// text: one case regressed, one could not run, one is unchanged.
+// A proposal for a key the first suite covers, with the state the list serves on its row,
+// and the results a runner recorded for its text: one case regressed, one could not run,
+// one is unchanged.
 const CHECKED = {
   memory_key: SUITES[0].memory_keys[0],
   memory_id: "proposal-refund-window",
@@ -168,6 +169,14 @@ const CHECKED = {
   graded_passes: 2,
   graded_fails: 0,
   ready: "accept",
+  checks: {
+    suite: SUITES[0].suite,
+    revision: SUITES[0].revision,
+    state: "failed",
+    passed: 1,
+    failed: 1,
+    unavailable: 1,
+  },
 };
 const CHECKS = {
   covered: true,

@@ -7899,11 +7899,21 @@ export interface MemoryProposal {
   conflict_with?: string[];
   advice?: "" | "accept" | "reject";
   advice_reasons?: ProposalAdviceReason[];
+  checks?: ProposalChecks | null;
 }
 
 export interface ProposalAdviceReason {
   code: string;
   title: string;
+}
+
+export interface ProposalChecks {
+  suite: string;
+  revision: number;
+  state: "satisfied" | "failed" | "missing" | "outdated";
+  passed: number;
+  failed: number;
+  unavailable: number;
 }
 
 export interface ProposalPolicy {

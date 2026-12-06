@@ -79,6 +79,9 @@ function results(over: Partial<SuiteResults> = {}): SuiteResults {
 
 const NOT_COVERED = results({ covered: false, suite: "", revision: 0, state: "", kinds: {} });
 
+/** The state the list served on the row: what a role below admin reads. */
+const ROW = { suite: "finance", revision: 5, state: "failed", passed: 3, failed: 1, unavailable: 0 };
+
 function signIn(role: "viewer" | "writer" | "admin") {
   useStore.setState({
     identity: { ...SCOPE, agent: "loom-ui" },
@@ -91,7 +94,7 @@ function signIn(role: "viewer" | "writer" | "admin") {
 function show(answer: SuiteResults | Error) {
   if (answer instanceof Error) vi.mocked(readSuiteResults).mockRejectedValue(answer);
   else vi.mocked(readSuiteResults).mockResolvedValue(answer);
-  return render(<ProposalChecks scope={SCOPE} memoryKey={KEY} contentSha256={HASH} />);
+  return render(<ProposalChecks scope={SCOPE} memoryKey={KEY} contentSha256={HASH} checks={ROW} />);
 }
 
 /** Renders the panel over a read that is still out; `answer` and `refuse` end it. */
@@ -104,7 +107,7 @@ function showWaiting() {
       refuse = reject;
     }),
   );
-  const { container } = render(<ProposalChecks scope={SCOPE} memoryKey={KEY} contentSha256={HASH} />);
+  const { container } = render(<ProposalChecks scope={SCOPE} memoryKey={KEY} contentSha256={HASH} checks={ROW} />);
   return { container, answer, refuse };
 }
 
@@ -275,18 +278,28 @@ describe("ProposalChecks", () => {
     expect(within(row).getByText("The refund window is fourteen days.")).toBeInTheDocument();
   });
 
-  // Fails if the panel asks for results on behalf of a role the server refuses, or draws a
-  // heading over nothing.
-  it("a role below admin gets no panel and sends nothing", async () => {
-    signIn("writer");
-    const { container } = show(results());
-    // Past the turn in which the panel's read would start.
-    await act(async () => {
-      await new Promise((turn) => setTimeout(turn, 0));
-    });
-    expect(container).toBeEmptyDOMElement();
-    expect(readSuiteResults).not.toHaveBeenCalled();
-    expect(getSuiteAt).not.toHaveBeenCalled();
+  // Fails if the panel asks for results on behalf of a role the server refuses, draws a
+  // role line or a case in place of the state the list served, or words that state from
+  // the read it did not make.
+  it("a role below admin reads the row's state line and sends nothing", async () => {
+    for (const role of ["viewer", "writer"] as const) {
+      signIn(role);
+      // The read would answer another state: only the row's is drawn.
+      show(results({ state: "satisfied" }));
+      const panel = await screen.findByRole("region", { name: "Suite checks" });
+      // Past the turn in which the panel's read would start.
+      await act(async () => {
+        await new Promise((turn) => setTimeout(turn, 0));
+      });
+      expect(badgeState(panel, "1 failed")).toBe("danger");
+      expect(panel).toHaveTextContent(/^Suite checks1 failedSuite finance, revision 5$/);
+      expect(within(panel).queryByRole("table")).toBeNull();
+      expect(readSuiteResults).not.toHaveBeenCalled();
+      expect(getSuiteAt).not.toHaveBeenCalled();
+      expect(await axeViolations(panel)).toEqual([]);
+      cleanup();
+      resetNamespaceRoleCache();
+    }
   });
 
   // Fails if a server a build behind, which does not serve the read, shows an error or a

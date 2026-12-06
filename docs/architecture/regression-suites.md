@@ -201,12 +201,41 @@ candidate `pass`), `regressed` (the reverse), `same`, `unavailable` (either side
 outage is never a fix or a regression) and `no_baseline`. Loom computes no rate,
 threshold or statistic; the runner states its trial rule in `config`.
 
+### The state on a proposal listing
+
+`memory.proposals` serves the same state on each row it returns, as `checks`: the
+covering suite, its current revision, the state and the counts of C for the row's stored
+content hash. A `high` row lists it too: the server reads with the stored hash, which the
+row does not serve. The listing and `knowledge.suites.results` call the one state
+function over the same deciding set (`server/knowledge/app/suite_checks.py`), so they
+agree for one key and hash.
+
+The checks are read after `only` and `limit`, for the page alone, in two statements:
+what each suite's current revision covers (no case kind, id or text), then, only when a
+listed key is covered, one aggregate over the sets of the covered keys, grouped by key,
+suite, content hash and revision, that selects each group's deciding outcomes and no
+case id, baseline or `config`. The keys are bound a slice at a time, so a page of long
+keys takes one statement a slice. A slice that holds more than 20,000 groups is not cut:
+the read fails, since a cut read could drop the group that decides. `count_only` reads
+neither table. The reads are plain: a set recorded on another replica shows on the next
+listing.
+
+The listing never fails on the checks. When either read fails it answers with `checks`
+null on every row and `checks_unread` in `degraded`: an unread state is never served as
+`satisfied`, and the listing decides nothing.
+
 ## Who reads a suite
 
 A case states the answer an agent is expected to give, so the agents under test must not
-read it, and must not record or read how they did on it:
+read it, and must not record how they did on it:
 
 - The five ops need `admin` on the namespace.
+- `memory.proposals`, at its `viewer` floor, serves for a pending proposal the name of
+  the suite that covers its key, the suite's revision, the state and the number of cases
+  by outcome. A proposer learns why its proposal waits, and no case id or text. A token
+  narrowed below the namespace gets no `checks`: a set carries no user or session, so
+  the state of the caller's row would show that a set exists for another user's content
+  of the key.
 - A token narrowed below the namespace (to a user or a session) is refused at the gate:
   a suite row carries no user to filter by.
 - The ops are hidden from MCP, under every toolset.
