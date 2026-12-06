@@ -179,17 +179,30 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
     (out / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(BundleError, match="lacks sections an export writes: revoked$"):
         Bundle.open(out)
-    # One a reader would fail on part way (no source, a section without its rows, not a
-    # mapping) is refused when it opens: an uploaded bundle's manifest is anyone's.
+    # One a reader would fail on part way (no source, a section without its rows, nothing
+    # left behind counted) is refused when it opens: an uploaded bundle's manifest is
+    # anyone's. Another version's or format's is named as that, whatever its shape.
     shaped = json.loads((out / "manifest.json").read_text())
     for broken in (
         {k: v for k, v in shaped.items() if k != "source"},
         {**shaped, "sections": {**shaped["sections"], "bots": {"file": "bots.jsonl.gz"}}},
-        [shaped],
+        {**shaped, "left_behind": {}},
+        {**shaped, "left_behind": {**shaped["left_behind"], "rows": [{"kind": "memories"}]}},
     ):
         (out / "manifest.json").write_text(json.dumps(broken))
-        with pytest.raises(BundleError, match="is not shaped as an export writes it"):
+        with pytest.raises(BundleError, match="manifest.json is not shaped as an export writes"):
             Bundle.open(out)
+    for other, says in (
+        ({"version": 2}, "is bundle version 2; this build reads 1"),
+        ({"version": 2, "source": None}, "is bundle version 2"),
+        ({"format": "x"}, "is not a loom-instance-bundle"),
+    ):
+        (out / "manifest.json").write_text(json.dumps({**shaped, **other}))
+        with pytest.raises(BundleError, match=says):
+            Bundle.open(out)
+    (out / "manifest.json").write_text(json.dumps([shaped]))
+    with pytest.raises(BundleError, match="is not a loom-instance-bundle"):
+        Bundle.open(out)
     (out / "manifest.json").unlink()
     with pytest.raises(BundleError, match="did not finish"):
         Bundle.open(out)

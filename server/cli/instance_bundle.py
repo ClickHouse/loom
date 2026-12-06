@@ -237,20 +237,32 @@ def _by_org(v: Any) -> bool:
     return isinstance(v, dict) and all(isinstance(k, str) and _names(n) for k, n in v.items())
 
 
-def _shaped(m: Any) -> bool:
+def _left(v: Any) -> bool:
+    """What an export left behind, as the plan counts it: lists of repositories and of
+    sources to register again, and rows counted by kind."""
+    return (
+        isinstance(v, dict)
+        and all(isinstance(v.get(k), list) for k in ("code_repos", "knowledge_sources", "rows"))
+        and all(
+            isinstance(r, dict) and isinstance(r.get("kind"), str) and isinstance(r.get("n"), int)
+            for r in v["rows"]
+        )
+    )
+
+
+def _shaped(m: dict[str, Any]) -> bool:
     """Whether a manifest holds, in the types an export writes, every field a reader of the
     bundle reads: one a reader would fail on part way is refused when it opens instead. Its
     namespaces are of its orgs, as every export writes them."""
     return (
-        isinstance(m, dict)
-        and _names(m.get("orgs"))
+        _names(m.get("orgs"))
         and _by_org(m.get("namespaces"))
         and set(m["namespaces"]) == set(m["orgs"])
         and _by_org(m.get("content"))
         and isinstance(m.get("source"), dict)
         and isinstance(m["source"].get("deployment_id"), str)
         and isinstance(m.get("exported_at"), str)
-        and isinstance(m.get("left_behind"), dict)
+        and _left(m.get("left_behind"))
         and isinstance(m.get("originals"), int)
         and isinstance(m.get("sections"), dict)
         and all(
@@ -284,15 +296,18 @@ class Bundle:
             ) from None
         except json.JSONDecodeError as e:
             raise BundleError(f"{path / MANIFEST} is not JSON: {e}") from None
-        if not _shaped(manifest):
-            raise BundleError(f"{path / MANIFEST} is not shaped as an export writes it")
-        if manifest.get("format") != FORMAT:
+        if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
             raise BundleError(f"{path} is not a {FORMAT}")
         if manifest.get("version") != VERSION:
             raise BundleError(
                 f"{path} is bundle version {manifest.get('version')}; this build reads {VERSION}"
             )
-        if missing := sorted(SECTIONS - set(manifest.get("sections", {}))):
+        # Its version's shape: a reader would otherwise fail on a field part way.
+        if not _shaped(manifest):
+            raise BundleError(
+                f"its {MANIFEST} is not shaped as an export writes it: export it again"
+            )
+        if missing := sorted(SECTIONS - set(manifest["sections"])):
             raise BundleError(f"{path} lacks sections an export writes: {', '.join(missing)}")
         for name, s in manifest["sections"].items():
             file = Path(s["file"])

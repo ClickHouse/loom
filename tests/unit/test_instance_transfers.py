@@ -18,9 +18,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 from server.cli import instance_jobs
 from server.cli.instance_bundle import SECTIONS, BundleWriter, TransferRefused, pack
+from server.core.ch_params import FIELD_BYTES
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -681,6 +683,10 @@ def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:
     assert max(len(o) for o in named) == 2047 and len(named) == 1024
     with pytest.raises(ValidationError, match="names an org longer than 2048 bytes"):
         named_orgs(["a"], parse_map({"subjects": {slashes + "/x": "keep"}}))
+    # The longest org a cell records is named; one character more is refused.
+    assert "a" * 2048 in named_orgs(["a"], parse_map({"subjects": {"a" * 2048 + "/bob": "keep"}}))
+    with pytest.raises(ValidationError, match="names an org longer than 2048 bytes"):
+        named_orgs(["a"], parse_map({"subjects": {"a" * 2049 + "/bob": "keep"}}))
     many = "\n".join(f"  o{i}/bob: keep" for i in range(MAP_ORGS_MAX))
     with pytest.raises(ValidationError, match=f"names more than {MAP_ORGS_MAX} orgs"):
         named_orgs(["a"], load_map(f"subjects:\n{many}"))
@@ -688,7 +694,7 @@ def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:
 
 async def test_the_erasure_read_takes_its_orgs_in_parts_that_each_fit_a_field() -> None:
     """A map may name thousands of orgs: each read binds what one form field carries, and
-    the ids of every part are merged, the first ten kept."""
+    the ids of every part are merged, the first ten in order kept."""
 
     class _Ch:
         def __init__(self) -> None:
@@ -696,14 +702,16 @@ async def test_the_erasure_read_takes_its_orgs_in_parts_that_each_fit_a_field() 
 
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             self.parts.append(params["orgs"])
-            return [{"id": f"e{len(self.parts)}-{i}"} for i in range(6)]
+            # A later part's ids sort before an earlier one's.
+            return [{"id": f"e{9 - len(self.parts)}-{i}"} for i in range(6)]
 
     ch = _Ch()
     orgs = [f"org-{i:05d}-" + "x" * 40 for i in range(3000)]  # about 150 KB
     ids = await store.erased_since(orgs, naive_utc_now(), ch=ch)  # type: ignore[arg-type]
     assert len(ch.parts) > 1 and sorted(o for part in ch.parts for o in part) == orgs
-    every = sorted(f"e{n}-{i}" for n in range(1, len(ch.parts) + 1) for i in range(6))
-    assert ids == every[:10]
+    assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in ch.parts)
+    every = sorted(f"e{9 - n}-{i}" for n in range(1, len(ch.parts) + 1) for i in range(6))
+    assert ids == every[:10] and ids[0] == f"e{9 - len(ch.parts)}-0"
 
 
 async def test_an_import_waits_out_an_erasure_just_requested_in_an_org_it_names(
