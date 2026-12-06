@@ -91,6 +91,8 @@ test("a run is a simple command that starts a program by its bare name, or a mod
   // A backslash inside quotes is the word's own, but before a double quote inside double quotes.
   assert.deepEqual(runs("mytool 'a\\|b' x"), [run("mytool", ["a\\|b", "x"])]);
   assert.deepEqual(runs('mytool "a\\|b" x'), [run("mytool", ["a\\|b", "x"])]);
+  // A `$` before the quote that closes a string is the word's own.
+  assert.deepEqual(runs('mytool "x$" b'), [run("mytool", ["x$", "b"])]);
   // A quote inside quotes of the other kind is the word's own.
   assert.deepEqual(runs(`mytool "--pre'tty" '--pretty' x`), [
     run("mytool", ["--pre'tty", "--pretty", "x"], ["--pretty"]),

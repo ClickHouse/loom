@@ -2348,6 +2348,9 @@ What it does not do:
 - a command behind a `&&` or a `||` is noted as a run whether or not the shell ran it:
   the reader has the call's text, and no command's result. A session's first run of a
   program can so be one that did not run;
+- a change of folder or a program that the call's text does not spell as its own word
+  is not seen: an alias, a shell function, an `eval`, a variable that expands to one. A
+  run after such a change is noted in the command's folder;
 - a session none of whose prompts read the row stores nothing: one with no bug report,
   one in a checkout with no remote, and every session in `memory` mode, with the prompt
   pointers off or in a repository this Loom does not index;

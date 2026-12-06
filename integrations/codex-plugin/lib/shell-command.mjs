@@ -600,11 +600,11 @@ export const shellWords = (part) =>
  * Deliberately narrow, the other way round from the shunt's parser: a false
  * positive loses a changed file's test line, a false negative costs one git
  * call. So a substitution, a subshell, a brace group, a background job, an
- * escape outside single quotes, a program this list does not hold (a test
- * run, an interpreter, `awk`, `xargs`), a program named in quotes and an empty
- * command are all "may have written". Quoted text is the program's own
- * (`grep "a > b"`, `grep 'a\|b'`), except a substitution inside double
- * quotes, which the shell runs.
+ * escape outside single quotes, a `$"` string, a program this list does not
+ * hold (a test run, an interpreter, `awk`, `xargs`), a program named in
+ * quotes and an empty command are all "may have written". Quoted text is the
+ * program's own (`grep "a > b"`, `grep 'a\|b'`), except a substitution
+ * inside double quotes, which the shell runs.
  */
 export function readsOnly(command) {
   const c = String(command || "").replace(NO_FILE_REDIRECT, " ");

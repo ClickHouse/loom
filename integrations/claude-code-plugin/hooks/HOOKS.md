@@ -1324,8 +1324,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
   length edit in place), `sort` and `tree` without `-o`, `find` without
   `-delete` or `-exec`, or a reading `git` subcommand without `--output`,
   and nothing is redirected to a file; a substitution, a subshell, an
-  escape outside single quotes, a test run, an interpreter, `awk` and any
-  other program count as a write). Under Claude Code
+  escape outside single quotes, a `$"` string, a test run, an interpreter,
+  `awk` and any other program count as a write). Under Claude Code
   `loom-record` then loads no test gate. A file changed out of the hooks'
   sight (a formatter run that names no file) is named at the next command
   that names it and may have written, not at a read of it.
@@ -1941,14 +1941,17 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   - **What it does not do.** The line names no time: the hooks hold no
     duration of a shell call. A command behind a `&&` or a `||` is noted as
     a run whether or not the shell ran it: the reader has the call's text,
-    and no command's result. A session none of whose prompts read the row
-    stores nothing. It is Claude Code only: the launcher that reads the
-    shell commands is Claude Code's, and a Codex session reads no row and
-    notes no run. It does nothing on Windows, where a `cd` can name a
-    folder by a path the reader does not resolve (`/tmp/...`, a folder
-    under the shell's own root). The row is an ordinary memory row, so
-    recall can serve its sentence and the server's conflict check reads it,
-    as with the test cost row.
+    and no command's result. A change of folder or a program that the call's
+    text does not spell as its own word (an alias, a shell function, an
+    `eval`, a variable that expands to one) is not seen, and a run after
+    such a change is noted in the command's folder. A session none of whose
+    prompts read the row stores nothing. It is Claude Code only: the
+    launcher that reads the shell commands is Claude Code's, and a Codex
+    session reads no row and notes no run. It does nothing on Windows, where
+    a `cd` can name a folder by a path the reader does not resolve
+    (`/tmp/...`, a folder under the shell's own root). The row is an
+    ordinary memory row, so recall can serve its sentence and the server's
+    conflict check reads it, as with the test cost row.
   - **Switches and state.** LOOM_TEST_REPORT=off stops the note and the
     lines, LOOM_SESSION_MEMORY=off the note and the write, and a session
     in code-only mode notes, stores and prints nothing. A session with no

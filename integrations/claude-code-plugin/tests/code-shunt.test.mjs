@@ -1118,6 +1118,7 @@ test("readsOnly: a command that reads as having written no file, and nothing it 
   // The shapes sessions read with: one program or several, piped or in a list.
   for (const command of [
     'grep -n "SerializedInstances" tests/db/test_writer.py',
+    'grep -n "foo$" f.py',
     "sed -n '120,160p' app/db/models/base.py",
     'cd /work/app && grep -rn "foo" app | head -20',
     "cat a.py; echo ---; sed -n 1,5p b.py",
@@ -1189,13 +1190,15 @@ test("readsOnly: a command that reads as having written no file, and nothing it 
     `awk 'BEGIN{system("touch f.py")}'`,
     "awk -i inplace '{print}' f.py",
     "awk 'NR>=10 && NR<=20' f.py",
-    // Quoting this does not read: an escaped quote, an escape outside quotes, a quoted program, a quote left open.
+    // Quoting this does not read: an escaped quote, an escape outside quotes, a quoted program, a quote left open,
+    // a `$"` string.
     'echo "5\\" pipe" > notes.md; cat "notes.md"',
     'echo "a\\"" ; touch f.py ; echo "b\\""',
     "sort \\-o out.txt f.py",
     "'sort' -o out.txt f.py",
     'sort -"o" out.txt f.py',
     'grep "x f.py',
+    'echo $"x"',
     // A program that may write anything: an interpreter, a test run, one this list does not hold.
     "python - <<EOF\nopen('f.py','w').write('x')\nEOF",
     "python -m pytest tests -q",
