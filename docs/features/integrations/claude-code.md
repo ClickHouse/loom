@@ -1840,9 +1840,9 @@ A case that a data-driven suite reads from a data file names that file in the re
 file, not the test file that collected it. Such a case is in the command's test file
 when its class is under that file's module (`tests.test_big.Suite` for
 `tests/test_big.py`). A case pytest collected from a data file itself has that file's
-path as its class, so a data file whose path starts with the test file's, less `.py`
-(`tests/test_big/cases.yaml`), is not in the test file. Nor is any such case where a
-folder of that name stands beside the test file.
+path as its class, with `/` turned into `.` (`tests.test_big.cases.yaml` for
+`tests/test_big/cases.yaml`): it is not in the test file. Nor is any such case where a
+folder of the test file's name, less `.py`, stands beside it.
 
 A run that outlives its shell call writes the file after the hook ran: it is read after
 the next shell command that names a test runner, or when the session ends. That file is
@@ -1947,11 +1947,9 @@ What it does not do:
   (`tail -5 out.txt; pytest tests/test_big.py | tail -5`): its output shows a summary
   line, so it is not kept as a run that outlives its call, and the result file it
   writes later is not read as its own;
-- a data-driven suite is not counted where the path of its data files starts with its
-  test file's, less `.py` (`tests/test_big_cases/` for `tests/test_big.py`): its cases
-  are not told apart from the ones pytest collects from such a file itself;
-- nor is one whose test file has a folder of its name, less `.py`, beside it: its cases
-  are not told apart from those of a test file in that folder;
+- a data-driven suite is not counted where its test file has a folder of its name,
+  less `.py`, beside it: its cases are not told apart from those of a test file in that
+  folder;
 - a command before the run that starts pytest under no runner's name, such as a script
   of the repository, is not told apart from an edit. Its result file and summary line
   are counted as the run's where the script ended within 10 s of the call's return and

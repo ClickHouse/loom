@@ -105,22 +105,19 @@ function located(run, cwd) {
  *  report is then the file's when the case's class is under the file's
  *  module, which pytest names from its root too. A case pytest collected
  *  from a data file itself has that file's path as its class, with `/`
- *  turned into `.`: a data file whose path starts with the test file's,
- *  less `.py` (`tests/test_big/cases.yaml`, `tests/test_big`), is not taken
- *  for one the test file read. Nor is any data file where a folder of that
- *  name stands beside the test file: a test file in it has its classes
- *  under the same module. */
+ *  turned into `.` (`tests.test_big.cases.yaml`, `tests/test_big/cases.yaml`):
+ *  it is not taken for one the test file read. Nor is any data file where a
+ *  folder of the test file's name, less `.py`, stands beside it: a test file
+ *  in it has its classes under the same module. */
 function ofFile(run, cost) {
   const file = run.file.split(path.sep).join("/");
   if (!cost.file) return false;
   if (cost.file.endsWith(".py")) return file.endsWith(`/${cost.file}`);
   if (isDirectory(run.file.replace(/\.py$/, ""))) return false;
+  const klass = `${cost.classname}.`;
+  if (klass.startsWith(`${cost.file.replaceAll("/", ".")}.`)) return false;
   const parts = file.replace(/\.py$/, "").split("/");
-  return parts.some((_, at) => {
-    const stem = parts.slice(at);
-    const under = `${cost.classname}.`.startsWith(`${stem.join(".")}.`);
-    return under && !cost.file.startsWith(stem.join("/"));
-  });
+  return parts.some((_, at) => klass.startsWith(`${parts.slice(at).join(".")}.`));
 }
 
 /** Add what `run` cost to `state`: `cost` is `runCost` of the head of the

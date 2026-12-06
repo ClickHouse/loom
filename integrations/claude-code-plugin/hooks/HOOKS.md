@@ -1582,11 +1582,10 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     suite reads from a data file names that file, which is no Python file:
     it is in the file where its `classname` is under the file's module
     (`ofFile` in lib/test-cost.mjs). A case pytest collected from a data
-    file itself has that file's path as its `classname`, so a data file
-    whose path starts with the test file's, less `.py`
-    (`tests/test_big/cases.yaml` for `tests/test_big.py`), is not in the
-    file. Nor is any such case where a folder of that name stands beside the
-    test file. The summary is pytest's last
+    file itself has that file's path as its `classname`, with `/` turned
+    into `.` (`tests.test_big.cases.yaml` for `tests/test_big/cases.yaml`):
+    it is not in the file. Nor is any such case where a folder of the test
+    file's name, less `.py`, stands beside it. The summary is pytest's last
     line, whatever it counts (`8000 deselected in 1.20s` and
     `no tests ran in 0.01s` too), read without the colours of a pytest told
     to colour its output. A run whose output shows no such line may not have

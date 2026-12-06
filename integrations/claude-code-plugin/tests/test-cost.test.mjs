@@ -785,13 +785,14 @@ test("a report whose first case names a data file is the run's when the case's c
       assert.equal(runs()?.files, undefined, classname);
     }
     // A case pytest collected from a data file has that file's path as its
-    // class: a path that starts with the test file's, less `.py`, is not the
-    // test file's, from pytest's root at the checkout or at the folder.
+    // class: it is not the test file's, from pytest's root at the checkout
+    // or at the folder, nor under a folder with a dot in its name.
     for (const source of [
       "tests/test_big/cases.yaml",
       "tests/test_big.yaml",
       "tests/test_big",
       "test_big/cases.yaml",
+      "tests.test_big/cases.yaml",
     ]) {
       note(source.replaceAll("/", "."), source);
       assert.equal(runs()?.files, undefined, source);
@@ -818,6 +819,10 @@ test("a report whose first case names a data file is the run's when the case's c
       assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } }, classname);
       fs.rmSync(sessionStatePath("test-cost", SESSION));
     }
+    // So is a case read from a folder whose name starts with the file's.
+    note("tests.test_big.Suite.parse.test", "tests/test_big_cases/parse.test");
+    assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } });
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
     // A pending run's report, read with a later command, is told the same way.
     noteCommand(SESSION, { command: `pytest ${FILE} -q`, output: STARTED, report: null, cwd });
     const driven = report({
