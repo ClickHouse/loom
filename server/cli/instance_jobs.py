@@ -65,8 +65,8 @@ async def run_pass() -> int:
     # transfer leaves what it stored since: nothing else reaches it.
     for left in await store.leftovers(_SCAN):
         try:
-            if left["status"] == "deleted":
-                await store.drop_older_versions(left["id"])
+            if left["status"] == "deleted" or left["kind"] == "import":
+                await store.drop_older_versions(left["id"], left["version"])
             await store.drop_parts(left["id"])
         except Exception:  # one leftover must not stop the queue: the next pass retries it
             log.exception("instance transfer %s keeps its leftovers for now", left["id"])

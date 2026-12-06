@@ -147,15 +147,19 @@ async def open_transfers(
 
 
 async def leftovers(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """What a run cut off after its transfer ended left behind: the id and status of each
-    deleted or failed transfer that still holds parts, and of each deleted one that still
-    has an older version."""
+    """What a run cut off after its transfer ended left behind: the id, kind, status and
+    version of each deleted or failed transfer that still holds parts, of each deleted one
+    that still has an older version, and of each import that ended with no map (an
+    erasure reached it) while an older version still holds one."""
     ch = ch or _default_client()
     with own_write_reads():
         rows: list[dict[str, Any]] = await ch.query_all(
-            f"SELECT id, status FROM {LEDGER} FINAL WHERE status IN ('deleted', 'failed') "
-            f"AND (id IN (SELECT transfer_id FROM {PARTS}) OR (status = 'deleted' AND id IN "
-            f"(SELECT id FROM {LEDGER} WHERE version < {{deleted:UInt64}}))) "
+            f"SELECT id, kind, status, version FROM {LEDGER} FINAL "
+            f"WHERE (status IN ('deleted', 'failed') AND id IN (SELECT transfer_id FROM {PARTS})) "
+            f"OR (status = 'deleted' AND id IN "
+            f"(SELECT id FROM {LEDGER} WHERE version < {{deleted:UInt64}})) "
+            f"OR (status = 'failed' AND kind = 'import' AND map_yaml = '' AND id IN "
+            f"(SELECT id FROM {LEDGER} WHERE map_yaml != '')) "
             "LIMIT {limit:UInt32}",
             params={"deleted": _DELETED_VERSION, "limit": limit},
         )
@@ -255,12 +259,14 @@ async def erased_since(
     orgs: Sequence[str], since: datetime, *, ch: _CHClient | None = None
 ) -> list[str]:
     """Ids of erasures of `orgs` requested at or after `since`, whatever their status: a
-    bundle stored since may hold what they delete."""
+    bundle stored since may hold what they delete. Sequential: a request acknowledged on
+    another replica counts."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        "SELECT toString(id) AS id FROM loom.erasure_requests FINAL "
-        "WHERE org IN {orgs:Array(String)} AND requested_at >= {since:DateTime} "
-        "ORDER BY id LIMIT 10",
-        params={"orgs": list(orgs), "since": (since - _CLOCK_MARGIN).replace(microsecond=0)},
-    )
+    with own_write_reads():
+        rows = await ch.query_all(
+            "SELECT toString(id) AS id FROM loom.erasure_requests FINAL "
+            "WHERE org IN {orgs:Array(String)} AND requested_at >= {since:DateTime} "
+            "ORDER BY id LIMIT 10",
+            params={"orgs": list(orgs), "since": (since - _CLOCK_MARGIN).replace(microsecond=0)},
+        )
     return [str(r["id"]) for r in rows]

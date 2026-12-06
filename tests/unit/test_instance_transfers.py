@@ -58,11 +58,14 @@ class _Store:
         self.erased: dict[str, Any] = {}  # erasure id: when it was requested
         self.fleet = h.TRANSFERS_MIGRATION  # the lowest schema a live replica runs
         self.held: set[str] = set()  # the leases another process holds
-        self.pruned: set[str] = set()  # transfers whose older versions were deleted
+        self.pruned: dict[str, int] = {}  # each transfer's last older-version delete bound
+        self.mapped: set[str] = set()  # transfers with an older version holding a map
 
     async def write(self, row: dict[str, Any]) -> None:
         assert set(row) == set(store.COLUMNS)
         held = self.rows.get(row["id"])
+        if held is not None and held["map_yaml"]:
+            self.mapped.add(row["id"])
         if held is None or row["version"] > held["version"]:
             self.rows[row["id"]] = dict(row)
 
@@ -106,13 +109,29 @@ class _Store:
     async def drop_parts(self, transfer_id: str) -> None:
         self.parts = {k: v for k, v in self.parts.items() if k[0] != transfer_id}
 
-    async def drop_older_versions(self, transfer_id: str, below: int = 0) -> None:
-        self.pruned.add(transfer_id)
+    async def drop_older_versions(
+        self, transfer_id: str, below: int = store._DELETED_VERSION
+    ) -> None:
+        self.pruned[transfer_id] = below
+        held = self.rows.get(transfer_id)
+        if held is not None and held["version"] < below:
+            del self.rows[transfer_id]
+        self.mapped.discard(transfer_id)
 
     async def leftovers(self, limit: int) -> list[dict[str, Any]]:
         held = {t for t, _seq in self.parts}
-        ended = [r for r in self.rows.values() if r["status"] in ("deleted", "failed")]
-        return [{"id": r["id"], "status": r["status"]} for r in ended if r["id"] in held][:limit]
+        left = [
+            r
+            for r in self.rows.values()
+            if (r["status"] in ("deleted", "failed") and r["id"] in held)
+            or (
+                r["status"] == "failed"
+                and r["kind"] == "import"
+                and not r["map_yaml"]
+                and r["id"] in self.mapped
+            )
+        ]
+        return [{k: r[k] for k in ("id", "kind", "status", "version")} for r in left][:limit]
 
     async def erased_since(self, orgs: list[str], since: Any) -> list[str]:
         return sorted(e for e, at in self.erased.items() if at >= since - timedelta(minutes=5))
@@ -579,7 +598,42 @@ async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
     )
     assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
     assert "requested since the import was queued (e1)" in row["error"]
-    assert row["id"] in ledger.pruned  # nor an older version holding the map
+    # Nor an older version holding the map; the outcome itself stays.
+    assert ledger.pruned[row["id"]] == row["version"] and row["id"] not in ledger.mapped
+
+
+async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_could_not(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The run that ends an import an erasure reached cannot delete the older versions that
+    hold its map (a timeout, a crash between the two): the next pass does."""
+    from server.cli import instance_import
+
+    async def plan_import(ch: Any, bundle: Any, rules: Any) -> Any:
+        return _planned([])
+
+    async def unerased(row: dict[str, Any]) -> None:
+        return None  # the bundle's own check passes: the import's is the one under test
+
+    pruned = ledger.drop_older_versions
+
+    async def timeout(transfer_id: str, below: int = store._DELETED_VERSION) -> None:
+        raise ConnectionError("the delete timed out waiting for its replicas")
+
+    monkeypatch.setattr(instance_import, "plan_import", plan_import)
+    monkeypatch.setattr(instance_jobs, "refuse_erased", unerased)
+    bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    t = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}"))
+    ledger.erase("e1")
+    monkeypatch.setattr(store, "drop_older_versions", timeout)
+    with pytest.raises(ConnectionError):
+        await _pass()
+    row = ledger.rows[t.id]
+    assert (row["status"], row["map_yaml"]) == ("failed", "") and t.id in ledger.mapped
+    monkeypatch.setattr(store, "drop_older_versions", pruned)
+    assert await _pass() == 0
+    assert t.id not in ledger.mapped and ledger.pruned[t.id] == ledger.rows[t.id]["version"]
 
 
 async def test_a_transfer_that_keeps_stopping_fails_after_three_runs(

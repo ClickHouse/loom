@@ -236,6 +236,16 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
     ended = await _settled(late)
     assert (ended.status, ended.map_yaml, ended.result) == ("failed", "", {}), ended.error
     assert len((await _versions(ch, [late]))[late]) == 1
+    # One its run could not delete (a timeout, a crash) goes at the next pass.
+    outcome = await store.get(late)
+    assert outcome is not None
+    await ch.insert("loom.instance_transfers", [{**outcome, "version": 7, "map_yaml": mapping}])
+    assert {"id": late, "kind": "import", "status": "failed", "version": outcome["version"]} in (
+        await store.leftovers(200)
+    )
+    with acting_as(None):
+        await instance_jobs.run_pass()
+    assert await _versions(ch, [late]) == {late: [outcome["version"]]}
 
     # A request served after the erasure is queued finds the export's bytes gone.
     await _erase(ch, src)
@@ -266,9 +276,9 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
     stale = await store.get(planned.id)
     assert stale is not None and await store.held_parts(planned.id) == []
     await ch.insert("loom.instance_transfers", [{**stale, "version": 7, "status": "done"}])
-    left = await store.leftovers(200)
-    assert {"id": uploaded.id, "status": "deleted"} in left
-    assert {"id": planned.id, "status": "deleted"} in left
+    left = {r["id"]: (r["kind"], r["status"], r["version"]) for r in await store.leftovers(200)}
+    assert left[uploaded.id] == ("upload", "deleted", 2**64 - 1)
+    assert left[planned.id] == ("import", "deleted", 2**64 - 1)
     with acting_as(None):
         await instance_jobs.run_pass()
     assert await store.held_parts(uploaded.id) == []
