@@ -18,8 +18,9 @@ from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.event_reads import MASKED_EVENTS
 
 # The scope leads with the ledger's key prefix `(org, namespace)` and bounds `ts`, which
-# the table is partitioned by. A worker's row is no request. A row of a restricted
-# namespace is masked to `success = false` with no `args`, so it is not counted.
+# the table is partitioned by. A worker's row is no request. A marked row (a request
+# that served a private source) is masked to `success = false` with no `args`; a
+# `skill.get` row is never one.
 FETCHES = (
     "SELECT content_sha256, session_id, subject, consumer, transport, "
     "count() AS fetches, min(ts) AS first_at, max(ts) AS last_at "

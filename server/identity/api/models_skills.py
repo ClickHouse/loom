@@ -570,7 +570,8 @@ class SkillUsage(BaseModel):
     # skill nobody fetched has no code for that.
     stale: list[str] = Field(default_factory=list)
     # The counts in words: a sentence for each fetched revision, or that the skill was
-    # not fetched in the window, then a sentence for each code of `stale`.
+    # not fetched in the window (when the ledger read was cut, that no fetch is among
+    # the rows read), then a sentence for each code of `stale`.
     statement: str = ""
     # With `by_subject`, who read each revision: one entry a principal, revision,
     # transport and consumer, highest revision first.

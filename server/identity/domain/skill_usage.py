@@ -29,8 +29,6 @@ from server.identity.domain.skill_state import (
     SkillState,
 )
 
-# not a setting: the wire refuses a longer window, and the SDKs carry the bound
-DAYS_MAX = 90
 # not a setting: a stale code means the same age on every deployment that answers it
 DRAFT_WAITING_DAYS = 14
 # not a setting: the most groups one report folds; a read cut here says so in its statement
@@ -40,8 +38,9 @@ FETCH_GROUPS_MAX = 10_000
 DRAFT_WAITING = "draft_waiting"  # the open draft has waited past DRAFT_WAITING_DAYS
 UNKNOWN_OPERATION = "unknown_operation"  # the published text names an op this build lacks
 
-# The session a ledger row carries when its request named none.
-NO_SESSION = "-"
+# The sessions a ledger row carries when its request named none: `-` for a request
+# with no `session_id`, the empty string for one that sent it blank.
+NO_SESSION = frozenset({"-", ""})
 # The states of a revision whose text a reader was served at some time.
 _WAS_PUBLISHED = (PUBLISHED, SUPERSEDED, WITHDRAWN)
 
@@ -157,7 +156,7 @@ def counts(
             Fetches(
                 revision=number,
                 content_sha256=sha,
-                sessions=len({g["session_id"] for g in counted} - {NO_SESSION}),
+                sessions=len({g["session_id"] for g in counted} - NO_SESSION),
                 subjects=len({g["subject"] for g in counted}),
                 last_at=max((g["last_at"] for g in counted), default=None),
                 inspector_fetches=sum(
@@ -204,10 +203,14 @@ def _count(n: int, noun: str) -> str:
     return f"{n:,} {noun}" if n == 1 else f"{n:,} {noun}s"
 
 
-def skill_statement(fetches: Sequence[Fetches], codes: Sequence[str], window: int) -> str:
+def skill_statement(
+    fetches: Sequence[Fetches], codes: Sequence[str], window: int, *, cut: bool
+) -> str:
     """What the counts of one skill say: a sentence for each revision that was fetched,
     or the one sentence of a skill that was not, then a sentence for each stale code
-    this build has words for."""
+    this build has words for. `cut` says the read that looked for the skill's hashes
+    stopped at `FETCH_GROUPS_MAX`: a skill with no fetch among the groups read may hold
+    an older one in the window, so it is not said to have none."""
     within = f"in the last {_count(window, 'day')}"
     said = []
     for f in fetches:
@@ -218,9 +221,15 @@ def skill_statement(fetches: Sequence[Fetches], codes: Sequence[str], window: in
             by = f"at least {_count(f.sessions, 'session')} of {by}"
         said.append(f"Revision {f.revision} was fetched by {by} {within}.")
     if not said:
+        none = f"Not fetched from Loom {within}."
+        if cut:
+            none = (
+                f"No fetch is among the {FETCH_GROUPS_MAX:,} ledger rows read, the most "
+                f"recent, so an older fetch {within} may exist."
+            )
         said.append(
-            f"Not fetched from Loom {within}. A copy pulled to a folder is read without a "
-            "fetch, so the skill may still be read from one."
+            f"{none} A copy pulled to a folder is read without a fetch, so the skill may "
+            "still be read from one."
         )
     said += [_STALE_SENTENCE[code] for code in codes if code in _STALE_SENTENCE]
     return " ".join(said)

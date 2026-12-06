@@ -8,6 +8,7 @@ its docstring which defect fails it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -17,8 +18,8 @@ import pytest
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError
 from server.core.paths import REPO_ROOT
-from server.identity.api.models_skills import SkillUsageInput
-from server.identity.app import skill_usage
+from server.identity.api.models_skills import SkillOperation, SkillUsageInput
+from server.identity.app import skill_usage, skills
 from server.identity.domain import skill_usage as usage
 from server.identity.store import skill_fetches
 from server.identity.store import skills as repo
@@ -76,17 +77,19 @@ async def _usage(auth: AuthInfo | None, **fields: Any) -> dict[str, Any]:
 
 async def test_skill_usage_counts(store: Skills) -> None:
     """Fails when rows are grouped by anything but the hash, an inspector read is
-    counted as a fetch or dropped from `inspector_fetches`, a `-` session counts as a
-    session, a read before the revision's publish counts, or a revision that was never
-    published has an entry."""
+    counted as a fetch or dropped from `inspector_fetches`, a `-` or a blank session
+    counts as a session, a read before the revision's publish counts, or a revision
+    that was never published has an entry."""
     _history(store)
     # Revision 1: one session twice over MCP, the same session once over HTTP, a second
-    # session, a read that named no session, three looks, and a read before its publish.
+    # session, a read that named no session and one that named a blank one, three looks,
+    # and a read before its publish.
     store.fetched(A, _ago(days=19), session_id="s1", subject="alice")
     store.fetched(A, _ago(days=18), session_id="s1", subject="alice")
     store.fetched(A, _ago(days=17), session_id="s1", subject="alice", transport="http")
     store.fetched(A, _ago(days=16), session_id="s2", subject="bob", transport="http")
     store.fetched(A, _ago(days=15), subject="carol", transport="http")
+    store.fetched(A, _ago(days=15, hours=1), session_id="", subject="carol", transport="http")
     for consumer in INSPECTOR_CONSUMERS:
         store.fetched(A, _ago(days=2), session_id="looking", subject="dana", consumer=consumer)
     store.fetched(A, _ago(days=20, hours=1), session_id="early", subject="erin")
@@ -205,39 +208,59 @@ async def test_skill_usage_window_and_statement(
     for days in (0, 91):
         with pytest.raises(pydantic.ValidationError):
             SkillUsageInput(org=ORG, namespace=NAMESPACE, days=days)
-    assert SkillUsageInput(org=ORG, namespace=NAMESPACE, days=90).days == usage.DAYS_MAX
+    assert SkillUsageInput(org=ORG, namespace=NAMESPACE, days=90).days == 90
 
 
 async def test_an_empty_namespace_answers_no_skill_and_the_statement(store: Skills) -> None:
-    """Fails when a namespace with no skill answers an error, no statement, or a read
-    of the ledger with no hash to look for."""
+    """Fails when a namespace with no skill answers an error or no statement, or asks
+    the ledger for a hash."""
     answer = await _usage(VIEWER)
     assert answer["skills"] == [] and answer["window_days"] == 30
     assert "can carry 0 skills of this namespace" in answer["statement"]
     assert store.ledger_asked == [{"since": _ago(days=30), "published": {}, "limit": 10_001}]
-    assert await skill_fetches.fetch_groups(ORG, NAMESPACE, NOW, {}, 5, ch=object()) == []
 
 
 async def test_a_cut_ledger_read_says_so(store: Skills, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a read the limit cut is answered as a whole one: the statement must
-    name the limit, and the row past it must not be counted."""
+    name the limit, the row past it must not be counted, and a skill whose fetches are
+    all past it must not be said to have none in the window."""
     monkeypatch.setattr(usage, "FETCH_GROUPS_MAX", 2)
     store.add(NAME, 1, "save", 1, A, at=_ago(days=3))
     store.add(NAME, 2, "publish", 1, A, at=_ago(days=2))
+    store.add("older", 1, "save", 1, B, at=_ago(days=3))
+    store.add("older", 2, "publish", 1, B, at=_ago(days=2))
+    store.add("draft-only", 1, "save", 1, C, at=_ago(days=1))
+    store.fetched(B, _ago(days=1), session_id="old", subject="p")
     for n in range(3):
         store.fetched(A, _ago(hours=n + 1), session_id=f"s{n}", subject=f"p{n}")
 
-    cut = await _usage(VIEWER)
+    cut = await _usage(WRITER)
 
     assert store.ledger_asked[-1]["limit"] == 3
     assert cut["statement"].endswith(
         "The ledger read stopped at 2 rows, the most recent, so older fetches in the "
         "window are not counted."
     )
-    assert cut["skills"][0]["fetches"][0]["sessions"] == 2
-    # A read that fits is not said to be cut.
-    store.ledger.pop()
-    assert "stopped at" not in (await _usage(VIEWER))["statement"]
+    by_name = {s["name"]: s for s in cut["skills"]}
+    assert by_name[NAME]["fetches"][0]["sessions"] == 2
+    # Every fetch of `older` is past the cut: the read holds none, the window may.
+    pulled = (
+        "A copy pulled to a folder is read without a fetch, so the skill may still be "
+        "read from one."
+    )
+    assert by_name["older"]["fetches"] == []
+    assert by_name["older"]["statement"] == (
+        "No fetch is among the 2 ledger rows read, the most recent, so an older fetch in "
+        f"the last 30 days may exist. {pulled}"
+    )
+    # The read asked for no hash of a skill that never published, so it hides none.
+    not_fetched = f"Not fetched from Loom in the last 30 days. {pulled}"
+    assert by_name["draft-only"]["statement"] == not_fetched
+    # A read that fits is not said to be cut, and a skill with no fetch in it has none.
+    del store.ledger[:2]
+    whole = await _usage(WRITER)
+    assert "stopped at" not in whole["statement"]
+    assert {s["name"]: s["statement"] for s in whole["skills"]}["older"] == not_fetched
 
 
 async def test_a_failed_ledger_read_fails_the_op(store: Skills) -> None:
@@ -249,10 +272,18 @@ async def test_a_failed_ledger_read_fails_the_op(store: Skills) -> None:
         await _usage(VIEWER)
 
 
-async def test_skill_usage_stale_codes(store: Skills) -> None:
+async def test_skill_usage_stale_codes(store: Skills, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a code is missing for its case, a viewer gets `draft_waiting`, a draft
-    inside the bound is called stale, or a code names anything but a waiting draft and
-    an unknown operation."""
+    inside the bound is called stale, a code names anything but a waiting draft and an
+    unknown operation, or the registry is asked once a skill."""
+    asked: list[list[str]] = []
+    stored_operations = skills.stored_operations
+
+    def against_registry(names: Sequence[str]) -> list[SkillOperation]:
+        asked.append(list(names))
+        return stored_operations(names)
+
+    monkeypatch.setattr(skills, "stored_operations", against_registry)
     # `runbook`: published text that names an operation no build serves, and a draft
     # saved 15 days ago. `notes`: a known operation and a draft saved 13 days ago.
     store.add(NAME, 1, "save", 1, A, at=_ago(days=30), op_names=["memory.search", "memory.gone"])
@@ -265,6 +296,8 @@ async def test_skill_usage_stale_codes(store: Skills) -> None:
     as_writer = {s["name"]: s for s in (await _usage(WRITER))["skills"]}
     assert as_writer[NAME]["stale"] == ["draft_waiting", "unknown_operation"]
     assert as_writer["notes"]["stale"] == []
+    # One read of the registry a report, over the names of every served revision.
+    assert asked == [["loom_op", "memory.gone", "memory.search"]]
     assert as_writer[NAME]["statement"].endswith(
         "A draft has waited for review for more than 14 days. The published revision "
         "names an operation this server does not serve."
@@ -371,10 +404,12 @@ class _Recording:
 
 async def test_skill_usage_statement_shape() -> None:
     """Fails when the ledger statement lacks the `(org, namespace)` prefix, the `ts`
-    bound or the `LIMIT`, formats a value into its text, or when either read selects
-    skill text."""
+    bound or the `LIMIT`, formats a value into its text, is sent with no hash to look
+    for, or when either read selects skill text."""
     ch = _Recording()
     since, at = NOW - timedelta(days=30), NOW - timedelta(days=2)
+    assert await skill_fetches.fetch_groups(ORG, NAMESPACE, since, {}, 7, ch=ch) == []
+    assert ch.sent == []
     await skill_fetches.fetch_groups(ORG, NAMESPACE, since, {A: at}, 7, ch=ch)
     await repo.usage_acts(ORG, NAMESPACE, ch=ch)
     (ledger, ledger_params), (acts, acts_params) = ch.sent

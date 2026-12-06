@@ -3,7 +3,8 @@
 The command prints the server's sentences and the numbers under them. These tests fail
 when it writes a sentence of its own for a count, sends a window or `by_subject` nobody
 asked for, names a principal in a report that did not ask who fetched, prints a refused
-`--by-subject` as a report, or exits 0 on a server that does not serve the op.
+`--by-subject` as a report, names a read with no subject in other words than the
+dashboard's, or exits 0 on a server that does not serve the op.
 """
 
 from __future__ import annotations
@@ -15,10 +16,11 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli
+from loom import cli, cli_skill_usage
 
 from server.auth.jwt import AuthInfo
 from server.core.errors import LoomServerError
+from server.core.paths import REPO_ROOT
 from server.identity.api.models_skills import SkillUsageInput
 from server.identity.app import skill_usage
 from server.identity.app.skill_usage import handle_skill_usage
@@ -173,6 +175,22 @@ def test_who_fetched_is_printed_for_an_administrator_alone(
         "2030-02-27T12:00:00, over MCP, as user\n"
     )
     assert _asked(server.calls[-1]) == {"namespace": NAMESPACE, "name": "", "by_subject": True}
+
+
+def test_a_read_with_no_subject_is_named_as_the_dashboard_names_it(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a read that carries no subject, as one made with sign-in off does, is
+    printed in other words than the dashboard's."""
+    server.store.fetched(A, NOW - timedelta(hours=6), session_id="s3")
+    server.caller = ADMIN
+    assert _run(NAMESPACE, "--by-subject") == 0
+    assert (
+        "    no sign-in fetched revision 1 between 2030-03-01T06:00:00 and "
+        "2030-03-01T06:00:00, over MCP, as user\n"
+    ) in capsys.readouterr().out
+    page = (REPO_ROOT / "frontend/src/views/skills/FetchesTab.tsx").read_text(encoding="utf-8")
+    assert f'{{s.subject || "{cli_skill_usage.NO_SUBJECT}"}}' in page
 
 
 def test_usage_on_a_server_without_the_op_exits_2(

@@ -16,6 +16,7 @@ it is never answered as no fetch.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 
 from server.core.ch import own_write_reads
@@ -40,27 +41,20 @@ from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.settings import settings
 
 
-async def _administers(org: str, namespace: str) -> bool:
-    """Whether the caller holds ADMIN on the namespace. With sign-in off every
-    namespace is the one user's."""
-    # Lazy: server.auth.context pulls in authz, which imports the op modules.
-    from server.auth.authz import CachedGate
-    from server.auth.context import current_auth
-    from server.operations.base import Role
-
-    auth = current_auth()
-    if auth is None:
-        return not settings.auth_actually_required()
-    return await CachedGate(auth, org).admits(namespace, Role.ADMIN)
-
-
-def _names_unknown_operation(state: SkillState) -> bool:
-    """Whether the served revision's stored names hold one this build's registry does
-    not serve. The names are the ones its save took from the text."""
+def _served_names(state: SkillState) -> set[str]:
+    """The operation names the served revision's save took from its text."""
     served = state.revisions.get(state.served.revision) if state.served else None
-    if served is None:
-        return False
-    return any(not op.known for op in skills.stored_operations(served.row["op_names"]))
+    return set(served.row["op_names"]) if served else set()
+
+
+def _unknown_operations(states: Iterable[SkillState]) -> set[str]:
+    """Those of the names the served revisions of `states` hold that this build's
+    registry does not serve. One read of the registry a report, whatever the number of
+    skills: a name is known or not whichever skill holds it."""
+    names = sorted({name for state in states for name in _served_names(state)})
+    if not names:
+        return set()
+    return {op.name for op in skills.stored_operations(names) if not op.known}
 
 
 def _listed(namespace: str, name: str, state: SkillState) -> bool:
@@ -82,12 +76,14 @@ def _usage(
     groups: dict[str, list[usage.Group]],
     *,
     writer: bool,
+    unknown: set[str],
     window: int,
+    cut: bool,
     now: datetime,
 ) -> SkillUsage:
     fetches = usage.counts(groups, revisions, INSPECTOR_CONSUMERS)
     codes = usage.stale_codes(
-        state, writer=writer, unknown_operation=_names_unknown_operation(state), now=now
+        state, writer=writer, unknown_operation=bool(unknown & _served_names(state)), now=now
     )
     who = usage.subjects(groups, revisions) if input.by_subject else []
     return SkillUsage(
@@ -97,14 +93,17 @@ def _usage(
         published_at=state.served.row["at"] if state.served else None,
         fetches=[SkillFetches(**f._asdict()) for f in fetches],
         stale=codes,
-        statement=usage.skill_statement(fetches, codes, window),
+        # A cut read hides no fetch of a skill that never published: it asked for none.
+        statement=usage.skill_statement(fetches, codes, window, cut=cut and bool(revisions)),
         subjects=[SkillFetchSubject(**s._asdict()) for s in who],
     )
 
 
 async def handle_skill_usage(input: SkillUsageInput) -> SkillUsageOutput:
-    readable, writable = await skills._reach(input.org, [input.namespace])
-    if input.by_subject and not await _administers(input.org, input.namespace):
+    readable, writable, administered = await skills.reach(
+        input.org, [input.namespace], admin=input.by_subject
+    )
+    if input.by_subject and not administered:
         raise AuthInsufficientError(
             f"`by_subject` names who fetched a skill: it needs admin on {input.namespace!r}"
         )
@@ -141,16 +140,23 @@ async def handle_skill_usage(input: SkillUsageInput) -> SkillUsageOutput:
         usage.FETCH_GROUPS_MAX + 1,
     )
     groups = usage.by_hash(found[: usage.FETCH_GROUPS_MAX])
+    cut = len(found) > usage.FETCH_GROUPS_MAX
+    unknown = _unknown_operations(state for state, _ in reported.values())
     return SkillUsageOutput(
         window_days=window,
-        statement=usage.report_statement(
-            days=input.days,
-            kept_days=kept,
-            listed=listed,
-            cut=len(found) > usage.FETCH_GROUPS_MAX,
-        ),
+        statement=usage.report_statement(days=input.days, kept_days=kept, listed=listed, cut=cut),
         skills=[
-            _usage(input, name, *reported[name], groups, writer=writer, window=window, now=now)
+            _usage(
+                input,
+                name,
+                *reported[name],
+                groups,
+                writer=writer,
+                unknown=unknown,
+                window=window,
+                cut=cut,
+                now=now,
+            )
             for name in sorted(reported)
         ],
     )

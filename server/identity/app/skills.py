@@ -321,11 +321,14 @@ class _Team(NamedTuple):
     not_listed: list[str]
 
 
-async def _reach(org: str, namespaces: Sequence[str]) -> tuple[list[str], set[str]]:
-    """Those of `namespaces` the caller may read, in order, and those of them the caller
-    may write to. A published revision is its namespace's readers' to read; a draft, its
-    count and its existence are a writer's. With sign-in off every namespace is the one
-    user's."""
+async def reach(
+    org: str, namespaces: Sequence[str], *, admin: bool = False
+) -> tuple[list[str], set[str], set[str]]:
+    """Those of `namespaces` the caller may read, in order, those of them the caller may
+    write to and, when `admin` asks, those of `namespaces` it administers: empty when it
+    does not ask. A published revision is its namespace's readers' to read; a draft, its
+    count and its existence are a writer's. One gate answers every role of a request.
+    With sign-in off every namespace is the one user's."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules.
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth
@@ -333,11 +336,13 @@ async def _reach(org: str, namespaces: Sequence[str]) -> tuple[list[str], set[st
 
     auth = current_auth()
     if auth is None:
-        reach = [] if settings.auth_actually_required() else list(namespaces)
-        return reach, set(reach)
+        found = [] if settings.auth_actually_required() else list(namespaces)
+        return found, set(found), set(found) if admin else set()
     gate = CachedGate(auth, org)
     readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
-    return readable, {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
+    writable = {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
+    administered = {ns for ns in namespaces if admin and await gate.admits(ns, Role.ADMIN)}
+    return readable, writable, administered
 
 
 def _open_draft(state: SkillState) -> SkillOpenDraft | None:
@@ -412,7 +417,7 @@ def listed_row(namespace: str, name: str, rows: Sequence[Row], *, writer: bool) 
 
 async def _team_rows(input: SkillListInput) -> _Team:
     split = await namespaces_to_search(input.org, input.namespace, input.namespace_scope)
-    readable, writable = await _reach(input.org, split.read)
+    readable, writable, _ = await reach(input.org, split.read)
     # A writer lists right after a save, and no reader lists a skill an archive
     # stopped, on any replica.
     with own_write_reads():
@@ -673,7 +678,7 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
     nothing answers the one empty body: an unknown name, a revision that was never
     saved or is void, a revision whose text the table does not hold, and below WRITER a
     skill that serves nothing, a revision that was never published, and `history`."""
-    readable, writable = await _reach(input.org, [input.namespace])
+    readable, writable, _ = await reach(input.org, [input.namespace])
     writer = bool(writable)
     if not readable or (input.history and not writer):
         return SkillGetOutput()
@@ -684,7 +689,7 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
     state = fold(rows)
     if not state.latest_revision or not (writer or state.served):
         return SkillGetOutput()
-    # The role `_reach` read through the request's gate: no second check, no statement.
+    # The role `reach` read through the request's gate: no second check, no statement.
     binding = SkillBinding(namespace=input.namespace, writable=writer)
     skill: dict[str, Any] = {
         "found": True,

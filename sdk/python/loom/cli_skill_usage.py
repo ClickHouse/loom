@@ -41,6 +41,9 @@ Exit 0 when the report was printed, 2 when the server does not serve skill.usage
 
 # How a fetch reached the server, in the words every surface uses.
 _OVER = {"mcp": "over MCP", "http": "over HTTP (the command, an SDK or a job)"}
+# Who made a read that carries no subject, as a server with sign-in off records it: the
+# dashboard's words.
+NO_SUBJECT = "no sign-in"
 
 
 def add_parsers(actions: Any) -> None:
@@ -66,7 +69,7 @@ def _revision_line(entry: dict[str, Any]) -> str:
 
 
 def _subject_line(entry: dict[str, Any]) -> str:
-    who = entry.get("subject") or "(no principal)"
+    who = entry.get("subject") or NO_SUBJECT
     transport = str(entry.get("transport") or "")
     over = _OVER.get(transport, f"over {transport}")
     return (
