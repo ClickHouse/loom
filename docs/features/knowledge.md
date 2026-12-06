@@ -617,6 +617,8 @@ was changed, paused or removed since the claim, answers `CLAIM_LOST` (409): clai
 The worker package runs these turns for an agent beside an account host, through the
 host's tool channel alone:
 [a document worker beside an account host](../guides/document-worker-beside-a-host.md).
+It runs them for a service account as a process an operator deploys, over `POST /v1/{op}`:
+[a document worker as a service](../guides/document-worker-as-a-service.md).
 
 Inside a turn the worker subject uploads each document with
 `knowledge.source.worker.put` (experimental) and reads what Loom holds with
