@@ -38,6 +38,7 @@ the token (`writer_actor`).
 | `case_ids`, `case_kinds`             | The cases' ids and kinds, in id order.                                           |
 | `cases`                              | The cases, text included, as canonical JSON: sorted by id, sorted keys, compact. |
 | `written_by`, `written_at`           | The publishing actor and the time.                                               |
+| `required`                           | 1 or 0 when the revision states the requirement, -1 when it states none.         |
 
 A revision is one row and is never rewritten, so a merge has nothing to collapse and a
 read needs no `FINAL`. The current revisions of a namespace are one aggregate: per suite,
@@ -45,6 +46,12 @@ read needs no `FINAL`. The current revisions of a namespace are one aggregate: p
 tuple means two rows can never contribute different columns to one answer. That read
 selects no case text and no case id; only `knowledge.suites.get` and the publish's read
 of its own suite add `cases` to the tuple.
+
+The requirement is read beside the tuple, as
+`argMaxIf(required, revision, required >= 0)`: the newest value a revision stated. A
+build without the column inserts a revision that states none (the column's default, -1),
+so the revision it publishes keeps the requirement of the one before it. A suite no
+revision stated a requirement for is not required.
 
 The table sets `index_granularity = 64`: it is small and every read names one namespace,
 so a small granule keeps a read from loading other namespaces' rows. The value is set
@@ -60,7 +67,8 @@ In order:
 2. The body is checked without a read (`server/knowledge/domain/suites.py`): one case per
    id, the field each kind needs, a first revision that covers something, a case for a
    suite that covers something. A refusal names the case id and the field, never text.
-3. The fleet gate: 503 unless every live replica can erase a suite
+3. The fleet gate: 503 unless every live replica can erase a suite, and for a body with
+   `required: true` unless every live replica checks a required suite before an accept
    ([rolling upgrades](#rolling-upgrades)).
 4. A claim on the namespace's suites, held for the rest of the call. A publish that
    cannot take it within 5 seconds answers 503.
@@ -72,7 +80,13 @@ In order:
    writes.
 8. A selection that overlaps another suite's current revision, or a new suite in a
    namespace that holds 200, is refused with 409.
-9. One insert at `revision + 1`.
+9. When the publish turns the requirement on or lowers it, the audit row
+   `knowledge.suites.requirement` ([a required suite](#a-required-suite)). A row that
+   cannot be written fails the publish with 503.
+10. One insert at `revision + 1`.
+
+The requirement is part of the document that step 7 compares: `required` omitted takes
+the current revision's value, so a body that only changes it writes a revision.
 
 The claim is what makes the revision a compare-and-set. The table keeps every row it is
 given, so two publishes that both read revision 3 would both insert revision 4. The
@@ -272,6 +286,44 @@ The listing never fails on the checks. When either read fails it answers with `c
 null on every row and `checks_unread` in `degraded`: an unread state is never served as
 `satisfied`, and the listing decides nothing.
 
+## A required suite
+
+A suite published with `required: true` makes its checks a condition of an acceptance.
+`memory.proposal_decide` with `accept` reads, for the rows it picked, the same two
+statements as the listing: what each suite's current revision covers, then the deciding
+sets of the covered keys, each for the SHA-256 of the row's stored value. A key a
+required suite covers is accepted only when that state is `satisfied` at the current
+revision. Otherwise it answers the code `checks_required` with a sentence that names the
+suite, the revision and what the results say, and stays pending; the other keys of the
+call are decided.
+
+- The check is the last refusal of an acceptance, after the proposer, the independence
+  and the hash checks, so it never hides one of them and a key it refuses is otherwise
+  acceptable.
+- The two reads run one after the other inside the call's sequential reads, so both see
+  the writes the call's replica has taken. No broad `except` surrounds them: a read that
+  fails ends the call with a 5xx before any write. An unread state must not pass as
+  satisfied, and the listing's degraded answer has no place on a decision.
+- A rejection, and the rejection an owner's policy writes, read no checks.
+- The acceptance's audit row records what it read for a covered key: `checks`, with the
+  suite, the revision and the state.
+
+This narrows Expand: where an owner required a suite, a proposal becomes a served fact
+only with a record that its exact text did not break the suite's cases. It adds no
+revision operator and changes no stored fact. A reviewer's read of the text and the
+runner's results are different evidence: without the check an acceptance can be sent
+with the results failed, outdated or absent. The check is on the acceptance alone,
+because that is the one path where a person's decision is asked for: a direct write by a
+writer of the namespace, a definition draft approved in the review queue and a promotion
+are not checked, and the maintainer's guide says so.
+
+A requirement is lowered by turning it off, or by removing a key, a prefix or a case
+from a required suite. Each of those, and turning it on, writes
+`knowledge.suites.requirement` with `audit.emit_strict` under the publish's claim and
+before the insert: the suite, the revision before and after, the requirement before and
+after, the keys and prefixes removed and the number of cases removed. The row is not
+fail-open, since a requirement that can be lowered without a record holds nothing.
+
 ## Who reads a suite
 
 A case states the answer an agent is expected to give, so the agents under test must not
@@ -341,6 +393,14 @@ erasure, so `knowledge.suites.add_draft` and `knowledge.suites.dismiss_drafts` a
 That build refuses to publish a draft's id that the current revision does not hold, and
 publishes a suite that already holds one, so a draft is taken through a replica of the
 newer build ([rule 86](rolling-upgrades.md#the-rules)).
+
+A build without the `required` column accepts a proposal without reading a suite, so a
+requirement stated while such a build serves would hold on some replicas only.
+`knowledge.suites.publish` with `required: true` therefore answers 503 `OVERLOADED`
+until every live replica runs the migration that adds the column; a publish without the
+field, or with `false`, is held only by the suites gate. After a rollback the older
+build accepts unchecked, and the stored requirement applies again once the newer build
+serves ([rule 99](rolling-upgrades.md#the-rules)).
 
 ## Limits
 

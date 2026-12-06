@@ -31,6 +31,13 @@ SET: dict[str, Any] = json.loads(
     Path(__file__).parents[1].joinpath("fixtures", "proposal_triage_set.json").read_text("utf-8")
 )
 _AGENT = "release-bot"
+# The one case of a suite a `require` step publishes.
+_CASE = {
+    "case_id": "window-stated",
+    "kind": "expect",
+    "prompt": "How long after delivery is a refund accepted?",
+    "expectation": "For 30 days after delivery.",
+}
 # Where a case is labelled: the first call, the same call again, and the same call after
 # the correction.
 _LABELS = ("code", "replayed", "corrected")
@@ -113,8 +120,8 @@ class _Queue:
         return answer
 
     def write(self, key: str, step: dict[str, Any]) -> None:
-        """One write of a case: a proposal of its key, a fact under another key, or the
-        deletion of a key."""
+        """One write of a case: a proposal of its key, a fact under another key, the
+        deletion of a key, or a required suite that covers its key."""
         who, agent = step.get("as", "writer"), step.get("agent", _AGENT)
         identity = {**self.scope, "agent": agent}
         if "delete" in step:
@@ -124,6 +131,10 @@ class _Queue:
         elif "set" in step:
             body = {**identity, "memory_key": step["key"], "value": step["set"]}
             assert self.call("memory.set", body, who)["status"] == "active", step
+        elif "require" in step:
+            suite = {"suite": step["require"], "memory_keys": [key], "cases": [_CASE]}
+            body = {**self.scope, **suite, "expected_revision": 0, "required": True}
+            assert self.call("knowledge.suites.publish", body, who)["required"], step
         else:
             high = step.get("sensitivity") == "high"
             body = {**identity, "memory_key": key, "value": step["propose"], "proposed": True}

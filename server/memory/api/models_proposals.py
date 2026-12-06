@@ -9,7 +9,8 @@ namespace owner's policy thresholds say (`ready`), `advice` with the reasons
 for it: advice, not a decision, and the state of the checks of the regression suite
 that covers its key (`checks`). `memory.proposal_decide`
 requires an administrator; acceptance requires an authenticated human independent
-of the proposer. An automatic policy may reject, but cannot accept.
+of the proposer, and satisfied checks where the suite that covers the key is required.
+An automatic policy may reject, but cannot accept.
 """
 
 from __future__ import annotations
@@ -50,8 +51,8 @@ class MemoryProposalsInput(BaseModel):
 
 class ProposalAdviceReason(BaseModel):
     # What holds for the proposal: `policy_ready`, `policy_reject`, `contradicts_fact`,
-    # `harm_reported`, `usage_unread`, `sensitive`, `policy_unmet`, `untested` or `stale`.
-    # A client shows a code it does not know by its title.
+    # `harm_reported`, `usage_unread`, `sensitive`, `checks_required`, `policy_unmet`,
+    # `untested` or `stale`. A client shows a code it does not know by its title.
     code: str
     # The words for it, at most 30 characters.
     title: str
@@ -69,6 +70,9 @@ class ProposalChecks(BaseModel):
     passed: int
     failed: int
     unavailable: int
+    # True when the suite is required: `memory.proposal_decide` then accepts the proposal
+    # only in the state `satisfied`.
+    required: bool = False
 
 
 class MemoryProposal(BaseModel):
@@ -103,8 +107,9 @@ class MemoryProposal(BaseModel):
     # A contradiction recorded on trial (surfaced when accepted).
     conflict_with: list[str] = Field(default_factory=list)
     # `ready`, with `accept` emptied by a recorded conflict, a harm report, unread usage
-    # counters or a `high` row; `reject` only at the policy's fail limit. Advice, not a
-    # decision: it changes nothing `memory.proposal_decide` allows.
+    # counters, a `high` row or required checks that are not satisfied; `reject` only at
+    # the policy's fail limit. Advice, not a decision: it changes nothing
+    # `memory.proposal_decide` allows.
     advice: Literal["", "accept", "reject"] = ""
     # Why, in a fixed order: what decides, what blocks an acceptance, what informs. Never
     # empty on a listed proposal.
@@ -155,8 +160,10 @@ class MemoryProposalDecision(BaseModel):
     # The same as a word: "" when decided, else `not_found`, `not_proposed`,
     # `hash_required`, `changed` (the hash names no pending row of the key), `ambiguous`
     # (several pending rows match), `not_independent` (the reviewer proposed it),
-    # `proposer_unknown` or `value_refused` (an earlier deletion refuses the text, which
-    # no decision writes). A client shows a code it does not know by `reason`.
+    # `proposer_unknown`, `value_refused` (an earlier deletion refuses the text, which
+    # no decision writes) or `checks_required` (the suite that covers the key is required
+    # and its checks are not satisfied for this content). A client shows a code it does
+    # not know by `reason`.
     code: str = ""
     # The row decided or judged; "" when the key named none.
     memory_id: str = ""

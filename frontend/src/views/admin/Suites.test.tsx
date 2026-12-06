@@ -1153,6 +1153,76 @@ describe("Suites", () => {
     expect(suiteAddress()).toBeNull();
   });
 
+  // Fails if the switch sends a publish of its own, goes out without `required`, lacks its
+  // hint, or the confirmation does not say that proposals wait for new results.
+  it("the switch goes out with Publish and the confirmation says results stop counting", async () => {
+    vi.mocked(listSuites).mockResolvedValue({ suites: [{ ...FINANCE, required: true }, LEGACY] });
+    vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4, required: true });
+    const user = userEvent.setup();
+    page();
+    // The list says which suite is required, beside its name.
+    expect(within(await rowOf("finance")).getByText("Required")).toBeInTheDocument();
+    expect(within(await rowOf("legacy-pricing")).queryByText("Required")).toBeNull();
+    await user.click(within(await rowOf("finance")).getByRole("button", { name: "finance" }));
+    await screen.findByRole("heading", { level: 1, name: "finance" });
+
+    const toggle = screen.getByRole("switch", { name: "Require passing results to accept a proposal" });
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toHaveAccessibleDescription(
+      "Holds proposals on these keys. A direct write, a definition draft approved in the review queue and a promotion are not checked.",
+    );
+    await user.click(toggle);
+    expect(toggle).toBeChecked();
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+    // Switched back, it is no change; switched on again, it is one.
+    await user.click(toggle);
+    expect(screen.getByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
+    await user.click(toggle);
+
+    await user.click(screen.getByRole("button", { name: "Publish (1)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Publish finance?" });
+    expect(
+      within(within(dialog).getByRole("list", { name: "Require passing results to accept a proposal" })).getByText(
+        "Turned on",
+      ),
+    ).toBeInTheDocument();
+    expect(dialog).toHaveAccessibleDescription(
+      "These changes are published together, as the suite's next revision. Results recorded for revision 3 stop counting; proposals on these keys wait for new results.",
+    );
+    // The read after the publish answers the revision it wrote.
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, revision: 4, required: true });
+    await user.click(within(dialog).getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(publishSuite).mock.calls[0][3]).toEqual({
+      memory_keys: DETAIL.memory_keys,
+      memory_key_prefixes: DETAIL.memory_key_prefixes,
+      cases: DETAIL.cases,
+      required: true,
+    });
+    expect(await screen.findByText("Published revision 4")).toBeInTheDocument();
+    expect(screen.queryByText(/did not take the requirement/)).toBeNull();
+    // The answer's requirement is the suite's now: the switch is on with nothing unpublished.
+    expect(screen.getByRole("switch", { name: "Require passing results to accept a proposal" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  // Fails if a server that ignored `required` leaves the page showing the suite as required,
+  // or says nothing about the requirement it did not take.
+  it("says when the server did not take the requirement", async () => {
+    // A server a release behind: no `required` in the answer.
+    vi.mocked(publishSuite).mockResolvedValue({ written: false, conflict: false, revision: 3 });
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.click(screen.getByRole("switch", { name: "Require passing results to accept a proposal" }));
+    await publishNow(user, "Publish (1)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(publishSuite).mock.calls[0][3]).toMatchObject({ required: true });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This server did not take the requirement: it runs a release that does not check a required suite.",
+    );
+    expect(screen.getByRole("switch", { name: "Require passing results to accept a proposal" })).not.toBeChecked();
+  });
+
   // Fails if a draft is sent before Publish, goes out under another id, stays listed as a
   // draft once it is one of the cases, or can be given another id (its origin follows it).
   it("Add to suite adds the draft as an unpublished case under its id", async () => {

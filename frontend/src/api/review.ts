@@ -271,6 +271,8 @@ export interface SuiteChecks {
   passed: number;
   failed: number;
   unavailable: number;
+  /** Whether an accept needs the checks satisfied; absent from a server a release behind. */
+  required?: boolean;
 }
 
 /** One key's outcome, the fields of

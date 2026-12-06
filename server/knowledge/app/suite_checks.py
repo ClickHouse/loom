@@ -1,8 +1,9 @@
 """The state of a regression suite's checks for many contents of memory keys at once,
-as a listing reads it for the rows it returns.
+as a listing reads it for the rows it returns and an accept for the rows it decides.
 
 `for_keys` answers, for each `(memory_key, content_sha256)` asked, the suite that covers
-the key, its current revision, and the state and counts of the set that decides: the
+the key, its current revision, whether it is required, and the state and counts of the
+set that decides: the
 state `knowledge.suites.results` answers for that key and hash, from the same function
 (`server/knowledge/domain/suite_state.py`) over the same deciding set. It reads what the
 suites cover, then, only when a key is covered, the counts of the covered keys' sets:
@@ -24,8 +25,8 @@ _NO_SET = suite_state.Counts(0, 0, 0)
 @dataclass(frozen=True)
 class Checks:
     """The checks of one content of a memory key: the suite that covers the key, its
-    current revision, the state of the content under it, and the deciding set's cases
-    by outcome (zeros without one)."""
+    current revision, the state of the content under it, the deciding set's cases by
+    outcome (zeros without one), and whether an accept needs the state `satisfied`."""
 
     suite: str
     revision: int
@@ -33,6 +34,7 @@ class Checks:
     passed: int
     failed: int
     unavailable: int
+    required: bool
 
 
 async def for_keys(
@@ -53,6 +55,7 @@ async def for_keys(
         (h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in heads
     )
     revisions = {str(h["suite"]): int(h["revision"]) for h in heads}
+    required = {str(h["suite"]) for h in heads if h["required"]}
     suite_of = {
         key: suite
         for key in {key for key, _ in contents}
@@ -86,5 +89,6 @@ async def for_keys(
             passed=counts.passed,
             failed=counts.failed,
             unavailable=counts.unavailable,
+            required=suite in required,
         )
     return out

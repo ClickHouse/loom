@@ -865,7 +865,9 @@ an earlier revision of the guide says so. Below admin the tab shows no opinion.
 When a listed proposal's key is covered by a regression suite, the tab has a **Suite
 checks** column beside **Graded runs**: the state of the suite's checks for each proposal's
 content, such as **4 of 4 passed**, **1 failed**, **No results yet** or **Results
-outdated**, and an empty cell for a key no suite covers. It says **Checks unavailable** on
+outdated**, and an empty cell for a key no suite covers. The cell of a suite that
+[requires](regression-suites.md#require-passing-results) its checks ends with **·
+required**. It says **Checks unavailable** on
 every row when the server could not read the checks. See
 [The state on each pending proposal](regression-suites.md#the-state-on-each-pending-proposal).
 
@@ -875,8 +877,11 @@ covers the key went for the text shown: the state, who recorded the results, wit
 model and when, and one row a case with its baseline outcome, its outcome with the proposed
 text and the change between the two; a case's id opens its prompt and its expected
 behaviour. A role below `admin` reads the state the list shows, with the suite's name and
-revision, and no case. The panel decides nothing, and a failed read of it leaves both
-decisions as they are.
+revision, and no case. For a suite that is not required the panel decides nothing. For a
+required suite whose results the review read as not satisfied, **Accept** is unavailable
+with the reason **A required suite's checks are not satisfied:** and the panel's own
+first line; the comparison and the rejection stay. A failed read of the panel leaves both
+decisions as they are, and the server answers an acceptance it refuses with its reason.
 See [Suite checks in a proposal's review](regression-suites.md#suite-checks-in-a-proposals-review).
 
 The Proposals tab's toolbar lists the queue **Newest first** or **Oldest first**, the
@@ -941,7 +946,8 @@ badge whose read fails is hidden.
 suite: its name, the memory keys and key prefixes it covers, its cases counted by kind,
 its revision, and who published that revision and when. A row names the first three keys
 and the first three prefixes and counts the rest. A suite that covers no key is retired
-and says **Covers nothing**. The drawer lists the page on a memory namespace only.
+and says **Covers nothing**, and a suite that requires its checks says **Required**
+beside its name. The drawer lists the page on a memory namespace only.
 
 **New suite** opens a dialog for the suite's name, which cannot be changed afterwards, at
 least one memory key or key prefix, and the first case. It publishes the suite's first
@@ -967,7 +973,12 @@ marked **Added**, **Edited** or **Removed** on its row, and nothing is sent unti
 **Publish**. **Publish** counts the changes, lists them for confirmation, says that
 [results](regression-suites.md#read-the-results-of-a-proposal) recorded for the revision
 it replaces stop counting, and sends the whole suite as one revision, made from the
-revision the page read:
+revision the page read. The switch **Require passing results to accept a proposal** is
+one of those changes: under it the page says **Holds proposals on these keys. A direct
+write, a definition draft approved in the review queue and a promotion are not
+checked.**, the confirmation of a publish that changes it adds that proposals on these
+keys wait for new results, and after the publish the page says when a server a release
+behind did not take the requirement. After **Publish**:
 
 - When the suite was published after the page read it, nothing is written. The page reads
   the newer revision, applies the unpublished changes to it, names the cases changed on

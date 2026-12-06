@@ -1605,6 +1605,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     writes nothing, so a rollback leaves nothing behind. No gate holds the rollout.
     `tests/unit/test_context_pack_skills.py` and `tests/unit/test_skill_listing.py`
     check N's side, and the mixed-version gate does not check this rule.
+99. **A required regression suite** (`knowledge.suites.publish`, `memory.proposal_decide`,
+    migration 136): N stores whether a revision requires the suite's checks in
+    `loom.knowledge_suites.required` and refuses an acceptance of a covered key whose
+    checks are not satisfied. N-1 has no such check and accepts the key. So
+    `knowledge.suites.publish` with `required: true` answers 503 `OVERLOADED` until every
+    live replica of every deployment on the store runs migration 136, and while the
+    fleet cannot be read: a requirement is never stated while a replica would skip it. A
+    publish without the field or with `false` is not held by this gate. The column is
+    `Int8 DEFAULT -1`, and N-1 names its columns when it inserts a revision, so a
+    revision N-1 publishes states no requirement and the reads take the newest stated
+    value (`argMaxIf(required, revision, required >= 0)`): the suite keeps the
+    requirement it had. N-1 ignores `required` in a request and names it in
+    `ignored_args`, and its answers carry no `required`, which a client reads as its
+    signal that the requirement was not taken. After a rollback N-1 accepts unchecked
+    and the stored requirement applies again once N serves; nothing is turned off first.
+    `tests/unit/test_proposal_requirement.py` checks the gate, the constant against the
+    migration's file name and the read of a row N-1 wrote, and the mixed-version gate
+    does not check this rule.
 
 ## What checks them
 
