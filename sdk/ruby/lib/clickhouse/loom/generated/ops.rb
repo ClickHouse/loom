@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 422
+      OP_COUNT = 427
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -169,6 +169,11 @@ module ClickHouse
         "knowledge.query_history.list" => OpSpec.new("knowledge.query_history.list", "knowledge", "query_history_list", true, false, "admin", "experimental", %w[fields org namespace limit].freeze, %w[org namespace].freeze),
         "knowledge.query_history.remove" => OpSpec.new("knowledge.query_history.remove", "knowledge", "query_history_remove", true, false, "admin", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
         "knowledge.reads" => OpSpec.new("knowledge.reads", "knowledge", "reads", true, true, "viewer", "experimental", %w[org namespace days source_uris].freeze, %w[org namespace].freeze),
+        "knowledge.reports.evidence" => OpSpec.new("knowledge.reports.evidence", "knowledge", "reports_evidence", false, false, "writer", "experimental", %w[org namespace report_id evidence].freeze, %w[org namespace report_id evidence].freeze),
+        "knowledge.reports.get" => OpSpec.new("knowledge.reports.get", "knowledge", "reports_get", true, true, "viewer", "experimental", %w[org namespace report_id].freeze, %w[org namespace report_id].freeze),
+        "knowledge.reports.list" => OpSpec.new("knowledge.reports.list", "knowledge", "reports_list", false, false, "admin", "experimental", %w[org namespace states kinds target_kind target_key assignee reporter limit].freeze, %w[org namespace].freeze),
+        "knowledge.reports.submit" => OpSpec.new("knowledge.reports.submit", "knowledge", "reports_submit", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id kind target_kind target_key target_version target_sha256 target_doc_id problem suggested_correction evidence related].freeze, %w[org namespace kind problem].freeze),
+        "knowledge.reports.update" => OpSpec.new("knowledge.reports.update", "knowledge", "reports_update", false, false, "admin", "experimental", %w[org namespace report_id action reason resolution_revision related expected_version].freeze, %w[org namespace report_id].freeze),
         "knowledge.restore" => OpSpec.new("knowledge.restore", "knowledge", "restore", true, false, "writer", "experimental", %w[org namespace source_uri if_revision].freeze, %w[org namespace source_uri].freeze),
         "knowledge.search" => OpSpec.new("knowledge.search", "knowledge", "search", true, true, "viewer", "stable", %w[org namespace query tags since_seconds top_k namespace_scope namespaces search_mode lexical_weight narrow_spans collapse_sections uri_prefix session_ids source_classes formats block_types rerank].freeze, %w[org namespace query].freeze),
         "knowledge.source.add" => OpSpec.new("knowledge.source.add", "knowledge", "source_add", false, false, "writer", "experimental", %w[org namespace name kind items links config include credential_mode crawl_options credential dry_run].freeze, %w[org namespace name kind].freeze),
@@ -201,7 +206,7 @@ module ClickHouse
         "knowledge.suites.dismiss_drafts" => OpSpec.new("knowledge.suites.dismiss_drafts", "knowledge", "suites_dismiss_drafts", true, false, "admin", "experimental", %w[org namespace suite case_ids].freeze, %w[org namespace suite case_ids].freeze),
         "knowledge.suites.get" => OpSpec.new("knowledge.suites.get", "knowledge", "suites_get", true, false, "admin", "experimental", %w[org namespace suite revision].freeze, %w[org namespace suite].freeze),
         "knowledge.suites.list" => OpSpec.new("knowledge.suites.list", "knowledge", "suites_list", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
-        "knowledge.suites.publish" => OpSpec.new("knowledge.suites.publish", "knowledge", "suites_publish", true, false, "admin", "experimental", %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases].freeze, %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases].freeze),
+        "knowledge.suites.publish" => OpSpec.new("knowledge.suites.publish", "knowledge", "suites_publish", true, false, "admin", "experimental", %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases required].freeze, %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases].freeze),
         "knowledge.suites.results" => OpSpec.new("knowledge.suites.results", "knowledge", "suites_results", true, false, "admin", "experimental", %w[org namespace memory_key content_sha256].freeze, %w[org namespace memory_key content_sha256].freeze),
         "knowledge.suites.submit_results" => OpSpec.new("knowledge.suites.submit_results", "knowledge", "suites_submit_results", true, false, "admin", "experimental", %w[org namespace suite revision memory_key content_sha256 outcomes config].freeze, %w[org namespace suite revision memory_key content_sha256 outcomes config].freeze),
         "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows].freeze, %w[org namespace task].freeze),
@@ -1506,6 +1511,41 @@ module ClickHouse
         # Required: org, namespace.
         def reads(body = nil, request_options: nil, **fields)
           call_op("knowledge.reads", body, fields, request_options)
+        end
+
+        # `knowledge.reports.evidence` (writer, writes, experimental).
+        # The reporter adds evidence to their own report, for example after a maintainer
+        # Required: org, namespace, report_id, evidence.
+        def reports_evidence(body = nil, request_options: nil, **fields)
+          call_op("knowledge.reports.evidence", body, fields, request_options)
+        end
+
+        # `knowledge.reports.get` (viewer, read-only, experimental).
+        # One report, with the problem, the suggested correction and the evidence, when you
+        # Required: org, namespace, report_id.
+        def reports_get(body = nil, request_options: nil, **fields)
+          call_op("knowledge.reports.get", body, fields, request_options)
+        end
+
+        # `knowledge.reports.list` (admin, writes, experimental).
+        # The namespace's report queue for maintainers, newest change first. Rows carry no
+        # Required: org, namespace.
+        def reports_list(body = nil, request_options: nil, **fields)
+          call_op("knowledge.reports.list", body, fields, request_options)
+        end
+
+        # `knowledge.reports.submit` (writer, writes, Idempotency-Key, experimental).
+        # Report that a memory claim or a document passage is incorrect or outdated, or that
+        # Required: org, namespace, kind, problem.
+        def reports_submit(body = nil, request_options: nil, **fields)
+          call_op("knowledge.reports.submit", body, fields, request_options)
+        end
+
+        # `knowledge.reports.update` (admin, writes, experimental).
+        # A maintainer takes, releases, asks for evidence on, resolves, dismisses or reopens
+        # Required: org, namespace, report_id.
+        def reports_update(body = nil, request_options: nil, **fields)
+          call_op("knowledge.reports.update", body, fields, request_options)
         end
 
         # `knowledge.restore` (writer, writes, Idempotency-Key, experimental).

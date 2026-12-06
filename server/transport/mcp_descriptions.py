@@ -941,7 +941,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`advice` is `ready` with `accept` emptied by a blocker, and "
         "`advice_reasons` says why: advice, not a decision. "
         "Each proposal lists the state of its regression suite's checks "
-        "(`checks`), when a suite covers its key. "
+        "(`checks`), when a suite covers its key; `checks.required` = an "
+        "accept needs them satisfied. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
@@ -976,7 +977,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "per key. `approved_sha256` maps each key to the `content_sha256` of "
         "the text that was read (memory.get_by_id to accept; that or "
         "memory.proposals to reject); a key without it stays undecided. Only "
-        "a human administrator who did not propose a row accepts it. Each "
+        "a human administrator who did not propose a row accepts it, and a "
+        "required regression suite refuses an accept whose checks are not "
+        "satisfied for that content. Each "
         "result has a `code` and the `memory_id` judged; each decision is a "
         "new version with an audit row."
     ),
@@ -2056,7 +2059,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.search_trace_log": (
         "Recall telemetry of a namespace: past queries with the keys and "
-        "scores they returned, abstain/risk and latency (needs telemetry on)."
+        "scores they returned, abstain/risk and latency; an empty answer says "
+        "why in `empty_reason`."
     ),
     "memory.ask": (
         "A question answered from the caller's memories: a grounded answer "
@@ -2083,8 +2087,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "span and how each link was made."
     ),
     "memory.consolidate": (
-        "Merge clusters of near-duplicate memories into one canonical memory "
-        "each (LLM); `dry_run` to preview."
+        "Merge clusters of near-duplicate memories into one canonical memory each. "
+        "Costs one model call per cluster, also under `dry_run`, which writes no memory "
+        "and records no consolidation run. A merging call asks the model again, so its "
+        "merges can differ from the preview."
     ),
     "memory.agents_list": "The agent names that have written into this namespace.",
     "memory.resolve_orphan_duplicates": (

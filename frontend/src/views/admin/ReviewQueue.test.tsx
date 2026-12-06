@@ -12,6 +12,7 @@ import type {
   SkillRow,
   WhoAmI,
 } from "../../api";
+import type { ResolverAcceptResult } from "../../api/conflicts";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { invalidateShared } from "../../lib/sharedReads";
@@ -443,10 +444,14 @@ describe("ReviewQueue", () => {
     expect(screen.getAllByRole("checkbox")).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Select all eligible" }));
     await user.click(screen.getByRole("button", { name: "Accept selected" }));
-    await waitFor(() => expect(acceptResolverSuggestions).toHaveBeenCalledWith(
-      { org: ORG, namespace: "ns-a" },
-      [{ memory_id: "b", peer_id: "a", memory_sha256: hashB, peer_sha256: hashA, suggestion_hash: "d".repeat(64) }],
-    ), WAIT);
+    await waitFor(
+      () =>
+        expect(acceptResolverSuggestions).toHaveBeenCalledWith(
+          { org: ORG, namespace: "ns-a" },
+          [{ memory_id: "b", peer_id: "a", memory_sha256: hashB, peer_sha256: hashA, suggestion_hash: "d".repeat(64) }],
+        ),
+      WAIT,
+    );
     await waitFor(() => expect(screen.getByText("1 of 1 loaded")).toBeInTheDocument(), WAIT);
 
     // This request began before acceptance and may include the retired pair. It must not
@@ -558,10 +563,14 @@ describe("ReviewQueue", () => {
     await screen.findByText("Resolver update suggestions", {}, WAIT);
     await user.click(screen.getByRole("button", { name: "Select all eligible" }));
     await user.click(screen.getByRole("button", { name: "Accept selected" }));
-    await waitFor(() => expect(acceptResolverSuggestions).toHaveBeenCalledWith(
-      { org: ORG, namespace: "ns-a" },
-      expect.any(Array),
-    ), WAIT);
+    await waitFor(
+      () =>
+        expect(acceptResolverSuggestions).toHaveBeenCalledWith(
+          { org: ORG, namespace: "ns-a" },
+          expect.any(Array),
+        ),
+      WAIT,
+    );
 
     seed("ns-b", "admin");
     await waitFor(

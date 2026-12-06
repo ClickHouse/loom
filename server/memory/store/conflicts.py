@@ -534,6 +534,23 @@ async def namespace_write_row(
     return dict(row or {})
 
 
+async def has_live_captured_rows(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether a namespace holds captured memory that a rollback resolver cannot read."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        """
+        SELECT count() AS n
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND namespace = {ns:String}
+          AND capture_origin IN ('claude-code', 'codex')
+          AND tombstoned_at IS NULL
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    return bool(row and int(row.get("n") or 0))
+
+
 async def allowlisted_peers(
     org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
 ) -> set[str]:

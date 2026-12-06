@@ -136,6 +136,33 @@ async def test_templated_substitution_supersedes_under_newest_wins_only(
     assert (await _check(new, memory_key="user_basketball_origin")).verdict == "conflict"
 
 
+@pytest.mark.asyncio
+async def test_captured_update_against_templated_peer_stays_for_review(
+    env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.rows[:] = [
+        _row(
+            _P1,
+            "basketball_creat_in",
+            "User read that basketball was created in the country of United States of America.",
+            0.03,
+        )
+        | {"capture_origin": "codex"}
+    ]
+
+    async def newest(*a: Any, **k: Any) -> str:
+        return "newest_wins"
+
+    monkeypatch.setattr(cf, "namespace_conflict_policy", newest)
+    monkeypatch.setattr("server.memory.app.provenance.capture_origin", lambda: "claude-code")
+    result = await _check(
+        "User read that basketball was created in the country of Soviet Union.",
+        memory_key="user_basketball_origin",
+    )
+    assert result.verdict == "conflict"
+    assert result.refined_peers == []
+
+
 def test_templated_substitution_shape() -> None:
     from server.memory.domain.conflicts import templated_substitution as ts
 

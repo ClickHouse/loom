@@ -32,6 +32,7 @@ _HASH, _OTHER_HASH = "a" * 64, "b" * 64
 _BILLING = {
     "suite": "billing",
     "revision": 5,
+    "required": 0,
     "memory_keys": ["billing/refunds"],
     "memory_key_prefixes": ["billing/plans/"],
 }
@@ -173,6 +174,7 @@ async def test_the_listing_reads_checks_for_the_returned_rows_only(listing: Any)
         "passed": 3,
         "failed": 0,
         "unavailable": 0,
+        "required": False,
     }
 
     # `only` drops rows before the page is cut: the read names what the answer keeps.
@@ -325,7 +327,7 @@ def test_the_state_is_the_one_the_results_read_derives(
     out = asyncio.run(suite_checks.for_keys("o", "n", [("k", _HASH), ("free", _HASH)], ch=ch))
     # The key no suite covers has no entry.
     assert {content: astuple(c) for content, c in out.items()} == {
-        ("k", _HASH): ("billing", 5, state, *counts)
+        ("k", _HASH): ("billing", 5, state, *counts, False)
     }
 
 

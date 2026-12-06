@@ -16,6 +16,7 @@ from server.memory.store.conflicts import (
     allowlist_list,
     allowlist_remove,
     count_conflict_backlog,
+    has_live_captured_rows,
     ids_in_scope,
     latest_resolver_pair_audit,
     list_conflicted,
@@ -65,6 +66,18 @@ class StubCH:
 
     async def insert(self, table, rows, settings=None):
         self.insert_calls.append((table, rows, settings or {}))
+
+
+@pytest.mark.asyncio
+async def test_live_captured_row_probe_is_namespace_scoped() -> None:
+    ch = StubCH()
+    ch.query_one_returns.append({"n": 1})
+
+    assert await has_live_captured_rows("o", "n", ch=ch)
+    sql, params = ch.query_one_calls[0]
+    assert "capture_origin IN ('claude-code', 'codex')" in sql
+    assert "tombstoned_at IS NULL" in sql
+    assert params == {"org": "o", "ns": "n"}
 
 
 @pytest.mark.asyncio

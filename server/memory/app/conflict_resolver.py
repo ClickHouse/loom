@@ -474,10 +474,26 @@ async def _settle_pair(
     """Act on one pair after re-reading both rows; what was done ({"action": ...}, for
     the audit row) when something changed, else None. A key another write holds past
     the lock's wait raises PreconditionFailedError."""
-    async with _pair_locks(org, namespace, row, peer):
-        taken, retired = await _settle_locked_pair(
-            org, namespace, row, peer, action, counts, why=why
-        )
+    from server.auth.grant_claims import account_change
+    from server.core.ch import get_client
+    from server.memory.store import conflicts as conflicts_repo
+
+    # Namespace settings and the final row retirement share the registry claim.
+    # A settings edit that lands during the judge call therefore wins this fence.
+    async with account_change(org, namespace):
+        current = await conflicts_repo.namespace_write_row(org, namespace, ch=get_client())
+        settled_why = dict(why) | {
+            "captured_conflict_policy": str(
+                current.get("captured_conflict_policy") or "manual_review"
+            ),
+            "captured_conflict_confidence": str(
+                current.get("captured_conflict_confidence") or 0.98
+            ),
+        }
+        async with _pair_locks(org, namespace, row, peer):
+            taken, retired = await _settle_locked_pair(
+                org, namespace, row, peer, action, counts, why=settled_why
+            )
     if retired is not None:
         await _after_retire(org, namespace, retired)
     return taken

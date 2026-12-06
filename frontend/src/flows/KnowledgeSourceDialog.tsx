@@ -136,6 +136,12 @@ export interface SourceDestination {
   hint: string;
   /** Reads the audience again and compares it with `stamp`. */
   confirm: () => Promise<AudienceConfirmed>;
+  /** The pick an add was sent to and has not answered, which the dialog sets for that long:
+   *  whether it holds a source is not known. Null with none. */
+  adding: { current: string | null };
+  /** Shown in place of the form, with no Check or Add: whether this deployment adds
+   *  sources is still read, or it adds none. */
+  closed?: ReactNode;
 }
 
 type AddSourceProps = DialogProps & {
@@ -185,7 +191,9 @@ function SourceRegistration({
       : f;
   });
   const connected = form.credentialMode === "connected";
-  const account = useSourceAccount(org, form.kind === "recording" ? null : form.kind, connected);
+  const closed = destination?.closed ?? null;
+  // No form, so no account to read for it.
+  const account = useSourceAccount(org, form.kind === "recording" ? null : form.kind, connected && closed === null);
   // The rule is kept with the check that answered it: null when the server stated none.
   const [checked, setChecked] = useState<{
     fingerprint: string;
@@ -310,6 +318,8 @@ function SourceRegistration({
           return;
         }
       }
+      // Sent from here: until it answers, whether this pick holds a source is not known.
+      if (!dryRun && destination) destination.adding.current = namespace;
       const out = await addKnowledgeSource({ org, namespace }, form, dryRun);
       if (!current()) return;
       if (dryRun && currentFingerprint.current !== fingerprint) {
@@ -333,10 +343,25 @@ function SourceRegistration({
       setError(humanizeError(e));
     } finally {
       running.current = false;
+      if (!dryRun && destination) destination.adding.current = null;
       if (previewRequest.current === controller) previewRequest.current = null;
       if (mounted.current) setBusy(null);
     }
   };
+
+  // The same frame as the form, so the dialog stays open, with its opener, when the form shows.
+  if (closed !== null)
+    return (
+      <DialogFrame
+        open={open}
+        onOpenChange={onOpenChange}
+        width={560}
+        title="Add a document source"
+        footer={<CancelButton label="Close" />}
+      >
+        {closed}
+      </DialogFrame>
+    );
 
   return (
     <DialogFrame

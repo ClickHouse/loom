@@ -37,7 +37,6 @@ import {
 } from "../../api";
 import { acceptResolverSuggestions, type ResolverAcceptItem, type ResolverAcceptResult } from "../../api/conflicts";
 import { CuratorPanel } from "./Curator";
-import { CuratorPanel } from "./Curator";
 import { DefinitionsPanel } from "./Definitions";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
@@ -807,9 +806,7 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
       );
       if (result.resolved) {
         setBacklog(null);
-        const gone = new Set(
-          result.results.flatMap((r) => (r.status === "resolved" ? [r.memory_id, r.peer_id] : [])),
-        );
+        const gone = new Set(result.results.flatMap((r) => (r.status === "resolved" ? [r.memory_id, r.peer_id] : [])));
         const dropped = removeResolvedRows(gone);
         if (dropped > 0) decided.current = true;
         setTotal((total) => (total === null ? total : Math.max(total - dropped, 0)));

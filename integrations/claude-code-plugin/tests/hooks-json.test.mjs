@@ -39,15 +39,17 @@ const TOOLS = [
   "mcp__other__tool",
 ];
 
-test("the host starts at most one process per event, and per tool call before and after it", () => {
+test("the host starts at most one process per event, except the two SessionStart notices", () => {
   // Hooks of one event run side by side, each a node process the host waits
   // for: a second one costs a session a process start whatever it does.
   for (const event of Object.keys(manifest.hooks)) {
     const perTool = /ToolUse/.test(event);
     for (const tool of perTool ? TOOLS : [undefined]) {
-      assert.ok(wired(event, tool).length <= 1, `${event} ${tool || ""}: ${wired(event, tool)}`);
+      const limit = event === "SessionStart" ? 2 : 1;
+      assert.ok(wired(event, tool).length <= limit, `${event} ${tool || ""}: ${wired(event, tool)}`);
     }
   }
+  assert.deepEqual(wired("SessionStart"), ["loom-session-start", "loom-review-notice"]);
   for (const event of ["UserPromptSubmit", "PostToolUseFailure", "PreCompact", "Stop", "SessionEnd"]) {
     assert.deepEqual(wired(event), ["loom-record"], event);
   }

@@ -77,6 +77,12 @@ def test_a_fresh_row_takes_the_default(field: str) -> None:
     assert _row(None)[field] == FRESH[field]
 
 
+@pytest.mark.parametrize("field", ["captured_conflict_policy", "captured_conflict_confidence"])
+def test_explicit_null_is_rejected_for_non_nullable_captured_settings(field: str) -> None:
+    with pytest.raises(ValueError, match="cannot be null"):
+        NamespaceRegisterInput(org="o", namespace="n", owner_email="o@x", **{field: None})
+
+
 @pytest.mark.parametrize("field", sorted(FRESH))
 def test_an_explicit_value_wins_over_the_stored_one(field: str) -> None:
     assert _row(_existing(), **{field: FRESH[field]})[field] == FRESH[field]

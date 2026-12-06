@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The cost clients' "last N days" is N UTC dates, today included.
-const post = vi.hoisted(() => vi.fn(async () => ({ rows: [] })));
+const post = vi.hoisted(() =>
+  vi.fn(async (_path: string, _body?: unknown, _signal?: AbortSignal) => ({ rows: [] })),
+);
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post }));
 import { getAgentSpend, listCostRollup, reregisterNamespace } from "./admin";
 
@@ -41,8 +43,8 @@ it("does not resend stale captured-conflict settings on an unrelated save", asyn
     updated_at: "",
   };
   await reregisterNamespace(id, ns, { description: "new" });
-  const body = post.mock.calls.at(-1)?.[1] as Record<string, unknown>;
-  expect(body.description).toBe("new");
+  const body = post.mock.calls.at(-1)?.[1];
+  expect(body).toMatchObject({ description: "new" });
   expect(body).not.toHaveProperty("captured_conflict_policy");
   expect(body).not.toHaveProperty("captured_conflict_confidence");
 });

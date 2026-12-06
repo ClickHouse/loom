@@ -11,7 +11,8 @@ import hashlib
 import json
 import secrets
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
@@ -138,6 +139,11 @@ async def _bound_trackers(org: str, subject: str, parent: AuthInfo, repos: list[
             if await me_callers.caller_role_on(org, tracker, subject):
                 out.append(tracker)
     return out
+
+
+@asynccontextmanager
+async def _no_async_claim() -> AsyncIterator[None]:
+    yield
 
 
 async def _name_holder(org: str, name: str) -> str | None:
@@ -382,6 +388,8 @@ async def _create_token(
     requested_role = _requested_roles(payload)
     capture_origin = str(payload.get("capture_origin") or "").strip()
     if capture_origin:
+        from server.memory.app.provenance import require_capture_resolver_support
+
         if capture_origin not in {"claude-code", "codex"}:
             raise _invalid("capture_origin must be claude-code or codex")
         explicit_names = [ns for ns in requested_role if ns != "*"]
@@ -415,9 +423,29 @@ async def _create_token(
     for tracker in await _bound_trackers(org, subject, parent, named):
         requested_role.setdefault(tracker, None if everything else "viewer")
 
-    from server.auth.grant_claims import service_account_change
+    from server.auth.grant_claims import account_change, service_account_change
 
-    async with service_account_change(org, name):
+    namespace_claim = (
+        account_change(org, explicit_names[0]) if capture_origin else _no_async_claim()
+    )
+    async with namespace_claim, service_account_change(org, name):
+        if capture_origin:
+            from server.core.ch import get_client
+            from server.memory.app.provenance import require_capture_resolver_support
+            from server.memory.store import conflicts as conflicts_repo
+
+            await require_capture_resolver_support()
+            ns_settings = await conflicts_repo.namespace_write_row(
+                org, explicit_names[0], ch=get_client()
+            )
+            if (
+                str(ns_settings.get("default_conflict_policy") or "auto_reinforce")
+                != "manual_review"
+            ):
+                raise _invalid(
+                    "captured credentials require default_conflict_policy=manual_review so "
+                    "builds cannot automatically retire captured conflicts"
+                )
         await refuse_taken_name(org, name, subject)
         delegated = await delegate(
             parent,

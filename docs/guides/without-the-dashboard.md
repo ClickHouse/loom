@@ -81,9 +81,10 @@ are on `agent.account` and `agent.deployment`.
 | Who maintains what                | `stewardship.list namespace=<ns>`, `stewardship.assign`, `stewardship.get` ([stewardship](../features/memory/history-and-provenance.md#stewardship)) | `agent.client.stewardship.list(...)`, `.assign(...)`, `.get(...)`                                                                       |
 | Review what you answer for        | `stewardship.list mine:=true`, `memory.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))      | `agent.client.stewardship.review(...)`, as a signed-in person                                                                           |
 | Review a document you answer for  | `stewardship.list mine:=true`, `knowledge.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))   | `agent.client.stewardship.review(...)`, as a signed-in person                                                                           |
-| Review queue (what waits)         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))                                    | `agent.client.namespace.worklist(...)`                                                                                                  |
+| Ask for a correction in a review  | `knowledge.reports.submit`, then `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))                  | `agent.client.knowledge.reports_submit(...)`, then `agent.client.stewardship.review(...)`                                               |
+| Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))                                    | `agent.client.namespace.worklist(...)`                                                                                                  |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                               |
-| Review queue (proposals)          | `memory.proposals`, `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                                  | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                           |
+| Review queue (proposals)          | `loom proposals list`, `show <key>`, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script))                | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                           |
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`                                                                                             | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                     |
 | Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules))          | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)` |
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule))                        | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`    |
@@ -99,6 +100,7 @@ are on `agent.account` and `agent.deployment`.
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                                                | `agent.erasure.*`                                                                                                                       |
 | Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                                                | `agent.tasks.*`                                                                                                                         |
 | Who can read a source's copies    | `loom knowledge source list`, `knowledge.source.list`, `knowledge.source.inspect` (the answer's `access_rule`)                                       | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                                          |
+| Whether permissions are current   | `loom call knowledge.source.inspect` on a connected source, as its owner (the answer's `permission_evidence`)                                        | `agent.client.knowledge.source_inspect(...)`                                                                                            |
 | Add a source to a collection      | `collection.list` (pick one you write), then `knowledge.source.add namespace=<it>` with `dry_run:=true`, then without                                | `agent.client.collection.list()`, `agent.client.knowledge.source_add(...)`                                                              |
 | Who can see a collection          | `grants.list namespace=<collection>`, then for each `parent` above it that `collection.list` names                                                   | `agent.client.grants.list(...)`                                                                                                         |
 | What sharing a collection opens   | `knowledge.source.list` on the collection (each source's `access_rule`), then `grants.list` on it                                                    | `agent.client.knowledge.source_list()`, `agent.grants.list()`                                                                           |
@@ -297,6 +299,16 @@ A publish that lost to a newer revision answers 200 with `conflict: true` and wr
 nothing, so a job checks the answer, as the last command does. In Python the calls are
 `await agent.client.knowledge.suites_list()`, `.suites_get({"suite": "finance"})` and
 `.suites_publish({...})`.
+
+To make the suite's checks a condition of accepting a proposal on its keys
+([require passing results](../features/regression-suites.md#require-passing-results)),
+publish it with `required`, and check that the answer says so:
+
+```console
+$ loom call knowledge.suites.publish --data @suite.json required:=true | jq -e '.required'
+```
+
+`required:=false` turns it off, and a publish without the field keeps the suite's value.
 
 An evaluation job records how the suite's cases went for one proposed content, and a
 reviewer reads the state of that content

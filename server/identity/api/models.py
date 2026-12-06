@@ -195,6 +195,14 @@ class NamespaceRegisterInput(BaseModel):
     captured_conflict_policy: Literal["manual_review", "resolver_update"] | None = None
     # Minimum resolver confidence for an opted-in captured-to-captured update.
     captured_conflict_confidence: float | None = Field(default=None, ge=0.5, le=1.0)
+
+    @field_validator("captured_conflict_policy", "captured_conflict_confidence", mode="before")
+    @classmethod
+    def captured_conflict_settings_are_not_null(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("captured conflict settings may be omitted but cannot be null")
+        return value
+
     # The owner's rule for proposals (facts written with memory.set
     # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
     # graded runs reach `reject_after_fails` (0 = never), and no policy accepts

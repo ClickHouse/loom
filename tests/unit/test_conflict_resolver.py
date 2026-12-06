@@ -469,6 +469,10 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         acted=[],
         audits=[],
         llm_calls=0,
+        captured_settings={
+            "captured_conflict_policy": "manual_review",
+            "captured_conflict_confidence": 0.98,
+        },
     )
     # The peer was stated a day before the judged row.
     day_before = datetime(2026, 1, 1)
@@ -537,6 +541,18 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         e.audit_model = model
 
     monkeypatch.setattr(resolver, "_current", current)
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def account_change(*args: Any, **kwargs: Any):
+        yield
+
+    async def namespace_write_row(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return e.captured_settings
+
+    monkeypatch.setattr("server.auth.grant_claims.account_change", account_change)
+    monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", namespace_write_row)
     monkeypatch.setattr(queue, "cluster_peers", cluster)
     monkeypatch.setattr(resolver, "judge", judge)
     monkeypatch.setattr(queue, "stamp_judged", stamp)
@@ -580,9 +596,20 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
     return e
 
 
-async def _resolve(policy: str = "newest_wins") -> resolver.Counts:
+async def _resolve(
+    policy: str = "newest_wins",
+    *,
+    captured_policy: str = "manual_review",
+    captured_confidence: float = 0.98,
+) -> resolver.Counts:
     counts = resolver.Counts()
-    await resolver.resolve_row(_q(), policy=policy, counts=counts)
+    await resolver.resolve_row(
+        _q(),
+        policy=policy,
+        counts=counts,
+        captured_policy=captured_policy,
+        captured_confidence=captured_confidence,
+    )
     return counts
 
 
@@ -593,6 +620,58 @@ async def test_a_confident_update_under_newest_wins_retires_and_stamps(row_env: 
     assert row_env.audits[0][0]["action"] == cr.RETIRE
     assert row_env.notes[0].value == "Office is in Paris", "the prompt shows text, not JSON"
     assert row_env.audit_model == "gpt-6.1-sol-2026-09-01"
+
+
+async def test_setting_changed_during_judge_is_rechecked_before_retirement(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row_env.mem.capture_origin = "codex"
+    row_env.heads["m2"].capture_origin = "claude-code"
+    row_env.mem.session_id = row_env.heads["m2"].session_id = "s1"
+    row_env.peers[0]["session_id"] = "s1"
+    row_env.captured_settings = {
+        "captured_conflict_policy": "resolver_update",
+        "captured_conflict_confidence": 0.9,
+    }
+    original_judge = resolver.judge
+
+    async def judge_then_owner_changes_settings(new: Any, notes: list[Any]) -> Any:
+        result = await original_judge(new, notes)
+        row_env.captured_settings = {
+            "captured_conflict_policy": "manual_review",
+            "captured_conflict_confidence": 0.98,
+        }
+        return result
+
+    monkeypatch.setattr(resolver, "judge", judge_then_owner_changes_settings)
+    await _resolve(captured_policy="resolver_update", captured_confidence=0.9)
+    assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+
+
+async def test_higher_confidence_floor_during_judge_blocks_retirement(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row_env.mem.capture_origin = "codex"
+    row_env.heads["m2"].capture_origin = "claude-code"
+    row_env.mem.session_id = row_env.heads["m2"].session_id = "s1"
+    row_env.peers[0]["session_id"] = "s1"
+    row_env.captured_settings = {
+        "captured_conflict_policy": "resolver_update",
+        "captured_conflict_confidence": 0.99,
+    }
+    original_judge = resolver.judge
+
+    async def judge_then_owner_raises_floor(new: Any, notes: list[Any]) -> Any:
+        result = await original_judge(new, notes)
+        row_env.captured_settings = {
+            "captured_conflict_policy": "resolver_update",
+            "captured_conflict_confidence": 1.0,
+        }
+        return result
+
+    monkeypatch.setattr(resolver, "judge", judge_then_owner_raises_floor)
+    await _resolve(captured_policy="resolver_update", captured_confidence=0.9)
+    assert row_env.acted == [(cr.FLAG, "m1", "m2")]
 
 
 async def test_the_record_and_follow_run_after_the_keys_locks_are_released(

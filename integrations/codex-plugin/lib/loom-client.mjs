@@ -1481,9 +1481,11 @@ export function readStdinText() {
   return new Promise((resolve) => {
     let raw = "";
     let settled = false;
+    let timer;
     const done = () => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       resolve(raw);
     };
     try {
@@ -1501,7 +1503,7 @@ export function readStdinText() {
     } catch {
       done();
     }
-    setTimeout(done, 1000).unref();
+    timer = setTimeout(done, 1000);
   });
 }
 

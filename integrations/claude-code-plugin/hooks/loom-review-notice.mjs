@@ -4,6 +4,7 @@
 
 import {
   postBounded,
+  planeEnabled,
   readStdinJson,
   resolveScope,
   resolveServerUrl,
@@ -14,6 +15,7 @@ import { reviewNotice } from "../lib/review-notice.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 async function main() {
+  if (!planeEnabled("memory")) return;
   const token = resolveToken();
   if (!token) return;
 

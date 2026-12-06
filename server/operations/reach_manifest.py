@@ -516,6 +516,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.reports.evidence": ("sdk_method",),
+    "knowledge.reports.get": ("sdk_method",),
+    "knowledge.reports.list": ("sdk_method",),
+    "knowledge.reports.submit": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.reports.update": ("sdk_method",),
     "knowledge.restore": (
         "sdk_method",
         "dashboard",
@@ -1031,7 +1039,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "plugin_hook",
     ),
-    "namespace.worklist": ("sdk_method",),
+    "namespace.worklist": (
+        "sdk_method",
+        "dashboard",
+    ),
     "observe.crystallize": (
         "sdk_method",
         "plugin_hook",

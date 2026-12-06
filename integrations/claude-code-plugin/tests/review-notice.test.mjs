@@ -1,3 +1,4 @@
+import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -6,7 +7,6 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import "./temp-home.mjs";
 import { REVIEW_NOTICE_INTERVAL_MS, reviewNotice } from "../lib/review-notice.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-review-notice.mjs", import.meta.url));

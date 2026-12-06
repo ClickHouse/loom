@@ -1357,6 +1357,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `frontend/src/flows/KnowledgeSourceDialog.test.tsx` checks N's side, and the
     mixed-version gate does not check this rule.
 
+87. **Captured-memory provenance** (migration `125_captured_conflict_provenance.sql`): a
+    captured service-account token is issued only when every live replica advertises the
+    resolver capability and its namespace uses `manual_review` as the general conflict
+    policy. Captured writes check the live capability again, so a mixed rollout pauses them.
+    While captured rows remain live, N refuses a namespace policy change away from
+    `manual_review`. N-1 does not read `capture_origin` or the captured policy, but it does
+    honor `manual_review`; this keeps its resolver and inline `newest_wins` path from
+    retiring those rows after a rollback. Captured resolver updates remain available on N
+    through the separate captured policy. `tests/unit/test_provenance.py` covers the live
+    resolver gate, and the captured conflict tests cover the policy fence.
+
 86. **Regression suites** (`loom.knowledge_suites`, migration
     `130_knowledge_suites.sql`): N-1 serves none of the `knowledge.suites.*` ops, and a
     namespace erasure it runs has no step for the table. So `knowledge.suites.publish`
@@ -1637,6 +1648,58 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     reads none of them. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
     and `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the
     mixed-version gate does not check this rule.
+
+100. **A Worklist card in a saved Ask AI chat** (browser storage, no migration): the
+     dashboard keeps a signed-in person's chats, with the cards read in them, in the
+     browser's storage for 30 days from their last use, and every tab the browser has on
+     the deployment reads them, whichever build's bundle the tab runs. N's panel reads
+     `namespace.worklist` into a card and saves it with its chat. N-1's bundle knows no
+     such card: a tab on it that shows the chat (chosen under **History**, or open there
+     when a tab on N adds the card) looks the card's operation up in a role table that
+     does not hold it. Where the dashboard has read the person's role on the namespace,
+     that fails while the card is drawn and the tab shows the dashboard's error page;
+     **Reload** there starts with no chat open, and every other chat opens. With a `roles`
+     claim that reaches admin, or a role the dashboard cannot read, the card is drawn
+     under the title "Inventory" without the rows it read, and its **Read again** reads
+     nothing. This lasts for a tab on N-1's bundle during the rollout, and for every tab
+     after a rollback, until the chat is deleted under **History** (**Delete** in its
+     row's menu, which does not open it) or its 30 days end. N cannot change what N-1's
+     bundle does with a card it does not know. No gate holds the rollout.
+     `frontend/src/views/assistant/cards/WorklistCard.test.tsx` checks N's card, and the
+     mixed-version gate does not check this rule.
+
+101. **Knowledge reports** (`loom.knowledge_reports`, migration
+     `137_knowledge_reports.sql`): N-1's erasure saga has no step for the table. So while
+     any live replica, in every deployment sharing the database, has a schema version
+     below 137, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
+     `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
+     `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
+     again after the first N-1 replica serves
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
+     `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
+     does not.
+
+102. **A required regression suite** (`knowledge.suites.publish`, `memory.proposal_decide`,
+     migration 138): N stores whether a revision requires the suite's checks in
+     `loom.knowledge_suites.required` and refuses an acceptance of a covered key whose
+     checks are not satisfied. N-1 has no such check and accepts the key. So
+     `knowledge.suites.publish` with `required: true` answers 503 `OVERLOADED` until every
+     live replica of every deployment on the store runs migration 138, and while the
+     fleet cannot be read: a requirement is never stated while a replica would skip it. A
+     publish without the field or with `false` is not held by this gate. The column is
+     `Int8 DEFAULT -1`, and N-1 names its columns when it inserts a revision, so a
+     revision N-1 publishes states no requirement and the reads take the newest stated
+     value (`argMaxIf(required, revision, required >= 0)`): the suite keeps the
+     requirement it had. N-1 ignores `required` in a request and names it in
+     `ignored_args`, and its answers carry no `required`, which a client reads as its
+     signal that the requirement was not taken. After a rollback N-1 accepts unchecked
+     and the stored requirement applies again once N serves; nothing is turned off first.
+     A publish N-1 serves writes no `knowledge.suites.requirement` row: a key, a prefix
+     or a case it removes from a required suite is recorded only in the counts of its
+     `knowledge.suites.publish` row, and the requirement holds less once N serves.
+     `tests/unit/test_proposal_requirement.py` checks the gate, the constant against the
+     migration's file name and the read of a row N-1 wrote, and the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

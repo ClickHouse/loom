@@ -65,7 +65,7 @@ _UNBUILDABLE = {
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
 # its host ids, a copy rule's conditions, a review's content hash, a worker upload's
-# text hash and type).
+# text hash and type, a report's evidence references).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -84,6 +84,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "if_match_sha256": {str: "a" * 64},
     "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
     "config": {dict: {"model": "canary"}},
+    # knowledge.reports.evidence takes references; knowledge.source.worker_register takes
+    # its preview's evidence, one string.
+    "evidence": {list: ["run:canary"], str: "canary"},
     # knowledge.suites.add_draft and dismiss_drafts: a case its model accepts, and an id
     # of the shape the server issues, so the answer is the gate's.
     "case": {SuiteCaseDraft: {"kind": "decline", "prompt": "canary"}},

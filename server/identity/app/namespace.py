@@ -461,6 +461,13 @@ async def handle_namespace_register(
                 )
         now = naive_utc_now_seconds()
         row = registry_row(input, existing, now)
+        if row["default_conflict_policy"] != "manual_review":
+            from server.memory.store import conflicts as conflicts_repo
+
+            if await conflicts_repo.has_live_captured_rows(input.org, input.namespace, ch=ch):
+                raise ValidationError(
+                    "default_conflict_policy must remain manual_review while captured rows are live"
+                )
         refuse_curator_mode(row)
         with identity_write():
             await ch.insert("loom.namespaces", [row])
