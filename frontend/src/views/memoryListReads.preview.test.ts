@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SearchHit } from "../api";
 
-vi.mock("../api", () => ({
+// The store the search helpers import reads the client's token helpers as it is created.
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
   listMemories: vi.fn(),
   storedToken: vi.fn(),
 }));
