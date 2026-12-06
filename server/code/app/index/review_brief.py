@@ -862,23 +862,19 @@ def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
 
 
 def deleted_paths(diff: str) -> set[str]:
-    """The paths of the files a git diff deletes, read off its `diff --git`, `---` and
-    `+++` lines: a `+++ /dev/null` side, or a `deleted file mode` line for a deletion git
-    prints with no sides (a binary or an empty file)."""
-    out: set[str] = set()
-    header = old = ""
+    """The paths of the files a git diff deletes: a `+++ /dev/null` side (`whole_files`), or
+    a `deleted file mode` line for a deletion git prints with no sides (a binary or an
+    empty file)."""
+    marked: set[str] = set()
+    header = ""
     for line in diff.split("\n"):
         line = line.removesuffix("\r")
         if line.startswith("diff --git "):
-            header, old = line, ""
+            header = line
         elif line.startswith("deleted file mode") and header:
-            out.add(_git_header_paths(header)[0])
-        elif line.startswith("--- "):
-            old = _side_path(line, "a/")
-        elif line.startswith("+++ ") and old and not _side_path(line, "b/"):
-            out.add(old)
-    out.discard("")
-    return out
+            marked.add(_git_header_paths(header)[0])
+    marked.discard("")
+    return marked | set(whole_files(diff))
 
 
 def whole_files(diff: str, *, added: bool = False) -> dict[str, list[str]]:
@@ -1217,7 +1213,6 @@ __all__ = [
     "EMPTY",
     "FAILED",
     "GATE_ROWS",
-    "SEED_FILES",
     "INDEX_ERROR",
     "NOT_BOUND",
     "NOT_BUILT",
@@ -1228,6 +1223,7 @@ __all__ = [
     "RATIONALE",
     "RESTRICTED",
     "SECTION_ORDER",
+    "SEED_FILES",
     "SERVED",
     "SERVED_ORDER",
     "TIERS",
@@ -1243,6 +1239,7 @@ __all__ = [
     "checked_names",
     "class_member",
     "decisions_of",
+    "deleted_paths",
     "deleted_ranges",
     "failed_reads",
     "failure_cause",
@@ -1257,6 +1254,5 @@ __all__ = [
     "source_stems",
     "tier_sections",
     "whole_files",
-    "deleted_paths",
     "wiring_kind",
 ]
