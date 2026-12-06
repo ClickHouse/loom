@@ -70,7 +70,7 @@ def _comment_line(line: str) -> bool:
         return False
     if line[2:3] in ("@", "\\"):
         return True
-    words = {w.strip(".,:;!?") for w in line[2:].split()}
+    words = set(re.findall(r"\w+", line[2:]))  # `and-b` is `and`, `-`, `b` to the lexer
     if any("_" in w or (len(w) > 1 and w.isupper()) for w in words):
         return False  # a macro, as in `* NONNULL p` or `* p MAYBE_UNUSED` of a declarator
     return not words & _CODE_WORDS

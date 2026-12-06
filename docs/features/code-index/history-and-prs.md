@@ -357,15 +357,16 @@ carriage returns) or one of these C++ comment lines, none ending with `\` or `??
 (which continues it onto the next line) or holding a carriage return (where a compiler
 starts a new line): a line comment, or a line inside a block comment that reads `* `
 (one space) and a doxygen command, or `* ` and two words or more of prose. In a prose
-line, punctuation after the first word, or a word spelled as a macro (two characters or
-more, all capitals, or holding `_`) or as an operator or qualifier, makes it a continued
-expression or declarator. In either kind, an end with `;` or `,` does too, and so does a
-`\u`, `\U`, `\u{` or `\N{` escape where a doxygen command would be. A line holding `/*`
-or `*/` is a change, a whole `/* */` comment included: inside a block comment the diff
-leaves as it was, a `*/` ends that comment and turns the code below it on or off, and
-the hunk need not show where the comment opened. A Python `#` line is a change, since it
-may sit inside a module's string, and so is a blank Python line on the first two lines
-or a blank shell line on the first, where it moves the lines an interpreter line and an
+line, punctuation after the first word, or a word (as the lexer splits it at `-` or `'`)
+spelled as a macro (two characters or more, all capitals, or holding `_`) or as an
+operator, a qualifier or a declarator keyword, makes it a continued expression or
+declarator. In either kind, an end with `;` or `,` does too, and so does a `\u`, `\U`,
+`\u{` or `\N{` escape where a doxygen command would be. A line holding `/*` or `*/` is a
+change, a whole `/* */` comment included: inside a block comment the diff leaves as it
+was, a `*/` ends that comment and turns the code below it on or off, and the hunk need
+not show where the comment opened. A Python `#` line is a change, since it may sit
+inside a module's string, and so is a blank Python line on the first two lines or a
+blank shell line on the first, where it moves the lines an interpreter line and an
 encoding cookie are read on. In C++, Python and shell, a blank line or a comment below a
 line that ends with `\` (or `??/`, which the rule reads as one in each of them) ends
 that line's macro or statement, so it is a change, and so is a comment that starts a run
