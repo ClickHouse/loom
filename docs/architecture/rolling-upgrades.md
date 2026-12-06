@@ -1619,15 +1619,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `refused_at` on the entry of a copy whose rewrite the store refused, or whose read for
     the keys the worker answered `unsupported`, and `retry_at` on one whose read for the
     keys timed out (tried again half the stale window later), so the copy goes back to its
-    access checks meanwhile. N-1 ignores it but keeps it in the entry, so N honours it only
-    while it is newer than `copied_at`: a copy N-1 rewrote without the keys after the
-    refusal is read again on N's next turn, not a full interval later. N-1 sets `copied_at`
+    access checks meanwhile. N-1 ignores both but keeps them in the entry. N honours
+    `refused_at` only while it is newer than `copied_at`, so a copy N-1 rewrote without the
+    keys after the refusal is read again on N's next turn, not a full interval later; a
+    `retry_at` holds until it passes, whatever N-1 does meanwhile. N-1 sets `copied_at`
     after every read of a stored copy, a refused or skipped write included, so in the mixed
     window N can serve a `synced_at` newer than the copy's text, until N's next write of
-    that copy. A rollback leaves the keys in place, and N-1 reads none of them. No gate
-    holds the rollout. `tests/unit/test_worker_source_copies.py` and
-    `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the mixed-version
-    gate does not check this rule.
+    that copy. A rollback leaves the keys, `refused_at` and `retry_at` in place, and N-1
+    reads none of them. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
+    and `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the
+    mixed-version gate does not check this rule.
 
 ## What checks them
 

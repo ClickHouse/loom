@@ -118,10 +118,7 @@ class KnowledgeUpsertOutput(BaseModel):
 
 
 class _SyncedFrom(BaseModel):
-    """Where a hit's copy came from: an assigned source's upload or an MCP worker copy.
-
-    A document a source's worker uploaded, or the private copy an MCP worker source's
-    turn keeps for its owner."""
+    """Where a hit's copy came from: an assigned source's upload or an MCP worker copy."""
 
     # The source's name in the hit's namespace.
     name: str = ""

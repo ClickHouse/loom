@@ -413,6 +413,26 @@ def test_a_refusal_holds_back_a_copy_without_its_keys_only_until_a_later_write(
         assert copy.copy_due(interval, now) is not refused_after_copy
 
 
+def test_a_timed_out_read_for_the_keys_waits_whatever_an_older_build_did_meanwhile() -> None:
+    """Fails when a `retry_at` in the future stops holding back a copy without the keys
+    because an older build moved `copied_at` past the time it was set, or when it holds
+    the copy back after it has passed."""
+    now = datetime.now(UTC)
+    for retry, due in ((now + timedelta(seconds=300), False), (now - timedelta(seconds=1), True)):
+        entry = {
+            "sha": _sha("text of doc:one"),
+            "copied_at": (now - timedelta(seconds=10)).isoformat(),
+            "verified_at": (now - timedelta(seconds=10)).isoformat(),
+            "retry_at": retry.isoformat(),
+        }
+        copy = source_sync_worker._Copy(
+            ResourceIdentity(type="resource", id="doc:one"), _uri("doc:one"), True, entry
+        )
+        copy.named = False
+        for interval in (None, 600):
+            assert copy.copy_due(interval, now) is due
+
+
 @pytest.mark.asyncio
 async def test_a_refused_rewrite_for_the_keys_alone_is_not_read_again(world, monkeypatch) -> None:
     """Fails when a stored copy whose rewrite the store refuses is read again on every
