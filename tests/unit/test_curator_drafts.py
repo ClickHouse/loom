@@ -338,6 +338,83 @@ async def test_a_link_a_quote_holds_is_kept(world: _World) -> None:
     assert _codes(walked) == ["drafted"]
 
 
+# A passage whose links stand before a word, at the end of a sentence, inside brackets
+# and before a comma.
+LINKS_PASSAGE = (
+    "Fill in the returns form at https://example.com/docs/a before sending the parcel. "
+    "The same form is linked from https://example.com/docs/a. Print the label first "
+    "(see https://example.com/docs/label). Refunds are listed at "
+    "https://example.com/docs/refunds, and each takes five days."
+)
+FORM_QUOTE = "Fill in the returns form at https://example.com/docs/a before sending the parcel."
+
+# Each is a link of the value that `FORM_QUOTE` does not hold whole.
+PARTIAL_LINKS = {
+    # Another host: the quoted host starts with it.
+    "the start of the quoted host": "https://example.co",
+    # Other pages of the quoted host.
+    "the quoted host alone": "https://example.com",
+    "a page above the quoted one": "https://example.com/docs",
+    # A link written another way is a link the model rewrote.
+    "another case of the host": "https://Example.com/docs/a",
+    "another case of the scheme": "HTTPS://example.com/docs/a",
+    # A closing mark ends the link a quote is read to hold, and not one the model wrote.
+    "more after a bracket": "https://example.com/docs/a)/../admin",
+    "more after a quotation mark": "https://example.com/docs/a'.evil.example/claim",
+}
+
+
+@pytest.mark.parametrize("case", list(PARTIAL_LINKS))
+async def test_a_link_that_is_part_of_a_quoted_link_is_refused(world: _World, case: str) -> None:
+    """Fails when a link of the value passes because a quote holds its characters and
+    not the link: the start of a quoted link, a quoted link in another case, or a quoted
+    link with more written after it."""
+    world.answers = [
+        _answer(
+            value=f"{VALUE} See {PARTIAL_LINKS[case]} for the form.",
+            quotes=[{"passage": 1, "text": FORM_QUOTE}],
+        )
+    ]
+    walked = world.walk((_gap(), [_hit(LINKS_PASSAGE)]))
+    await world.step(walked)
+    assert _codes(walked) == ["unquoted_link"]
+    assert world.queue == {} and world.dry_runs == [] and world.cited == []
+
+
+# Each is a value and a quote that holds the value's link whole.
+WHOLE_LINKS = {
+    "ends a sentence of the value": (
+        "Fill in the returns form before sending the parcel, see https://example.com/docs/a.",
+        FORM_QUOTE,
+    ),
+    "ends a sentence of the quote": (
+        "The form at https://example.com/docs/a comes before the parcel.",
+        "The same form is linked from https://example.com/docs/a.",
+    ),
+    "in brackets in the quote, before a comma in the value": (
+        "Print the label from https://example.com/docs/label, then send the parcel.",
+        "Print the label first (see https://example.com/docs/label).",
+    ),
+    "before a comma in the quote, in brackets in the value": (
+        "Each refund takes five days (the list is at https://example.com/docs/refunds).",
+        "Refunds are listed at https://example.com/docs/refunds, and each takes five days.",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(WHOLE_LINKS))
+async def test_the_marks_around_a_link_are_not_part_of_it(world: _World, case: str) -> None:
+    """Fails when a link a quote holds whole is refused for the punctuation or the
+    bracket that follows it in the value or in the quote."""
+    value, quote = WHOLE_LINKS[case]
+    world.answers = [_answer(value=value, quotes=[{"passage": 1, "text": quote}])]
+    walked = world.walk((_gap(), [_hit(LINKS_PASSAGE)]))
+    await world.step(walked)
+    assert _codes(walked) == ["drafted"]
+    (row,) = world.queue.values()
+    assert json.loads(row["proposed_value"]) == value
+
+
 async def test_a_quote_the_cited_revision_lacks_writes_nothing(world: _World) -> None:
     """Fails when a quote the passage holds and the document's cited revision does not
     is drafted from: the document changed since the passage was read."""

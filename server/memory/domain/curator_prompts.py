@@ -108,7 +108,16 @@ DRAFT_SYSTEM = f"{_DRAFT_TASK}\n\n{FENCE_NOTE}"
 QUESTION_LABEL = "question"
 PASSAGE_LABEL = "passage"
 
+# A link of a quote ends at a space or at a closing mark, as a document writes a link
+# inside brackets or quotation marks.
 _LINK = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+# A link of the value runs to the next space: what the model wrote after a closing mark
+# is part of the address a reader follows.
+_VALUE_LINK = re.compile(r"https?://\S+", re.IGNORECASE)
+# A sentence's punctuation after a link is not part of it, and at the end of a link of
+# the value a closing mark is not either.
+_SENTENCE_MARKS = ".,;:!?"
+_CLOSING_MARKS = "<>\"')]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +146,8 @@ def parse_draft(text: str, passages: int) -> Draft | str:
     passages hold none. `invalid_output` for anything else that is not exactly one JSON
     object of the three keys, with 1 to `DRAFT_QUOTES_MAX` quotes that each name a shown
     passage and hold a text within the bounds, and a value within its bound.
-    `unquoted_link` for a value with a link no quote holds."""
+    `unquoted_link` for a value with a link that is not a whole link of a quote, written
+    the same way."""
     try:
         answer = json.loads(text)
     except ValueError:
@@ -167,10 +177,11 @@ def parse_draft(text: str, passages: int) -> Draft | str:
         if not DRAFT_QUOTE_MIN_CHARS <= len(words) <= DRAFT_QUOTE_MAX_CHARS:
             return QUESTION_INVALID_OUTPUT
         read.append((number, words))
-    for link in _LINK.findall(value):
-        # A sentence's own punctuation after a link is not part of it.
-        address = link.rstrip(".,;:!?")
-        if not any(address in words for _, words in read):
+    # Compared as written: part of a quoted link is another address, and a quoted link
+    # in another case is one the model rewrote.
+    held = {link.rstrip(_SENTENCE_MARKS) for _, words in read for link in _LINK.findall(words)}
+    for link in _VALUE_LINK.findall(value):
+        if link.rstrip(_SENTENCE_MARKS + _CLOSING_MARKS) not in held:
             return QUESTION_UNQUOTED_LINK
     return Draft(value, tuple(read))
 
