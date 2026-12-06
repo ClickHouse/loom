@@ -145,21 +145,33 @@ def test_once_the_mode_is_committed_a_process_still_reading_recording_is_waited_
     assert (after.refusals, after.recording, after.live) == ([], ["a"], 1)
 
 
-def test_once_the_mode_is_committed_a_partial_state_refuses_at_once() -> None:
+@pytest.mark.parametrize("enforced", [False, True])
+def test_a_partial_state_refuses_at_once_before_and_after_the_commit(enforced: bool) -> None:
     drifted = {**_value(), **cell.as_value({**FIELDS, "oidc_client_id": "drifted"})}
-    found = [_beat("a", mode="partial"), _beat("b", mode="partial", value=drifted)]
-    verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=True)
-    assert _reasons(verdict) == [
-        "process a: reports cell state 'partial' after the mode commit: check its LOOM_PG_DSN "
-        "and its log for 'cell state: read failed'",
-        "process b: runs neither loom.cell_self's current nor its next configuration",
+    found = [
+        _beat("a", mode="partial"),
+        _beat("b", mode="partial", value=drifted),
+        # Without its `first` row a process reports a null router: booting where it serves.
+        _beat("c", mode="partial", value=_value(router=None)),
+        _beat("d", mode="partial", value=_value(serves=False, router=None)),
     ]
+    verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=enforced)
+    refused = (
+        "reports cell state 'partial': check that its LOOM_PG_DSN is this cell's Postgres, "
+        "then run loom doctor with its settings"
+    )
+    assert _reasons(verdict) == [
+        f"process a: {refused}",
+        "process b: runs neither loom.cell_self's current nor its next configuration",
+        f"process d: {refused}",
+    ]
+    assert verdict.booting == ["c"]
 
 
 @pytest.mark.parametrize("enforced", [False, True])
 def test_a_process_still_reporting_open_is_waited_on(enforced: bool) -> None:
-    # Its read is from before prepare; a workers-only pod reports no null router then.
-    found = [_beat("a", mode="open", value=_value(serves=False))]
+    # Its read is from before prepare: a workers-only pod's null router does not count.
+    found = [_beat("a", mode="open", value=_value(serves=False, router=None))]
     verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=enforced)
     assert (verdict.refusals, verdict.booting, verdict.live) == ([], ["a"], 0)
 
@@ -179,7 +191,8 @@ async def test_a_process_that_never_reads_enforced_is_refused_by_its_mode(clock:
         )
     assert [str(r) for r in e.value.refusals] == [
         "process a: still reports cell state 'recording' at the end of the final checks: "
-        "check its log for 'cell state: read failed'"
+        "check its log for 'cell state: read failed' and that its LOOM_PG_DSN is this cell's "
+        "Postgres"
     ]
     assert clock.now == 3  # only a booting process extends the wait
 
@@ -243,8 +256,20 @@ async def test_settle_refuses_at_the_end_of_wait_naming_what_it_waited_on(clock:
         await beats.settle(read, lambda f: _judge(f, "wait"), apg.Wait(3, clock))
     assert [str(r) for r in e.value.refusals] == [
         "process a: still booting at the end of --wait",
-        "process b: stopped with LOOM_CELL unset, another cell or none reported, not aged out "
-        "within --wait",
+        "process b: stopped with LOOM_CELL unset or another cell, or before reporting it, and "
+        "not aged out within --wait",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_settle_names_its_deadline_in_a_booting_refusal(clock: _Clock) -> None:
+    async def read() -> list[beats.Beat]:
+        return [_beat("a", cell_name=None)]
+
+    with pytest.raises(Refused) as e:
+        await beats.settle(read, _judge, apg.Wait(0, clock), until="the final checks")
+    assert [str(r) for r in e.value.refusals] == [
+        "process a: still booting at the end of the final checks"
     ]
 
 
