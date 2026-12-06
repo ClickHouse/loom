@@ -14341,6 +14341,11 @@ fn knowledge_suites_publish() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.suites.publish:conflict"
     );
+    assert_eq!(
+        encoded["required"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.suites.publish:required"
+    );
 }
 #[test]
 fn knowledge_suites_get() {
@@ -14387,6 +14392,11 @@ fn knowledge_suites_get() {
         encoded["drafts"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.suites.get:drafts"
+    );
+    assert_eq!(
+        encoded["required"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.suites.get:required"
     );
 }
 #[test]
@@ -14457,6 +14467,11 @@ fn knowledge_suites_results() {
         encoded["revision"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.suites.results:revision"
+    );
+    assert_eq!(
+        encoded["required"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.suites.results:required"
     );
     assert_eq!(
         encoded["state"],

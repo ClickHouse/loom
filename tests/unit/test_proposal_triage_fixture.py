@@ -34,7 +34,7 @@ def test_every_code_of_the_table_has_a_case() -> None:
     """Fails when a code of the documented set has no case, when a case is labelled with
     a code the table does not hold, or when the table and the server's set differ."""
     documented = _documented_codes()
-    assert documented == {"", triage.NOT_PROPOSED, *triage.REASONS}
+    assert documented == {"", triage.NOT_PROPOSED, triage.CHECKS_REQUIRED, *triage.REASONS}
     # A case with `http` labels a call refused whole, whose code is the error's.
     answered = [case for case in SET["cases"] if "http" not in case]
     labelled = {
