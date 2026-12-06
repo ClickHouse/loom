@@ -1664,7 +1664,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "the leads it cuts), and `cut: true` when the gate did not read the "
         "whole change, read a source file the index holds at another "
         "revision or the drift read failed, its list and counts then of what "
-        "it read; then "
+        "it read; a brief with no run_first row says nothing of them; then "
         "coverage_claim per function and setting, its strongest tier "
         "and that tier's test paths — verdict uncovered | covered | "
         "partly_covered | unknown — "

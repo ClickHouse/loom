@@ -1240,6 +1240,28 @@ async def test_a_test_file_the_pr_deletes_is_neither_listed_nor_counted() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_merged_prs_deleted_tests_are_read_off_its_own_diff() -> None:
+    """A merged PR's gate reads the reversed diff, where a test file the PR adds looks
+    deleted: the deleted files come from the PR's own diff, so an added test is listed and
+    a deleted one is not."""
+    added = {
+        "test_path": "tests/queries/0_stateless/03999_new_flag.sql",
+        "why": "changed_test",
+        "must_run": True,
+    }
+    row = await _run_first_of(_answering(ahead=(added,)), _inputs(), diff=rb.reversed_diff(DIFF))
+    assert row["tests"][0]["test_path"] == added["test_path"]
+    merged = dataclasses.replace(_inputs(), diff=_DELETING)
+    row = await _run_first_of(
+        _answering(ahead=(_DELETED_ROW,), tests_total=6, must_run_total=2),
+        merged,
+        diff=rb.reversed_diff(_DELETING),
+    )
+    assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
+    assert row["left_out"] == 6 and row["must_run_left_out"] == 0
+
+
+@pytest.mark.asyncio
 async def test_a_gate_that_names_no_test_but_counts_cut_leads_gives_a_row_of_the_count() -> None:
     row = await _run_first_of(
         _answering(tests=[], tests_total=0, must_run_total=0, tests_unnamed=7)
