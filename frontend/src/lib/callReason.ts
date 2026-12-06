@@ -101,6 +101,7 @@ export const PAGE_OP_MIN_ROLE = {
   "skill.list": "viewer",
   "skill.get": "viewer",
   "skill.check": "viewer",
+  "skill.usage": "viewer",
   // The Audit log's Exposure tab reads on open; the Agents page's "Forget its memories".
   "memory.exposure_summary": "admin",
   "memory.clear": "admin",

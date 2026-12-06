@@ -403,6 +403,13 @@ def _served_row(namespace: str, name: str, rows: Sequence[Row]) -> SkillRow | No
     )
 
 
+def listed_row(namespace: str, name: str, rows: Sequence[Row], *, writer: bool) -> SkillRow | None:
+    """One skill as its caller lists it, None for a skill the caller is not listed: the
+    one rule of who lists which skill, for the listing and for every report that
+    names the skills of a namespace."""
+    return (_team_row if writer else _served_row)(namespace, name, rows)
+
+
 async def _team_rows(input: SkillListInput) -> _Team:
     split = await namespaces_to_search(input.org, input.namespace, input.namespace_scope)
     readable, writable = await _reach(input.org, split.read)
@@ -411,7 +418,7 @@ async def _team_rows(input: SkillListInput) -> _Team:
     with own_write_reads():
         acts = await repo.namespace_acts(input.org, readable)
     found = [
-        (_team_row if ns in writable else _served_row)(ns, name, rows)
+        listed_row(ns, name, rows, writer=ns in writable)
         for (ns, name), rows in by_skill(acts).items()
     ]
     rows = [r for r in found if r]
