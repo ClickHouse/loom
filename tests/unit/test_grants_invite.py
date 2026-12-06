@@ -530,6 +530,7 @@ def test_a_notice_opens_each_kind_of_namespace_where_the_dashboard_shows_it() ->
     assert mod._opens("col-q3", "memory") == "/library?collection=col-q3"
     assert mod._opens("code-acme-api", "code") == "/repositories?repo=code-acme-api"
     assert mod._opens("bugs", "tracker") == "/graph?mode=patterns&namespace=bugs"
+    assert mod._opens("bugs", "qa") == "/graph?mode=patterns&namespace=bugs"
     assert mod._opens("team", "memory") == "/memories?namespace=team"
     assert mod._opens("team", None) == "/memories?namespace=team"
     assert mod._opens("a b/c", "memory") == "/memories?namespace=a%20b%2Fc"

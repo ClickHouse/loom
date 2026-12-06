@@ -1126,10 +1126,10 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The version read every invitation write takes (`grants.invite`, an accept, a cancel),
-    the maker read a user erasure's grant step takes, and two reads the handler cases, run
-    with no token and without mail, never reach: the membership read an emailed invitation
-    takes and the kind read an invitation, a notice and an accept take. The handlers read
-    the rest."""
+    the maker read a user erasure's grant step takes, and two reads the handler cases never
+    reach, run without mail on input naming a handle no row holds and no invitation: the
+    membership read an emailed invitation takes and the kind read an invitation, a notice
+    and an accept take. The handlers read the rest."""
     from datetime import UTC, datetime
 
     from server.identity.domain.invites import Invite

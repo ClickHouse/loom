@@ -229,7 +229,7 @@ def _opens(namespace: str, kind: str | None) -> str:
         return f"/library?collection={name}"
     if kind == "code":
         return f"/repositories?repo={name}"
-    if kind == "tracker":
+    if kind in ("tracker", "qa"):  # a tracker row can carry either, as the dashboard reads
         return f"/graph?mode=patterns&namespace={name}"
     return f"/memories?namespace={name}"
 
