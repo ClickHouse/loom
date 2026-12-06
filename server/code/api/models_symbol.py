@@ -78,9 +78,9 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
     # lines is named `path:line` on the diff's old side, its old path and lines, the
     # revision the index holds or `at_commit` (a merged PR's diff with its merge base),
     # and the first eight names are read as `names`; the rest are listed in
-    # `names_not_read`. A file it adds or deletes names no line, nor does a docs, config
-    # or SQL file or a path a `path:line` name cannot spell. Not with `name`, `names` or
-    # `clues`.
+    # `names_not_read`. A file it adds or deletes names no line, nor does a file the index
+    # reads no definitions from (docs, plain config, SQL) or a path a `path:line` name
+    # cannot spell. Not with `name`, `names` or `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
 
 

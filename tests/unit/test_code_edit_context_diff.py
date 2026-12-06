@@ -108,13 +108,17 @@ def test_a_path_longer_than_a_name_is_refused_by_its_name() -> None:
 
 
 def test_files_without_definitions_name_no_line() -> None:
-    """Docs, config, SQL and paths a `path:line` cannot spell take none of the eight reads."""
+    """Files the index reads no definitions from, and paths a `path:line` cannot spell,
+    take none of the eight reads; CMake, which reads as config by extension, keeps its."""
 
     def changed(path: str) -> str:
         return f"--- a/{path}\n+++ b/{path}\n@@ -3 +3 @@\n-x\n+y\n"
 
-    paths = ["docs/a.md", "Makefile", "deploy/values.yaml", "schemas/1.sql", "pkg/a/x.py"]
-    assert changed_line_names("".join(changed(p) for p in paths)) == ["pkg/a/x.py:3"]
+    skipped = ["docs/a.md", "docs/b.mdx", "web/a.html", "notes.txt", "Makefile"]
+    skipped += ["deploy/values.yaml", "schemas/1.sql", "go.mod"]
+    read = ["pkg/a/x.py", "cmake/x.cmake", "CMakeLists.txt", "web/a.ts"]
+    named = changed_line_names("".join(changed(p) for p in skipped + read))
+    assert named == [f"{p}:3" for p in read]
     # nine docs hunks ahead of the code: the read still goes to the code's line
     docs = "--- a/docs/a.md\n+++ b/docs/a.md\n" + "".join(
         f"@@ -{n} +{n} @@\n-a\n+b\n" for n in range(1, 18, 2)

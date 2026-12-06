@@ -261,18 +261,16 @@ def _parse_unified_diff_full(
     return ranges, names, changes
 
 
-# `lang_for_path` kinds the index chunks line by line with no definitions.
-_NO_DEFINITIONS = frozenset({"doc", "config", "sql"})
-
-
 def changed_line_names(diff: str) -> list[str]:
     """One `path:line` per run of changed lines of a unified diff, on its old side (the
     revision the index holds, or a commit it is read at), the file under its old path:
     the first line a run removes or rewrites, or for lines it adds the old line they
     follow (line 1 at the top of the file). In the diff's order, each name once. A file
-    the diff adds or deletes names no line, and neither does one with no definitions to
-    read (docs, config, SQL: `lang_for_path`) or a path a name cannot spell as a
-    location (`Makefile`), so the names read go to source files."""
+    the diff adds or deletes names no line, and neither does one the index reads no
+    definitions from (`is_lane`, what the review brief counts as source: not docs,
+    config or SQL) or a path a name cannot spell as a location (`Makefile`), so the
+    names read go to source files."""
+    from server.code.app.index.ingest_parse import detect_lang, is_lane
     from server.code.app.symbol.resolve import _parse_location
 
     old_paths: dict[str, str] = {}
@@ -280,9 +278,9 @@ def changed_line_names(diff: str) -> list[str]:
     names: dict[str, None] = {}
     for new_path, hunks in changes.items():
         path = old_paths.get(new_path, new_path)
-        if path == "/dev/null" or lang_for_path(path) in _NO_DEFINITIONS:
+        if path == "/dev/null" or _parse_location(f"{path}:1") is None:
             continue
-        if _parse_location(f"{path}:1") is None:
+        if not is_lane(path, detect_lang(path, b"")):
             continue
         for hunk in hunks:
             lines = [start for start, _ in hunk.removed]
