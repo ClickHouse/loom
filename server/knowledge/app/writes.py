@@ -45,7 +45,12 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.domain import access_list
 from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tags
+from server.knowledge.domain.sources import (
+    SYNC_WORKER_ACTOR,
+    json_object,
+    source_metadata,
+    source_tags,
+)
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.settings import settings
@@ -246,6 +251,22 @@ def _require_source_tags_kept(
         )
 
 
+def _require_source_metadata_kept(
+    prior: DocumentRow | None, writer: str, author_actor: str, metadata: dict[str, Any]
+) -> None:
+    """Refuse a change to the `source_*` metadata of a sync-written document by another
+    writer that keeps the worker as its author: a search hit says where a copy came
+    from out of those keys of the sync's row, and the sync reads its revision there."""
+    if prior is None or author_actor != SYNC_WORKER_ACTOR or writer == SYNC_WORKER_ACTOR:
+        return
+    if source_metadata(metadata) != source_metadata(json_object(prior.metadata)):
+        raise ValidationError(
+            f"{prior.source_uri!r} was written by a document source's sync; its source_* "
+            "metadata belongs to the sync and cannot be changed here",
+            code="SOURCE_METADATA_LOCKED",
+        )
+
+
 def next_revision(prior: DocumentRow | None) -> int:
     """The revision a new version of the source publishes: one past the
     latest, deleted or not. Sequential writes never reuse one. Ingests of a
@@ -409,6 +430,7 @@ async def handle_knowledge_upsert(
     writer = stamp["actor"]
     stamp = _author_for(prior, input.content, stamp, _fresh_sha(input))
     _require_source_tags_kept(prior, writer, stamp["actor"], input.tags)
+    _require_source_metadata_kept(prior, writer, stamp["actor"], input.metadata)
     # Refused before anything is written, the original's bytes included.
     documents_repo.check_storable(
         [{**stamp, "org": input.org, "namespace": input.namespace, "source_uri": input.source_uri}]
@@ -613,6 +635,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     writer = author["actor"]
     author = _author_for(prior, input.content, author, _fresh_sha(input))
     _require_source_tags_kept(prior, writer, author["actor"], input.tags)
+    _require_source_metadata_kept(prior, writer, author["actor"], input.metadata)
     # Refused before anything is written, the original's bytes included.
     documents_repo.check_storable(
         [{**author, "org": input.org, "namespace": input.namespace, "source_uri": input.source_uri}]
@@ -977,6 +1000,9 @@ async def handle_knowledge_bulk_add(
         prior_doc = priors.get(entry.source_uri)
         authors.append(_author_for(prior_doc, entry.content, author))
         _require_source_tags_kept(prior_doc, author["actor"], authors[-1]["actor"], entry.tags)
+        _require_source_metadata_kept(
+            prior_doc, author["actor"], authors[-1]["actor"], entry.metadata
+        )
         documents_repo.check_storable(
             [
                 {

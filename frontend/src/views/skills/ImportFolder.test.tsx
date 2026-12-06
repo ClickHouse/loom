@@ -96,7 +96,7 @@ const FOLDER = [
   picked("deploy-notes/SKILL.md", "---\nname: deploy-notes\n---\n"),
   picked("deploy-notes/steps.md", "one"),
 ];
-const saveButton = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Save draft" });
+const saveButton = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Send for review" });
 
 describe("Import a folder", () => {
   beforeEach(() => {

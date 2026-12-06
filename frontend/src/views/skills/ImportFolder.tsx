@@ -15,7 +15,7 @@ import { isOpAbsent } from "../../lib/opAbsent";
 import { useIdentity, useStore } from "../../lib/state";
 import { accepts, canPickFolder, CheckLists, LeftOut, readFolder, Stopped } from "./CheckFolder";
 import { NotServed } from "./NotServed";
-import { lowerFirst, revisionLine } from "./revision";
+import { lowerFirst, reviewLine, revisionLine } from "./revision";
 
 /** The latest revision of the skill the folder names: what a save replaces. A revision of
  *  0 is a skill the namespace does not hold. */
@@ -204,6 +204,9 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
                 <Replaced name={checked.report.name} namespace={id.namespace} replaces={replaces} />
               )}
               <CheckLists report={checked.report} refused="Blocks saving" />
+              {accepts(checked.report) && (
+                <p className="m-0 text-xs text-text-muted wrap-anywhere">{reviewLine(whoami, id.namespace)}</p>
+              )}
             </>
           )}
           {flow && "leftOut" in flow && flow.leftOut.length > 0 && <LeftOut paths={flow.leftOut} />}
@@ -226,7 +229,7 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
           {checked && (
             <Unavailable reason={saveReason}>
               <BusyButton type="primary" htmlType="button" busy={busy} onClick={() => void save()}>
-                Save draft
+                Send for review
               </BusyButton>
             </Unavailable>
           )}

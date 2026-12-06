@@ -92,9 +92,11 @@ _PROJECT_SLUG_ID_RE = re.compile(r"[0-9a-f]{12}")
 # the row names the calling subject in its metadata (`source_worker_subject`). A
 # source's documents are the live documents tagged `source:<name>` that this actor
 # wrote; an assigned source's are those at its own addresses. Their `source:*` tags
-# belong to the worker: a write by anyone else that keeps the worker as the author (a
-# re-save of the same text, a tag edit) may not change them (SOURCE_TAGS_LOCKED). A
-# caller tags its own documents freely, and such a document is never a source's.
+# and `source_*` metadata belong to the worker: a write by anyone else that keeps the
+# worker as the author (a re-save of the same text, a tag edit) may not change them
+# (SOURCE_TAGS_LOCKED, SOURCE_METADATA_LOCKED), so what a row of this actor says of its
+# source is what the sync recorded. A caller tags its own documents freely, and such a
+# document is never a source's.
 SYNC_WORKER_ACTOR = "worker:knowledge-source-sync"
 
 # The sync state of a source lives in loom.code_index_state under this key.
@@ -248,6 +250,13 @@ def home(src: KnowledgeSource) -> tuple[str, str]:
 def source_tags(tags: list[str]) -> set[str]:
     """The `source:*` tags among `tags`."""
     return {t for t in tags if t.startswith("source:")}
+
+
+def source_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The `source_*` keys of a document's `metadata`: what a sync records about its
+    copy (the source, the revision, and for a worker's upload the host's id, the link
+    and the uploader)."""
+    return {key: value for key, value in metadata.items() if key.startswith("source_")}
 
 
 def parse_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -870,6 +879,7 @@ __all__ = [
     "served",
     "shown",
     "source_id_tag",
+    "source_metadata",
     "source_tag",
     "source_tags",
     "state_key",

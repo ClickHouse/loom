@@ -3801,6 +3801,15 @@ type CostSummaryRow struct {
 	CacheSavedUsd *float64         `json:"cache_saved_usd,omitempty"`
 }
 
+// CuratorBudget is a model used by Loom operations.
+type CuratorBudget struct {
+	CapUsd             *float64 `json:"cap_usd,omitempty"`
+	Spent24HUsd        *float64 `json:"spent_24h_usd,omitempty"`
+	CuratorCapUsd      *float64 `json:"curator_cap_usd,omitempty"`
+	CuratorSpent24HUsd *float64 `json:"curator_spent_24h_usd,omitempty"`
+	Unavailable        *string  `json:"unavailable,omitempty"`
+}
+
 // CuratorCode is a model used by Loom operations.
 type CuratorCode struct {
 	Code  string `json:"code"`
@@ -3877,6 +3886,15 @@ type CuratorProposals struct {
 	Unavailable *string `json:"unavailable,omitempty"`
 }
 
+// CuratorSetup is a model used by Loom operations.
+type CuratorSetup struct {
+	Code      string `json:"code"`
+	Title     string `json:"title"`
+	NeededFor string `json:"needed_for"`
+	Met       bool   `json:"met"`
+	ChangedBy string `json:"changed_by"`
+}
+
 // CuratorStatusInput is the request to curator.status.
 type CuratorStatusInput struct {
 	Org       string    `json:"org"`
@@ -3896,6 +3914,7 @@ type CuratorStatusOutput struct {
 	State       Optional[string]           `json:"state,omitempty"`
 	NextDueAt   Optional[string]           `json:"next_due_at,omitempty"`
 	LastPass    Optional[CuratorLastPass]  `json:"last_pass,omitempty"`
+	Setup       *[]CuratorSetup            `json:"setup,omitempty"`
 	Proposals   Optional[CuratorProposals] `json:"proposals,omitempty"`
 	Flagged     Optional[CuratorFindings]  `json:"flagged,omitempty"`
 	Stale       Optional[CuratorFindings]  `json:"stale,omitempty"`
@@ -3903,6 +3922,7 @@ type CuratorStatusOutput struct {
 	Pin         Optional[CuratorFindings]  `json:"pin,omitempty"`
 	Unpin       Optional[CuratorFindings]  `json:"unpin,omitempty"`
 	Opinions    Optional[CuratorOpinions]  `json:"opinions,omitempty"`
+	Budget      Optional[CuratorBudget]    `json:"budget,omitempty"`
 }
 
 // DatasetClarificationOut is a model used by Loom operations.
@@ -6196,6 +6216,7 @@ type KnowledgeSourceSync struct {
 	Status             *string           `json:"status,omitempty"`
 	Reason             *string           `json:"reason,omitempty"`
 	VerifiedAt         *string           `json:"verified_at,omitempty"`
+	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
 	NextDueAt          *string           `json:"next_due_at,omitempty"`
 	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
 	Changed            *int64            `json:"changed,omitempty"`
@@ -12439,6 +12460,7 @@ type SearchHit struct {
 	Locator        Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
 	KeysMatched    *[]string                            `json:"keys_matched,omitempty"`
 	Noise          *bool                                `json:"noise,omitempty"`
+	SyncedFrom     Optional[SyncedFrom]                 `json:"synced_from,omitempty"`
 }
 
 // SearchInput is a model used by Loom operations.
@@ -13218,6 +13240,16 @@ type SuiteHead struct {
 type SuiteOrigin struct {
 	Namespace string `json:"namespace"`
 	RunID     string `json:"run_id"`
+}
+
+// SyncedFrom is a model used by Loom operations.
+type SyncedFrom struct {
+	Name       *string `json:"name,omitempty"`
+	Title      *string `json:"title,omitempty"`
+	Link       *string `json:"link,omitempty"`
+	DocumentID *string `json:"document_id,omitempty"`
+	SyncedAt   *string `json:"synced_at,omitempty"`
+	UploadedBy *string `json:"uploaded_by,omitempty"`
 }
 
 // SynthesizeCalculation is a model used by Loom operations.

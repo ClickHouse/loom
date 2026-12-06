@@ -250,12 +250,26 @@ export function CheckLists({ report, refused = "Refused" }: { report: SkillCheck
   );
 }
 
+/** The level of a list's heading: 4 under the "Checks" heading, 3 where the list stands
+ *  under a page's own section. */
+type ListLevel = 3 | 4;
+
 /** One list of the server's notes: each is its sentence, which names the file and the line,
  *  and the rule's code. */
-function Notes({ label, notes, none }: { label: string; notes: SkillNote[]; none: string }) {
+export function Notes({
+  label,
+  notes,
+  none,
+  level = 4,
+}: {
+  label: string;
+  notes: SkillNote[];
+  none: string;
+  level?: ListLevel;
+}) {
   return (
     <div>
-      <SectionHeading level={4} label={label} count={notes.length} />
+      <SectionHeading level={level} label={label} count={notes.length} />
       {notes.length === 0 ? (
         <p className="m-0 text-sm text-text-muted">{none}</p>
       ) : (
@@ -272,12 +286,13 @@ function Notes({ label, notes, none }: { label: string; notes: SkillNote[]; none
 }
 
 /** The operations and tools the folder's text names, each at its first mention; one this
- *  server's build does not hold is marked. */
-function Operations({ operations }: { operations: SkillOperation[] }) {
+ *  server's build does not hold is marked. A name stored with a saved revision has no
+ *  place in the text, and shows without one. */
+export function Operations({ operations, level = 4 }: { operations: SkillOperation[]; level?: ListLevel }) {
   const label = "Operations it names";
   return (
     <div>
-      <SectionHeading level={4} label={label} count={operations.length} />
+      <SectionHeading level={level} label={label} count={operations.length} />
       {operations.length === 0 ? (
         <p className="m-0 text-sm text-text-muted">Its text names none.</p>
       ) : (
@@ -285,9 +300,11 @@ function Operations({ operations }: { operations: SkillOperation[] }) {
           {operations.map((o) => (
             <li key={`${o.kind}:${o.name}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-mono break-all">{o.name}</span>
-              <span className="font-mono text-xs text-text-muted break-all">
-                {o.path}:{o.line}
-              </span>
+              {o.path && (
+                <span className="font-mono text-xs text-text-muted break-all">
+                  {o.path}:{o.line}
+                </span>
+              )}
               {!o.known && <Badge text="not held by this server's build" state="neutral" size="sm" />}
             </li>
           ))}

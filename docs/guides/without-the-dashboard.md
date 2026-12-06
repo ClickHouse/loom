@@ -90,6 +90,7 @@ are on `agent.account` and `agent.deployment`.
 | Runs                              | `run.list`, `run.get`, `run.reliance`                                                                                                                | `agent.run.*`                                                                                                                           |
 | Skills: list, read, check         | `loom skill list`, `loom skill show <name> --builtin`, `loom skill check <dir>` ([skills](../features/skills.md))                                    | `agent.client.skill.list(...)`, `.get(...)`, `.check(...)`                                                                              |
 | Skills: save a draft, delete      | `loom skill save <dir>`, `loom skill delete <namespace>/<name>` ([skills](../features/skills.md))                                                    | `agent.client.skill.save(...)`, `.delete(...)`                                                                                          |
+| Skills: review a draft, archive   | `loom skill diff`, `loom skill publish`, `reject`, `archive` ([skills](../features/skills.md#review-a-draft))                                        | `agent.client.skill.decide(...)`                                                                                                        |
 | Code index                        | `code.index_status`, `code.repo.add`, …                                                                                                              | `agent.code.*`                                                                                                                          |
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                                                | `agent.erasure.*`                                                                                                                       |
 | Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                                                | `agent.tasks.*`                                                                                                                         |
@@ -140,9 +141,27 @@ unpin: 1
 The first line is the [state](../architecture/curator.md#whether-the-pass-runs): `off`,
 `deployment_off` (an operator has not turned the curator on for the deployment),
 `waiting` for the first pass, `overdue`, `failed` or `ok`, with the time the next pass
-is due. The second is the namespace's newest pass, when it has one: its run id, its
+is due. The next is the namespace's newest pass, when it has one: its run id, its
 start, how it ended and what it counted. Against a server on a build without the state,
 neither line is printed.
+
+Between the two the command prints one line for each thing the namespace's mode needs
+that is not met, with who can change it
+([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
+namespace whose mode is `off` prints none, and what model opinions need is listed only in
+`assist` mode, where a budget line follows the last pass:
+
+```console
+$ loom curator status --namespace support
+curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z
+not met: The deployment has a model provider (needed for model opinions; an operator can change it)
+not met: The namespace has a guide (needed for model opinions; a namespace admin can change it)
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
+model: no_provider; the deployment has no model provider; 0 calls, $0.0000
+budget: the curator spent $0.0000 of its $1.2500 share in 24 hours; the namespace $0.4000 of its $5.0000 daily cost cap
+```
+
+`--json` prints every entry, met or not, under `setup`.
 
 Then it prints one line per section and one per finding: why the fact is listed, its key and
 the operation that fixes it. No fact's value is printed. `--json` prints the

@@ -20,6 +20,7 @@ import { ApiError } from "../lib/errors";
 import { useAbortableEffect } from "../lib/hooks";
 import {
   actorScope,
+  copiesExpired,
   detailsHidden,
   isAssignedSource,
   isWorkerSource,
@@ -89,6 +90,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
   const assigned = isAssignedSource(s);
   // What an assigned source waits for, in words: its badge alone would hide the remedy.
   const waits = assigned && (badge.tone === "warn" || badge.tone === "danger") ? badge.tip : "";
+  const expired = assigned ? copiesExpired(s.sync, s.created_at) : "";
   const privateSync = detailsHidden(s) || worker;
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
@@ -148,6 +150,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           </div>
         )}
         {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
+        {expired && <div className="text-xs text-text-muted break-words">{expired}</div>}
         {s.sync.error && s.sync.status !== "ok" && (
           <div className="text-xs text-text-muted break-words">{s.sync.error}</div>
         )}

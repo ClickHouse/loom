@@ -24,8 +24,8 @@ from server.core.errors import ModelCallRefused
 from server.identity.api.models import NamespaceRegisterInput
 from server.llm import customer
 from server.memory.api.models_curator import CuratorStatusInput
+from server.memory.app import curator_gates, curator_status
 from server.memory.app import curator_opinions as opinions
-from server.memory.app import curator_status
 from server.memory.domain import curator as codes
 from server.memory.domain import curator_prompts as prompts
 from server.memory.domain.prompt_fence import FENCE_NOTE
@@ -205,12 +205,12 @@ def assist(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Assist:
         return "off"
 
     monkeypatch.setattr(opinions, "time", world.clock)
-    monkeypatch.setattr(opinions, "no_model_error", lambda: a.no_model)
-    monkeypatch.setattr(opinions, "current_guide", current_guide)
+    monkeypatch.setattr(curator_gates, "no_model_error", lambda: a.no_model)
+    monkeypatch.setattr(curator_gates, "current_guide", current_guide)
     monkeypatch.setattr(store, "pass_mode", pass_mode)
     monkeypatch.setattr(store, "opinion_rows", opinion_rows)
     monkeypatch.setattr(store, "opinion_texts", opinion_texts)
-    monkeypatch.setattr(opinions, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(curator_gates, "namespace_over_cap", namespace_over_cap)
     monkeypatch.setattr(opinions, "get_emitter", lambda: _Emitter())
     monkeypatch.setattr(opinions.llm_client, "get_llm_client", get_llm_client)
     monkeypatch.setattr(opinions.capture_consent, "resolve_or_off", resolve_or_off)
@@ -265,7 +265,7 @@ async def test_each_gate_ends_model_work_with_its_code_and_the_pass_completes(
     # A spend that cannot be read is a cap that is reached: the real guard, failing.
     assist.no_model, assist.over_cap = "", False
     switch_off()
-    monkeypatch.setattr(opinions, "namespace_over_cap", budget.namespace_over_cap)
+    monkeypatch.setattr(curator_gates, "namespace_over_cap", budget.namespace_over_cap)
     monkeypatch.setattr(budget, "operation_over_share", unreadable)
     row = await assist.tick()
     assert (row["status"], _model_of(row)) == ("completed", ("over_cap", 0))
@@ -721,7 +721,7 @@ async def test_opinions_on_proposals_of_one_instant_come_in_one_order(
 
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     monkeypatch.setattr(store, "pass_mode", assist_mode)
-    monkeypatch.setattr(opinions, "current_guide", current_guide)
+    monkeypatch.setattr(curator_gates, "current_guide", current_guide)
     monkeypatch.setattr(run, "pass_rows", pass_rows)
     served = await opinions.current_opinions(ORG, NS)
     assert [o.memory_id for o in served.items] == order
@@ -844,16 +844,15 @@ async def test_status_serves_the_opinions_on_the_current_content(
     async def proposals(org: str, ns: str) -> Any:
         return curator_status.CuratorProposals(pending=len(assist.proposals))
 
-    async def deployment_on() -> bool:
-        return True
-
     async def revisions_for(org: str, ns: str, samples: list[Any], *, scope: Any) -> dict:
         assert samples == []
         return {}
 
     monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
     monkeypatch.setattr(curator_status, "_proposals", proposals)
-    monkeypatch.setattr(curator_status, "_deployment_on", deployment_on)
+    # The deployment's switch, which the state and the `setup` list read; the fleet is
+    # the worker world's.
+    monkeypatch.setattr(settings, "curator_enabled", True)
     monkeypatch.setattr(curator_status, "time", assist.world.clock)
     assist.proposals = [_proposal(n) for n in (1, 2, 3)]
     assist.model.script = [
@@ -979,7 +978,12 @@ def test_the_scope_sentence_is_on_every_surface_that_sets_the_mode() -> None:
     assert codes.MODEL_SCOPE in said
     for sent in ("the namespace's guide", "not marked `high`", "2,000 characters"):
         assert sent in said and sent in described
+    # The dashboard's control says the sentence and the list before it saves the mode.
+    control = (REPO / "frontend/src/flows/NamespaceCuratorControl.tsx").read_text(encoding="utf-8")
+    assert f'"{codes.MODEL_SCOPE}"' in control
+    for sent in ("the namespace's guide", "that is not marked high", "2,000 characters"):
+        assert sent in control, sent
     # The modes the command takes are the ones the op accepts.
     assert cli_curator.MODES == ("off", "findings", "assist")
-    assert codes.STATUS_SECTIONS == (*codes.SECTIONS, codes.OPINIONS)
+    assert codes.STATUS_SECTIONS == (*codes.SECTIONS, codes.OPINIONS, codes.BUDGET)
     assert str(codes.OPINION_TEXT_MAX) == "2000"
