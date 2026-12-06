@@ -1,18 +1,20 @@
 """stewardship.assign / review / list / get.
 
-A namespace admin names who answers for a shared memory and how often it is reviewed; a
-person who can write the namespace records a review of the content they read; every
-viewer of the namespace reads who maintains what. Each assignment and each review is one
-appended row of `loom.stewardship_events`. `state` and `problem` are derived on every
-read (`server.memory.domain.stewardship`) from the newest assignment and review, the
-target's live head, the steward's direct grant, the revocation list and the org's
-groups, so nothing here is updated in place and a revoked or ungranted steward reads as
-a problem on the next call.
+A namespace admin names who answers for a shared memory or a document of the namespace
+and how often it is reviewed; a person who can write the namespace records a review of
+the content they read; every viewer of the namespace reads who maintains what. Each
+assignment and each review is one appended row of `loom.stewardship_events`. `state`
+and `problem` are derived on every read (`server.memory.domain.stewardship`) from the
+newest assignment and review, the target's live head, the steward's direct grant, the
+revocation list and the org's groups, so nothing here is updated in place and a revoked
+or ungranted steward reads as a problem on the next call.
 
 A review binds the content hash its caller read. A confirm attests the memory through
 `handle_memory_verify` and the other results remove a live attestation of that content
 through it, so a review that asks for a correction leaves behind no attestation it
 found. The review row is written after that write, and a failed one records no review.
+A document has no attestation: its review binds the hash its row stores, the one
+`knowledge.get` serves, and writes the review row alone.
 Two reviews that overlap are not ordered against each other: a confirm can attest after
 a correction request found nothing to remove, or write its row after a correction
 request removed its attestation, until the next review of the item.
@@ -46,6 +48,7 @@ from server.identity.app import scim_groups
 from server.identity.app.direct_roles import direct_roles
 from server.identity.app.reviewers import person
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.knowledge.app import document_reads
 from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
@@ -79,9 +82,13 @@ STEWARDSHIP_MIGRATION = 132
 # The list statement's bound: a concurrent overshoot of the soft ceiling is listed, and
 # a result that reaches the bound fails the call instead of serving a cut list as whole.
 _STATE_CAP = 2 * rules.MAX_ITEMS + 1
-# A target as the table keys it: (target_kind, target_key, agent).
+# A target as the table keys it: (target_kind, target_key, agent). A document's key is
+# its `source_uri` and its agent is '-': the address of a document names no agent.
 _Target = tuple[rules.TargetKind, str, str]
 _NAMESPACE_ROW: _Target = ("namespace", "", "-")
+# The kinds that are items. A row of any other kind but the namespace's is one a newer
+# build wrote: no item is derived from it.
+_ITEM_KINDS = ("memory", "document")
 _ALWAYS = frozenset({"target_kind", "target_key", "agent"})
 
 # The memory row a memory target names, as its head is read: (agent, memory_key). Its
@@ -127,6 +134,29 @@ async def stewardship_heads(
     if len(settled) < len(heads):
         raise OverloadedError("a memory changed while its state was read; retry", retry_after_s=1)
     return settled
+
+
+async def _heads(org: str, namespace: str, targets: Sequence[_Target]) -> dict[_Target, rules.Head]:
+    """The live head of each item, read by its kind: a memory's through
+    `stewardship_heads`, a document's from the hash its row stores."""
+    memories = [t for t in targets if t[0] == "memory"]
+    documents = [t for t in targets if t[0] == "document"]
+    by_key = await stewardship_heads(org, namespace, [_head_key(t) for t in memories])
+    by_uri = await _document_heads(org, namespace, [t[1] for t in documents])
+    return {t: by_key[_head_key(t)] for t in memories} | {t: by_uri[t[1]] for t in documents}
+
+
+async def _document_heads(org: str, namespace: str, uris: Sequence[str]) -> dict[str, rules.Head]:
+    """The live head of each document target: the version and the stored hash of the
+    row `knowledge.get` serves, read without its title or text. Only a document the
+    namespace owns is a target, so one user's reads as absent. The read is made where
+    the document's last write is, and under the Postgres authority the source's
+    committed head answers while ClickHouse does not hold it yet, so no head is
+    unsettled."""
+    if not uris:
+        return {}
+    live = await document_reads.document_heads(org, namespace, list(uris))
+    return {uri: rules.document_head_of(live.get(uri)) for uri in uris}
 
 
 async def _heads_once(
@@ -303,21 +333,15 @@ async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipLis
     if len(rows) >= _STATE_CAP:
         raise LoomServerError(f"{ns} holds more items under stewardship than one list reads")
     fallback = next((str(r["steward"]) for r in rows if r["target_kind"] == "namespace"), "")
-    listed = [r for r in rows if r["target_kind"] == "memory"]
-    targets: list[_Target] = [("memory", str(r["target_key"]), str(r["agent"])) for r in listed]
-    heads = await stewardship_heads(org, ns, [_head_key(t) for t in targets])
+    listed = [r for r in rows if r["target_kind"] in _ITEM_KINDS]
+    targets: list[_Target] = [
+        (r["target_kind"], str(r["target_key"]), str(r["agent"])) for r in listed
+    ]
+    heads = await _heads(org, ns, targets)
     standing = await _standing(org, ns, [fallback, *(str(r["steward"]) for r in listed)])
     now = naive_utc_now()
     items = [
-        _item(
-            target,
-            _assignment(r),
-            _newest_review(r),
-            heads[_head_key(target)],
-            standing,
-            fallback,
-            now,
-        )
+        _item(target, _assignment(r), _newest_review(r), heads[target], standing, fallback, now)
         for r, target in zip(listed, targets, strict=True)
     ]
     mine = await _caller_spellings(org) if input.mine else frozenset()
@@ -329,6 +353,7 @@ async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipLis
             to_naive_utc(i.next_review_at),
             i.target_key,
             i.agent,
+            i.target_kind,
         ),
     )
     return StewardshipListOutput(
@@ -376,9 +401,8 @@ async def _read_target(org: str, namespace: str, target: _Target) -> Stewardship
     fallback = _fallback(rows)
     reviews = [_event_review(r) for r in own if r["event"] == "review"]
     head = None
-    if target[0] == "memory":
-        head_key = _head_key(target)
-        head = (await stewardship_heads(org, namespace, [head_key]))[head_key]
+    if target[0] != "namespace":
+        head = (await _heads(org, namespace, [target]))[target]
     standing = await _standing(org, namespace, [assigned.steward, fallback])
     item = _item(
         target, assigned, reviews[0] if reviews else None, head, standing, fallback, naive_utc_now()
@@ -399,13 +423,17 @@ async def _read_target(org: str, namespace: str, target: _Target) -> Stewardship
 def _target(
     input: StewardshipGetInput | StewardshipAssignInput | StewardshipReviewInput,
 ) -> _Target:
-    """The target a call addresses. The namespace is one row with no key, whatever
-    `agent` the call carries: the SDK, the CLI and MCP put the caller's agent on a call
-    that leaves it out."""
+    """The target a call addresses. The namespace is one row with no key, and a
+    document is addressed by its `source_uri` alone, whatever `agent` the call carries:
+    the SDK, the CLI and MCP put the caller's agent on a call that leaves it out."""
     if input.target_kind == "namespace":
         if input.target_key:
             raise ValidationError("target_key: leave it out for the namespace")
         return _NAMESPACE_ROW
+    if input.target_kind == "document":
+        if not input.target_key:
+            raise ValidationError("target_key: a document target names its source_uri")
+        return ("document", input.target_key, "-")
     if not input.target_key:
         raise ValidationError("target_key: a memory target names its key")
     return ("memory", input.target_key, input.agent)
@@ -435,9 +463,9 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
     days = was.review_every_days if input.review_every_days is None else input.review_every_days
     if (steward, days) == (was.steward, was.review_every_days):
         return _assigned(await _read_target(org, ns, target), changed=False)
-    if target[0] == "memory" and days > 0 and was.review_every_days == 0:
+    if target[0] != "namespace" and days > 0 and was.review_every_days == 0:
         await _admit_item(org, ns, target)
-    elif target[0] == "memory" and days == 0 and was.review_every_days == 0:
+    elif target[0] != "namespace" and days == 0 and was.review_every_days == 0:
         raise ValidationError(
             "review_every_days: an item not under stewardship needs an interval of "
             f"{rules.MIN_INTERVAL_DAYS} days or more"
@@ -530,14 +558,17 @@ async def _admit_item(org: str, namespace: str, target: _Target) -> None:
     by a few: it bounds what one list derives, and the list reads past it."""
     with own_write_reads():
         rows = await store.namespace_state(org, namespace, _STATE_CAP)
-    if sum(r["target_kind"] == "memory" for r in rows) >= rules.MAX_ITEMS:
+    if sum(r["target_kind"] in _ITEM_KINDS for r in rows) >= rules.MAX_ITEMS:
         raise ValidationError(
             f"{namespace} has {rules.MAX_ITEMS} items under stewardship; end one first"
         )
-    head_key = _head_key(target)
-    head = (await stewardship_heads(org, namespace, [head_key]))[head_key]
+    head = (await _heads(org, namespace, [target]))[target]
     if head.unavailable == "absent":
-        raise NotFoundError(f"no live memory {target[1]} in {namespace}")
+        raise NotFoundError(f"no live {target[0]} {target[1]} in {namespace}")
+    if head.unavailable == "unhashed":
+        raise ValidationError(
+            "a document stored without a content hash takes no steward; write it again"
+        )
     if head.unavailable == "high":
         raise ValidationError("a sensitive memory takes no steward")
     if head.unavailable == "size":
@@ -558,32 +589,38 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     hash. A confirm attests through the verify handler, the other results remove a live
     attestation of that content through it, and only then is the review row appended:
     a failed attestation records no review, and a failed insert after it leaves the
-    item due, where a retry finds the attestation in place and appends. The insert is
+    item due, where a retry finds the attestation in place and appends. A document has
+    no attestation, so its review appends the row and writes nothing else. The insert is
     the call's last statement: the item it answers is built before the insert, from
     what the call read and the row it writes, so a review that was recorded never
     answers a failure that a retry would turn into a second row."""
     target = _target(input)
-    if target[0] != "memory":
-        raise ValidationError("target_kind: a review is of a memory; the namespace takes none")
+    if target[0] == "namespace":
+        raise ValidationError(
+            "target_kind: a review is of a memory or a document; the namespace takes none"
+        )
     if person() is None:
         raise AuthInsufficientError("A review needs an authenticated person.")
     await require_fleet()
     org, ns, key = input.org, input.namespace, target[1]
     with own_write_reads():
         rows = await store.target_events(org, ns, *target, 1)
-    own = [r for r in rows if r["target_kind"] == "memory"]
+    own = [r for r in rows if r["target_kind"] == target[0]]
     assigned = next((_event_assignment(r) for r in own if r["event"] == "assign"), None)
     if assigned is None or assigned.review_every_days == 0:
         raise ValidationError(
             f"{key} is not under stewardship; a namespace admin assigns a review interval first"
         )
-    head_key = _head_key(target)
-    if (await stewardship_heads(org, ns, [head_key]))[head_key].unavailable is not None:
+    live = (await _heads(org, ns, [target]))[target]
+    if live.unavailable is not None:
         raise ValidationError(_UNAVAILABLE.format(key=key))
     fallback = _fallback(rows)
     # Read before the writes: the answer needs it, and no read follows the insert.
     standing = await _standing(org, ns, [assigned.steward, fallback])
-    version = await _attest_or_revoke(input, target)
+    if target[0] == "document":
+        version = _document_version(input, live)
+    else:
+        version = await _attest_or_revoke(input, target)
     newest = next((to_naive_utc(r["at"]) for r in own if r["event"] == "review"), None)
     review = rules.Review(
         result=input.result,
@@ -592,8 +629,8 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
         actor=label_actor(),
         at=rules.next_at(_now_ms(), newest),
     )
-    # The head the review binds: the content `_attest_or_revoke` read strongly, at the
-    # version that holds it.
+    # The head the review binds: the content read strongly (`_attest_or_revoke`, or the
+    # document's head), at the version that holds it.
     head = rules.Head(content_sha256=review.sha256, version=version)
     item = _item(target, assigned, review, head, standing, fallback, naive_utc_now())
     await store.insert_event(
@@ -609,6 +646,19 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
         )
     )
     return StewardshipReviewOutput(item=item)
+
+
+def _document_version(input: StewardshipReviewInput, live: rules.Head) -> int:
+    """Check the content the caller read against the document's live head and answer
+    the row version that holds it. The head was read where the document's last write
+    is, and it is the hash `knowledge.get` served the caller: a document has no
+    attestation, so the review writes nothing to it."""
+    if live.content_sha256 != input.if_match_sha256:
+        raise PreconditionFailedError(
+            "the content changed since it was read; read it again and review what it says",
+            current_sha256=live.content_sha256,
+        )
+    return live.version
 
 
 async def _attest_or_revoke(input: StewardshipReviewInput, target: _Target) -> int:

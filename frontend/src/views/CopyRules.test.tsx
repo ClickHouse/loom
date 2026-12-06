@@ -2,7 +2,8 @@ import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
-import { deleteCopyRule, listCopyRules, setCopyRule, type CopyRule } from "../api/copyRules";
+import { listAuditLog, type AuditEntry } from "../api/audit";
+import { deleteCopyRule, listCopyRules, runCopyRule, setCopyRule, type CopyRule } from "../api/copyRules";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ToastViewport } from "../components/Toast";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
@@ -11,14 +12,21 @@ import { axeViolations } from "../test/axe";
 import { CopyRules } from "./CopyRules";
 
 // The Copy rules page: a namespace's rules with what each selects in words, what the
-// rule's owner, another writer, an admin and a viewer may each do with one, and what the
-// page says with no rule, on a refusal and on a server that does not serve copy rules.
+// rule's owner, another writer, an admin and a viewer may each do with one, what the
+// page says with no rule, on a refusal and on a server that does not serve copy rules, and
+// the records of past previews and runs, read when their section is opened.
 
 vi.mock("../api/copyRules", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/copyRules")>()),
   listCopyRules: vi.fn(),
   setCopyRule: vi.fn(),
   deleteCopyRule: vi.fn(),
+  runCopyRule: vi.fn(),
+}));
+// Past runs reads the audit log: the read is the one the client's own function makes.
+vi.mock("../api/audit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/audit")>()),
+  listAuditLog: vi.fn(),
 }));
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -146,6 +154,7 @@ describe("CopyRules", () => {
       revised: false,
     }));
     vi.mocked(deleteCopyRule).mockImplementation(async (_id, ruleId) => ({ rule_id: ruleId, deleted: true }));
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [], next_cursor: null });
   });
   afterEach(() => {
     cleanup();
@@ -185,8 +194,9 @@ describe("CopyRules", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  // Fails if an empty answer renders a table or two primary buttons, or if the first save
-  // leaves the focus on the page's body.
+  // Fails if an empty answer renders a table or two primary buttons, if Past runs is not
+  // offered or reads before it is opened, or if the first save leaves the focus on the
+  // page's body.
   it("shows the empty state with Add", async () => {
     vi.mocked(listCopyRules).mockResolvedValue({ rules: [] });
     vi.mocked(listMine).mockResolvedValue([{ ...member("viewer"), namespace: "ops" }]);
@@ -196,6 +206,14 @@ describe("CopyRules", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getAllByText(DESCRIPTION)).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Add copy rule" })).toHaveLength(1);
+    // The records of a deleted rule outlive it, so Past runs is offered with no rule listed.
+    const past = screen.getByRole("button", { name: "Past runs" });
+    expect(past).toHaveAttribute("aria-expanded", "false");
+    expect(vi.mocked(listAuditLog)).not.toHaveBeenCalled();
+    await user.click(past);
+    await waitFor(() => expect(vi.mocked(listAuditLog)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(listAuditLog).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
+    expect(await screen.findByText("No previews or runs in the last 90 days.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Add copy rule" }));
     const dialog = await screen.findByRole("dialog", { name: "Add copy rule" });
     expect(await axeViolations(container)).toEqual([]);
@@ -377,5 +395,254 @@ describe("CopyRules", () => {
       await user.keyboard("{Escape}");
     }
     expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a writer who does not own a rule cannot preview it, if the preview opens for
+  // another rule, or if a viewer is offered a preview the server refuses.
+  it("a writer previews any rule and a viewer sees why not", async () => {
+    vi.mocked(runCopyRule).mockResolvedValue({
+      rule_id: "decisions",
+      revision: 1,
+      from_namespace: "platform",
+      conditions_sha256: "c".repeat(64),
+      matched: 0,
+      would_apply: 0,
+      noop: 0,
+      refused: 0,
+      already_copied: 0,
+      truncated: false,
+      reasons: {},
+      rows: [],
+      dry_run: true,
+      applied: 0,
+      failed: 0,
+      pending: 0,
+    });
+    const user = userEvent.setup();
+    page();
+    // Pavel's rule: Olga, a writer, previews it and cannot run it.
+    await user.click(await screen.findByRole("button", { name: "Actions for decisions" }));
+    const preview = await screen.findByRole("menuitem", { name: "Preview…" });
+    expect(preview).not.toHaveAttribute("aria-disabled");
+    await user.click(preview);
+    const dialog = await screen.findByRole("dialog", { name: "Preview copy rule" });
+    expect(await within(dialog).findByText("Nothing new to propose.", { selector: "li" })).toBeInTheDocument();
+    expect(vi.mocked(runCopyRule).mock.calls[0].slice(0, 2)).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      { ruleId: "decisions", limit: 200 },
+    ]);
+    expect(await screen.findByRole("button", { name: "Propose memories" })).toHaveAccessibleDescription(
+      `Only its owner, ${PAVEL}, runs this rule.`,
+    );
+    // The footer's Close, after the dialog's own in its header.
+    await user.click(within(dialog).getAllByRole("button", { name: "Close" })[1]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The page's load and the preview read nothing of the past runs.
+    expect(vi.mocked(listAuditLog)).not.toHaveBeenCalled();
+
+    seed(OLGA, "viewer");
+    await user.click(await screen.findByRole("button", { name: "Actions for runbooks" }));
+    const asViewer = await screen.findByRole("menuitem", { name: "Preview…" });
+    expect(asViewer).toHaveAttribute("aria-disabled", "true");
+    expect(asViewer).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
+    await user.click(asViewer);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(vi.mocked(runCopyRule)).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Past runs: the records the namespace's previews and runs left, under the rules.
+
+const record = (ts: string, actor: string, subject: unknown): AuditEntry => ({
+  ts,
+  event_type: "memory.copy_rule.run",
+  actor,
+  subject: typeof subject === "string" ? subject : JSON.stringify(subject),
+  request_id: `req-${ts}`,
+});
+
+const SUBJECT = {
+  rule_id: "runbooks",
+  revision: 3,
+  conditions_sha256: "c".repeat(64),
+  from_namespace: "ops",
+  dry_run: true,
+  matched: 9,
+  would_apply: 4,
+  applied: 0,
+  failed: 0,
+  noop: 3,
+  refused: 2,
+  already_copied: 0,
+  pending: 1,
+  truncated: false,
+  reasons: { deferred: 1, pending: 2, collision: 2 },
+};
+
+const PAST_HEADS = ["When", "Rule and revision", "By", "Kind", "Proposed", "Held back", "Failed"];
+
+/** The Past runs table's rows, each as its cells' text without the header Click UI repeats
+ *  in a cell for its phone layout, and without the time, which moves with the clock. */
+const pastRows = async () =>
+  within(await screen.findByRole("table", { name: "Past runs" }))
+    .getAllByRole("row")
+    .slice(1)
+    .map((r) =>
+      within(r)
+        .getAllByRole("cell")
+        .map((c, i) => (c.textContent ?? "").replace(PAST_HEADS[i], ""))
+        .slice(1),
+    );
+
+const openPast = async (user: User) => {
+  const toggle = await screen.findByRole("button", { name: "Past runs" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await user.click(toggle);
+  return toggle;
+};
+
+describe("CopyRules: past runs", () => {
+  beforeEach(() => {
+    resetNamespaceRoleCache();
+    seed(OLGA, "viewer");
+    vi.mocked(listMine).mockResolvedValue([]);
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [DECISIONS, RUNBOOKS] });
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [], next_cursor: null });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, myNamespaces: null });
+  });
+
+  // Fails when the page's load makes the read, or the read is not the namespace's run
+  // records of the last 90 days, 50 a page.
+  it("Past runs reads only when opened", async () => {
+    const user = userEvent.setup();
+    const { container } = page();
+    await rowOf("runbooks");
+    expect(vi.mocked(listCopyRules)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listAuditLog)).not.toHaveBeenCalled();
+    const before = Date.now();
+    const toggle = await openPast(user);
+    await waitFor(() => expect(vi.mocked(listAuditLog)).toHaveBeenCalledTimes(1));
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const [scope, asked] = vi.mocked(listAuditLog).mock.calls[0];
+    expect(scope).toEqual({ org: "acme", namespace: "team" });
+    expect(asked).toMatchObject({
+      event_type: "memory.copy_rule.run",
+      limit: 50,
+      fields: ["ts", "actor", "subject", "request_id"],
+    });
+    expect(asked?.cursor).toBeUndefined();
+    const days = (before - new Date(asked?.since ?? "").getTime()) / 86_400_000;
+    expect(days).toBeGreaterThan(89.99);
+    expect(days).toBeLessThan(90.01);
+    // The rules are not read again, and the open section passes axe.
+    expect(vi.mocked(listCopyRules)).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("No previews or runs in the last 90 days.")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+    // Closing drops the records, and each opening reads.
+    await user.click(toggle);
+    expect(screen.queryByText("No previews or runs in the last 90 days.")).toBeNull();
+    await user.click(toggle);
+    await waitFor(() => expect(vi.mocked(listAuditLog)).toHaveBeenCalledTimes(2));
+  });
+
+  // Fails when a column is wrong, a preview is listed as a run, or a record whose subject
+  // cannot be read breaks the list or reads as a row of zeros.
+  it("lists previews and runs with their counts", async () => {
+    vi.mocked(listAuditLog).mockResolvedValueOnce({
+      rows: [
+        record("2026-03-05T12:00:00", OLGA, {
+          ...SUBJECT,
+          dry_run: false,
+          would_apply: 0,
+          applied: 4,
+          failed: 1,
+          applied_rows: [],
+        }),
+        record("2026-03-05T11:00:00", PAVEL, SUBJECT),
+        // A record of a server that only previewed says nothing of writing.
+        record("2026-03-05T10:00:00", PAVEL, {
+          rule_id: "decisions",
+          revision: 1,
+          would_apply: 2,
+          noop: 0,
+          refused: 0,
+        }),
+        record("2026-03-05T09:00:00", OLGA, "not json"),
+        record("2026-03-05T08:00:00", PAVEL, { rule_id: "decisions" }),
+      ],
+      next_cursor: "older",
+    });
+    vi.mocked(listAuditLog).mockResolvedValueOnce({
+      rows: [record("2026-03-04T08:00:00", OLGA, { ...SUBJECT, revision: 2, would_apply: 1 })],
+      next_cursor: null,
+    });
+    const user = userEvent.setup();
+    const { container } = page();
+    const toggle = await openPast(user);
+    const table = await screen.findByRole("table", { name: "Past runs" });
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((h) => h.textContent),
+    ).toEqual(PAST_HEADS);
+    expect(await pastRows()).toEqual([
+      ["runbooks revision 3", OLGA, "Run", "4", "4", "1"],
+      ["runbooks revision 3", PAVEL, "Preview", "4 would be", "4", "0"],
+      ["decisions revision 1", PAVEL, "Preview", "2 would be", "0", "0"],
+      // Unreadable: when and by whom, and nothing else.
+      ["", OLGA, "", "", "", ""],
+      ["", PAVEL, "", "", "", ""],
+    ]);
+    expect(within(table).getAllByRole("row")[1].querySelector("time")).not.toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+
+    // The next, older page is asked for with the cursor, inside the same window, and its
+    // rows follow the ones shown. The last page takes Load more away; the section's
+    // heading takes the focus it held.
+    const more = screen.getByRole("button", { name: "Load more" });
+    more.focus();
+    await user.click(more);
+    await waitFor(() => expect(vi.mocked(listAuditLog)).toHaveBeenCalledTimes(2));
+    const [first, second] = vi.mocked(listAuditLog).mock.calls.map((c) => c[1]);
+    expect(second).toMatchObject({
+      cursor: "older",
+      since: first?.since,
+      limit: 50,
+      event_type: "memory.copy_rule.run",
+    });
+    await waitFor(async () => expect(await pastRows()).toHaveLength(6));
+    expect((await pastRows()).at(-1)).toEqual(["runbooks revision 2", OLGA, "Preview", "1 would be", "4", "0"]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Load more" })).toBeNull());
+    await waitFor(() => expect(toggle).toHaveFocus());
+  });
+
+  // Fails when an empty answer renders a table, or a refusal reads as no runs.
+  it("says when there are none", async () => {
+    const user = userEvent.setup();
+    page();
+    await openPast(user);
+    expect(await screen.findByText("No previews or runs in the last 90 days.")).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Past runs" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    cleanup();
+
+    // A refused read says the server's reason, and Retry reads again.
+    vi.mocked(listAuditLog).mockRejectedValueOnce(
+      new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "this token is narrowed below team" }),
+    );
+    page();
+    await openPast(user);
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("Couldn't load past runs")).toBeInTheDocument();
+    expect(within(alert).getByText(/this token is narrowed below team/)).toBeInTheDocument();
+    expect(screen.queryByText("No previews or runs in the last 90 days.")).toBeNull();
+    // The rules stay listed over it.
+    expect(await rowOf("runbooks")).toBeInTheDocument();
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("No previews or runs in the last 90 days.")).toBeInTheDocument();
   });
 });

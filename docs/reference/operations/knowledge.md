@@ -276,6 +276,7 @@ Fetch a single document by source_uri.
 | `format` | `str \| None` | For a file Loom extracted (knowledge.ingest): the format it was extracted as. |
 | `parser` | `str \| None` | For an extracted file: the extractor's parser and version that read it. |
 | `coverage` | `dict[str, Any] \| None` | For an extracted file: what was extracted (unit, total, extracted, failed, lost). |
+| `content_sha256` | `str \| None` | The hash the document's row stores for its title and text, unchanged by an edit to spacing or line breaks alone. |
 
 ## `knowledge.ingest`
 

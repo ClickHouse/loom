@@ -3628,6 +3628,11 @@ fn knowledge_get() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:coverage"
     );
+    assert_eq!(
+        encoded["content_sha256"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:content_sha256"
+    );
 }
 #[test]
 fn knowledge_outline() {

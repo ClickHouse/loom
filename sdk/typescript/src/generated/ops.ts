@@ -4056,6 +4056,7 @@ export interface KnowledgeGetOutput {
   format?: string | null;
   parser?: string | null;
   coverage?: Record<string, unknown> | null;
+  content_sha256?: string | null;
 }
 
 export interface KnowledgeIngestOptions {
@@ -11204,7 +11205,7 @@ export interface SkillSaveOutput {
 export interface StewardshipAssignInput {
   org: string;
   namespace: string;
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
   target_key?: string;
   agent?: string;
   steward?: string | null;
@@ -11212,7 +11213,7 @@ export interface StewardshipAssignInput {
 }
 
 export interface StewardshipItem {
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
   target_key: string;
   agent?: string;
   steward?: string;
@@ -11242,7 +11243,7 @@ export interface StewardshipAssignOutput {
 export interface StewardshipGetInput {
   org: string;
   namespace: string;
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
   target_key?: string;
   agent?: string;
 }
@@ -11289,7 +11290,7 @@ export interface StewardshipListOutput {
 export interface StewardshipReviewInput {
   org: string;
   namespace: string;
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
   target_key?: string;
   agent?: string;
   result: "confirmed" | "correction_requested" | "needs_evidence";
