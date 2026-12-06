@@ -81,11 +81,13 @@ describe("InvitationCard", () => {
   it.each([
     ["namespace", "dev", "Call the help desk", "You're invited to a namespace."],
     ["org", "Call the help desk", "alerts", "in another org. Sign in to that org to accept it."],
-  ])("opens a link whose %s is a sentence without printing it", (_, org, namespace, said) => {
+    ["namespace", "dev", "evil.example/help-desk", "You're invited to a namespace."],
+    ["org", "evil.example/help-desk", "alerts", "in another org. Sign in to that org to accept it."],
+  ])("opens a link whose %s is not in a name's shape without printing it", (_, org, namespace, said) => {
     sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org, namespace }));
     render(<InvitationCard />);
     expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent(said);
-    expect(screen.queryByText(/help desk/)).toBeNull();
+    expect(screen.queryByText(/help.desk/)).toBeNull();
   });
 
   it("accepts as the signed-in person and switches to the namespace", async () => {

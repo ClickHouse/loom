@@ -7,7 +7,7 @@ import { toast } from "../components/Toast";
 import { dropInviteLink as drop, keptInviteLink, type InviteLink, takeInviteLink } from "../lib/inviteLink";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
-import { isCollectionName } from "../lib/namespace";
+import { isCollectionName, NAMESPACE_NAME } from "../lib/namespace";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
@@ -52,9 +52,9 @@ export function InvitationCard() {
   const shownError = error?.secret === link.secret ? error.text : null;
   // A link to another org is accepted only signed in there: the server refuses it here.
   const elsewhere = Boolean(identity && identity.org !== link.org);
-  // Printed before the server reads the link, so a value that holds whitespace (a sentence
-  // a link made up, though the server may register such a name) is not: the link still opens.
-  const [namespace, org] = [link.namespace, link.org].map((v) => (/\s/.test(v) ? null : v));
+  // Printed before the server reads the link, which anyone can make up, so only a value in the
+  // shape the server gives names is, as in the invitation email: the link still opens.
+  const [namespace, org] = [link.namespace, link.org].map((v) => (NAMESPACE_NAME.test(v) ? v : null));
   const close = () => {
     drop(link.secret);
     setLink(null);

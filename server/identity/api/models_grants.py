@@ -207,9 +207,9 @@ class GrantsInviteInput(BaseModel):
 
     org: str
     namespace: str
-    # The person to give `role`: a handle an account or live grant holds, or an email
-    # verified for one, is granted at once; any other email gets a link, or a grant under
-    # single sign-on only; with no token, any other person is granted as typed.
+    # The person to give `role`: a handle that owns an active namespace or holds a live grant,
+    # or a verified email, is granted; any other email gets a link, or a grant under single
+    # sign-on only; with no token, anyone else is granted as typed.
     to: str = Field(min_length=1, max_length=320)
     # `viewer`, `writer` or `admin`; a code namespace takes only `viewer` and `admin`.
     role: GrantRoleStr
@@ -222,7 +222,7 @@ class GrantsInviteOutput(BaseModel):
     # The role given, as asked.
     role: GrantRoleStr
     # On "granted", the subject the grant is written under: the person's handle as stored
-    # (an account's, or a grant's), or, when none holds it and sign-in is single sign-on
+    # (a namespace's owner, or a grant's), or, when none holds it and sign-in is single sign-on
     # only or the request has no token, `to` as typed.
     subject: str = ""
     # On "invited": the invitation, for grants.cancel_invite.

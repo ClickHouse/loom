@@ -1,7 +1,8 @@
 """grants.{invite,list_invites,cancel_invite,accept_invite} handlers.
 
-`grants.invite` gives a person a role by what an admin knows of them. A handle an
-account or a live grant holds, or an email verified for an account, is granted at once.
+`grants.invite` gives a person a role by what an admin knows of them. A handle that owns
+an active namespace of the org (an account's own, or one registered for that owner) or
+holds a live grant there, or an email verified for an account, is granted at once.
 An email no account holds gets an invitation link, of which Loom keeps only the
 secret's hash. It is emailed when the server has mail settings, and gives its role
 once, to whoever opens it, under the account they sign in with. A password account's
@@ -9,8 +10,8 @@ email is never verified, so this is how a person is reached by email on a server
 without single sign-on. Where sign-in is single sign-on only (`oauth_login_provider =
 "oidc"`), every account's email is verified by the identity provider, so the email is
 granted as typed and reaches that person at their first sign-in, with no link to pass
-on. A handle no account or live grant holds is refused, so a typo is never kept as a
-grant for whoever signs up under it later. A request with no token, which only auth off
+on. Any other handle is refused, so a typo is never kept as a grant for whoever signs up
+under it later. A request with no token, which only auth off
 serves, grants such a handle or email as typed.
 
 An invitation stands on its maker as a delegated token stands on its creator
