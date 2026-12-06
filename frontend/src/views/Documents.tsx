@@ -2017,7 +2017,7 @@ export function Documents() {
               aria-label={previewEntry.original_filename || "document preview"}
               // biome-ignore lint/a11y/noNoninteractiveTabindex: the file scrolls in this box, and the keyboard scrolls it only once it has focus
               tabIndex={0}
-              className="doc-preview-text absolute inset-0 overflow-auto bg-bg"
+              className="doc-preview-text absolute inset-0 overflow-auto bg-surface"
             >
               {previewFile.size > PREVIEW_TEXT_BYTES && (
                 <p className="m-0 px-3 pt-3 text-xs text-text-muted">

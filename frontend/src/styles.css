@@ -1380,11 +1380,7 @@ textarea[aria-invalid="true"]:focus-visible {
     padding: var(--click-card-horizontal-space-md-y) var(--click-card-horizontal-space-md-x);
     border: 1px solid var(--click-card-horizontal-default-color-stroke-default);
     border-radius: var(--click-card-horizontal-radii-all);
-    background: color-mix(
-      in srgb,
-      var(--click-card-horizontal-default-color-background-default) 80%,
-      var(--color-surface-2)
-    );
+    background: var(--click-card-horizontal-default-color-background-default);
     scroll-margin-block: var(--spaces-2);
     content-visibility: auto;
     /* Containment estimates content; row and skeleton heights include padding and borders. */
@@ -1660,9 +1656,9 @@ textarea[aria-invalid="true"]:focus-visible {
       color: var(--click-global-color-text-default);
     }
   }
-  /* A tag: the opaque default Badge's stroke and text on the page's background. */
+  /* A tag: the opaque default Badge's stroke and text, outlined on whatever it sits on. */
   .chip-outline {
-    background: var(--click-global-color-background-default);
+    background: transparent;
     border-color: var(--click-badge-opaque-color-stroke-default);
     color: var(--click-badge-opaque-color-text-default);
   }
