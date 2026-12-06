@@ -521,10 +521,8 @@ class Run:
             # A cell-correct process whose cell row alone was swept.
             return [b for b in found if not (b.cell is None and b.instance_id in watch.cell_ids)]
 
-        # Every live server process reads `enforced` before the last SCIM check and attach
-        # returns: one still on its cached `recording` refuses cell administration, admits
-        # a sign-in without SCIM's provisioning check, and refuses a new org once the
-        # directory answers `serving`.
+        # Wait for every live server process to read `enforced`: on a cached `recording` it
+        # refuses cell administration and new orgs and skips SCIM's provisioning check.
         verdict = await beats.settle(
             _read,
             self.judge_beats("refuse", enforced=True),

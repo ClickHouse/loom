@@ -176,13 +176,16 @@ def judge(
                 Refusal(who, "runs neither loom.cell_self's current nor its next configuration")
             )
             continue
-        # Prepare writes the full set in one transaction: `partial` reads other rows.
+        # Prepare writes the full set in one transaction: `partial` reads other rows, or
+        # rows from before a prepare rerun wrote the missing ones back.
         if b.mode not in cell.MODES:
             out.refusals.append(
                 Refusal(
                     who,
-                    f"reports cell state {b.mode!r}: check that its LOOM_PG_DSN is this "
-                    "cell's Postgres, then run loom doctor with its settings",
+                    f"reports cell state {b.mode!r}: right after a loom cell prepare that "
+                    "wrote missing rows back, rerun attach once it rereads them; otherwise "
+                    "check that its LOOM_PG_DSN is this cell's Postgres, then run loom "
+                    "doctor with its settings",
                 )
             )
             continue

@@ -1374,8 +1374,10 @@ It refuses, before any write, naming each:
   window plus a stopping pod's drain and retirement): a live process with `LOOM_CELL`
   unset or another cell, one without the heartbeat's keys, `marked` false, `router` false
   where `serves` is true, a fingerprint on neither `loom.cell_self` value, a `partial`
-  cell state (prepare writes the full set in one transaction, so it reads other rows; one
-  that serves without its `first` row reports a null router and is booting), several
+  cell state (prepare writes the full set in one transaction, so it reads other rows or
+  rows from before a prepare rerun wrote the missing ones back, and a rerun of attach
+  once it rereads them passes; one that serves without its `first` row reports a null
+  router and is booting), several
   `keys_fp` values, or none live; a booting process (no cell row yet, no mode or `open`
   from a read before prepare, `marked` null, or `router` null where `serves` is true) is
   waited on within `--wait`; in `recording` a stopped process with `LOOM_CELL` unset or

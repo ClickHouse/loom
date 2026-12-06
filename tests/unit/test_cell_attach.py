@@ -157,8 +157,9 @@ def test_a_partial_state_refuses_at_once_before_and_after_the_commit(enforced: b
     ]
     verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=enforced)
     refused = (
-        "reports cell state 'partial': check that its LOOM_PG_DSN is this cell's Postgres, "
-        "then run loom doctor with its settings"
+        "reports cell state 'partial': right after a loom cell prepare that wrote missing "
+        "rows back, rerun attach once it rereads them; otherwise check that its LOOM_PG_DSN "
+        "is this cell's Postgres, then run loom doctor with its settings"
     )
     assert _reasons(verdict) == [
         f"process a: {refused}",
