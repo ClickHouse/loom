@@ -799,7 +799,7 @@ async def _parse_post_image(
     names: set[str] = set()
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
     timed_out = failed = 0
-    over_cap_paths: list[str] = []
+    over_cap_paths: set[str] = set()
     calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:
         source = await _capped_read(read, p, over_cap_paths)
@@ -863,37 +863,34 @@ async def _parse_post_image(
 
 
 def _placed_paths(diff: str) -> set[str]:
-    """The changed files whose added lines a brief places (`impact._new_side`). Another file
-    left unparsed (in a language the call graph is not built for, a test, or one the diff
-    only deletes lines from) leaves no brief line unplaced, so it adds no note, though the
-    functions it adds are then missing from the overlay's seeds and edges."""
+    """The changed files whose added lines a brief places (`impact._new_side`)."""
     from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
 
     return set(new_side_paths(_parse_unified_diff_full(diff)[2]))
 
 
 async def _capped_read(
-    read: Callable[[str], Awaitable[bytes | None]], path: str, over_cap: list[str]
+    read: Callable[[str], Awaitable[bytes | None]], path: str, over_cap: set[str]
 ) -> bytes | None:
     """The post-image of `path`, or None when there is none or it is over
-    `code_ingest_max_file_bytes` (0: no cap); a path over it is appended to `over_cap`. A
-    mirror read raises BlobTooLarge for such a file; a posted one is measured here."""
+    `code_ingest_max_file_bytes` (0: no cap), which adds `path` to `over_cap`. A mirror
+    read raises BlobTooLarge for such a file; a posted one is measured here."""
     from server.code.app.index import gitrepo
 
     cap = settings.code_ingest_max_file_bytes
     try:
         source = await read(path)
+        over = source is not None and bool(cap) and len(source) > cap
     except gitrepo.BlobTooLarge:
-        source = None
-        over_cap.append(path)
-    if source is not None and cap and len(source) > cap:
-        source = None
-        over_cap.append(path)
+        source, over = None, True
+    if over:
+        over_cap.add(path)
+        return None
     return source
 
 
 def _note_left_out(
-    ov: PrOverlay, timed_out: int, failed: int, calls_failed: int, over_cap: list[str]
+    ov: PrOverlay, timed_out: int, failed: int, calls_failed: int, over_cap: set[str]
 ) -> None:
     """`ov.note`: what the overlay left out. A file over the size cap, a parse past its
     limits or one that raised, and calls the extractor could not list, fail the same way for
@@ -901,8 +898,7 @@ def _note_left_out(
     does not list them. A file not reached keeps the overlay out of the cache
     (`load_pr_overlay`)."""
     parts = []
-    # the diff is parsed only when a file is over the cap
-    oversized = len(set(over_cap) & _placed_paths(ov.diff)) if over_cap else 0
+    oversized = len(over_cap & _placed_paths(ov.diff)) if over_cap else 0
     if oversized:
         parts.append(f"{oversized} changed file(s) over code_ingest_max_file_bytes, not parsed")
     if timed_out:
