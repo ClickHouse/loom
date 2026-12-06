@@ -96,23 +96,34 @@ async def _deployment_id(ch: Any) -> str:
     return str(row["deployment_id"])
 
 
-async def refuse_unfinished_erasures(ch: Any, orgs: Sequence[str]) -> None:
+async def refuse_unfinished_erasures(ch: Any, orgs: Sequence[str], since: int | None = None) -> int:
     """An export reads rows an unfinished erasure may still delete, and the target would
-    keep them: finish or settle every erasure of the selected orgs first."""
+    keep them: finish or settle every erasure of the selected orgs first. With `since`,
+    the deployment's time of an earlier read in seconds, an erasure requested since then
+    is refused too, however far it got: it may have deleted rows the export had read.
+    Returns the deployment's time of this read."""
+    now = await ch.query_one("SELECT toUnixTimestamp(now()) AS t")
+    recent = "" if since is None else " OR toUnixTimestamp(requested_at) >= {since:UInt32}"
     rows = await ch.query_all(
-        """
+        f"""
         SELECT toString(id) AS id, org, scope_type, toString(status) AS state
         FROM loom.erasure_requests FINAL
-        WHERE org IN {orgs:Array(String)} AND status != 'completed'
+        WHERE org IN {{orgs:Array(String)}} AND (status != 'completed'{recent})
         """,
-        params={"orgs": list(orgs)},
+        params={"orgs": list(orgs)} | ({} if since is None else {"since": since}),
     )
     if rows:
         listed = ", ".join(f"{r['id']} ({r['org']} {r['scope_type']}, {r['state']})" for r in rows)
+        if since is not None:
+            raise SystemExit(
+                f"erasures requested while the export read reach the selected orgs: {listed}. "
+                "The bundle may hold what they delete: export again once each completes."
+            )
         raise SystemExit(
             f"erasures that have not completed reach the selected orgs: {listed}. "
             "Export once each completes (loom doctor lists failed ones)."
         )
+    return int(now["t"]) if now else 0
 
 
 async def refuse_unpublished_documents(selected: dict[str, list[str]]) -> None:
@@ -602,7 +613,7 @@ async def export(
     """Write the bundle; return its manifest."""
     from server.core import pg
 
-    await refuse_unfinished_erasures(ch, orgs)
+    started = await refuse_unfinished_erasures(ch, orgs)
     source = await _deployment_id(ch)
     p = {"orgs": orgs}
     in_orgs = "WHERE org IN {orgs:Array(String)}"
@@ -640,6 +651,8 @@ async def export(
         # no password (`instance_import._grants`, `_land`).
         keys = _revocation_keys(rows, grants, users, actors | writers)
         _write(w, "revoked", await revocations(ch, keys))
+        # One requested while the sections were read may have deleted rows they hold.
+        await refuse_unfinished_erasures(ch, orgs, since=started)
         left = await _left_behind(ch, orgs, None if namespaces is None else content)
         return w.finish(
             {

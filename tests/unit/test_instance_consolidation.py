@@ -1244,15 +1244,17 @@ async def test_the_export_refuses_before_it_writes(
 ) -> None:
     """An erasure of a selected org that has not completed, an org or a namespace that
     selects nothing, and under the Postgres authority a namespace whose document
-    publications are owed each refuse the export before it writes a bundle."""
+    publications are owed each refuse the export before it writes a bundle; an export that
+    fails after its first section, or that an erasure requested while it read refuses at
+    its end, leaves `--out` empty."""
     from server.cli import instance_export as exp
     from server.core import pg
     from server.knowledge.store import pg_documents
 
-    def erasure(org: str, status: str) -> str:
+    def erasure(org: str, status: str, ago: int = 3600) -> str:
         return (
-            "INSERT INTO loom.erasure_requests (id, org, scope_type, status, version) "
-            f"VALUES (generateUUIDv4(), '{org}', 'org', '{status}', 1)"
+            "INSERT INTO loom.erasure_requests (id, org, scope_type, status, requested_at, "
+            f"version) VALUES (generateUUIDv4(), '{org}', 'org', '{status}', now() - {ago}, 1)"
         )
 
     setup = [
@@ -1298,6 +1300,44 @@ async def test_the_export_refuses_before_it_writes(
     with pytest.raises(SystemExit, match=owed):
         await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
     assert not out.exists()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+
+    # A failure after the first section removes what the export wrote, password hashes
+    # included.
+    async def cut_off(*_: Any) -> Any:
+        assert (out / "namespaces.jsonl.gz").exists()
+        raise RuntimeError("cut off")
+
+    monkeypatch.setattr(exp, "_identity_sections", cut_off)
+    with pytest.raises(RuntimeError, match="cut off"):
+        await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
+    assert list(out.iterdir()) == []
+    # An erasure requested while the export reads refuses it at its end, which removes the
+    # bundle: it may hold what the erasure deletes. One requested before does not.
+    since = await exp.refuse_unfinished_erasures(Local(), ["acme"])
+    assert await exp.refuse_unfinished_erasures(Local(), ["acme"], since=since) >= since
+
+    async def erased_meanwhile(*_: Any) -> Any:
+        setup.append(erasure("acme", "completed", ago=0))
+        return set()
+
+    async def no_users(*_: Any) -> Any:
+        return set(), set()
+
+    async def nothing(*_: Any) -> Any:
+        return []
+
+    monkeypatch.setattr(exp, "_identity_sections", erased_meanwhile)
+    for name, fake in (
+        ("_memories", no_users),
+        ("_documents", nothing),
+        ("_deletion_refusals", nothing),
+        ("revocations", nothing),
+    ):
+        monkeypatch.setattr(exp, name, fake)
+    with pytest.raises(SystemExit, match="erasures requested while the export read"):
+        await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
+    assert list(out.iterdir()) == []
 
 
 async def test_an_account_brought_for_its_row_brings_no_settings(

@@ -37,8 +37,9 @@ search once the embedding worker's next full pass embeds them
    the Postgres memory authority it also refuses while a selected namespace has
    documents waiting for publication.
 2. Stop writes to the source. The bundle holds the rows at the moment each section is
-   read. An erasure the source runs after the export does not reach the bundle: export
-   again, or run the same erasure on the target once the import finishes.
+   read. An erasure requested while the export reads refuses the export at its end,
+   which removes what it wrote. One the source runs after the export does not reach the
+   bundle: export again, or run the same erasure on the target once the import finishes.
 3. Export, on the source:
 
    ```bash
