@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import calendar
-import importlib.util
 import json
 import logging
 from collections.abc import AsyncIterator, Mapping
@@ -124,21 +123,6 @@ def model_missing() -> str | None:
     if isinstance(_client(), FakeLLMClient):
         return f"no key for {settings.conflict_resolver_model}"
     return None
-
-
-def require_numpy() -> None:
-    """Refuse to serve with the resolver on and no numpy installed: a bulk write
-    compares its rows with numpy (`cr.later_close_siblings`) in a fail-open step, so
-    the rows would land unmarked and an update inside a batch would never be judged.
-    Checked at server startup and before `loom instance import` writes a merge, not
-    on every settings load, so the rest of the CLI runs without the `code` extra."""
-    if not settings.memory_conflict_resolver_enabled:
-        return
-    if importlib.util.find_spec("numpy") is None:
-        raise RuntimeError(
-            "the conflict resolver needs numpy: install the `code` extra, or set "
-            "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false"
-        )
 
 
 async def judge(new: cr.Note, peers: list[cr.Note]) -> tuple[dict[str, cr.PeerVerdict], str]:

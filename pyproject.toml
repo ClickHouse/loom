@@ -138,10 +138,9 @@ aws = [
   "boto3>=1.36",
 ]
 # Code intelligence plane: tree-sitter parses C++ for
-# the fast tier, numpy runs the weekly PageRank. numpy also compares a bulk
-# write's rows for the conflict resolver and measures distances under the
-# Postgres memory authority. All imports are lazy: the server boots without
-# these while the code workers stay disabled and the conflict resolver is off.
+# the fast tier, numpy runs the weekly PageRank. Needed only when the code
+# workers / `loom code` CLI are used — all imports are lazy, the server
+# boots without these while the workers stay disabled.
 code = [
   "tree-sitter>=0.23",
   "tree-sitter-cpp>=0.23",

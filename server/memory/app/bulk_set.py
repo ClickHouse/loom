@@ -425,16 +425,14 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
     key live (outside `newest_wins`, which retires the older row itself after the
     insert; `keys_held_elsewhere`). Not under `append_only`, and never for a definition,
     whose key is its identity. Fail-open."""
-    from server.settings import settings
-
-    if not settings.memory_conflict_resolver_enabled or not state.embedding_rows:
-        return
-    # Imported after the setting: nothing the resolver needs can fail a write with it off.
     from server.memory.app.conflicts import namespace_conflict_policy
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.domain.conflict_resolution import later_close_siblings
     from server.memory.store.conflict_resolver import OWED_MARK
+    from server.settings import settings
 
+    if not settings.memory_conflict_resolver_enabled or not state.embedding_rows:
+        return
     try:
         policy = await namespace_conflict_policy(input.org, input.namespace, ch=ch)
         if policy == "append_only":
