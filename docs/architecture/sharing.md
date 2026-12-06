@@ -211,7 +211,7 @@ names the subject as `grants.create` writes it: a handle that is itself another
 account's verified email moves onto that account's handle. Only a verified tie counts
 for an email: a row's `owner_email` and a grant's subject are whatever their writer
 typed, and `namespace.register` takes any owner. A request with no token, which only a
-server with auth off serves, grants every person as typed: no one signs in there to
+server with auth off serves, grants any other person as typed: no one signs in there to
 accept a link. Any other email, one plain address as sign-up checks it (a dot-atom local
 part and a domain IDNA encodes, so no list, display name or comment), gets an
 invitation: a `loom.namespace_invites` row and the link
@@ -230,11 +230,13 @@ no link to pass on. The address is checked as for a link: a list, a display name
 domain without a dot is refused, since no identity provider signs anyone in as it.
 
 For a person whose tokens Loom does not mint at sign-in (an upstream gateway's,
-`loom mint-token`'s, or a trusted caller's on their behalf), an email gets a link too,
-accepted by whoever opens it signed in, and a handle Loom has not seen yet is refused.
-`grants.create` grants either as typed, for a subject the token's minter names. The
-`gateway` identity provider does not mark such a server: a password server with sign-up
-off infers it too, and there a grant by email would reach nobody.
+`loom mint-token`'s, or a trusted caller's on their behalf), a handle Loom has not seen
+yet is refused, and an email gets a link too, accepted by whoever opens it signed in.
+Only an admin through a grant makes one: an admin whose role there is only a token's
+claim is refused, as below. `grants.create` grants either as typed, for a subject the
+token's minter names. The `gateway` identity provider does not mark such a server: a
+password server with sign-up off infers it too, and there a grant by email would reach
+nobody.
 
 The server's mail is no relay for a namespace admin, whom any sign-up can make: it emails
 at most 100 invitations an hour per org, which more sign-ups do not multiply, 20 an hour

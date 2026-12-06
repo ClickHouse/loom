@@ -103,7 +103,7 @@ Give a person a role on a namespace by login handle or email.
 | --- | --- | --- |
 | `outcome` | `Literal['granted', 'invited']` | "granted": the grant is written under `subject`; "invited": no account holds the email, and `link_path` opens the invitation. |
 | `role` | `Literal['viewer', 'writer', 'admin']` | The role given, as asked. |
-| `subject` | `str` | On "granted", the subject the grant is written under: the person's handle as stored (an account's, or a grant's), or, where sign-in is single sign-on only or the request has no token, `to` as typed. |
+| `subject` | `str` | On "granted", the subject the grant is written under: the person's handle as stored (an account's, or a grant's), or, when none holds it and sign-in is single sign-on only or the request has no token, `to` as typed. |
 | `invite_id` | `str` | On "invited": the invitation, for grants.cancel_invite. |
 | `link_path` | `str` | On "invited": the dashboard path that accepts it, its secret in the fragment. |
 | `url` | `str` | On "invited": `link_path` on the server's public_base_url; "" when that is unset. |

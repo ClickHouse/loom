@@ -333,8 +333,8 @@ export function MembersDialog({
     setBusy("__add__");
     setErr(null);
     try {
-      // A person by handle or email is invited: an account is granted at once, any other
-      // email gets a link. A service account, a group or everyone is granted as typed.
+      // A person by handle or email goes through grants.invite, which grants at once or
+      // answers a link. A service account, a group or everyone is granted as typed.
       if (isPersonSpelling(subj)) {
         const out = await invite({ org, namespace }, subj, newRole);
         if (out.outcome === "invited") {

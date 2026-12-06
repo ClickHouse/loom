@@ -222,8 +222,8 @@ class GrantsInviteOutput(BaseModel):
     # The role given, as asked.
     role: GrantRoleStr
     # On "granted", the subject the grant is written under: the person's handle as stored
-    # (an account's, or a grant's), or, where sign-in is single sign-on only or the
-    # request has no token, `to` as typed.
+    # (an account's, or a grant's), or, when none holds it and sign-in is single sign-on
+    # only or the request has no token, `to` as typed.
     subject: str = ""
     # On "invited": the invitation, for grants.cancel_invite.
     invite_id: str = ""
