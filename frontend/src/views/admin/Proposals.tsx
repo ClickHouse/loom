@@ -16,6 +16,7 @@ import {
   type ProposalOrder,
   type Scope,
 } from "../../api";
+import { curatorStatus, type CuratorOpinion } from "../../api/curator";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
@@ -195,6 +196,23 @@ export function ProposalsPanel() {
     [identity.org, identity.namespace, reload, order],
   );
 
+  // What the deployment's model answered about the rows listed, by proposal: one read
+  // beside the list's, for a role that reaches the curator's report. Any other role makes
+  // no call, and a read that fails leaves the rows without the line. The lines on screen
+  // stay until the read answers, so a row changes height once when the list is read again.
+  const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
+  const [opinions, setOpinions] = useState<Map<string, CuratorOpinion>>(new Map());
+  useAbortableEffect(
+    (signal, live) => {
+      const ids = (rows ?? []).map((p) => p.memory_id);
+      if (!readsOpinions || ids.length === 0) return void setOpinions(new Map());
+      curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
+        .then((r) => live() && setOpinions(new Map((r.opinions?.items ?? []).map((o) => [o.memory_id, o]))))
+        .catch(() => live() && setOpinions(new Map()));
+    },
+    [rows, readsOpinions],
+  );
+
   // The key the address names, as the panel opens and as Back or Forward lands on it.
   const [linked, setLinked] = useState(() => ({ key: urlParam("key") }));
   useEffect(() => {
@@ -354,7 +372,13 @@ export function ProposalsPanel() {
           panel.current?.focus();
         }}
       >
-        {review && <ProposalFacts proposal={review.proposal} reader={whoami?.subject ?? ""} />}
+        {review && (
+          <ProposalFacts
+            proposal={review.proposal}
+            reader={whoami?.subject ?? ""}
+            opinion={opinions.get(review.proposal.memory_id)}
+          />
+        )}
         {review?.error ? (
           <p role="alert">{review.error}</p>
         ) : !review?.row ? (
@@ -540,6 +564,7 @@ export function ProposalsPanel() {
                           {canDecide && !inBatch.has(p.memory_id) && (
                             <div className="mt-1 text-xs text-text-muted">{aloneReason(p, perKey)}</div>
                           )}
+                          <ProposalOpinion opinion={opinions.get(p.memory_id)} />
                         </div>
                       ),
                       overflowMode: "wrap",
@@ -584,10 +609,30 @@ function ProposalAdvice({ proposal, className = "" }: { proposal: MemoryProposal
   );
 }
 
+/** The model's opinion on a row, on a line of its own under the advice: the server's words
+ *  for the verdict. A row without an opinion draws nothing. */
+function ProposalOpinion({ opinion }: { opinion: CuratorOpinion | undefined }) {
+  if (!opinion) return null;
+  return (
+    <div className="mt-1 text-xs text-text-muted" data-testid="proposal-opinion">
+      Model opinion: {opinion.verdict.title}
+      {opinion.earlier_guide && ". Given under an earlier guide."}
+    </div>
+  );
+}
+
 /** What the reviewer weighs before the text: the key a decision names, who proposed it,
- *  through which agent, since when, how the graded runs that used its key went, and the
- *  advice on it. */
-function ProposalFacts({ proposal, reader }: { proposal: MemoryProposal; reader: string }) {
+ *  through which agent, since when, how the graded runs that used its key went, the
+ *  advice on it and, for an administrator, the model's opinion. */
+function ProposalFacts({
+  proposal,
+  reader,
+  opinion,
+}: {
+  proposal: MemoryProposal;
+  reader: string;
+  opinion?: CuratorOpinion;
+}) {
   const actor = proposal.actor ?? "";
   const graded = proposal.graded_passes + proposal.graded_fails > 0;
   return (
@@ -619,6 +664,14 @@ function ProposalFacts({ proposal, reader }: { proposal: MemoryProposal; reader:
       {hasAdvice(proposal) && (
         <MetaRow label="Advice">
           <ProposalAdvice proposal={proposal} />
+        </MetaRow>
+      )}
+      {opinion && (
+        <MetaRow label="Model opinion">
+          {opinion.verdict.title}. {opinion.reason.title}.
+          <span className="block text-text-muted">
+            {opinion.earlier_guide && "Given under an earlier guide. "}An opinion is not evidence.
+          </span>
         </MetaRow>
       )}
     </MetaList>
