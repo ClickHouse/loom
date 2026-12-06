@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 from itertools import batched
 from typing import Any
 
-from server.cli.instance_bundle import Bundle, BundleError
+from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
 from server.cli.instance_export import (
     PG_PAGE,
     REFUSAL_COLUMNS,
@@ -51,6 +51,7 @@ from server.cli.instance_plan import (
     landed_row,
     legacy_name,
     plan,
+    proposal_yaml,
     revoked_subject,
     takes_approval,
 )
@@ -65,6 +66,7 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
 from server.memory.domain.memory_types import is_namespace_definition
+from server.memory.domain.provenance import cli_actor
 from server.memory.domain.trust import subject_of
 from server.memory.store.rows import KeyInNamespace, key_in_namespace, parse_memory_value
 
@@ -513,6 +515,12 @@ async def _typed(run: _Run, table: str, rows: list[dict[str, Any]]) -> list[dict
     return out
 
 
+# The owner a landed namespace takes when no one of the bundle lands to own it, whoever
+# runs the import (an operator's CLI, the transfer worker): `_replanned` and the plan tell
+# such a row by it.
+IMPORT_OWNER = cli_actor("instance")
+
+
 class _Run:
     """One run of the import: the plan, the bundle and, for the apply's receipt, what was
     written. The dry run's row checks build one too (`check`)."""
@@ -609,7 +617,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             await run.audit(MERGED, d.target_org, d.target, key)
         return
     recorded = target.landed.get((d.target, key))
-    in_use = SystemExit(f"{d.target_org}/{d.target} is in use on the target: plan again")
+    in_use = TransferRefused(f"{d.target_org}/{d.target} is in use on the target: plan again")
     async with account_change(d.target_org, d.target):
         existing = await namespaces_repo.fetch_row(d.target_org, d.target, ch=run.ch)
         if existing is not None:
@@ -633,7 +641,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             try:
                 await refuse_empowered(run.ch, d.target_org, d.target.lower())
             except HTTPException:
-                raise SystemExit(
+                raise TransferRefused(
                     f"{d.target_org}/{d.target} holds access on the target: plan again"
                 ) from None
         if recorded is None:
@@ -643,7 +651,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             await run.audit(LANDED, d.target_org, d.target, key, created_at=recorded)
         owner = d.target if d.account else (run.subject(d.source_org, row["owner_email"]) or "")
         new = {**row, **_CLEARED, "org": d.target_org, "namespace": d.target}
-        new.update(owner_email=owner or run.actor, updated_at=run.now, created_at=recorded)
+        new.update(owner_email=owner or IMPORT_OWNER, updated_at=run.now, created_at=recorded)
         # Single sign-on here never finishes the source's provisioning of it: that would
         # give back an owner grant the source revoked, since revoked grants do not move.
         new["tags"] = [t for t in new.get("tags") or [] if t != JIT_TAG]
@@ -671,7 +679,7 @@ def _replanned(
         change["join_policy"] = "approval"
     if (
         not d.account
-        and existing.get("owner_email") == run.actor
+        and existing.get("owner_email") == IMPORT_OWNER
         and (owner := run.subject(d.source_org, row["owner_email"]))
     ):
         change["owner_email"] = owner
@@ -1393,6 +1401,76 @@ async def _documents(run: _Run) -> None:
                 )
             )
         run.count(d, "documents")
+
+
+def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> list[str]:
+    """The plan as the dry run prints it, and the transfer worker stores it."""
+    lines: list[str] = []
+    content = carried(bundle)
+    owners = {
+        (r["org"], r["namespace"]): str(r.get("owner_email") or "")
+        for r in bundle.records("namespaces")
+    }
+    subjects = p.subject_map()
+    for d in p.namespaces:
+        land = "skip" if d.action == "skip" else f"{d.action} {d.target_org}/{d.target}"
+        account = f" (account, {d.account})" if d.account else ""
+        done = (d.target, source_key(bundle, d.source_org, d.source)) in targets[d.target_org].done
+        # A row an earlier run wrote (the plan refused any other) keeps an owner it landed,
+        # and takes approval only where it is still open.
+        landed = targets[d.target_org].namespaces.get(d.target) if d.action == "create" else None
+        joins = ""
+        if not done and takes_approval(d, landed):
+            joins = " (lands with self-join by approval: the target org serves others)"
+        note = ""
+        if done:
+            note = " (an earlier run finished it: skipped)"
+        elif d.action != "skip" and (d.source_org, d.source) not in content:
+            note = " (its row only: a bundle that selects it brings its content)"
+        owner = owners.get((d.source_org, d.source), "")
+        kept = landed is not None and landed.get("owner_email") != IMPORT_OWNER
+        if d.action == "create" and not (
+            d.account or done or kept or subjects.get((d.source_org, owner))
+        ):
+            note += " (owned by the import: no owner lands)"
+        lines.append(f"  namespace {d.source_org}/{d.source} → {land}{account}{joins}{note}")
+    for s in p.subjects:
+        to = f" → {s.target}" if s.action in ("map", "claim") else ""
+        note = f"  [{s.note}]" if s.note else ""
+        lines.append(f"  subject {s.source_org}/{s.subject}: {s.action}{to}{note}")
+    if n := bundle.rows("blacklist"):
+        lines.append(
+            f"  refusals: {n} source pattern(s), each on the created namespaces above that it "
+            "reaches; a merge refuses the rows it brings by them"
+        )
+    if n := bundle.rows("memory_refusals"):
+        lines.append(
+            f"  deletion refusals: {n} source row(s), each with the namespace it reaches once "
+            "its content lands; a merge stores only a named user's, and the receipt counts the "
+            "rest as deletion_refusals_left_out"
+        )
+    for section in ("service_accounts", "bots", "connected_accounts"):
+        if n := bundle.rows(section):
+            lines.append(f"  {section}: {n} to set up again on the target (listed by --apply)")
+    left = bundle.manifest["left_behind"]
+    counted: dict[str, int] = {}
+    for r in left["rows"]:
+        counted[r["kind"]] = counted.get(r["kind"], 0) + int(r["n"])
+    for kind in ("code_repos", "knowledge_sources"):
+        if n := len(left[kind]):
+            lines.append(f"  left behind: {kind}: {n} to register again")
+    for kind, n in sorted(counted.items()):
+        lines.append(f"  left behind: {kind}: {n} row(s)")
+    if p.problems:
+        lines.append(f"{len(p.problems)} problem(s): the plan is refused")
+        for problem in p.problems:
+            lines.append(f"  ✗ {problem}")
+        if p.proposals:
+            lines.append("map entries that settle them (edit, add to --map, plan again):")
+            lines.append(proposal_yaml(p))
+        return lines
+    lines.append(f"plan {p.digest}")
+    return lines
 
 
 async def apply(
