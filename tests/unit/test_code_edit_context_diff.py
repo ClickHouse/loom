@@ -15,6 +15,11 @@ from tests.unit.code_edit_fakes import GET_IN_X, EditRepo, code_plane_on, edit_r
 from tests.unit.code_fixtures import repo_config
 
 
+def _changed(path: str) -> str:
+    """A diff that rewrites line 3 of `path`."""
+    return f"--- a/{path}\n+++ b/{path}\n@@ -3 +3 @@\n-x\n+y\n"
+
+
 def _read(out) -> list[str]:
     """The names a diff's answer read, then the ones it listed to send next."""
     return [t.name for t in out.edit_targets] + out.names_not_read
@@ -116,12 +121,12 @@ def test_a_diff_is_sent_alone(other) -> None:
 
 def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
     deleted = "--- a/gone.py\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x = 1\n"
-    makefile = "--- a/Makefile\n+++ b/Makefile\n@@ -3 +3 @@\n-x\n+y\n"
+    makefile = _changed("Makefile")
     renamed = "diff --git a/a.py b/b.py\nsimilarity index 100%\nrename from a.py\nrename to b.py\n"
     for diff in (deleted, makefile, renamed, "not a diff"):
         with pytest.raises(ValidationError, match="changes no line of a file it keeps"):
             run_edit_context(EditRepo([]), diff=diff)
-    docs = "--- a/docs/a.md\n+++ b/docs/a.md\n@@ -3 +3 @@\n-x\n+y\n"
+    docs = _changed("docs/a.md")
     with pytest.raises(ValidationError, match="changes only files the index reads no definit"):
         run_edit_context(EditRepo([]), diff=docs)
 
@@ -142,11 +147,7 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     language it recorded for a file it holds, else by the path and the ingest's denylist.
     A templated manifest, a YAML only its text marks as one, reads by its recorded
     language."""
-
     monkeypatch.setattr(settings, "code_ingest_denylist_builtin", True)
-
-    def changed(path: str) -> str:
-        return f"--- a/{path}\n+++ b/{path}\n@@ -3 +3 @@\n-x\n+y\n"
 
     template = "deploy/c/templates/pod.yaml"
     lang = detect_lang(template, b"apiVersion: v1\nkind: Pod\nname: {{ .Values.name }}\n")
@@ -155,37 +156,32 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     skipped += ["vendor/lib/x.go", "web/app.min.js"]  # files the ingest's denylist refuses
     read = ["pkg/a/x.py", "cmake/x.cmake", "CMakeLists.txt", "web/a.ts", template]
     read += ["web/api.generated.ts"]  # refused only as generated: the ingest declares it
-    diff = "".join(changed(p) for p in skipped + read)
+    diff = "".join(_changed(p) for p in skipped + read)
     out = run_edit_context(EditRepo([GET_IN_X], langs={template: lang}), diff=diff)
     assert _read(out) == [f"{p}:3" for p in read]
     # a path a `path:line` name cannot spell names no line at all
-    assert changed_line_names(changed("Makefile")) == []
+    assert changed_line_names(_changed("Makefile")) == []
     # nine docs hunks ahead of the code: the read still goes to the code's line
     docs = "--- a/docs/a.md\n+++ b/docs/a.md\n" + "".join(
         f"@@ -{n} +{n} @@\n-a\n+b\n" for n in range(1, 18, 2)
     )
-    out = run_edit_context(EditRepo([GET_IN_X]), diff=docs + changed("pkg/a/x.py"))
+    out = run_edit_context(EditRepo([GET_IN_X]), diff=docs + _changed("pkg/a/x.py"))
     assert [t.name for t in out.edit_targets] == ["pkg/a/x.py:3"]
     assert not out.names_not_read
 
 
 def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) -> None:
-
     entry = repo_config(path_prefixes=("src/",), exclude=("src/gen/**",))
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: entry)
 
-    def changed(path: str) -> str:
-        return f"--- a/{path}\n+++ b/{path}\n@@ -3 +3 @@\n-x\n+y\n"
-
-    diff = "".join(changed(p) for p in ["utils/tool.py", "src/gen/api.py", "src/app.py"])
+    diff = "".join(_changed(p) for p in ["utils/tool.py", "src/gen/api.py", "src/app.py"])
     assert _read(run_edit_context(EditRepo([]), diff=diff)) == ["src/app.py:3"]
-    outside = changed("utils/tool.py")
+    outside = _changed("utils/tool.py")
     with pytest.raises(ValidationError, match="a path the repository entry leaves out"):
         run_edit_context(EditRepo([]), diff=outside)
 
 
 def test_names_past_the_listed_bound_are_counted() -> None:
-
     count = 8 + DIFF_NAMES_LISTED + 5
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * count, 2))
     out = run_edit_context(
