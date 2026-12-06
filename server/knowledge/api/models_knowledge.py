@@ -21,6 +21,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
@@ -55,6 +56,14 @@ class KnowledgeAddInput(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it.
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # An https link to where the document came from, with a host and no user name, at
+    # most 2,048 characters: stored in `metadata` as `source_link` and never fetched.
+    # A write that omits it stores a document with none.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # When the document's source last changed: ISO 8601 with an offset, from 1970 up
+    # to 2100, stored in UTC in `metadata` as `source_modified_at`. A write that omits
+    # it stores a document with none, dated by its write time.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Original file bytes (base64), preserved alongside extracted text so
     # users can download exactly what they uploaded.
     original_bytes_b64: str | None = None
@@ -329,6 +338,10 @@ class _KnowledgeBulkEntry(BaseModel):
     description: str = ""
     tags: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # As `knowledge.add`'s: an https link to where the document came from.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # As `knowledge.add`'s: when the document's source last changed, with an offset.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
 
 
 class KnowledgeBulkAddInput(BaseModel):
@@ -912,6 +925,12 @@ class KnowledgeIngestInput(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # Free-form JSON stored with the document and every chunk.
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # As `knowledge.add`'s: an https link to where the document came from, stored in
+    # `metadata` as `source_link` and never fetched.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # As `knowledge.add`'s: when the document's source last changed, ISO 8601 with an
+    # offset, stored in UTC in `metadata` as `source_modified_at`.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Publish only if the source's live revision is this one (0: no live document);
     # unset publishes over whatever is live.
     expected_revision: int | None = Field(default=None, ge=0)

@@ -2893,6 +2893,18 @@ pub struct KnowledgeAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub source_link: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_modified_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub original_bytes_b64: Option<Option<String>>,
     #[serde(
         default,
@@ -2936,6 +2948,8 @@ impl KnowledgeAddInput {
             description: None,
             tags: None,
             metadata: None,
+            source_link: None,
+            source_modified_at: None,
             original_bytes_b64: None,
             original_filename: None,
             blob_content_type: None,
@@ -2966,6 +2980,22 @@ impl KnowledgeAddInput {
     }
     pub fn metadata(mut self, metadata: std::collections::HashMap<String, Value>) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+    pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
+        self.source_link = Some(Some(source_link.into()));
+        self
+    }
+    pub fn source_link_null(mut self) -> Self {
+        self.source_link = Some(None);
+        self
+    }
+    pub fn source_modified_at(mut self, source_modified_at: impl Into<String>) -> Self {
+        self.source_modified_at = Some(Some(source_modified_at.into()));
+        self
+    }
+    pub fn source_modified_at_null(mut self) -> Self {
+        self.source_modified_at = Some(None);
         self
     }
     pub fn original_bytes_b64(mut self, original_bytes_b64: impl Into<String>) -> Self {
@@ -24864,6 +24894,18 @@ pub struct KnowledgeBulkEntry {
         deserialize_with = "present_value"
     )]
     pub metadata: Option<std::collections::HashMap<String, Value>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_link: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_modified_at: Option<Option<String>>,
 }
 impl KnowledgeBulkEntry {
     pub fn new(content: impl Into<String>, source_uri: impl Into<String>) -> Self {
@@ -24874,6 +24916,8 @@ impl KnowledgeBulkEntry {
             description: None,
             tags: None,
             metadata: None,
+            source_link: None,
+            source_modified_at: None,
         }
     }
     pub fn title(mut self, title: impl Into<String>) -> Self {
@@ -24890,6 +24934,22 @@ impl KnowledgeBulkEntry {
     }
     pub fn metadata(mut self, metadata: std::collections::HashMap<String, Value>) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+    pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
+        self.source_link = Some(Some(source_link.into()));
+        self
+    }
+    pub fn source_link_null(mut self) -> Self {
+        self.source_link = Some(None);
+        self
+    }
+    pub fn source_modified_at(mut self, source_modified_at: impl Into<String>) -> Self {
+        self.source_modified_at = Some(Some(source_modified_at.into()));
+        self
+    }
+    pub fn source_modified_at_null(mut self) -> Self {
+        self.source_modified_at = Some(None);
         self
     }
 }
@@ -25950,6 +26010,18 @@ pub struct KnowledgeIngestInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub source_link: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_modified_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub expected_revision: Option<Option<Integer>>,
     #[serde(
         default,
@@ -25993,6 +26065,8 @@ impl KnowledgeIngestInput {
             description: None,
             tags: None,
             metadata: None,
+            source_link: None,
+            source_modified_at: None,
             expected_revision: None,
             allow_partial: None,
             options: None,
@@ -26023,6 +26097,22 @@ impl KnowledgeIngestInput {
     }
     pub fn metadata(mut self, metadata: std::collections::HashMap<String, Value>) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+    pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
+        self.source_link = Some(Some(source_link.into()));
+        self
+    }
+    pub fn source_link_null(mut self) -> Self {
+        self.source_link = Some(None);
+        self
+    }
+    pub fn source_modified_at(mut self, source_modified_at: impl Into<String>) -> Self {
+        self.source_modified_at = Some(Some(source_modified_at.into()));
+        self
+    }
+    pub fn source_modified_at_null(mut self) -> Self {
+        self.source_modified_at = Some(None);
         self
     }
     pub fn expected_revision(mut self, expected_revision: impl Into<Integer>) -> Self {
@@ -33008,6 +33098,18 @@ pub struct KnowledgeUpsertInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub source_link: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_modified_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub original_bytes_b64: Option<Option<String>>,
     #[serde(
         default,
@@ -33051,6 +33153,8 @@ impl KnowledgeUpsertInput {
             description: None,
             tags: None,
             metadata: None,
+            source_link: None,
+            source_modified_at: None,
             original_bytes_b64: None,
             original_filename: None,
             blob_content_type: None,
@@ -33081,6 +33185,22 @@ impl KnowledgeUpsertInput {
     }
     pub fn metadata(mut self, metadata: std::collections::HashMap<String, Value>) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+    pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
+        self.source_link = Some(Some(source_link.into()));
+        self
+    }
+    pub fn source_link_null(mut self) -> Self {
+        self.source_link = Some(None);
+        self
+    }
+    pub fn source_modified_at(mut self, source_modified_at: impl Into<String>) -> Self {
+        self.source_modified_at = Some(Some(source_modified_at.into()));
+        self
+    }
+    pub fn source_modified_at_null(mut self) -> Self {
+        self.source_modified_at = Some(None);
         self
     }
     pub fn original_bytes_b64(mut self, original_bytes_b64: impl Into<String>) -> Self {

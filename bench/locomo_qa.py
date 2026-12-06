@@ -77,6 +77,7 @@ try:
         identical_share,
         labels_by_key,
         measurement_fields,
+        printed_lines,
     )
     from bench._gate import majority_label as _gate_majority_label
     from bench.answer_scoring import (
@@ -101,6 +102,7 @@ except ModuleNotFoundError:  # `python bench/x.py` puts bench/ itself on sys.pat
         identical_share,
         labels_by_key,
         measurement_fields,
+        printed_lines,
     )
     from _gate import majority_label as _gate_majority_label  # type: ignore[no-redef]
     from answer_scoring import (  # type: ignore[no-redef]
@@ -617,6 +619,7 @@ class QuestionResult:
     # Agreement and Cohen's kappa over the sample land in the summary, so an
     # accuracy is printed next to how much of it the judge can move.
     second_judge_label: str = ""
+    ingest_errors: int = 0
 
 
 @dataclass
@@ -1425,8 +1428,11 @@ def _text_key(r: dict[str, str]) -> tuple[str, str]:
 
 
 def paired_compare(rows_a: list[dict[str, str]], rows_b: list[dict[str, str]]) -> dict[str, Any]:
-    """Paired judge-accuracy delta (B minus A) over questions present in both
-    files, clustered by conversation for the bootstrap; flips listed both ways.
+    """Paired judge-accuracy delta (B minus A) over the questions both row
+    lists hold, clustered by conversation for the bootstrap; flips listed both
+    ways. `--compare` publishes it only for two files that hold the same
+    questions: a question one file holds and the other lacks is an item with
+    no result, and the comparison is withheld (`compare_command`).
 
     Rows pair by (sample_id, question_index); when none do (a file whose
     sample_id column holds a per-run namespace), they pair by
@@ -1622,22 +1628,48 @@ async def fetch_provenance(
 
 
 def compare_command(path_a: str, path_b: str, args: argparse.Namespace | None = None) -> int:
+    """`--compare A.csv B.csv`: the paired report of two runs, by the state of
+    the pair (`bench/_gate.py`). The CSVs carry no plan, so the inventory is
+    the union of the two files' questions, and a question one file lacks
+    withholds the comparison. A row whose conversation's ingest failed
+    (`ingest_errors`) is a broken run of its file. Withheld: `paired_by` and
+    the gate's record. Published: `paired_compare` over the rows the gate
+    paired, so the report and the verdict read the same questions."""
     rows_a, rows_b = _load_rows(path_a), _load_rows(path_b)
     report = paired_compare(rows_a, rows_b)
-    if args is not None and getattr(args, "gate", False):
-        # The verdict every accuracy gate reads — the paired
-        # clustered bootstrap over the per-question MAJORITY labels (the
-        # `repeat_labels` cells when the CSVs carry them), the flip rate
-        # beside it, and pass|fail|unresolved against the measured band.
-        key = ("sample_id", "question_index") if report["paired_by"] == "sample_id" else "question"
-        gate = gate_from_args(
-            args,
-            labels_by_key(rows_a, key=key),
-            labels_by_key(rows_b, key=key),
-            clusters=group_by(rows_a, key=key, field="sample_id"),
+    # The gate reads the per-question MAJORITY labels (the `repeat_labels`
+    # cells when the CSVs carry them), resampling whole conversations.
+    key = (
+        ("sample_id", "question_index")
+        if report["paired_by"] == "sample_id"
+        else ("question_index", "question")
+    )
+
+    def key_of(r: dict[str, str]) -> tuple[str, ...]:
+        return tuple(str(r.get(k, "")) for k in key)
+
+    def broken(rows: list[dict[str, str]]) -> dict[Any, str]:
+        return {key_of(r): "failed_ingest" for r in rows if int(r.get("ingest_errors") or 0) > 0}
+
+    gate = gate_from_args(
+        args or argparse.Namespace(),
+        labels_by_key(rows_a, key=key),
+        labels_by_key(rows_b, key=key),
+        clusters=group_by(rows_a, key=key, field="sample_id"),
+        broken_a=broken(rows_a),
+        broken_b=broken(rows_b),
+    )
+    if gate.verdict == "withheld":
+        report = {"paired_by": report["paired_by"]}
+    elif gate.excluded:
+        # The report reads the rows the gate paired, so the two agree: a
+        # question the gate excluded is in neither.
+        kept = set(gate.keys)
+        report = paired_compare(
+            [r for r in rows_a if key_of(r) in kept], [r for r in rows_b if key_of(r) in kept]
         )
-        report["gate"] = gate.as_dict()
-        print("\n".join(gate.lines()))
+    report["gate"] = gate.as_dict()
+    print("\n".join(printed_lines(gate, args)))
     print(json.dumps(report, indent=1))
     return 0
 
@@ -1663,6 +1695,20 @@ async def provenance_command(path_a: str, path_b: str, out: str) -> int:
         )
     )
     return 0
+
+
+def stamp_conversation(
+    rows: list[QuestionResult], sample_id: str, namespace: str, builds: list[ConversationBuild]
+) -> None:
+    """What every question row of one conversation carries beside its answer.
+    `sample_id` is the dataset's: answer_question knows only the namespace,
+    which carries a per-run nonce, so fresh runs pair. `ingest_errors` is the
+    error count of the conversation's build, the receipt `--compare` reads as
+    a failed ingest; a reused namespace has no build in this run and reads 0."""
+    errors = next((len(b.errors) for b in builds if b.namespace == namespace), 0)
+    for r in rows:
+        r.sample_id = sample_id
+        r.ingest_errors = errors
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -1835,10 +1881,7 @@ async def run(args: argparse.Namespace) -> int:
                         return runs[0] if len(runs) == 1 else fold_repeats(runs)
 
                 conv_results = await asyncio.gather(*(_guarded(i, q) for i, q in qs))
-                # answer_question knows only the namespace, which carries a per-run
-                # nonce; the row's sample_id is the dataset's, so fresh runs pair.
-                for r in conv_results:
-                    r.sample_id = sample_id
+                stamp_conversation(conv_results, sample_id, namespace, builds)
                 results.extend(conv_results)
                 agg = aggregate(list(conv_results))
                 print(
@@ -2241,7 +2284,9 @@ def main() -> int:
         help="no ingest: paired A/B of two result CSVs — accuracy delta B−A, "
         "cluster-bootstrap CI, exact sign test on the flips, per-category counts, "
         "same-context flips; rows pair by (sample_id, question_index) or, across "
-        "fresh namespaces, by question text.",
+        "fresh namespaces, by question text. Withheld, with no accuracy or delta, when "
+        "the files hold different questions or too many rows of one come from a failed "
+        "ingest (--gate-failure-limit); --gate adds the statistical verdict block.",
     )
     p.add_argument(
         "--provenance",
