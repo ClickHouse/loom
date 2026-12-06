@@ -25,8 +25,10 @@ from server.tasks.domain.session_runs import PASS_AGENT
 
 # The `source_trace` of the fact an accepted draft becomes, before its candidate id.
 TRACE = "curator:"
-# The refusals `memory.set` raises before it inserts a row.
-_REFUSED_BEFORE_INSERT = frozenset({"PRECONDITION_FAILED", "PINNED_CONFLICT", "BLACKLISTED"})
+# The refusal codes a draft's write can meet, each raised before `memory.set` inserts a row.
+_REFUSED_BEFORE_INSERT = frozenset(
+    {"PRECONDITION_FAILED", "PINNED_CONFLICT", "BLACKLISTED", "LOCKED"}
+)
 
 
 async def require_fleet() -> None:
@@ -149,12 +151,15 @@ def require_stored(answer: MemorySetOutput) -> None:
     )
 
 
-def stored_nothing(refusal: Exception) -> bool:
-    """Whether a refused promotion is known to have stored no row under the draft's key:
-    a refusal `memory.set` raises before its insert, or `require_stored` after its
-    answer. Any other failure leaves the write's outcome unknown."""
+def outcome_known(refusal: Exception) -> bool:
+    """Whether a refused promotion left no insert on its way. `memory.set` raises its
+    refusal codes before its insert and checks a text against the namespace's deletions
+    before each insert it sends, and `require_stored` raises after the write's answer.
+    Any other failure leaves the write's outcome unknown."""
     if isinstance(refusal, PreconditionFailedError):
         return True
+    if isinstance(refusal, ValidationError):
+        return refusal.extra.get("reason") == "forgotten"
     detail = getattr(refusal, "detail", None)
     return isinstance(detail, dict) and detail.get("code") in _REFUSED_BEFORE_INSERT
 

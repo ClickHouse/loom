@@ -394,14 +394,14 @@ async def _promote(
             assert uncertain is not None  # private reviews hold the evidence writer fence
             uncertain(True)
         try:
-            # A refused write (a row now under a draft's key, the blacklist, a pinned
-            # conflict, a text another row states) bubbles up and the candidate stays
-            # pending.
+            # A refused write (a row now under a draft's key, a lock on it, the blacklist,
+            # a pinned conflict, a text a deletion refuses or another row states) bubbles
+            # up and the candidate stays pending.
             await _do_promote(input.org, input.namespace, promoted, input.approver, input.reason)
-        except (HTTPException, PreconditionFailedError) as refusal:
-            # Known to have stored no row: the org's writer fence is released now. Only
-            # a write of unknown outcome leaves it to expire.
-            if uncertain is not None and curator_draft_review.stored_nothing(refusal):
+        except (HTTPException, PreconditionFailedError, ValidationError) as refusal:
+            # No insert is on its way: the org's writer fence is released now. Only a
+            # write of unknown outcome leaves it to expire.
+            if uncertain is not None and curator_draft_review.outcome_known(refusal):
                 uncertain(False)
             raise
         if curator_draft:

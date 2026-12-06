@@ -541,7 +541,7 @@ A draft is an answer the curator wrote to a question several people asked, from 
 - A service account that promotes is refused with 403 `AUTH_INSUFFICIENT`.
 - One review of a draft runs at a time: a second answers 503 `OVERLOADED` while the first holds the draft's claim.
 - A draft is decided once. A decided draft answers its status to a repeat of the same decision and 409 `PRECONDITION_FAILED` to the other one. Its `promoted` or `rejected` row is what records that the question was drafted, and a later draft of the same question is a new candidate that names it in `redraft_of`.
-- A refusal writes nothing.
+- Each of these refusals is raised before the write: it stores no memory row and no decision row.
 
 ### The fact
 
@@ -559,7 +559,22 @@ A promotion writes the draft through `memory.set` as the curator's namespace-wid
 
 A `memory.bulk_set` entry sets `grounding` and `evidence` on the row it writes, so neither column proves that a review accepted a row.
 
-A refusal of the write leaves the draft pending: a row now under the key (409 `PRECONDITION_FAILED`), a blacklisted value, a conflict with a pinned fact, or a text that a row of the namespace already states. `memory.set` merges such a text into that row and stores nothing under the draft's key, so the review answers 409 `PRECONDITION_FAILED`, naming that row's key when the reviewer may read it. None of these refusals keeps the lease that serializes the private candidate writes of the org, so the next review, redaction or erasure proceeds at once. A review that stopped after the write and before the decision row completes on a repeat: a live row of the curator that carries the draft's trace and content hash is taken as written, and the repeat records the decision without a second write. Rejecting a draft writes no memory.
+A refusal of the write leaves the draft pending and records no decision:
+
+| The write is refused by                                               | The review answers                                 |
+| --------------------------------------------------------------------- | -------------------------------------------------- |
+| A row now under the key                                               | 409 `PRECONDITION_FAILED`                          |
+| A row under the key that is locked `read_only` and holds another text | 423 `LOCKED`                                       |
+| A blacklisted value                                                   | 422 `BLACKLISTED`                                  |
+| A conflict with a pinned fact                                         | 409 `PINNED_CONFLICT`                              |
+| A text that is, or contains, a value deleted in the namespace         | 422 `VALIDATION_FAILED` with `reason: "forgotten"` |
+| A text that a row of the namespace already states                     | 409 `PRECONDITION_FAILED`                          |
+
+Deleting an accepted fact makes its text a deleted value ([refusal](../features/memory/conflicts-and-refusal.md#refusal-the-blacklist)), so a later draft that restates it is refused: reject that draft.
+
+`memory.set` merges a text that a row already states into that row and stores nothing under the draft's key. The review's answer names that row's key when the reviewer may read it. The merge itself is recorded: it adds one `conflict.merge` count to `loom.memory_drops`, and under the `auto_reinforce` [conflict policy](../features/memory/conflicts-and-refusal.md#namespace-conflict-policy), the default, it records one `evidence` usage event on that row when the reviewer may read it. A repeat of the promotion records both again.
+
+None of these refusals keeps the lease that serializes the private candidate writes of the org, so the next review, redaction or erasure proceeds at once. A review that stopped after the write and before the decision row completes on a repeat: a live row of the curator that carries the draft's trace and content hash is taken as written, and the repeat records the decision without a second write. Rejecting a draft writes no memory.
 
 ### Redaction and erasure
 

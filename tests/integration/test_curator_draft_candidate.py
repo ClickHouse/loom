@@ -257,6 +257,56 @@ def test_a_key_that_now_holds_a_row_refuses_and_the_draft_stays_pending(
     assert done["new_status"] == "rejected"
 
 
+def test_a_locked_row_under_the_key_refuses_and_the_draft_stays_pending(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Fails when a draft replaces a locked row under its key, or the lock's refusal
+    keeps the next review of a private candidate in the org out."""
+    space = _Namespace(control_plane_url, "draft-locked")
+    cid = _seed(ch_client, space.org, space.ns)
+    sha = space.drafts(space.alice)[0]["content_sha256"]
+    held = {"agent": "loom-curator", "memory_key": KEY}
+    space.ok(space.writer, "memory.set", value="Returns need a receipt.", **held)
+    assert space.ok(space.writer, "memory.lock", reason="legal hold", **held)["locked"]
+
+    refused = space.post(
+        space.alice, "learnings.review", candidate_id=cid, decision="promote", approved_sha256=sha
+    )
+    assert refused.status_code == 423, refused.text
+    assert refused.json()["detail"]["code"] == "LOCKED"
+    assert space.candidate(ch_client, cid)[0] == "pending"
+    got = space.ok(space.viewer, "memory.get", **held)
+    assert got["value"] == "Returns need a receipt."
+    done = space.ok(space.robot, "learnings.review", candidate_id=cid, decision="reject")
+    assert done["new_status"] == "rejected"
+
+
+def test_a_redraft_of_a_deleted_fact_refuses_and_the_draft_stays_pending(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Fails when a draft that restates a fact deleted in the namespace is written, or
+    the deletion's refusal keeps the next review of a private candidate in the org out."""
+    space = _Namespace(control_plane_url, "draft-forgotten")
+    first = _seed(ch_client, space.org, space.ns)
+    sha = space.drafts(space.alice)[0]["content_sha256"]
+    space.ok(
+        space.alice, "learnings.review", candidate_id=first, decision="promote", approved_sha256=sha
+    )
+    space.ok(space.writer, "memory.delete", agent="loom-curator", memory_key=KEY)
+    assert space.facts(ch_client) == []
+    again = _seed(ch_client, space.org, space.ns)
+
+    refused = space.post(
+        space.alice, "learnings.review", candidate_id=again, decision="promote", approved_sha256=sha
+    )
+    assert refused.status_code == 422, refused.text
+    detail = refused.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("VALIDATION_FAILED", "forgotten")
+    assert space.candidate(ch_client, again)[0] == "pending" and space.facts(ch_client) == []
+    done = space.ok(space.robot, "learnings.review", candidate_id=again, decision="reject")
+    assert done["new_status"] == "rejected"
+
+
 def test_a_text_another_row_states_refuses_and_the_draft_stays_pending(
     control_plane_url: str, ch_client: Any
 ) -> None:

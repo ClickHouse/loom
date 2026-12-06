@@ -36,6 +36,7 @@ from server.memory.app import (
     learnings,
     write,
 )
+from server.memory.domain import lock
 from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
     CURATOR_DRAFT_MIGRATION,
@@ -43,6 +44,7 @@ from server.memory.domain.definitions import (
     PRIVATE_CANDIDATE_KINDS,
 )
 from server.memory.store import learnings as repository
+from server.memory.store import refusals
 from server.memory.store.history import HistoryTarget
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
@@ -400,17 +402,25 @@ def _refused(status: int, code: str) -> HTTPException:
         _refused(409, "PRECONDITION_FAILED"),
         _refused(409, "PINNED_CONFLICT"),
         _refused(422, "BLACKLISTED"),
+        lock.refusal(SimpleNamespace(memory_key=KEY), "value", op="memory.set", mode="read_only"),
+        refusals._refused(),
     ],
-    ids=["a row now under the key", "a pinned conflict", "the blacklist"],
+    ids=[
+        "a row now under the key",
+        "a pinned conflict",
+        "the blacklist",
+        "a locked row under the key",
+        "a text a deletion refuses",
+    ],
 )
 async def test_a_refused_write_releases_the_writer_fence(
-    review: dict[str, Any], refusal: HTTPException
+    review: dict[str, Any], refusal: Exception
 ) -> None:
     """Fails when a refusal `memory.set` raises before its insert decides the draft, or
     leaves the org's writer fence to expire: until it does, every other write of a
     private candidate in the org is refused, a rejection of this draft included."""
     review["refusal"] = refusal
-    with pytest.raises(HTTPException) as refused:
+    with pytest.raises(type(refusal)) as refused:
         await decide(ALICE, approved_sha256=SHA)
     assert refused.value is refusal
     assert len(review["writes"]) == 1 and not review["decisions"]
@@ -423,8 +433,12 @@ async def test_a_refused_write_releases_the_writer_fence(
 
 @pytest.mark.parametrize(
     "failure",
-    [RuntimeError("the connection dropped"), _refused(503, "BACKEND_UNAVAILABLE")],
-    ids=["a dropped connection", "an unavailable backend"],
+    [
+        RuntimeError("the connection dropped"),
+        _refused(503, "BACKEND_UNAVAILABLE"),
+        ValidationError("the value cannot be stored"),
+    ],
+    ids=["a dropped connection", "an unavailable backend", "a refusal of no known kind"],
 )
 async def test_a_write_of_unknown_outcome_keeps_the_writer_fence(
     review: dict[str, Any], failure: Exception
