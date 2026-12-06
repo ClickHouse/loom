@@ -136,6 +136,10 @@ class _Repo:
         self.coverage_asked: list[list[str]] = []
         self.edge_limits: list[int] = []
 
+    async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+        # the rows are the running parser's, re-extracted in full
+        return {"extractor_stamp_symbol": {"value": stage_stamps()["symbol"]}}
+
     async def symbols_by_name(self, org, ns, name, *, limit=50):
         return [self.seed] if name == self.seed["qualified_name"] else []
 
@@ -203,6 +207,7 @@ def intel(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "code_namespace", "n")
     for h in (graph, impact, gate):
         monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
+    impact._SYMBOL_STAGE_CACHE.clear()
 
     async def no_dispatch(*a, **k):
         return []
@@ -486,7 +491,9 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
         if unread:
             repo.all_state = unreadable  # type: ignore[method-assign]
         out = await _impact(impact, repo, diff=diff, new_side_sha="c" * 40)
-        return [c for c in out.causes if c == "unmapped_changes"]
+        return [c for c in out.causes if c in ("unmapped_changes", "placement_pending")]
+
+    pending = ["unmapped_changes", "placement_pending"]
 
     assert await causes(member) == []
     assert await causes(functions(199) + member) == []  # 200 files, all read
@@ -494,12 +501,12 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     assert await causes(member, filler=2000) == ["unmapped_changes"]
     assert await causes(member, structs=1999) == []
     assert await causes(member, structs=2000) == ["unmapped_changes"]
-    assert await causes(member, stamp="an older parser") == ["unmapped_changes"]
-    assert await causes(member, unread=True) == ["unmapped_changes"]
+    assert await causes(member, stamp="an older parser") == pending
+    assert await causes(member, unread=True) == pending
     # a re-extraction of the symbol stage the state records (an older build's, during an
     # upgrade) rewrites rows under the recorded stamp; one of another stage does not
     migrating = '{"target": "t", "cursor": 3, "stages": ["%s"]}'
-    assert await causes(member, detail=migrating % "symbol") == ["unmapped_changes"]
+    assert await causes(member, detail=migrating % "symbol") == pending
     assert await causes(member, detail=migrating % "chunk") == []
     # one that names no known stage heals them all; a detail that is no JSON object reads
     # as one under way
@@ -508,16 +515,19 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
         '{"target": "t", "stages": 3}',
         '{"target": "t", "stages": ["x"]}',
     ):
-        assert await causes(member, detail=detail) == ["unmapped_changes"]
+        assert await causes(member, detail=detail) == pending
     for detail in ("not json", "[]", "3"):
-        assert await causes(member, detail=detail) == ["unmapped_changes"]
+        assert await causes(member, detail=detail) == pending
     # an unreadable state's answer is kept `PROBE_ERROR_TTL_S`, the state read again after
     # it; a readable one is kept for the cache's own TTL
     monkeypatch.setattr(impact, "PROBE_ERROR_TTL_S", 0.0)
-    assert await causes(member, unread=True) == ["unmapped_changes"]
+    assert await causes(member, unread=True) == pending
     assert await causes(member, cached=True) == []
+    assert await causes(member, stamp="an older parser") == pending
+    assert await causes(member, cached=True) == pending
+    # with re-extraction off the rows never change, so no later call places the line
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", False)
     assert await causes(member, stamp="an older parser") == ["unmapped_changes"]
-    assert await causes(member, cached=True) == ["unmapped_changes"]
 
 
 def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:

@@ -729,6 +729,24 @@ class _ImpactCalls(_Calls):
         return {**out, **self.extra} if op == "code.impact" else out
 
 
+@pytest.mark.asyncio
+async def test_a_placement_held_back_for_a_re_extraction_is_a_failed_read() -> None:
+    """While the namespace's rows are re-extracted impact places no line: the brief is
+    served unsettled and not stored, so a read after the re-extraction places them."""
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_ImpactCalls(causes=["unmapped_changes", "placement_pending"]),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    secs = payload["sections"]
+    assert rb.failed_reads(secs) == ["symbols:code.impact:placement_pending"]
+    assert "placement_pending" not in secs["symbols"]["causes"]
+    verdict, why = rb.brief_verdict({n: secs[n] for n in ("paths", "symbols")})
+    assert verdict == "unsettled" and "symbols:unmapped_changes" in why
+
+
 @pytest.mark.parametrize(
     ("causes", "failed"),
     [

@@ -67,6 +67,7 @@ from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain.index.epistemic import (
     CAUSE_NEW_SIDE_FAILED,
+    CAUSE_PLACEMENT_PENDING,
     CAUSE_TRUNCATED,
     CAUSE_UNMAPPED,
 )
@@ -412,7 +413,7 @@ async def _symbols_section(
     failed: list[str],
     kinds: dict[str, str],
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """(the section, the rows the claims and records are read for): the functions impact
+    """(the section, the rows the claims and records are read for): the definitions impact
     touched, the first `MAX_SYMBOL_ROWS` of them with their callers. The wiring the PR adds
     among them is shown as counts (`_collapse`), not rows, and read for all the same. An
     open PR's diff is its head's, which the index rows are not at, so nothing folds.
@@ -437,10 +438,12 @@ async def _symbols_section(
         else await _collapse(rows, fn_rows, ids, facts.added, inp, repo, shown_failed)
     )
     causes = [str(c) for c in (impact.get("causes") or [])]
-    # a read of the new side that failed is a read that raised: a later build may read it
-    if CAUSE_NEW_SIDE_FAILED in causes:
-        causes.remove(CAUSE_NEW_SIDE_FAILED)
-        failed.append(f"code.impact:{CAUSE_NEW_SIDE_FAILED}")
+    # a read of the new side that failed, or a placement held back while the rows are
+    # re-extracted, is a read a later build may make
+    for cause in (CAUSE_NEW_SIDE_FAILED, CAUSE_PLACEMENT_PENDING):
+        if cause in causes:
+            causes.remove(cause)
+            failed.append(f"code.impact:{cause}")
     drifted = sum(1 for p in inp.drifted if kinds.get(p))
     if drifted:
         causes.append(f"{DRIFTED}:{drifted}")

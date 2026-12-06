@@ -62,6 +62,7 @@ from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import (
     CAUSE_NEW_SIDE_FAILED,
     CAUSE_NEW_SIDE_UNREAD,
+    CAUSE_PLACEMENT_PENDING,
     CAUSE_UNMAPPED,
 )
 from server.code.domain.index.epistemic import envelope as _envelope
@@ -226,11 +227,11 @@ async def _diff_seeds(
     ids the walk seeds, the definitions the diff touches and those of its files as
     code.test_gate reads them: classes included, the index's rows only, none of a test
     file; the causes that say a changed line was not placed, `new_side_unread`,
-    `new_side_failed` and `unmapped_changes`). The changed lines narrow whole files to the
-    functions actually edited, which is what makes this sharper than a flat file-level
-    reaching set; the functions an open PR adds are seeds the index lacks, appended as
-    tier `overlay`. A line the diff adds is placed on its new side (`_new_side`), read
-    from an open PR's overlay or at `new_side_sha`."""
+    `new_side_failed`, `unmapped_changes` and `placement_pending`). The changed lines
+    narrow whole files to the functions actually edited, which is what makes this sharper
+    than a flat file-level reaching set; the functions an open PR adds are seeds the index
+    lacks, appended as tier `overlay`. A line the diff adds is placed on its new side
+    (`_new_side`), read from an open PR's overlay or at `new_side_sha`."""
     with code_span("impact.diff_parse") as sp:
         hunks, _, changes = _parse_unified_diff_full(in_diff) if in_diff else ({}, {}, {})
         span_attrs(sp, results=len(hunks))
@@ -281,6 +282,8 @@ async def _diff_seeds(
     # functions are then a floor
     if unmapped:
         causes.append(CAUSE_UNMAPPED)
+        if not current and settings.code_extractor_rechunk_enabled:
+            causes.append(CAUSE_PLACEMENT_PENDING)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.
     gate_rows = (

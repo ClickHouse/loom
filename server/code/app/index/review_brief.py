@@ -20,18 +20,18 @@ tokens, truncated}`:
 
 - `paths` — the class of every changed path and whether
                 the change is test-only;
-- `symbols`   — the functions the hunks touch, with hop-1 call sites and
+- `symbols`   — the definitions the hunks touch, with hop-1 call sites and
                 weekly fan-in; the wiring the PR adds that nothing but a registry
                 or its own class reaches (`WIRING_KINDS`) is a count per kind in
                 `collapsed`, not a row, and is claimed like any other row;
 - `tests`     — the first tests code.test_gate lists for the diff, one per test
                 with the reason it is there and how many were left out; a coverage
-                claim per touched function and setting, with the claim's strongest
+                claim per touched definition and setting, with the claim's strongest
                 evidence tier and only the tests of that tier; and the test file this
                 PR's fingerprint belongs in;
 - `settings`  — the facts of every setting the diff declares, changes in the
                 history file or uses in a new stateless test;
-- `history`   — each touched function's regression record;
+- `history`   — each touched definition's regression record;
 - `blame`     — the merged PRs that last touched the lines this PR deleted
                 at the parent of the merge commit;
 - `qa`        — the tracker record at the PR and its symbols, when bound;
@@ -81,7 +81,7 @@ logger = logging.getLogger(__name__)
 # builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
 # a brief of this version by its own rules, so a new cause ships its reading there first
 # (rolling-upgrades rule 103).
-PAYLOAD_VERSION = 4
+PAYLOAD_VERSION = 5
 
 SECTION_ORDER: tuple[str, ...] = (
     "paths",
@@ -684,8 +684,8 @@ BriefVerdict = Literal[
 ]
 BRIEF_VERDICTS: tuple[BriefVerdict, ...] = get_args(BriefVerdict)
 # The causes a build adds when a fan-out cap, or a request the op refuses (`refused`),
-# left subjects out: `not_claimed:<n>` on `tests` (touched functions and settings no
-# coverage claim was read for), `not_read:<n>` on `symbols` (touched functions past
+# left subjects out: `not_claimed:<n>` on `tests` (touched definitions and settings no
+# coverage claim was read for), `not_read:<n>` on `symbols` (touched definitions past
 # `MAX_SYMBOL_ROWS`), `history`, `settings` and `blame`.
 NOT_CLAIMED = "not_claimed"
 NOT_READ = "not_read"
@@ -719,7 +719,7 @@ def brief_verdict(
 ) -> tuple[BriefVerdict, list[str]]:
     """(verdict, causes) of a brief over every section it holds, served or not, in order:
 
-    - `gaps`: a touched function or setting is uncovered, a touched function has a
+    - `gaps`: a touched definition or setting is uncovered, a touched definition has a
       regression record, a setting CI randomizes, or a design decision to read against
       the diff (`rationale` says `check`); the causes name each, as the `decisions`
       key that holds it or `rationale_check`;

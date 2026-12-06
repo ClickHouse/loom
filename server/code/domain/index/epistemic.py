@@ -73,6 +73,11 @@ CAUSE_NEW_SIDE_UNREAD = "new_side_unread"
 # later call may read (a git call that raised, a mirror not ready, a parse the window did
 # not run or that could not run here); `new_side_unread` is also named.
 CAUSE_NEW_SIDE_FAILED = "new_side_failed"
+# code.impact's diff shape, with `unmapped_changes`. No line was placed because the
+# namespace's rows are not yet the running parser's (its symbol stage is re-extracting, or
+# its state could not be read), and `code_extractor_rechunk_enabled` is on: a later call
+# may place them.
+CAUSE_PLACEMENT_PENDING = "placement_pending"
 # code.test_gate only. No verified coverage run measured a touched definition: its status
 # comes from the static graph, which cannot show that no test runs it.
 CAUSE_NO_COVERAGE = "no_coverage"

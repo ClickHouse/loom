@@ -1661,7 +1661,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`verdict_causes` names each check that did not, and "
         "`tests:cooccurrence_only:<n>` for claims on a co-changed test). "
         "`sections` paths (class of every changed file; verdict "
-        "test_only | no_src | src), symbols (touched functions with hop-1 "
+        "test_only | no_src | src), symbols (touched definitions with hop-1 "
         "callers and fan-in; the registrations, factories, constructors and "
         "one-line definitions the PR adds that nothing else calls are counts "
         "in `collapsed`), "

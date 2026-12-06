@@ -250,7 +250,8 @@ values are tried in this order:
     definition that the brief does not exempt (below), and `symbols:new_side_unread` for
     a changed source file whose new side impact did not read to place the lines the diff
     adds (below), with `symbols:code.impact:new_side_failed` when that read failed and a
-    later read may succeed;
+    later read may succeed, and `symbols:code.impact:placement_pending` when impact
+    placed no line while the namespace's rows are re-extracted (below);
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
     side and the commit the index rows are at;
   - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
@@ -538,12 +539,17 @@ uncovered one answers `gaps`.
   re-extracts after a parser change, `code.impact` places no line (the namespace's
   recorded `symbol` stage stamp is not the running one, or the state cannot be read, or
   the state records a re-extraction of the symbol stage under way; the state is read at
-  most five minutes late). An older build serving beside this one during an upgrade is a
-  known gap: the rows it writes before it records a re-extraction, and those of the
-  commits it ingests, are its parser's under this build's stamp, so in those files a
-  line of a nested type's body may be placed on the class around it until the file is
+  most five minutes late). It then names `placement_pending` beside `unmapped_changes`,
+  and a review brief built then is served and not stored, so a read after the
+  re-extraction builds it again; a read that rebuilds a brief of an older payload version
+  in that window marks the row as tried (above), and that brief keeps its old answer
+  until a build of a higher version. An older build serving beside this one during an
+  upgrade is a known gap: the rows it writes before it records a re-extraction, and those
+  of the commits it ingests, are its parser's under this build's stamp, so in those files
+  a line of a nested type's body may be placed on the class around it until the file is
   extracted again. With `code_extractor_rechunk_enabled` off the stamp never moves, so a
-  namespace indexed by an older parser places no line until it is re-extracted.
+  namespace indexed by an older parser places no line until it is re-extracted, and
+  names no `placement_pending`.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.
