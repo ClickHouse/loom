@@ -176,7 +176,7 @@ def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             finished.update((id(row), _with_ids(row, lenders)) for row in named)
     # A name the tiers scope apart (an index written by an older converter scopes a Go
     # name by its module path): the rows no key matched pair by the name below their
-    # first scope and their kind, in the file, one row in each tier.
+    # module scope and their kind, in the file, one row in each tier.
     unpaired_parsers = _by_scoped_name(
         named for key, named in parsers.items() if key not in compilers
     )
@@ -193,13 +193,17 @@ def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _by_scoped_name(
     groups: Iterable[list[dict[str, Any]]],
 ) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
-    """The rows of `groups` by (path, kind, the qualified name below its first scope:
-    `svc.store::DB::Get` and `example.com/svc/store::DB::Get` are both `DB::Get`)."""
+    """The rows of `groups` whose name starts with a module scope, by (path, kind, the
+    name below it): `svc.store::DB::Get` and `example.com/svc/store::DB::Get` are both
+    `DB::Get`. A first scope with no `.` or `/` (a C++ class or namespace, `A::size`)
+    names part of the definition, so that row is left out."""
     out: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for named in groups:
         for row in named:
-            scoped = str(row.get("qualified_name") or "").split("::", 1)[-1]
-            out.setdefault((str(row["path"]), str(row.get("kind") or ""), scoped), []).append(row)
+            scope, sep, scoped = str(row.get("qualified_name") or "").partition("::")
+            if sep and ("." in scope or "/" in scope):
+                key = (str(row["path"]), str(row.get("kind") or ""), scoped)
+                out.setdefault(key, []).append(row)
     return out
 
 

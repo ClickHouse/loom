@@ -7,6 +7,8 @@ import asyncio
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from server.settings import settings
 
 FUNCS = [
@@ -328,12 +330,20 @@ def test_tiers_that_scope_a_name_apart_join_by_the_name_below_the_scope():
     assert cache_put["symbol_id"] == "p3" and not cache_put.get("tier_ids")
 
 
-def test_a_stale_compiler_row_of_another_class_lends_nothing_to_a_new_one():
-    """`A::size` the compiler last saw and `B::size` the parser reads now are two
-    definitions: the new one keeps its own name and ids."""
+@pytest.mark.parametrize(
+    ("new", "stale"),
+    [
+        ("app::B::size", "app::A::size"),  # in a namespace
+        ("B::size", "A::size"),  # an out-of-class method outside any namespace
+        ("b::f", "a::f"),  # a free function moved to another namespace
+    ],
+)
+def test_a_stale_compiler_row_of_another_scope_lends_nothing_to_a_new_one(new, stale):
+    """What the compiler last saw and what the parser reads now are two definitions:
+    the new one keeps its own name and ids."""
     rows = [
-        _scoped("p1", "app::B::size", "treesitter", 10, 20, "new"),
-        _scoped("c1", "app::A::size", "scip", 10, 18, "old"),
+        _scoped("p1", new, "treesitter", 10, 20, "new"),
+        _scoped("c1", stale, "scip", 10, 18, "old"),
     ]
 
     class _Rows:
@@ -343,7 +353,7 @@ def test_a_stale_compiler_row_of_another_class_lends_nothing_to_a_new_one():
     from server.code.app.symbol.resolve import _symbols_at_location
 
     (size,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", "app/jobs.cc", 15))
-    assert (size["symbol_id"], size["qualified_name"]) == ("p1", "app::B::size")
+    assert (size["symbol_id"], size["qualified_name"]) == ("p1", new)
     assert not size.get("tier_ids")
 
 
