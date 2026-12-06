@@ -123,9 +123,16 @@ test("a run after a cd names the folder it changed to, and no other change of fo
     'cd p"k"g',
     "pushd pkg",
     "popd",
-    // Behind a lone `&` a cd is no first word, and it changes the folder.
+    // The word changes the folder wherever it stands in its simple command.
     "sleep 9 & cd pkg",
+    "sleep 9 & pushd pkg",
+    "sleep 9 & popd",
+    'sleep 9 & "cd" pkg',
     "cat log.txt | sort &cd pkg",
+    "ls | cd pkg",
+    "builtin cd pkg",
+    "command cd pkg",
+    "! cd pkg",
   ]) {
     assert.deepEqual(runs(`mytool a; ${change}; mytool b`), [run("mytool", ["a"])], change);
   }
@@ -215,8 +222,9 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "if true; then\n  mytool --pretty b\nfi",
     "while read f; do mytool $f; done",
     "A=1 if mytool b",
-    // After a cd that ends the read, too.
+    // After a cd that ends the read, too, and behind a lone `&`.
     "cd $D; for f in b c; do mytool --pretty $f; done",
+    "true & while read f & do true; mytool --pretty $f; wait & done",
   ]) {
     assert.deepEqual(runs(`mytool a; ${rest}\nmytool z`), [], rest);
   }

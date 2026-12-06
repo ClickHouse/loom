@@ -35,11 +35,11 @@
 // outside quotes but for a redirect between descriptors or to the null
 // device, and has 24 words at most. The list is walked as the plugin's other
 // readers walk it (`listParts` in lib/shell-command.mjs). After a `cd` to one
-// plain path the runs are that folder's (`dir`); after any other `cd`, one
-// in a pipeline or behind a lone `&` among them, a `pushd` or a `popd` the
-// rest of the call is not read. A run is noted where its folder is the checkout's own (`place`): in
-// the checkout of the row the session read, and in no other checkout under
-// it.
+// plain path the runs are that folder's (`dir`); after a simple command
+// that holds any other `cd`, a `pushd` or a `popd` as a word, wherever it
+// stands in it, the rest of the call is not read. A run is noted where its
+// folder is the checkout's own (`place`): in the checkout of the row the
+// session read, and in no other checkout under it.
 //
 // The program is the first word after the variable assignments: a bare name
 // with no dot, or the module of `python -m` or `pypy -m`, where the
@@ -178,10 +178,9 @@ const BODY_WORD = /^[A-Za-z_][\w.-]*$/;
 const MODULE_OPTION = /^-[A-Za-z]*?m/;
 // The one operand of a `cd` whose folder is read.
 const PLAIN_PATH = /^[\w./][\w./+@-]*$/;
-// A command that changes the folder, where the walk did not follow it.
+// A word that changes the folder, where the walk did not follow it: after
+// `builtin`, behind a `&` or a `|`, or in quotes it is no first word.
 const MOVES = new Set(["cd", "pushd", "popd"]);
-// One of them as a word of a part: behind a lone `&` it is no first word.
-const MOVE_WORD = /(?:^|[\s;&|])(?:cd|pushd|popd)(?:\s|$)/;
 const MAX_CALL = 64 * 1024;
 const MAX_WORDS = 24;
 // The programs a session's state holds, the runs of each, and the names that
@@ -279,22 +278,22 @@ function withoutComments(text) {
 
 /** The simple commands of `text`, a shell call without its here-document
  *  bodies and comments: the words of each one's first stage, whether it is
- *  `read`, whether a command behind its lone `&` changes the folder
- *  (`moves`), and the folder the `cd`s before it changed to, each to one
- *  plain path (`cwd`, as `listParts` gives it); null for a call that is not
- *  read. */
+ *  `read`, whether a word of it changes the folder (`moves`), and the folder
+ *  the `cd`s before it changed to, each to one plain path (`cwd`, as
+ *  `listParts` gives it); null for a call that is not read. */
 function simpleCommands(text) {
   const open = unquotedText(text);
   if (open === null || /[(){}]/.test(open) || OPEN_PIPE.test(open)) return null;
   // Over the whole list: the walk below ends at a `cd` it does not follow.
-  const firsts = splitOutsideQuotes(text, LIST_SEPARATORS).map((seg) =>
+  const firsts = splitOutsideQuotes(text, [...LIST_SEPARATORS, "&", "|"]).map((seg) =>
     shellWords(seg).find((word) => !ASSIGNMENT.test(word)),
   );
   if (firsts.some((word) => KEYWORDS.has(word))) return null;
   return listParts(text, (dir) => PLAIN_PATH.test(dir)).map(({ part, cwd }) => {
     const stage = splitOutsideQuotes(part, ["|"])[0];
-    const whole = unquotedText(part);
-    const moves = whole.includes("&") && MOVE_WORD.test(whole);
+    const moves = splitOutsideQuotes(part, ["&", "|"])
+      .flatMap(shellWords)
+      .some((word) => MOVES.has(word));
     return { words: shellWords(stage), read: !/[&<>]/.test(unquotedText(stage)), cwd, moves };
   });
 }
@@ -330,7 +329,7 @@ export function runs(command) {
       ),
     );
     // The folder of what follows is known only after a `cd` to one plain path.
-    if (MOVES.has(all[0]) || moves) break;
+    if (moves) break;
     const run = read ? runOf(all) : null;
     if (run) found.push(cwd ? { ...run, dir: path.posix.normalize(cwd) } : run);
   }

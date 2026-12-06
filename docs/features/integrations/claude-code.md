@@ -2083,9 +2083,10 @@ In a call that is read:
 - a simple command of more than 24 words is no run;
 - a run is noted where its folder is in the checkout of the row the session read. Its
   folder is the command's, or the one a `cd` of the call to one plain path changed to.
-  After any other `cd`, a `pushd` or a `popd`, the rest of the call is not read. A `cd`
-  in a pipeline is such a one: it changes no folder. So is one of the three words in a
-  simple command that holds a lone `&` (`sleep 9 & cd pkg`);
+  After a simple command that holds any other `cd`, a `pushd` or a `popd` as a word, the
+  rest of the call is not read, wherever the word stands: after another word
+  (`builtin cd pkg`), in quotes, behind a `&` (`sleep 9 & cd pkg`) or in a pipeline,
+  where it may change no folder;
 - a run in another checkout under that one is not noted. A folder that holds a `.git`,
   and every folder below it, is a submodule's, a worktree's or another clone's.
 
