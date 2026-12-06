@@ -30,6 +30,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   and code retrieval as an optional service and check that agents actually call it.
 - [Resume an AI agent after a crash](trace-and-resume.md#resume-an-ai-agent-after-a-crash).
   Retry a committed item and check that its result is stored once.
+- [Run a document worker beside an account host](document-worker-beside-a-host.md).
+  Sync an agent's documents through the host's tool channel, with no credential in the worker.
 
 ## Evaluate a workflow
 

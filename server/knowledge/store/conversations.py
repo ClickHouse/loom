@@ -251,6 +251,7 @@ class StoredMessage(BaseModel):
 
     role: str
     content: str
+    user_id: str = "-"
     run_id: str
     ts: datetime
     saved_at: datetime | None = None
@@ -281,6 +282,7 @@ async def message_state(
             SELECT count() AS n,
                    argMax(role, ts) AS role,
                    argMax(content, ts) AS content,
+                   argMax(user_id, ts) AS last_user_id,
                    argMax(run_id, ts) AS run_id,
                    max(ts) AS last_ts,
                    max(saved_at) AS last_saved_at,
@@ -306,6 +308,7 @@ async def message_state(
     return StoredMessage(
         role=str(row["role"]),
         content=str(row["content"]),
+        user_id=str(row.get("last_user_id") or "-"),
         run_id=str(row["run_id"]),
         ts=row["last_ts"],
         saved_at=row.get("last_saved_at"),
@@ -329,6 +332,17 @@ class StoredEmbedding(BaseModel):
     foreign: int
     # Include retired versions: a repair must replace them even on a slower clock.
     version_ts: datetime | None = None
+    # Replacement-key-wide (any agent) counts for loom.conversation_embeddings,
+    # whose ORDER BY (org, namespace, embedding_model, thread_id, msg_id) omits agent.
+    key_current: int = 0
+    key_foreign: int = 0
+    # Another agent's live row under this key that holds a different turn. Two
+    # agents that logged the identical turn share one row, which is no conflict;
+    # the row matches at either excerpt length, as the peer reconcile does. A peer's
+    # different turn that is exactly this turn's first 240 characters under the
+    # same msg_id reads as the same turn too: msg_ids are client-chosen, and that
+    # collision is accepted rather than refusing every pre-upgrade shared turn.
+    key_other_agent: int = 0
 
 
 async def embedding_state(
@@ -340,6 +354,7 @@ async def embedding_state(
     *,
     user_id: str,
     embedding_model: str,
+    excerpt: str,
     ch: _CHClient | None = None,
 ) -> StoredEmbedding:
     """Whether the message has an embedding row under `embedding_model`, and how
@@ -353,6 +368,15 @@ async def embedding_state(
                            AND embedding_dim > 0) AS current,
                    countIf(live AND (NOT is_saved OR user_id != {uid:String})) AS unsaved,
                    countIf(live AND user_id NOT IN ('-', '', {uid:String})) AS foreign,
+                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
+                           AND embedding_dim > 0) AS key_current,
+                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
+                           AND user_id NOT IN ('-', '', {uid:String})) AS key_foreign,
+                   countIf(agent != {agent:String} AND tombstoned_at IS NULL
+                           AND embedding_model = {model:String}
+                           AND content_excerpt NOT IN ({excerpt:String},
+                               substringUTF8({excerpt:String}, 1, {short:UInt32})))
+                           AS key_other_agent,
                    maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts
             FROM loom.conversation_embeddings FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
@@ -366,6 +390,9 @@ async def embedding_state(
                 "mid": msg_id,
                 "uid": user_id,
                 "model": embedding_model,
+                "excerpt": excerpt,
+                # A row an earlier build wrote holds the shorter cut.
+                "short": _SHORT_EXCERPT_CHARS,
             },
         )
     if not row:
@@ -375,6 +402,9 @@ async def embedding_state(
         unsaved=int(row["unsaved"]),
         foreign=int(row["foreign"]),
         version_ts=row.get("version_ts"),
+        key_current=int(row.get("key_current") or 0),
+        key_foreign=int(row.get("key_foreign") or 0),
+        key_other_agent=int(row.get("key_other_agent") or 0),
     )
 
 

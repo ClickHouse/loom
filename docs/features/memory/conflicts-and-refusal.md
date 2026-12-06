@@ -53,7 +53,10 @@ refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisi
 A `definition` row is identified by its key too, and is judged against no row under
 another key: no write-time verdict, no supersession by the value-update pass, the
 `newest_wins` named-fact path or a templated pair inside one batch, and no conflict mark.
-`memory.consolidate` never takes it and the conflict resolver never judges one. Its
+`memory.consolidate` never takes it and the conflict resolver never judges one. Two
+definitions under different keys that hold one name with different text are listed by
+`memory.definitions.disputes`, which prefers neither and marks no row
+([definitions that differ](../../concepts/identities-and-namespaces.md#definitions-that-differ)). Its
 namespace-wide row is revised only by a write of that row: a write of its key by another
 identity does not retire it, and a negative outcome's quarantine skips it. A
 `memory.bulk_set` entry whose value is byte-identical to a live row of the same agent and
@@ -348,11 +351,14 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.dedup_resolve`             | admin  | `keep_canonical`, `keep_duplicate` or `keep_both` for one pair, named by the `canonical_id` and `duplicate_id` that `memory.dedup_list` returns; `confirm_canonical_key` repeats the canonical row's key. |
 | `memory.dedup_collapse`            | writer | Every pair of a namespace (or key `prefix`) onto its canonical; no LLM; `dry_run` by default.                                                                                                             |
 | `memory.resolve_orphan_duplicates` | writer | Re-activate duplicates whose canonical is gone; `dry_run` to preview.                                                                                                                                     |
-| `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` to preview.                                                                                                                      |
+| `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` previews at the same LLM cost.                                                                                                   |
 
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
 `memory.consolidate` makes one LLM call per cluster, skips rows younger than
 `min_age_seconds` (default one hour), and records lineage ([history and provenance](./history-and-provenance.md#lineage)).
+A `dry_run` call makes the same LLM call per cluster, writes no memory and records no
+consolidation run. A merging call asks the model again, so its merges can differ from the
+preview.
 
 ## Refusal: the blacklist
 
@@ -367,6 +373,14 @@ that is, or contains, the deleted one. An extraction skips such a fact:
 `memory.set_from_messages` lists it in `refused` with the verdict `forgotten` and writes
 the other facts.
 
+A copy rule's run writes copies, not `memory.set` writes
+([run a rule](../namespaces-and-sharing.md#run-a-rule)). Each copy passes the blacklist
+(the memory is `refused` with `blacklisted`), the refusal of a deleted value (`refused`
+with `removed`), the hold of an unfinished erasure, the review fence and the lock on a row
+it would replace (`refused` with `held`). It does not pass conflict surfacing, duplicate
+detection or the pinned-peer check: the copy is a proposal, and the administrator who
+accepts it judges it against what the namespace holds.
+
 | Field          | Values                                                                             |
 | -------------- | ---------------------------------------------------------------------------------- |
 | `pattern`      | Up to 4,096 characters.                                                            |
@@ -374,6 +388,23 @@ the other facts.
 | `scope`        | `namespace` (default), `org` (needs org admin) or `global` (needs platform admin). |
 | `reason`       | Stored on the pattern and returned with every refusal.                             |
 | `sweep`        | Also tombstone the live rows the pattern already matches.                          |
+
+On `memory.set`, `memory.update` and the bulk and extraction paths, a pattern is matched
+against the value as stored, which is its JSON text, not the text the writer sent. A
+string value sits inside double quotes there. A character outside ASCII is
+stored as its `\uXXXX` escape in lowercase hex (`é` is `\u00e9`), a double quote as
+`\"`, a backslash as `\\` and a line break as `\n`. The substring `café` therefore
+does not match there, and `caf\u00e9` does; a JSON request body escapes that backslash once more
+(`"pattern": "caf\\u00e9"`). A regex is matched against the same text: it escapes the
+backslash (a lone `\u` is refused as an invalid pattern; write `caf\\u00e9`),
+and it anchors the start of a string value on the quote (`^"secret`, not `^secret`). A
+substring pattern is case-sensitive; a regex takes `(?i)`.
+
+`observe.record` and `decision.record` check other text. An observation's narrative holds
+a string tool input, output or error as sent and any other value as its JSON text, and a
+decision's fields are checked as plain text. In plain text `café` matches and `caf\u00e9`
+does not, so a pattern for a non-ASCII word, a quote or a line break is added in both
+spellings.
 
 `blacklist.add` is a writer op and an MCP tool (`loom_blacklist_add`), so an agent can
 honour "never remember my home address" inside the conversation. A token bounded to one
@@ -427,9 +458,16 @@ bumps a one-row version watermark (`loom.blacklist_version`); replicas poll it e
 (`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s). For up to one interval, another replica can
 still accept a newly refused value.
 
-The dashboard's Guardrails page (`<server>/admin/guardrails`) manages patterns, and each
-pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a person's
-data, use [erasure](./retention-and-erasure.md#erasure).
+The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
+section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's
+**Match as** adds a pattern as **Contains text** (`substring`, chosen when the form opens
+and after each add) or as **Regular expression** (`regex`), and each listed pattern names
+its type in the same words. The patterns Settings suggests are regular expressions, and
+choosing one sets that type. Two notes under the form state the matching rule above: text
+matches wherever it appears, capitals included; a regular expression is RE2 syntax of at
+most 256 characters; and a pattern is matched against the value as stored, its JSON text.
+Each pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a
+person's data, use [erasure](./retention-and-erasure.md#erasure).
 
 ## Settings
 
@@ -462,4 +500,8 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
   the embedder.
 - **`conflicts.resolve` is admin.** A writer settles its own contradiction with
   `memory.update` on the peer the `next` hint names.
-- **A pattern matches values, not keys**, and a substring pattern is case-sensitive.
+- **A pattern matches values, not keys**, and a substring pattern is case-sensitive. On
+  `memory.set`, `memory.update` and the bulk and extraction paths it reads the value's
+  stored JSON text, so a non-ASCII character, a quote or a line break in the value is
+  matched by its escape there. An observation's string tool fields and a decision's
+  fields are matched as plain text ([the blacklist](#refusal-the-blacklist)).

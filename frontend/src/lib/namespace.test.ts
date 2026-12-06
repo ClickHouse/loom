@@ -4,6 +4,7 @@ import {
   canReadNamespace,
   deepLinkNamespace,
   isMemoryNamespace,
+  isOwnPlace,
   isPersonalNamespace,
   isSelectableNamespace,
   landingNamespace,
@@ -258,7 +259,16 @@ describe("deepLinkNamespace: an explicit path keeps its view and takes the names
   });
 
   it("a memory view with a code/QA-only token gets no namespace — it renders its own empty state", () => {
-    for (const v of ["memories", "recall", "profile", "knowledge", "sharing", "sessions", "runs"] as const) {
+    for (const v of [
+      "memories",
+      "recall",
+      "copy-rules",
+      "profile",
+      "knowledge",
+      "sharing",
+      "sessions",
+      "runs",
+    ] as const) {
       expect(needsMemoryNamespace(v)).toBe(true);
       expect(deepLinkNamespace(v, null, claims, codeTrackerOnly)).toBeNull();
     }
@@ -317,6 +327,31 @@ describe("isPersonalNamespace: the auto-claimed personal-<subject> row", () => {
     expect(isPersonalNamespace("personal")).toBe(false);
     expect(isPersonalNamespace("team-personal-x")).toBe(false);
     expect(isPersonalNamespace("")).toBe(false);
+  });
+});
+
+describe("isOwnPlace: a person's own namespace, by the server's rule", () => {
+  it.each([
+    ["personal-alice", undefined],
+    ["col-me-0a1b2c3d", undefined],
+    ["u-alice-0a1b2c3d", undefined],
+    ["u-alice-0a1b2c3d-2", undefined],
+    ["u-alice-0a1b2c3d-9f8e7d6c", undefined],
+    // Claimed at signup: the registry row names the namespace itself as its owner.
+    ["alice-notes", "alice-notes"],
+  ])("%s owned by %s is one", (namespace, owner) => {
+    expect(isOwnPlace(namespace, owner)).toBe(true);
+  });
+
+  it.each([
+    ["team", "owner@example.com"],
+    ["team", undefined],
+    // Not the single sign-on form: no 8 hex digits, or a suffix outside it.
+    ["u-boat", undefined],
+    ["u-alice-0a1b2c3d-7", undefined],
+    ["menu-alice-0a1b2c3d", undefined],
+  ])("%s owned by %s is not", (namespace, owner) => {
+    expect(isOwnPlace(namespace, owner)).toBe(false);
   });
 });
 

@@ -1,0 +1,239 @@
+"""memory.definitions.disputes: the names whose current definitions in a namespace differ.
+
+A dispute is derived when it is read (`server.memory.domain.definition_disputes`): no row
+is marked or written. One statement locates the live namespace-wide definitions and their
+names; only the definitions that share a name are read, from the memory authority, and
+every field served about one comes from that head. A served dispute's state comes from
+checking its claims' declared scopes two at a time, inside the request's work bound.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import server.memory.store as memory_repo
+from server.core.ch import own_write_reads
+from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.errors import ValidationError
+from server.identity.app.request_scope import request_scope
+from server.memory.api.models_lifecycle import (
+    DefinitionClaim,
+    DefinitionDispute,
+    MemoryDefinitionsDisputesInput,
+    MemoryDefinitionsDisputesOutput,
+)
+from server.memory.app.search import pg_validation
+from server.memory.app.sensitivity_level import DEFINITION_WORK_CHARS, ON_LOOP_CHARS
+from server.memory.domain.definition_check import liveness_lapse
+from server.memory.domain.definition_disputes import (
+    Claim,
+    Dispute,
+    State,
+    claim_of,
+    dispute_candidates,
+    dispute_state,
+    name_groups,
+)
+from server.memory.domain.definitions import definition_names, fold_name
+from server.memory.store import pg_memory
+from server.memory.store.definition_claims import definition_claims
+from server.memory.store.rows import MemoryRow
+from server.settings import settings
+
+# Charged per located definition before its names, so a row with none still costs work.
+_ROW_CHARS = 32
+# Charged per pair of claims whose scopes are checked: the whole bound pays for
+# `ON_LOOP_CHARS` checks, the most that run between two turns of the loop.
+_PAIR_CHARS = DEFINITION_WORK_CHARS // ON_LOOP_CHARS
+
+
+async def handle_memory_definitions_disputes(
+    input: MemoryDefinitionsDisputesInput,
+) -> MemoryDefinitionsDisputesOutput:
+    """Under Postgres the read starts once ClickHouse holds every memory row the namespace
+    committed (503 PROJECTION_BEHIND past the wait), as memory.list does, and every
+    statement reads sequentially, so a caller's own edit is compared."""
+    only = None
+    if input.term is not None:
+        # Folding walks the text on the loop, and no compared definition writes a name
+        # longer than this.
+        if len(input.term) > ON_LOOP_CHARS:
+            raise ValidationError(
+                f"term is longer than {ON_LOOP_CHARS} characters ({len(input.term)}); "
+                "pass a definition's term or an alias"
+            )
+        only = fold_name(input.term)
+        if not only:
+            raise ValidationError("term is empty once folded; pass a definition's term or an alias")
+    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    with own_write_reads():
+        return await _disputes(input.org, input.namespace, only)
+
+
+async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinitionsDisputesOutput:
+    ceiling = settings.memory_shared_definitions_max
+    rows = await definition_claims(
+        org, namespace, scope=request_scope(), limit=ceiling + 1, names_max=ON_LOOP_CHARS
+    )
+    capped = len(rows) > ceiling
+    left = DEFINITION_WORK_CHARS
+    now = naive_utc_now()
+    held: dict[str, set[str]] = {}
+    sizes: dict[str, int] = {}
+    skipped = 0
+    for row in rows[:ceiling]:
+        await asyncio.sleep(0)
+        cost = _ROW_CHARS + len(row["term"]) + len(row["aliases_raw"])
+        if cost > left:
+            capped = True
+            break
+        left -= cost
+        if not _live(row, now):
+            continue
+        names = _located_names(row)
+        if names is None:
+            skipped += 1
+            continue
+        held[row["memory_key"]] = names
+        sizes[row["memory_key"]] = int(row["value_len"])
+
+    # The definitions that share a name, a group at a time while their stored text fits
+    # what the bound has left. A key in two groups is charged in each.
+    keys: dict[str, None] = {}
+    unread: set[str] = set()
+    for shared, group in name_groups(held, only=only):
+        await asyncio.sleep(0)
+        cost = sum(sizes[k] for k in group)
+        if unread or cost > left:
+            unread.update(shared)
+            continue
+        left -= cost
+        keys.update(dict.fromkeys(group))
+
+    claims = await _claims(org, namespace, list(keys), now)
+    # A located key whose head is gone or is no claim was not compared.
+    moved = len(keys) - len(claims)
+    served, late = _served(dispute_candidates(claims, only=only), unread)
+    disputes = []
+    for read_names, dispute in served:
+        # A dispute's pair checks walk its claims on the loop: a turn before each. A pair
+        # the bound does not pay for is not checked, and its dispute stays suspected.
+        await asyncio.sleep(0)
+        state, checked = dispute_state(dispute.claims, checks=left // _PAIR_CHARS)
+        left -= checked * _PAIR_CHARS
+        disputes.append(_wire(read_names, dispute, state))
+    return MemoryDefinitionsDisputesOutput(
+        disputes=disputes,
+        compared=len(held) - moved,
+        skipped=skipped + moved,
+        capped=capped,
+        unread_names=sorted(unread | late),
+    )
+
+
+def _live(row: dict[str, Any], now: Any) -> bool:
+    """Whether a located row (already `active`) is live as `liveness_lapse` judges it."""
+    lapse = liveness_lapse(
+        status="active",
+        invalid_at=row["invalid_at"],
+        expires_at=to_naive_utc(row["expires_at"]),
+        valid_to=to_naive_utc(row["valid_to"]),
+        now=now,
+    )
+    return lapse is None
+
+
+def _located_names(row: dict[str, Any]) -> set[str] | None:
+    """The folded names of a located row, judged by the rule a head is judged by
+    (`definition_names`), or None when it holds none."""
+    value: dict[str, Any] = {"term": row["term"]}
+    if row["aliases_raw"]:
+        try:
+            value["aliases"] = json.loads(row["aliases_raw"])
+        except ValueError:
+            # A value that is not JSON has no aliases to read: it holds no valid names.
+            return None
+    return definition_names(value)
+
+
+async def _claims(org: str, namespace: str, keys: list[str], now: Any) -> list[Claim]:
+    """The claims the heads of `keys` make, read from the memory authority. The whole
+    projection carries `invalid_at` and the rendering memory.promote hashes, so a
+    claim's `content_sha256` is the one promotion checks. A `high` row is not read."""
+    heads = await memory_repo.get_many_by_keys(
+        memory_repo.Identity(org=org, namespace=namespace, agent="-"),
+        keys,
+        scope=request_scope(),
+        strong=True,
+        exclude_high_sensitivity=True,
+    )
+    claims = []
+    for head in heads:
+        # A claim folds its head's body and hashes its value: a turn before each.
+        await asyncio.sleep(0)
+        claim = _claim(head, now)
+        if claim is not None:
+            claims.append(claim)
+    return claims
+
+
+def _claim(head: MemoryRow, now: Any) -> Claim | None:
+    return claim_of(
+        memory_key=head.memory_key,
+        memory_id=head.memory_id,
+        version=head.version,
+        memory_type=head.memory_type,
+        value=head.value,
+        sensitivity=head.sensitivity,
+        status=head.status,
+        invalid_at=head.invalid_at,
+        expires_at=to_naive_utc(head.expires_at),
+        valid_to=to_naive_utc(head.valid_to),
+        now=now,
+    )
+
+
+def _served(
+    disputes: list[Dispute], unread: set[str]
+) -> tuple[list[tuple[list[str], Dispute]], set[str]]:
+    """The disputes to serve, each with the names it is served under, and the names of
+    those left out. A name whose text was not read stays out of a dispute (its other
+    holders were not fetched), and disputes are kept in order while the text they serve
+    fits the request's bound: a value rewritten larger between the two statements is not
+    served past it."""
+    out: list[tuple[list[str], Dispute]] = []
+    late: set[str] = set()
+    left = DEFINITION_WORK_CHARS
+    for dispute in disputes:
+        names = [n for n in dispute.names if n not in unread]
+        if not names:
+            continue
+        cost = sum(len(c.body or "") for c in dispute.claims)
+        if late or cost > left:
+            late.update(names)
+            continue
+        left -= cost
+        out.append((names, dispute))
+    return out, late
+
+
+def _wire(names: list[str], dispute: Dispute, state: State) -> DefinitionDispute:
+    return DefinitionDispute(
+        names=names,
+        claims=[
+            DefinitionClaim(
+                memory_key=c.memory_key,
+                memory_id=c.memory_id,
+                version=c.version,
+                content_sha256=c.content_sha256,
+                term=c.term,
+                aliases=list(c.aliases),
+                body=c.body,
+                applies_to=dict(c.applies_to),
+            )
+            for c in dispute.claims
+        ],
+        state=state,
+    )

@@ -24,6 +24,7 @@ from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
 from server.core import llm_free
 from server.core.errors import (
+    BackendUnavailableError,
     LoomServerError,
     SessionProtectionRequiredError,
     UnknownBranchError,
@@ -31,10 +32,11 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.errors import ValidationError as LoomValidationError
+from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.identity.app.caller_home import home_namespace
 from server.observability import capture_consent, genai, invocation, otel
-from server.observability.consumer import ASSISTANT_CONSUMER
+from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
 from server.observability.ledger import required_call_exit, run_id_of
 from server.operations.base import Operation
 from server.operations.toolsets import (
@@ -189,13 +191,14 @@ async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
     defaults filled in moves to the caller's home among the fan-out set. The
     set is memory-kind only, so a caller whose saved default is a code
     namespace lands on its first memory namespace. An explicit namespace is
-    never rewritten (the gate refuses it if it must)."""
+    never rewritten (the gate refuses it if it must). The fan-out is read for the
+    org as the gates read it, so a padded org is that org."""
     if arguments.get("namespace_scope") != "all_mine":
         return
     from server.auth.fanout import resolve_fanout
 
     try:
-        fanout = await resolve_fanout(str(arguments.get("org") or ""))
+        fanout = await resolve_fanout(present(arguments.get("org")) or "")
     except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens
         log.warning("loom_search namespace resolution failed (non-fatal): %s", e)
         return
@@ -206,6 +209,73 @@ async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
         arguments["namespace"] = home_namespace(
             accessible, subject, str(arguments.get("namespace") or "")
         )
+
+
+async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -> None:
+    """A search naming another org has no default namespace there, so whatever its
+    scope it addresses the caller's home among that org's fan-out, else its first.
+    Reaching none there, it is refused as having nothing to search (`loom_search`
+    drops a namespace, so asking for one would loop). First, in the gate's order
+    (`gates.authorize`), the subject the token acts for is checked, then whether this
+    cell holds the org: another cell's org reads no namespaces here, so the refusal
+    would say there is nothing to search instead of where the org is. A check or a
+    fan-out that fails is ledgered and raised, as there is no default to fall back to:
+    a refused subject answers the gate's refusal, a server fault answers as raised, any
+    error that is not Loom's a 503, and the caller's own (an org another cell holds, a
+    name past the limit) a tool error, as the gate's."""
+    from server.auth import tenancy
+    from server.auth.authz import check_acted_for
+    from server.auth.fanout import resolve_fanout
+
+    org = present(arguments.get("org")) or ""
+    try:
+        # The screen refused an org the token may not act in (ORG_MISMATCH), so these
+        # check only the subject and the org's cell.
+        await check_acted_for(auth, org)
+        await tenancy.ensure_held(org, auth)
+        fanout = await resolve_fanout(org)
+    except PermissionError:
+        emit_token_refusal(
+            SEARCH_OP, auth, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id
+        )
+        raise
+    except Exception as e:  # any error is answered: not Loom's, as a 503
+        err = (
+            e
+            if isinstance(e, LoomServerError)
+            else BackendUnavailableError(
+                "the org's cell or namespaces could not be read", operation="fanout"
+            )
+        )
+        if err.status_code >= 500:
+            log.warning("loom_search in another org could not be addressed: %s", log_value(e))
+        emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)
+        if err is e:
+            raise
+        raise err from e
+    if not fanout.namespaces:
+        # The refusal names no other tool: each toolset names the reads that take a
+        # namespace its own way, and this function is not passed the toolset.
+        err = LoomValidationError(
+            f"loom_search reaches none of your namespaces in org {org!r}, so it has nothing "
+            "to search there",
+            operation=SEARCH_OP,
+        )
+        emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)
+        raise err
+    subject = str(getattr(auth, "subject", "") or "")
+    arguments["namespace"] = home_namespace(list(fanout.namespaces), subject, "")
+    # No default filled it: the note says when it is not the caller's own.
+    note_default_namespace(True, arguments["namespace"], auth)
+
+
+def _in_home_org(arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any) -> bool:
+    """Whether the call acts in the caller's own org: it names none, or the defaults'.
+    The default namespace is one of that org's, so a call naming another org gets none.
+    A call with no token (a single-user server) is always home: no platform authority
+    reaches another org's namesake, and HTTP fills the install's namespace whatever org
+    the call names (`gates.with_single_user_identity`)."""
+    return auth is None or present(arguments.get("org")) in (None, (defaults or {}).get("org"))
 
 
 def _address_first_claim(arguments: dict[str, Any], readable: list[str]) -> bool:
@@ -293,7 +363,17 @@ async def _call_tool(
     if refused is not None:
         return refused
     explicit_identity = not IDENTITY_KEYS.isdisjoint(arguments)
-    request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
+    try:
+        request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
+    except (WrongCellError, LoomValidationError, PermissionError) as e:
+        # Ledgered where raised (`_address_away`, or the defaults read): a refused subject
+        # answers as the gate's refusal, the rest as the caller's tool error.
+        return _ok(
+            req_id,
+            _forbidden_result(op, e, auth, arguments.get("org"), None)
+            if isinstance(e, PermissionError)
+            else refusal_result(e),
+        )
 
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)
 
@@ -346,7 +426,7 @@ async def _call_tool(
     # tenant's tags for erasure, and the handler's provider spans read this identity.
     try:
         span_identity = _span_identity(
-            op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
+            op, input_obj, auth, request_id, mcp_session_id, arguments, org=rl_org, namespace=rl_ns
         )
         otel.set_loom_attributes(**span_identity, capture_level="off")
     except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
@@ -368,7 +448,7 @@ async def _call_tool(
         op_name=op.name,
         identity=ledger_identity(arguments),
         request_id=request_id,
-        run_id=run_id_of(arguments),
+        run_id=run_id_of(arguments, op.input_model.model_fields),
         **sli_columns(op.name, "mcp"),
     ):
         start = time.perf_counter()
@@ -421,7 +501,8 @@ def _stamp_session_run(
     """Phase 3 of `_call_tool`: stamp the session run's id into a write that names
     no run, before validation; the run itself begins only once the call is
     admitted (`_bind_session_run`). Returns the caller the run is filed under
-    (None when the op takes no run) and whether `run_id` was stamped."""
+    (None when the op takes no run, and when the read scope the gate reads from
+    the op's input does not resolve) and whether `run_id` was stamped."""
     # A read is never stamped: its `run_id` field filters to the run's own rows, so
     # it is only labelled through the ledger ContextVar.
     try:
@@ -435,7 +516,7 @@ def _stamp_session_run(
             return None, False
         # The run row lives in the caller's org and default namespace, whatever
         # namespace a call names, so every web process files it under one key.
-        caller = _mcp_runs.Caller.of_call(current_auth(), arguments)
+        caller = _mcp_runs.Caller.of_call(current_auth(), op, arguments)
         run_id = _mcp_runs.run_id_for(mcp_session_id, defaults, caller)
         if run_id and _mcp_runs.stamps_run(op) and not named(str(arguments.get("run_id") or "")):
             arguments["run_id"] = run_id
@@ -453,10 +534,14 @@ async def _bind_session_run(
     caller: _mcp_runs.Caller | None,
 ) -> None:
     """Begin (or join) the session's implicit run for an admitted call and bind it
-    for the ledger, so a refused call never writes a run row."""
+    for the ledger, so a refused call never writes a run row. Every admitted call but an
+    assistant's also carries the id of its session's run, whether or not it takes that
+    label itself: `run.begin` records it on the run it opens. An assistant call's session
+    has no run, so it binds none."""
     session_run_id = ""
     try:
-        from server.observability.run_context import set_ledger_run
+        from server.auth.context import current_auth
+        from server.observability.run_context import set_ledger_run, set_session_run
 
         if caller is not None:
             run = await _mcp_runs.ensure(mcp_session_id, defaults, caller)
@@ -465,6 +550,9 @@ async def _bind_session_run(
         if assistant_call():
             # An assistant call opens no session run: it is labelled with its answer's id.
             session_run_id = answer_run()
+        else:
+            subject = _mcp_runs.subject_of(current_auth())
+            set_session_run(_mcp_runs.session_label(mcp_session_id, defaults, subject))
         set_ledger_run(session_run_id)
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
@@ -621,7 +709,6 @@ async def _bind_caller_identity(
     # The consumer column — the call's own `consumer`, else
     # the token's subject class — published for the event, audit and budget
     # writers of this call.
-    from server.observability.consumer import bind_current_consumer
     from server.observability.traffic_class import bind_claimed_class
 
     bind_current_consumer(arguments, auth)
@@ -646,37 +733,42 @@ async def _bind_caller_identity(
         emit_token_refusal(op.name, auth, error_code=e.code, request_id=request_id)
         raise
     explicit_agent = bool(arguments.get("agent"))
-    # A blank or "-" namespace names none, as the gates read it.
-    unnamed = not present(arguments.get("namespace"))
+    # A call takes the default namespace when it names none (a blank or "-" names none,
+    # as the gates read it) and acts in the caller's own org.
+    in_home_org = _in_home_org(arguments, defaults, auth)
+    unaddressed_away = not in_home_org and not present(arguments.get("namespace"))
+    if unaddressed_away:
+        # No default fills it there: a required namespace fails validation naming it, an
+        # optional one runs org-wide.
+        arguments.pop("namespace", None)
+    takes_default_ns = not present(arguments.get("namespace")) and in_home_org
     # An empty default namespace (a delegated token whose claim holds no home)
     # is not filled in: the call then fails validation naming `namespace`.
     filled_ns = (
         bool(defaults and defaults["namespace"])
         and "namespace" in op.input_model.model_fields
-        and unnamed
+        and takes_default_ns
         and not op.name.startswith("code.")
     )
     if defaults and not op.name.startswith("code."):
-        field_names = set(op.input_model.model_fields.keys())
-        for k, v in defaults.items():
-            # A blank or "-" org names none, as the gates read it.
-            if k == "namespace":
-                missing = unnamed
-            elif k == "org":
-                missing = not present(arguments.get(k))
-            else:
-                missing = not arguments.get(k)
-            if v and k in field_names and missing:
-                arguments[k] = v
-    if defaults and defaults["namespace"] and "lesson_namespaces" in op.input_model.model_fields:
-        # a code read's lessons include the caller's own memories, from its memory home
-        arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
-    if op.name == SEARCH_OP and defaults and not defaults["namespace"] and unnamed:
+        _fill_identity_defaults(op, arguments, defaults, takes_default_ns)
+    if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
     _scope_arguments(op.name, arguments, defaults, explicit_agent)
+    if (
+        defaults
+        and defaults["namespace"]
+        and gates.org_for_op(op.name, arguments.get("org"), auth) in (None, defaults["org"])
+        and "lesson_namespaces" in op.input_model.model_fields
+    ):
+        # A code read's lessons include the caller's own memories, from its memory home,
+        # when the read acts in the caller's org (its code scope or plane may be another's).
+        arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
     await _tag_session_repository(op, arguments, auth)
-    if op.name == SEARCH_OP and filled_ns:
+    if op.name == SEARCH_OP and unaddressed_away:
+        await _address_away(arguments, auth, request_id)  # no default there
+    elif op.name == SEARCH_OP and filled_ns:
         await _address_home(arguments, auth)
 
     # Read-shaped ops default to cross-agent within the namespace (memory is
@@ -697,6 +789,24 @@ async def _bind_caller_identity(
         elif isinstance(agent_field.default, str) and op.name not in _MCP_CROSS_AGENT_READS:
             arguments["agent"] = agent_field.default
     return request_id, defaults
+
+
+def _fill_identity_defaults(
+    op: Operation, arguments: dict[str, Any], defaults: dict[str, Any], takes_default_ns: bool
+) -> None:
+    """Fill the caller's defaults into the fields `op` takes that the call left unset (in
+    place): the namespace only where the call takes the default one."""
+    field_names = set(op.input_model.model_fields.keys())
+    for k, v in defaults.items():
+        # A blank or "-" org names none, as the gates read it.
+        if k == "namespace":
+            missing = takes_default_ns
+        elif k == "org":
+            missing = not present(arguments.get(k))
+        else:
+            missing = not arguments.get(k)
+        if v and k in field_names and missing:
+            arguments[k] = v
 
 
 def _pop_idempotency_key(op: Operation, arguments: dict[str, Any]) -> str:

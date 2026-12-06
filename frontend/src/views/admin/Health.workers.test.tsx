@@ -249,6 +249,50 @@ describe("WorkersPanel", () => {
     expect(within(indexing).getAllByRole("cell")[3]).toHaveTextContent("back to back");
   });
 
+  it("does not read a worker inside one long pass as stalled", async () => {
+    const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+    const worker = {
+      enabled: true,
+      effective: true,
+      last_duration_ms: 420,
+      consecutive_failures: 0,
+      last_pass_status: "ok",
+    };
+    // Each row has the interval and the pass bound its worker runs with.
+    respond({
+      workers: {
+        // 300 s since its last report: past 3 × 60 s, inside one wait and one 600 s pass.
+        knowledge_source_requests: {
+          ...worker,
+          interval_seconds: 60,
+          max_pass_seconds: 600,
+          last_run_at: ago(300),
+        },
+        // The rule is every worker's: 240 s is past 3 × 60 s, inside 60 s and one 240 s pass.
+        erasure_recovery: { ...worker, interval_seconds: 60, max_pass_seconds: 240, last_run_at: ago(240) },
+        // Past one wait and one whole pass, 15 s and 900 s.
+        knowledge_ingest: {
+          ...worker,
+          interval_seconds: 0,
+          idle_interval_seconds: 15,
+          max_pass_seconds: 900,
+          last_run_at: ago(1000),
+        },
+        // A pass bound under twice the interval changes nothing: 3 × 3,600 s still decides.
+        audit_verifier: { ...worker, interval_seconds: 3600, max_pass_seconds: 900, last_run_at: ago(11_000) },
+      },
+    });
+    render(<WorkersPanel />);
+    const status = (label: string) =>
+      within(screen.getByText(label).closest("tr") as HTMLElement).getAllByRole("cell")[1];
+    await waitFor(() => expect(screen.getByText("Sync requests")).toBeInTheDocument());
+    expect(screen.getByText("Starts a source's sync when someone asks for it.")).toBeInTheDocument();
+    expect(status("Sync requests")).toHaveTextContent("Healthy");
+    expect(status("Erasure retry")).toHaveTextContent("Healthy");
+    expect(status("knowledge ingest")).toHaveTextContent("Stalled");
+    expect(status("Audit integrity")).toHaveTextContent("Stalled");
+  });
+
   it("draws the first read as the table's header over a skeleton, marked busy", async () => {
     vi.stubGlobal(
       "fetch",

@@ -10,13 +10,26 @@ type Scope = Pick<Identity, "org" | "namespace">;
 export interface MemoryHealth {
   live: number;
   recalled_ever: number;
+  /** Live rows not recalled in the last `silent_after_days` days. */
+  silent: number;
+  /** The silent rows that are also older than `silent_after_days` days. */
+  silent_older: number;
   silent_share: number;
   silent_after_days: number;
   staleness: { expiring_7d: number };
 }
 
-export async function getMemoryHealth(id: Scope, opts: RequestOpts = {}): Promise<MemoryHealth> {
-  return post("/v1/memory.health", { org: id.org, namespace: id.namespace }, opts.signal);
+/** POST /v1/memory.health. The window is sent on every call, so the page never shows a
+ *  report read under the op's default. */
+export async function getMemoryHealth(
+  id: Scope,
+  opts: RequestOpts & { silentAfterDays: number },
+): Promise<MemoryHealth> {
+  return post(
+    "/v1/memory.health",
+    { org: id.org, namespace: id.namespace, silent_after_days: opts.silentAfterDays },
+    opts.signal,
+  );
 }
 
 /** Mirrors `server/memory/api/models_calibration.py::CalibrationGetOutput` (the gates). */

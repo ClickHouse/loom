@@ -253,6 +253,10 @@ def catalog(
 # for one ("write two facts in one call", a locked key) would otherwise read
 # "no op reachable" plus look-alikes and guess: a help call, a grep of the
 # source, a wrong argument name.
+# One text for both writes: it names the person, as for an owner-only op below.
+_COPY_RULE_PERSON = (
+    "only a person saves or deletes a copy rule: tell the user; memory.copy_rule.list reads them"
+)
 _INSTEAD: dict[str, str] = {
     "memory.append_batch": "a native session client appends its history; nothing to call",
     "memory.bulk_set": "call memory.set once per fact; a batch saves no round trip here",
@@ -265,6 +269,8 @@ _INSTEAD: dict[str, str] = {
         "only the user can unlock a memory: leave the key as it is and tell them it is "
         "locked. Don't look for another route, token or credential to unlock it yourself"
     ),
+    "memory.copy_rule.set": _COPY_RULE_PERSON,
+    "memory.copy_rule.delete": _COPY_RULE_PERSON,
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "knowledge.search": "call loom_search",
     "conversation.search": "call loom_search",
@@ -288,6 +294,14 @@ _INSTEAD: dict[str, str] = {
     "code.coverage.unwatch": "a bot's watch on its own inbox; nothing to call",
     "code.scip_ingest": "a CI job uploads the SCIP index; nothing to call",
     "code.scip_status": "a CI job uploads the SCIP index and polls its batch; nothing to call",
+    # The answers an agent is graded against stay out of its context.
+    "knowledge.suites.publish": (
+        "file the case with knowledge.suites.add_draft; a maintainer publishes it"
+    ),
+    "knowledge.suites.get": "a maintainer keeps the suite from a file; nothing to call",
+    "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
+    "knowledge.suites.submit_results": "a runner records results; nothing to call",
+    "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
 }
 
 
@@ -297,7 +311,9 @@ _NEEDS_THE_USER = f"this needs the user: ask them to do it in the dashboard. {_N
 _NEEDS_AN_OPERATOR = f"this needs the user or an operator, outside this chat. {_NO_WORKAROUND}"
 # The hidden ops whose alternative is a write. On a connection that routes
 # reads only they get _READ_ONLY_CONNECTION instead of a route it cannot take.
-_WRITE_ALTERNATIVE = frozenset({"memory.bulk_set", "memory.delete_version"})
+_WRITE_ALTERNATIVE = frozenset(
+    {"memory.bulk_set", "memory.delete_version", "knowledge.suites.publish"}
+)
 _READ_ONLY_CONNECTION = (
     "this connection is read-only: tell the user the change needs a connection that "
     f"can write. {_NO_WORKAROUND}"

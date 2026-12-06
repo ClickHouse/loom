@@ -37,9 +37,22 @@ _RUN_SCOPED_PREFIXES = ("working_memory.",)
 # The same, by op name: a conversation thread's `run_id` is its binding, so an
 # update that names none keeps it.
 _RUN_SCOPED_OPS = frozenset({"conversation.update"})
-# Reads the session run labels although their input carries no `run_id`:
-# `search.query` (the `loom_search` tool) is the read agents call most.
-_LABELLED_READS = frozenset({"search.query"})
+# Reads the session run labels although their input carries no `run_id`: every op of
+# that kind that writes a read receipt. A receipt is filed under the label of its request
+# and cannot take one later, so one written without it joins no run. `knowledge.search`
+# is listed for that rule alone: only the assistant toolset serves it over MCP, and an
+# assistant call is filed under its answer.
+_LABELLED_READS = frozenset(
+    {
+        "search.query",
+        "knowledge.search",
+        "knowledge.get",
+        "memory.get_by_id",
+        "procedure.match",
+        "memory.for_file",
+        "skill.get",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -53,17 +66,21 @@ class Caller:
     session_id: str = "-"
 
     @classmethod
-    def of_call(cls, auth: Any, arguments: dict[str, Any]) -> Caller | None:
-        """The caller as the call's read scope resolves it, so the run row stays
-        inside that scope; None when it does not resolve."""
+    def of_call(cls, auth: Any, op: Any, arguments: dict[str, Any]) -> Caller | None:
+        """The caller the read scope gate's scope resolves to (`gates.read_scope`), so
+        the run row stays inside that scope; None when the gate resolves none. The gate
+        reads the op's input, so a key the input does not declare is not read here
+        either: it never changes who the caller is."""
         from server.core.errors import AuthInsufficientError, IdentityIncompleteError
         from server.identity.domain.read_scope import resolve_read_filters
 
+        declared = op.input_model.model_fields
+        named = {k: v for k, v in arguments.items() if k in declared}
         try:
             scope = resolve_read_filters(
-                requested=arguments.get("read_scope"),
-                user_id=arguments.get("user_id"),
-                session_id=arguments.get("session_id"),
+                requested=named.get("read_scope"),
+                user_id=named.get("user_id"),
+                session_id=named.get("session_id"),
                 auth=auth,
             )
         except (AuthInsufficientError, IdentityIncompleteError):
@@ -144,6 +161,20 @@ def current(run_id: str) -> SessionRun | None:
     return _RUNS.get(run_id)
 
 
+def session_label(session_id: str | None, defaults: dict[str, str] | None, subject: str) -> str:
+    """The id of the session's run, which its reads are labelled with, without beginning
+    the run. '' when the session has none: with no session id, or with no default org,
+    namespace or agent. `run.begin` records it on the run it opens. It is the same on
+    every web process: the wait after a failed begin is this process's alone
+    (`run_id_for`), and another process labels the session's reads meanwhile."""
+    if not session_id or not defaults:
+        return ""
+    org, namespace, agent = (str(defaults.get(k) or "") for k in ("org", "namespace", "agent"))
+    if any(v in ("", "-") for v in (org, namespace, agent)):
+        return ""
+    return session_run_id(org, subject, session_id)
+
+
 def run_id_for(
     session_id: str | None,
     defaults: dict[str, str] | None,
@@ -152,14 +183,13 @@ def run_id_for(
     now: float | None = None,
 ) -> str | None:
     """The run id `ensure` answers with for this call, without beginning the run:
-    None with no session or caller identity, or while a failed begin waits out
-    CHECK_INTERVAL_S."""
-    if not session_id or not defaults or caller is None:
+    None with no caller identity, when the session has no run (`session_label`), or
+    while a failed begin waits out CHECK_INTERVAL_S on this process."""
+    if caller is None:
         return None
-    org, namespace, agent = (str(defaults.get(k) or "") for k in ("org", "namespace", "agent"))
-    if any(v in ("", "-") for v in (org, namespace, agent)):
+    run_id = session_label(session_id, defaults, caller.subject)
+    if not run_id:
         return None
-    run_id = session_run_id(org, caller.subject, session_id)
     now = time.monotonic() if now is None else now
     failed_at = _BEGIN_FAILED_AT.get(run_id)
     if run_id not in _RUNS and failed_at is not None and now - failed_at < CHECK_INTERVAL_S:
@@ -318,6 +348,7 @@ __all__ = [
     "ensure",
     "reset",
     "run_id_for",
+    "session_label",
     "stamps_run",
     "subject_of",
     "takes_run",

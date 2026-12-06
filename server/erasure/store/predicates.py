@@ -150,6 +150,11 @@ MEMORY_NS_EQ = "memory_namespace = {ns:String}"
 # A cached code.ask answer belongs to an erased namespace when it was asked in it (its
 # text quotes that repository's code) or when it quoted that namespace's memories.
 ANSWER_NS_EQ = f"({NS_EQ} OR {MEMORY_NS_EQ})"
+# A copy rule belongs to an erased namespace when it is stored in it or reads from it: a
+# rule left behind would name a source that is gone. FROM_NS_EQ contains NS_EQ, so a
+# namespace list rewrites it to `IN` the same way.
+FROM_NS_EQ = "from_namespace = {ns:String}"
+COPY_RULE_NS_EQ = f"({NS_EQ} OR {FROM_NS_EQ})"
 USER_MEMORY_KEYS = f"hasAny(memory_keys, {USER_QUOTED_KEY_LIST})"
 MEMORY_KEYS_IN = "hasAny(memory_keys, {keys:Array(String)})"
 # A community row names an entity (and a label — the highest-degree member of
@@ -191,9 +196,47 @@ UID = "user_id = {uid:String}"
 MISS_ASKER = (
     "(has({spellings:Array(String)}, asker) OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
+# A knowledge report the user filed, as its reporter or under their user id, under any of
+# the user's spellings, compared as MISS_ASKER compares them.
+REPORT_FILED = (
+    "(has({spellings:Array(String)}, lowerUTF8(reporter))"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
+)
+# A knowledge report the user maintained: took it, wrote a version (`written_by`, the person
+# its token stood for, folded as the reporter is: a service account's `actor` names the
+# account, not its creator) or gave its reason or the resolution of a report with no target
+# (`reason_by`). The report stays its reporter's.
+REPORT_TAKEN = "has({spellings:Array(String)}, lowerUTF8(assignee))"
+REPORT_REASON_BY = "has({spellings:Array(String)}, lowerUTF8(reason_by))"
+REPORT_WRITER = "has({spellings:Array(String)}, lowerUTF8(written_by))"
+REPORT_MAINTAINED = f"({REPORT_TAKEN} OR {REPORT_REASON_BY} OR {REPORT_WRITER})"
+REPORT_PERSON = f"({REPORT_FILED} OR {REPORT_MAINTAINED})"
+# A receipt of a read the user made: as the end user the read ran as, or as the token's
+# subject, under any of the user's spellings (`spellings`, as for `MISS_ASKER`). Both
+# columns keep the case the token gave them, so both are lower-cased here.
+RECEIPT_READER = (
+    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
+    " OR has({spellings:Array(String)}, lowerUTF8(actor)))"
+)
+# What a census counts of them: the reads stamped up to the second the erasure was
+# recorded in (`mutations.recorded_at`). That second counts: `ts` holds whole seconds, and
+# a read answered earlier in it came before the erasure. The saga's step deletes every one
+# it finds; a user who is still reading writes more behind it, and those are not the
+# erasure's to delete, so a re-verify of the completed erasure runs the step up to that
+# second.
+RECEIPT_READER_UP_TO = f"({RECEIPT_READER} AND ts <= {{recorded_at:DateTime}})"
+# A namespace's receipts that a re-verify of its completed erasure counts and deletes:
+# those stamped before the second the census finished in (`verified_at`). That second
+# counts as later, as for an orphan row link: keeping one receipt is safer than deleting
+# a reused namespace's.
+RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+# A stewardship row that names the user: as the steward (an account's subject, stored
+# lower-cased, as `spellings` are bound) or as the principal that assigned or reviewed
+# (`actor`, stamped as a usage label's is). No `user:` arm: an end user is never a steward.
+STEWARD_OR_ACTOR = f"(has({{spellings:Array(String)}}, steward) OR {LABEL_ACTOR})"
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:

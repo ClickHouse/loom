@@ -312,6 +312,94 @@ async def test_a_turn_another_agent_logged_survives_compaction(agent) -> None:
     assert shared in {h["msg_id"] for h in theirs["hits"]}, theirs["hits"]
 
 
+async def _log_under_two_agents(agent, tid: str, mid: str, mine: str, peers: str) -> None:
+    """`agent` logs `mine`, then its peer logs `peers` under the same ids, so the
+    peer's copy is the embedding row FINAL keeps."""
+    for agent_id, content in ((None, mine), (f"{agent.agent}-peer", peers)):
+        await agent.call(
+            "conversation.append",
+            {"thread_id": tid, "msg_id": mid, "role": "user", "content": content},
+            user_id="u-1",
+            agent_id=agent_id,
+            idempotency_key=uuid.uuid4().hex,
+        )
+
+
+def _save_body(tid: str, mid: str, content: str) -> dict[str, str]:
+    return {
+        "conversation_id": tid,
+        "message_id": mid,
+        "role": "user",
+        "content": content,
+        "user_id": "u-1",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("short_peer_row", [False, True], ids=["as-written", "earlier-build"])
+async def test_saving_a_turn_another_agent_also_logged_indexes_it(
+    agent, ch_client, short_peer_row: bool
+) -> None:
+    """Two agents that logged the identical turn share its embedding row. When the
+    peer's copy holds that row, as this build writes it or with the shorter excerpt
+    an earlier build wrote, saving the first agent's copy indexes it instead of
+    refusing with EMBEDDING_KEY_CONFLICT."""
+    tid = f"thr-{uuid.uuid4().hex[:6]}"
+    mid = uuid.uuid4().hex
+    content = f"tapir handoff {uuid.uuid4().hex[:10]} " + "and the long tail " * 30
+    await _log_under_two_agents(agent, tid, mid, content, content)
+    if short_peer_row:
+        ch_client.command(
+            "ALTER TABLE loom.conversation_embeddings "
+            "UPDATE content_excerpt = substringUTF8(content_excerpt, 1, 240) "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+            "AND msg_id = {mid:String} AND agent = {peer:String} SETTINGS mutations_sync = 2",
+            parameters={
+                "org": agent.org,
+                "ns": agent.namespace,
+                "tid": tid,
+                "mid": mid,
+                "peer": f"{agent.agent}-peer",
+            },
+        )
+
+    out = await agent.call(
+        "conversation.save_message",
+        _save_body(tid, mid, content),
+        idempotency_key=uuid.uuid4().hex,
+    )
+    assert out["indexed"] is True, out
+    saved = await agent.call(
+        "conversation.search_saved_messages", {"query": content[:60], "user_id": "u-1"}
+    )
+    assert mid in {h["message_id"] for h in saved["hits"]}, saved["hits"]
+
+
+@pytest.mark.asyncio
+async def test_saving_a_turn_whose_key_another_agent_indexes_differently_conflicts(
+    agent,
+) -> None:
+    """A msg_id is unique per agent only. When a peer's different turn holds the
+    shared embedding row, saving this agent's turn refuses with 409 rather than
+    replace the peer's vector."""
+    from loom.errors import LoomError
+
+    tid = f"thr-{uuid.uuid4().hex[:6]}"
+    mid = uuid.uuid4().hex
+    nonce = uuid.uuid4().hex[:10]
+    mine = f"tapir mine {nonce}"
+    await _log_under_two_agents(agent, tid, mid, mine, f"tapir peer {nonce}")
+
+    with pytest.raises(LoomError) as e:
+        await agent.call(
+            "conversation.save_message",
+            _save_body(tid, mid, mine),
+            idempotency_key=uuid.uuid4().hex,
+        )
+    assert e.value.status == 409, e.value.detail
+    assert e.value.detail.get("code") == "EMBEDDING_KEY_CONFLICT", e.value.detail
+
+
 @pytest.mark.asyncio
 async def test_a_deleted_thread_leaves_search_but_another_agents_turn_stays(
     agent, control_plane_url: str, ch_client, mint_test_token
@@ -699,6 +787,7 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
 ) -> None:
     """conversation.import stores historical ts + imported provenance, dedupes on replay,
     and rejects turns older than namespace retention with no message or embedding row."""
+    import asyncio
     from datetime import UTC, timedelta
 
     ns_info = await agent.call("namespace.get", {})
@@ -784,10 +873,41 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
     ).result_rows
     assert [r[0] for r in msg_rows] == ["imp-1"]
 
+    # Overlapping concurrent imports of the same message ID must land one physical row.
+    conc_payload = {
+        "thread_id": tid,
+        "msg_id": "imp-concurrent",
+        "role": "user",
+        "content": "concurrent import turn",
+        "ts": recent_ts.isoformat(),
+        "source_class": "imported",
+    }
+    res_a, res_b = await asyncio.gather(
+        agent.call("conversation.import", conc_payload, idempotency_key=uuid.uuid4().hex),
+        agent.call("conversation.import", conc_payload, idempotency_key=uuid.uuid4().hex),
+    )
+    assert res_a["stored"] is True and res_b["stored"] is True
+
+    conc_rows = ch_client.query(
+        "SELECT msg_id FROM loom.conversations "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND thread_id = {tid:String} AND msg_id = 'imp-concurrent'",
+        parameters=params,
+    ).result_rows
+    assert [r[0] for r in conc_rows] == ["imp-concurrent"]
+
     emb_rows = ch_client.query(
         "SELECT msg_id FROM loom.conversation_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+        "AND tombstoned_at IS NULL AND embedding_dim > 0",
+        parameters=params,
+    ).result_rows
+    assert sorted(r[0] for r in emb_rows) == ["imp-1", "imp-concurrent"]
+
+    expired_emb_rows = ch_client.query(
+        "SELECT count() FROM loom.conversation_embeddings FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
         "AND msg_id = 'imp-expired'",
         parameters=params,
     ).result_rows
-    assert emb_rows == []
+    assert expired_emb_rows[0][0] == 0

@@ -634,11 +634,14 @@ def test_a_trust_with_its_keys_address_skips_discovery(bots, monkeypatch) -> Non
     assert r.status_code == 200 and fetched == ["https://keys.example/jwks.json"]
 
 
-def test_unreadable_keys_refuse_without_naming_their_address(bots, monkeypatch) -> None:
+@pytest.mark.parametrize("raw", [False, True])
+def test_unreadable_keys_refuse_without_naming_their_address(bots, monkeypatch, raw) -> None:
     """`/oauth/token` answers without a token: the keys' URL and the network error
-    are logged, never quoted."""
+    are logged, never quoted. A reset while PyJWT reads the body is not wrapped."""
 
     def signing_key(uri: str, token: str) -> Any:
+        if raw:
+            raise ConnectionResetError(f"{uri} reset (10.0.0.7:8443)")
         raise pyjwt.PyJWKClientConnectionError(
             f"Fail to fetch data from the url, err: {uri} refused (10.0.0.7:8443)"
         )

@@ -410,7 +410,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "ops.capabilities": "the deployment's capabilities",
     "ops.health": "deployment health",
     "ops.incidents": (
-        "the deployment's incidents; a narrowed token reads no request counts, no memory"
+        "the deployment's incidents; a narrowed token reads no request counts or failing"
+        " sources, no memory"
     ),
     "mentor.guide": "the deployment's static agent guide, no memory",
     "help.search": "the deployment's shipped documentation, no memory",
@@ -509,16 +510,32 @@ def with_read_identity[M: BaseModel](input: M, scope: ReadFilters) -> M:
 
 
 # Ops under a NARROW_SAFE_OPS prefix that still refuse a narrowed token: a knowledge
-# gap lists other people's questions.
-NARROW_REFUSED_PREFIXES: tuple[str, ...] = ("knowledge.gaps.", "knowledge.query_history.")
+# gap lists other people's questions, a knowledge report holds other people's words, and a
+# regression suite is the namespace's record, read by its administrators only.
+NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
+    "knowledge.gaps.",
+    "knowledge.query_history.",
+    "knowledge.reports.",
+    "knowledge.suites.",
+)
 # Single ops refused the same way: a live source read and worker setup answer only a
 # namespace-scoped caller.
 NARROW_REFUSED_OPS = frozenset(
     {
         "knowledge.source.live",
+        "knowledge.source.worker.claim",
+        "knowledge.source.worker.commit",
+        "knowledge.source.worker.put",
+        "knowledge.source.worker.stored",
+        "knowledge.source.worker_accounts",
         "knowledge.source.worker_approve",
+        "knowledge.source.worker_assign",
         "knowledge.source.worker_enroll",
+        "knowledge.source.worker_link",
+        "knowledge.source.worker_preview",
         "knowledge.source.worker_profiles",
+        "knowledge.source.worker_register",
+        "knowledge.source.worker_unlink",
     }
 )
 

@@ -402,6 +402,74 @@ async def _assert_accounts_stay_in_their_collection(case: _Case) -> None:
     )
 
 
+async def _assert_links_found_by_spelling(case: _Case) -> None:
+    """A reader's active links are found by any spelling in any case, within one
+    collection's source only, and an unlinked or another subject's link never is."""
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+    from server.knowledge.store import pg_mcp_worker_readers as readers
+
+    scope = case.scope
+    origin = case.origin
+    other_source = uuid4()
+    links = [
+        (scope.source_id, "Erin@Corp.Example"),
+        (scope.source_id, "frank@corp.example"),
+        (scope.source_id, "erin.personal@example.org"),
+        # Two subjects that differ only in a capital beyond ASCII: two people.
+        (scope.source_id, "ÉLODIE@corp.example"),
+        (scope.source_id, "élodie@corp.example"),
+        # The same reader's link to another source of the collection.
+        (other_source, "erin@corp.example"),
+    ]
+    async with approvals.scope_transaction(case.approval_key) as conn:
+        for source_id, subject in links:
+            assert await readers.set_on(
+                conn,
+                readers.LinkKey(scope.org, scope.namespace, source_id, subject),
+                selection_generation=1,
+                connection_id=case.reader.connection_id,
+                connection_generation=1,
+                expected_link_generation=0,
+                origin=origin,
+            )
+        alias = readers.LinkKey(
+            scope.org, scope.namespace, scope.source_id, "erin.personal@example.org"
+        )
+        current = await readers.current_on(conn, alias)
+        assert current is not None
+        assert await readers.revoke_on(
+            conn, alias, expected_link_generation=current.link_generation, origin=origin
+        )
+        found = await readers.active_spelled_on(
+            conn,
+            scope.org,
+            scope.namespace,
+            scope.source_id,
+            ["erin@corp.example", "Erin.Personal@Example.org"],
+        )
+        assert set(found) == {"Erin@Corp.Example"}
+        assert found["Erin@Corp.Example"].active
+        # Only ASCII letters fold, as in the directory: the accented capital never
+        # matches its lower case, whatever the database's locale.
+        accented = await readers.active_spelled_on(
+            conn, scope.org, scope.namespace, scope.source_id, ["Élodie@Corp.Example"]
+        )
+        assert set(accented) == {"ÉLODIE@corp.example"}
+        assert not await readers.active_spelled_on(
+            conn, scope.org, "elsewhere", scope.source_id, ["erin@corp.example"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_readers_links_are_found_by_every_spelling(pg_conn: Connection) -> None:
+    org = unique_org("worker-pg-spellings")
+    try:
+        async with asyncio.timeout(15):
+            await _assert_links_found_by_spelling(await _seed_source(org))
+    finally:
+        await _cleanup(pg_conn, org)
+
+
 @pytest.mark.asyncio
 async def test_a_worker_account_serves_only_its_own_collection(pg_conn: Connection) -> None:
     org = unique_org("worker-pg-collection")
@@ -606,3 +674,58 @@ async def test_an_approval_page_reads_stored_rows_in_key_order(pg_conn: Connecti
             assert list(ordered) == sorted(mixed)
     finally:
         await _cleanup(pg_conn, org)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("ch_target_required")  # the source lease is a ClickHouse claim
+async def test_owner_erasure_waits_for_a_registration_holding_the_account(
+    pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registration reads the owner's account locked and keeps the lock until its row
+    lands; owner erasure's account delete waits for it, and a registration after that
+    delete finds no account."""
+    org = unique_org("worker-register")
+    try:
+        async with asyncio.timeout(15):
+            await _assert_registration_fence(await _seed_source(org), monkeypatch)
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+async def _assert_registration_fence(case: _Case, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from server.core.ch import get_client
+    from server.knowledge.api.models_worker_setup import WorkerPreviewInput
+    from server.knowledge.app import mcp_worker_setup_source as setup_source
+    from server.knowledge.app.sources import sources_lease
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    owner = case.scope.source_owner
+    routes = SimpleNamespace(permits=lambda *args: True)
+    monkeypatch.setattr(setup_source, "current_routes", lambda: routes)
+    setup = WorkerPreviewInput(
+        org=case.scope.org,
+        namespace=case.scope.namespace,
+        name="handbook",
+        worker_id=owner.worker_id,
+        profile_digest=owner.profile_digest,
+        connection_id=owner.connection_id,
+        mode="live",
+        selection=[{"type": "resource", "id": "synthetic-resource"}],
+    )
+
+    await get_client().connect()
+    org, namespace = case.scope.org, case.scope.namespace
+    # Under the source lease registration holds, so the fence's idle allowance runs too.
+    async with sources_lease(org, namespace):
+        async with setup_source.account_fence(setup, owner.owner, routes) as authority:
+            assert authority.account.connection == owner
+            erasure = asyncio.create_task(accounts.erase_subject(org, owner.owner))
+            await asyncio.sleep(1)
+            assert not erasure.done()
+    assert await erasure >= 1
+    with pytest.raises(setup_source.SetupRefused, match="denied"):
+        async with sources_lease(org, namespace):
+            async with setup_source.account_fence(setup, owner.owner, routes):
+                pass

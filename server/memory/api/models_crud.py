@@ -13,6 +13,7 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
@@ -360,7 +361,7 @@ class MemorySetInput(_Identity):
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and one starting with
-    # `memory.delete_version:` is refused. Not in the MCP listing.
+    # `memory.delete_version:` or `copy_rule:` is refused. Not in the MCP listing.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -412,12 +413,20 @@ class MemorySetInput(_Identity):
     dry_run: bool = False
     # Write the fact as a PROPOSAL (`status='proposed'`): not
     # served by default, served to a read that passes `include_proposed`, and
-    # accepted or rejected on the graded outcomes of the runs that used it
-    # (`run.grade`, `memory.proposals`, `memory.proposal_decide`). A proposal
-    # never retires, supersedes or conflict-flags an established fact; a key
-    # that already holds one is refused (409 KEY_HOLDS_FACT) — propose under a
-    # new key.
+    # live only once a human administrator who is not its proposer accepts it
+    # (`memory.proposal_decide`). `memory.proposals` lists it with the graded
+    # runs that used it; under an owner-set `auto` policy, `run.grade` rejects
+    # it once its failed graded runs reach `reject_after_fails` (0 = never),
+    # and no policy accepts it. A proposal never retires, supersedes or
+    # conflict-flags an established fact; a key that already holds one is
+    # refused (409 KEY_HOLDS_FACT) — propose under a new key.
     proposed: bool = False
+    # Not on the wire: the row's `grounding` and `evidence` columns, which the review
+    # that accepts a curator's draft (`learnings.review`) sets and no `memory.set` body
+    # can. A private attribute is no field, so validation never reads either from a
+    # transport. A `memory.bulk_set` entry sets both columns, so neither proves a review.
+    _grounding: str = PrivateAttr(default="")
+    _evidence: str = PrivateAttr(default="")
 
     @field_validator("expire_reason")
     @classmethod
@@ -1283,8 +1292,9 @@ class MemorySweepExpiredOutput(BaseModel):
 
 
 class MemoryVerifyInput(BaseModel):
-    """Attest or revoke, refusing a changed source with retryable 503
-    `ADMISSION_CONTENDED` without writing a memory version; review the current row
+    """Attest or revoke, refusing content other than `if_match_sha256` with 409
+    `PRECONDITION_FAILED` and a source that changes during the call with retryable 503
+    `ADMISSION_CONTENDED`. A refusal writes no memory version; read the current row
     before retrying.
 
     Address the row by `memory_id`, or by `namespace` + `memory_key` with the
@@ -1309,6 +1319,10 @@ class MemoryVerifyInput(BaseModel):
     memory_key: str = ""
     # True clears the attestation instead of making one.
     revoke: bool = False
+    # The `content_sha256` `memory.get` or `memory.get_by_id` returned for the content
+    # being attested or revoked: another live hash answers 409 `PRECONDITION_FAILED`
+    # and writes nothing; '' checks nothing.
+    if_match_sha256: str = ""
     # Attester recorded when the server runs without auth (`human:` / `process:` +
     # subject); under auth the token decides.
     actor: str = ""

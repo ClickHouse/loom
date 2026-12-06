@@ -61,13 +61,13 @@ _PLUGIN_SUFFIXES = (".mjs", ".js", ".ts", ".tsx", ".sh", ".py", ".yaml", ".yml",
 _DASHBOARD_DIR = "frontend/src"
 _DASHBOARD_SUFFIXES = (".ts", ".tsx")
 
-_V1 = re.compile(r"/v1/([a-z_]+(?:\.[a-z_]+){1,2})\b")
-_QUOTED = re.compile(r"""["']([a-z_]+(?:\.[a-z_]+){1,2})["']""")
+_V1 = re.compile(r"/v1/([a-z_]+(?:\.[a-z_]+){1,3})\b")
+_QUOTED = re.compile(r"""["']([a-z_]+(?:\.[a-z_]+){1,3})["']""")
 _SDK_CALL = re.compile(r"\.([a-z_]+)\.([a-z_]+)\(")
-_RUST_CALL = re.compile(r'\b(?:self|client)\.call\(\s*"([a-z_]+(?:\.[a-z_]+){1,2})"')
+_RUST_CALL = re.compile(r'\b(?:self|client)\.call\(\s*"([a-z_]+(?:\.[a-z_]+){1,3})"')
 # A dashboard call site: the path as a string literal (`post("/v1/<op>", …)`), outside
 # a comment. A bare op name there is an audit label, not a call.
-_DASHBOARD_CALL = re.compile(r"""["'`]/v1/([a-z_]+(?:\.[a-z_]+){1,2})\b""")
+_DASHBOARD_CALL = re.compile(r"""["'`]/v1/([a-z_]+(?:\.[a-z_]+){1,3})\b""")
 # Keeps escapes, strings (a `'` or `"` string ends at its line) and template literals;
 # drops `//` and `/* */`. A JSX apostrophe paired with a `'` later in a comment on its
 # line keeps the rest of that comment.
@@ -186,7 +186,10 @@ def derive_static_reach(root: Path | None = None) -> dict[str, tuple[str, ...]]:
                     hit(op, "sdk_example")
 
     # plugin_hook: op names or /v1/<op> in the integrations (hooks, gateways, shims).
+    # A plugin's eval cases hold stand-in replies, which name ops nothing there calls.
     for path in _files(root, _PLUGIN_DIR, _PLUGIN_SUFFIXES):
+        if "evals" in path.relative_to(root / _PLUGIN_DIR).parts:
+            continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for m in _V1.finditer(text):
             hit(m.group(1), "plugin_hook")

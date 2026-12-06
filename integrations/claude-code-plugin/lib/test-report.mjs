@@ -6,9 +6,10 @@
 // session's shell, and hooks/loom-test-report.mjs adds a digest of that file
 // to the result of the command that wrote it.
 //
-// Nothing is sent to the server and nothing is stored in Loom. The result
-// file is the session's own, owner-only, in the temp folder the hooks keep
-// their state in.
+// The digest sends nothing to the server. The result file is the session's
+// own, owner-only, in the temp folder the hooks keep their state in. What a
+// run cost is read from the file's head (`runCost`); lib/test-cost.mjs keeps
+// it for the session and hands it to memory at the session's end.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -19,8 +20,10 @@ import { readSessionState, removeFile, sessionStatePath, writePrivateFile, write
 
 /** What marks the line the plugin wrote in the session's shell file. */
 const MARKER = "# loom test report";
-// A larger report is not read: a hook's read is bounded.
+// A larger report is not read past its head: a hook's read is bounded.
 const MAX_REPORT_BYTES = 2 * 1024 * 1024;
+// The head holds the first testsuite's tag and the first testcase's.
+const HEAD_BYTES = 4096;
 const MAX_GROUPS = 3;
 const MAX_REASON = 200;
 const MAX_ID = 160;
@@ -115,9 +118,10 @@ export function seenReport(sessionId) {
 }
 
 /** The session's report when a run wrote it since the session saw it as
- *  `seen`: `{ xml }`, with "" for a report over the read bound, and the file
- *  noted as seen. null when no run wrote it, or the file is not this user's
- *  regular file. */
+ *  `seen`: `{ xml, head, mtimeMs }`, with "" as `xml` for a report over the
+ *  read bound, its first `HEAD_BYTES` as `head` and the time it was written,
+ *  and the file noted as seen. null when no run wrote it, or the file is not
+ *  this user's regular file. */
 export function newReport(sessionId, seen) {
   let fd;
   try {
@@ -128,9 +132,10 @@ export function newReport(sessionId, seen) {
     if (typeof process.getuid === "function" && st.uid !== process.getuid()) return null;
     if (st.mtimeMs === seen.mtimeMs && st.size === seen.size) return null;
     writeSessionState("test-report", sessionId, { mtimeMs: st.mtimeMs, size: st.size });
-    if (st.size > MAX_REPORT_BYTES) return { xml: "" };
-    const buf = Buffer.alloc(st.size);
-    return { xml: buf.toString("utf8", 0, fs.readSync(fd, buf, 0, buf.length, 0)) };
+    const large = st.size > MAX_REPORT_BYTES;
+    const buf = Buffer.alloc(large ? HEAD_BYTES : st.size);
+    const text = buf.toString("utf8", 0, fs.readSync(fd, buf, 0, buf.length, 0));
+    return { xml: large ? "" : text, head: text.slice(0, HEAD_BYTES), mtimeMs: st.mtimeMs };
   } catch {
     return null;
   } finally {
@@ -283,6 +288,44 @@ function scan(xml) {
     });
   }
   return { totals, failed };
+}
+
+/** What the run that wrote a result file cost, from the file's `head`: the
+ *  first testsuite's case count, its seconds to the nearest one and as
+ *  written (`time`), how many cases failed or ended in an error, how many
+ *  were skipped (pytest counts them as cases, and an expected failure among
+ *  the skipped), and the file and the class of its first testcase ("" where
+ *  the head holds none). pytest names the file in the family the option sets:
+ *  where the case is defined, which for a case a suite reads from a data file
+ *  is that file. The class starts with the module of the test file that
+ *  collected the case. null for a head with no whole testsuite tag, no case or
+ *  no time. */
+export function runCost(head) {
+  const first = (text, name) => {
+    try {
+      return startTags(text, name).next().value;
+    } catch {
+      return undefined;
+    }
+  };
+  const xml = String(head ?? "");
+  const suite = first(xml, "testsuite");
+  if (!suite) return null;
+  const has = attributes(suite.attrs);
+  const tests = Number(has.tests);
+  const seconds = Number(has.time);
+  if (!Number.isInteger(tests) || tests < 1 || !has.time || !Number.isFinite(seconds) || seconds < 0) return null;
+  const testcase = first(xml.slice(suite.end), "testcase");
+  const named = testcase ? attributes(testcase.attrs) : {};
+  return {
+    tests,
+    seconds: Math.round(seconds),
+    time: seconds,
+    failed: (Number(has.failures) || 0) + (Number(has.errors) || 0),
+    skipped: Number(has.skipped) || 0,
+    file: named.file || "",
+    classname: named.classname || "",
+  };
 }
 
 /** `text` as one line: its lines trimmed and joined by `; `, by a space after

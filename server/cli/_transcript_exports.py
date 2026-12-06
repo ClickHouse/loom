@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,14 +24,17 @@ _TOKEN_SHAPES_RE = re.compile(
 )
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?a:\b)([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
-    r"""|access[_-]?key|private[_-]?key)[\w.-]{0,32}(?a:\b)["']?[\s\ufeff]*[=:][\s\ufeff]*)"""
-    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s\ufeff"'\\,;}]+)""",
+    r"""|access[_-]?key|private[_-]?key)[\w.-]{0,32}(?a:\b)["']?(?:[^\S\r\n]|\ufeff)*[=:](?:[^\S\r\n]|\ufeff)*)"""
+    r"""("(?:\\[^\r\n]|[^"\\\r\n])*(?:"|(?=\r|\n|$))"""
+    r"""|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|(?=\r|\n|$))"""
+    r"""|(?:\\[^\r\n]|[^\s\ufeff"'\\,;}])+)""",
     re.IGNORECASE,
 )
 _JWT_RE = re.compile(r"\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}", re.ASCII)
-_BEARER_RE = re.compile(r"(?a:\b)(Bearer)[\s\ufeff]+[^\s\ufeff\"'\\]+", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(?a:\b)(Bearer)(?:[^\S\r\n]|\ufeff)+[^\s\ufeff\"'\\]+", re.IGNORECASE)
 _BASIC_AUTH_RE = re.compile(
-    r"((?a:\b)Authorization[\"']?[\s\ufeff]*[:=][\s\ufeff]*[\"']?Basic)[\s\ufeff]+[^\s\ufeff\"'\\]+",
+    r"((?a:\b)Authorization[\"']?(?:[^\S\r\n]|\ufeff)*[:=](?:[^\S\r\n]|\ufeff)*[\"']?Basic)"
+    r"(?:[^\S\r\n]|\ufeff)+[^\s\ufeff\"'\\]+",
     re.I,
 )
 _URL_CREDENTIALS_RE = re.compile(
@@ -64,16 +68,86 @@ def _quoted(value: str, replacement: str) -> str:
     return f"{q}{replacement}{q}"
 
 
+def _has_closing_unescaped_quote(val: str, q: str) -> bool:
+    if len(val) < 2 or val[-1] != q:
+        return False
+    backslashes = 0
+    i = len(val) - 2
+    while i >= 1 and val[i] == "\\":
+        backslashes += 1
+        i -= 1
+    return backslashes % 2 == 0
+
+
+def _multiline_quote_close(s: str, newline_pos: int, q: str) -> int | None:
+    """If an unclosed quoted secret continues onto the immediately following non-blank
+    line and closes cleanly with `q` before a delimiter/EOL, return the end index.
+
+    Only that one line is taken: a value over three or more lines keeps its later
+    lines, so an unclosed quote never swallows the rest of a turn. A `'` that follows
+    whitespace after the line's indentation reads as a prose apostrophe
+    (`the dogs' bowls`), not a close."""
+    i = newline_pos
+    if i < len(s) and s[i] == "\r":
+        i += 1
+    if i >= len(s) or s[i] != "\n":
+        return None
+    line_start = i + 1
+    line_end = s.find("\n", line_start)
+    if line_end == -1:
+        line_end = len(s)
+    line = s[line_start:line_end].rstrip("\r")
+    if not line.strip():
+        return None
+    idx = 0
+    while idx < len(line):
+        ch = line[idx]
+        if ch == "\\":
+            idx += 2
+            continue
+        if ch == q:
+            if q == "'" and any(c.isspace() for c in line[:idx].lstrip()):
+                return None
+            after = line[idx + 1 : idx + 2]
+            if after and after not in (" ", "\t", ",", ";", ".", ":", ">", "}", "]", ")"):
+                return None
+            return line_start + idx + 1
+        idx += 1
+    return None
+
+
+def _redact_secret_assignments(s: str) -> str:
+    out: list[str] = []
+    pos = 0
+    for m in _SECRET_ASSIGNMENT_RE.finditer(s):
+        if m.start() < pos:
+            continue
+        val = m.group(2)
+        end = m.end()
+        if val and val[0] in ('"', "'"):
+            q = val[0]
+            if not _has_closing_unescaped_quote(val, q) and end < len(s) and s[end] in ("\r", "\n"):
+                cont_end = _multiline_quote_close(s, end, q)
+                if cont_end is not None:
+                    end = cont_end
+        out.append(s[pos : m.start()])
+        out.append(f"{m.group(1)}{_quoted(val, '[redacted]')}")
+        pos = end
+    out.append(s[pos:])
+    return "".join(out)
+
+
 def redact_secrets(text: str, token: str | None = None) -> str:
-    """Port of the JS plugins' `redactSecrets`: private keys, common provider
-    tokens, secret assignments, JWTs, bearer/basic auth, URL credentials, and
-    the caller's own token."""
+    """Redact what the JS plugins' `redactSecrets` does: private keys, common
+    provider tokens, secret assignments, JWTs, bearer/basic auth, URL credentials,
+    and the caller's own token. Unlike the JS version, a quoted assignment honours
+    backslash escapes and spans at most one continuation line."""
     s = str(text or "")
     if token and len(token) >= 8:
         s = s.replace(token, "[redacted]")
     s = _PRIVATE_KEY_RE.sub("[redacted private key]", s)
     s = _TOKEN_SHAPES_RE.sub("[redacted]", s)
-    s = _SECRET_ASSIGNMENT_RE.sub(lambda m: f"{m.group(1)}{_quoted(m.group(2), '[redacted]')}", s)
+    s = _redact_secret_assignments(s)
     s = _JWT_RE.sub("[redacted]", s)
     s = _BEARER_RE.sub(r"\1 [redacted]", s)
     s = _BASIC_AUTH_RE.sub(r"\1 [redacted]", s)
@@ -98,25 +172,31 @@ def _parse_iso_ts(raw: Any) -> datetime | None:
         s = s[:-1] + "+00:00"
     try:
         dt = datetime.fromisoformat(s)
-    except ValueError:
+        dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except (OverflowError, ValueError):
         return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt.astimezone(UTC)
+    return dt if dt.year >= 1900 else None
 
 
 def _parse_epoch_ts(raw: Any) -> datetime | None:
     if not isinstance(raw, (int, float)) or isinstance(raw, bool):
         return None
     try:
-        return datetime.fromtimestamp(float(raw), tz=UTC)
+        dt = datetime.fromtimestamp(float(raw), tz=UTC)
     except (OverflowError, OSError, ValueError):
         return None
+    return dt if dt.year >= 1900 else None
 
 
 def _fallback_msg_id(conv_id: str, idx: int, role: str, content: str) -> str:
     digest = hashlib.sha256(f"{conv_id}\n{idx}\n{role}\n{content}".encode()).hexdigest()
     return digest[:32]
+
+
+_MIN_CH_TS = datetime(1900, 1, 1, tzinfo=UTC)
+_MAX_EXPORT_JSON_BYTES = (
+    512 * 1024 * 1024  # not a setting: fixed zip-bomb memory guard for client-side export parsing
+)
 
 
 def _floor_ms(dt: datetime) -> datetime:
@@ -132,17 +212,22 @@ def _normalize_turn_timestamps(
     if not turns:
         return turns
     first_known_ms = next((_floor_ms(t.ts) for t in turns if t.ts is not None), None)
+    now_ms = _floor_ms(datetime.now(UTC))
+    if first_known_ms is not None and first_known_ms > now_ms:
+        first_known_ms = now_ms
     one_ms = timedelta(milliseconds=1)
 
     raw_ts: list[datetime | None] = []
     prev_ts: datetime | None = None
     for turn in turns:
         ts = _floor_ms(turn.ts) if turn.ts is not None else None
+        if ts is not None and ts > now_ms:
+            ts = now_ms
         if ts is None:
             if prev_ts is not None:
                 ts = prev_ts + one_ms
             elif conv_ts is not None:
-                conv_ms = _floor_ms(conv_ts)
+                conv_ms = min(_floor_ms(conv_ts), now_ms)
                 ts = (
                     min(conv_ms, first_known_ms - one_ms) if first_known_ms is not None else conv_ms
                 )
@@ -151,10 +236,11 @@ def _normalize_turn_timestamps(
         elif prev_ts is not None and ts <= prev_ts:
             ts = prev_ts + one_ms
         if ts is not None:
+            if ts < _MIN_CH_TS:
+                ts = _MIN_CH_TS
             prev_ts = ts
         raw_ts.append(ts)
 
-    now_ms = _floor_ms(datetime.now(UTC))
     if raw_ts[-1] is not None and raw_ts[-1] > now_ms:
         raw_ts[-1] = now_ms
         for i in range(len(raw_ts) - 2, -1, -1):
@@ -214,17 +300,61 @@ def _parse_claude_conversation(conv: dict[str, Any], index: int) -> ExportConver
     )
 
 
-def _node_create_time(node: dict[str, Any]) -> float:
+def _node_create_time(node: dict[str, Any]) -> float | None:
     msg = node.get("message")
     if not isinstance(msg, dict):
-        return 0.0
+        return None
     parsed = _parse_epoch_ts(msg.get("create_time"))
-    return parsed.timestamp() if parsed is not None else 0.0
+    return parsed.timestamp() if parsed is not None else None
 
 
 def _has_mapped_child(node: dict[str, Any], mapping: dict[str, Any]) -> bool:
     children = node.get("children")
     return isinstance(children, list) and any(isinstance(c, str) and c in mapping for c in children)
+
+
+def _branch_score(
+    nid: str,
+    mapping: dict[str, Any],
+    cache: dict[str, tuple[bool, float, bool, int]],
+) -> tuple[bool, float, bool, int, str]:
+    """Rank a candidate leaf by the latest timestamp and message presence in its ancestry."""
+    path: list[str] = []
+    seen: set[str] = set()
+    cur: str | None = nid
+    has_ts = False
+    best_ts = 0.0
+    has_msg = False
+    depth = 0
+    hit_cycle = False
+    while cur is not None and cur in mapping:
+        if cur in cache:
+            has_ts, best_ts, has_msg, depth = cache[cur]
+            break
+        if cur in seen:
+            hit_cycle = True
+            break
+        seen.add(cur)
+        node = mapping[cur]
+        if not isinstance(node, dict):
+            break
+        path.append(cur)
+        parent = node.get("parent")
+        cur = parent if isinstance(parent, str) else None
+    for node_id in reversed(path):
+        node = mapping[node_id]
+        ts = _node_create_time(node)
+        if ts is not None and (not has_ts or ts > best_ts):
+            has_ts = True
+            best_ts = ts
+        if not has_msg:
+            msg = node.get("message")
+            if isinstance(msg, dict) and _chatgpt_msg_text(msg):
+                has_msg = True
+        depth += 1
+        if not hit_cycle:
+            cache[node_id] = (has_ts, best_ts, has_msg, depth)
+    return (has_ts, best_ts, has_msg, depth, nid)
 
 
 def _chatgpt_active_nodes(
@@ -236,22 +366,20 @@ def _chatgpt_active_nodes(
     if target is None:
         # Pick the latest leaf node (or latest node with a message) so we still walk one branch.
         leaves = [
-            (nid, n)
+            nid
             for nid, n in mapping.items()
             if isinstance(n, dict) and not _has_mapped_child(n, mapping)
         ]
-        candidates = leaves or [(nid, n) for nid, n in mapping.items() if isinstance(n, dict)]
+        candidates = leaves or [nid for nid, n in mapping.items() if isinstance(n, dict)]
         if candidates:
-            target = max(
-                candidates,
-                key=lambda pair: (_node_create_time(pair[1]), pair[0]),
-            )[0]
+            score_cache: dict[str, tuple[bool, float, bool, int]] = {}
+            target = max(candidates, key=lambda nid: _branch_score(nid, mapping, score_cache))
     if target is None:
         return []
     chain: list[tuple[str, dict[str, Any]]] = []
     seen: set[str] = set()
     cur: str | None = target
-    while cur and cur not in seen and cur in mapping:
+    while cur is not None and cur not in seen and cur in mapping:
         seen.add(cur)
         node = mapping[cur]
         if not isinstance(node, dict):
@@ -342,18 +470,44 @@ def detect_export_format(records: list[Any]) -> str:
     raise ValueError("unrecognized export format: expected Claude or ChatGPT conversations.json")
 
 
+def _read_zip_member_bounded(zf: zipfile.ZipFile, member: str, max_bytes: int) -> bytes:
+    buf = bytearray()
+    with zf.open(member, "r") as stream:
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            if len(buf) + len(chunk) > max_bytes:
+                raise ValueError(
+                    f"export {member} exceeds maximum supported size of {max_bytes} bytes"
+                )
+            buf.extend(chunk)
+    return bytes(buf)
+
+
 def read_export_zip(path: Path) -> tuple[str, list[ExportConversation]]:
     """Read a Claude or ChatGPT `.zip` export without modifying the archive."""
     try:
         zf_ctx = zipfile.ZipFile(path, "r")
-    except zipfile.BadZipFile as e:
+    except (zipfile.BadZipFile, zipfile.LargeZipFile) as e:
         raise ValueError(f"invalid zip archive {path}: {e}") from e
     with zf_ctx as zf:
         member = _find_conversations_json(zf)
         if not member:
             raise ValueError(f"no conversations.json found in {path}")
         try:
-            records = json.loads(zf.read(member).decode("utf-8"))
+            raw_bytes = _read_zip_member_bounded(zf, member, _MAX_EXPORT_JSON_BYTES)
+        except (
+            zipfile.BadZipFile,
+            zipfile.LargeZipFile,
+            zlib.error,
+            EOFError,
+            RuntimeError,
+            NotImplementedError,
+        ) as e:
+            raise ValueError(f"invalid zip archive {path}: {e}") from e
+        try:
+            records = json.loads(raw_bytes.decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             raise ValueError(f"invalid JSON in {member}: {e}") from e
     if not isinstance(records, list):
@@ -380,7 +534,7 @@ def parse_date_bound(raw: str, *, end_of_day: bool = False) -> datetime:
     s = raw.strip()
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         dt = datetime.fromisoformat(s).replace(tzinfo=UTC)
-        return dt + timedelta(days=1) - timedelta(microseconds=1) if end_of_day else dt
+        return dt.replace(hour=23, minute=59, second=59, microsecond=999999) if end_of_day else dt
     parsed = _parse_iso_ts(s)
     if parsed is None:
         raise ValueError(f"invalid date {raw!r}; expected YYYY-MM-DD or ISO-8601")

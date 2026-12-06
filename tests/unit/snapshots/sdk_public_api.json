@@ -700,6 +700,15 @@
             ]
           }
         },
+        "curator": {
+          "class": "CuratorOps",
+          "methods": {
+            "status": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "decision": {
           "class": "DecisionOps",
           "methods": {
@@ -883,6 +892,10 @@
               "body",
               "options"
             ],
+            "citations_check": [
+              "body",
+              "options"
+            ],
             "dataset_approve": [
               "body",
               "options"
@@ -967,6 +980,26 @@
               "body",
               "options"
             ],
+            "reports_evidence": [
+              "body",
+              "options"
+            ],
+            "reports_get": [
+              "body",
+              "options"
+            ],
+            "reports_list": [
+              "body",
+              "options"
+            ],
+            "reports_submit": [
+              "body",
+              "options"
+            ],
+            "reports_update": [
+              "body",
+              "options"
+            ],
             "restore": [
               "body",
               "options"
@@ -1027,7 +1060,23 @@
               "body",
               "options"
             ],
+            "source_worker_accounts": [
+              "body",
+              "options"
+            ],
             "source_worker_approve": [
+              "body",
+              "options"
+            ],
+            "source_worker_assign": [
+              "body",
+              "options"
+            ],
+            "source_worker_claim": [
+              "body",
+              "options"
+            ],
+            "source_worker_commit": [
               "body",
               "options"
             ],
@@ -1035,7 +1084,59 @@
               "body",
               "options"
             ],
+            "source_worker_link": [
+              "body",
+              "options"
+            ],
+            "source_worker_preview": [
+              "body",
+              "options"
+            ],
             "source_worker_profiles": [
+              "body",
+              "options"
+            ],
+            "source_worker_put": [
+              "body",
+              "options"
+            ],
+            "source_worker_register": [
+              "body",
+              "options"
+            ],
+            "source_worker_stored": [
+              "body",
+              "options"
+            ],
+            "source_worker_unlink": [
+              "body",
+              "options"
+            ],
+            "suites_add_draft": [
+              "body",
+              "options"
+            ],
+            "suites_dismiss_drafts": [
+              "body",
+              "options"
+            ],
+            "suites_get": [
+              "body",
+              "options"
+            ],
+            "suites_list": [
+              "body",
+              "options"
+            ],
+            "suites_publish": [
+              "body",
+              "options"
+            ],
+            "suites_results": [
+              "body",
+              "options"
+            ],
+            "suites_submit_results": [
               "body",
               "options"
             ],
@@ -1125,6 +1226,22 @@
               "body",
               "options"
             ],
+            "copy_rule_delete": [
+              "body",
+              "options"
+            ],
+            "copy_rule_list": [
+              "body",
+              "options"
+            ],
+            "copy_rule_run": [
+              "body",
+              "options"
+            ],
+            "copy_rule_set": [
+              "body",
+              "options"
+            ],
             "copy_to": [
               "body",
               "options"
@@ -1142,6 +1259,10 @@
               "options"
             ],
             "dedup_resolve": [
+              "body",
+              "options"
+            ],
+            "definitions_disputes": [
               "body",
               "options"
             ],
@@ -1539,6 +1660,10 @@
             "validate": [
               "body",
               "options"
+            ],
+            "worklist": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1728,6 +1853,10 @@
               "body",
               "options"
             ],
+            "reliance": [
+              "body",
+              "options"
+            ],
             "retract_credit": [
               "body",
               "options"
@@ -1759,6 +1888,60 @@
               "options"
             ],
             "brief_save": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "skill": {
+          "class": "SkillOps",
+          "methods": {
+            "check": [
+              "body",
+              "options"
+            ],
+            "decide": [
+              "body",
+              "options"
+            ],
+            "delete": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "save": [
+              "body",
+              "options"
+            ],
+            "usage": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "stewardship": {
+          "class": "StewardshipOps",
+          "methods": {
+            "assign": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "review": [
               "body",
               "options"
             ]
@@ -2118,7 +2301,8 @@
           "exclude_globs",
           "langs",
           "namespaces",
-          "lead"
+          "lead",
+          "at_commit"
         ],
         "history": [
           "name",
@@ -2224,7 +2408,8 @@
           "pr_number",
           "namespaces",
           "presence",
-          "lead"
+          "lead",
+          "at_commit"
         ],
         "test_gate": [
           "files",
@@ -2845,7 +3030,8 @@
           "decision",
           "destination",
           "reason",
-          "approver"
+          "approver",
+          "approved_sha256"
         ]
       }
     },
@@ -3292,7 +3478,8 @@
           "revoke",
           "actor",
           "user_id",
-          "session_id"
+          "session_id",
+          "if_match_sha256"
         ]
       },
       "nested": {
@@ -3619,6 +3806,9 @@
           "offset",
           "order_by",
           "q"
+        ],
+        "reliance": [
+          "run_id"
         ],
         "retract_credit": [
           "run_id",

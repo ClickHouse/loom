@@ -637,14 +637,62 @@ async def _erase_worker_owners(
 
 async def _erase_worker_sources(org: str, owner: str, before: int | None) -> None:
     """Delete the owner's worker source rows, active or not, in every namespace, each
-    under its namespace's source lease, then verify none is left anywhere."""
+    under its namespace's source lease after their copies are queued for retirement, then
+    verify none is left anywhere."""
     from server.erasure.app.connected_accounts import require_worker_sources_erased
     from server.knowledge.app import sources as source_ops
 
     for namespace in await source_store.worker_owner_namespaces(org, owner, before=before):
         async with source_ops.sources_lease(org, namespace):
+            for source in await source_store.worker_owner_sources(
+                org, namespace, owner, before=before
+            ):
+                await source_ops._queue_retirement(source)
             await source_store.erase_worker_owner(org, namespace, owner, before=before)
     await require_worker_sources_erased(org, owner, before=before)
+
+
+async def owner_writes(org: str, namespace: str, subject: str) -> bool:
+    """Whether `subject` holds a writer grant in the namespace, read uncached. The alias
+    cache is invalidated after an uncached verified tie read, so the grant contract reads
+    this person's current spellings rather than a departed alias."""
+    await aliases.verified_spellings(org, subject)
+    aliases.invalidate(org, [subject])
+    with own_write_reads():
+        role = await authz.grant_role_for(org, namespace, subject)
+    return role is not None and role >= Role.WRITER
+
+
+async def _worker_owner_active(src: KnowledgeSource) -> bool:
+    """A worker source owner's directory standing since the registration."""
+    created = src.created_at or datetime.fromtimestamp(0, UTC)
+    since = int(created.replace(tzinfo=created.tzinfo or UTC).timestamp())
+    try:
+        await _standing(src.org, src.owner_subject, since)
+    except ValidationError:  # a lost standing, or auth off: no owner to read for
+        return False
+    return True
+
+
+async def worker_owner_standing(src: KnowledgeSource) -> bool:
+    """A worker source owner's directory standing since the registration and a writer
+    grant read uncached, as a copy turn needs them."""
+    return await _worker_owner_active(src) and await owner_writes(
+        src.org, src.namespace, src.owner_subject
+    )
+
+
+async def team_owner_standing(src: KnowledgeSource) -> bool:
+    """The owner's standing a team reader's live read needs, at every check of the read
+    and of each frame, as the reader's own is checked. The directory reads are those of a
+    copy turn; the writer grant is read through the alias cache, without evicting it,
+    which bounds a departed alias's grant by `grant_cache_ttl_seconds`, as the reader's own
+    role check is bounded."""
+    if not await _worker_owner_active(src):
+        return False
+    with own_write_reads():
+        role = await authz.grant_role_for(src.org, src.namespace, src.owner_subject)
+    return role is not None and role >= Role.WRITER
 
 
 async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:
@@ -678,14 +726,10 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
     await _require_source_fence(account)
     since = int(account.connected_at.timestamp()) if account.connected_at else 0
     await _standing(source.org, source.owner_subject, since)
-    # Invalidate the alias cache after an uncached verified tie read; the existing grant
-    # contract then reads this person's current spellings rather than a departed alias.
-    await aliases.verified_spellings(source.org, source.owner_subject)
-    aliases.invalidate(source.org, [source.owner_subject])
+    writes = await owner_writes(source.org, source.namespace, source.owner_subject)
     with own_write_reads():
-        role = await authz.grant_role_for(source.org, source.namespace, source.owner_subject)
         current = await source_store.latest_source(source.org, source.namespace, source.name)
-    if role is None or role < Role.WRITER:
+    if not writes:
         raise OwnerUnavailable()
     if (
         current is None
@@ -748,11 +792,7 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
         or not await authz.row_in_scope(org, source.namespace, Role.WRITER)
     ):
         raise unavailable()
-    await aliases.verified_spellings(org, subject)
-    aliases.invalidate(org, [subject])
-    with own_write_reads():
-        role = await authz.grant_role_for(org, source.namespace, subject)
-    if role is None or role < Role.WRITER:
+    if not await owner_writes(org, source.namespace, subject):
         raise unavailable()
     await source_ops._require_source_namespace(org, source.namespace)
     await source_ops._require_no_erasure(org, source.namespace)

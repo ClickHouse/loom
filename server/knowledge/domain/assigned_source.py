@@ -1,0 +1,249 @@
+"""A document source a namespace administrator assigned to a worker subject: the
+registration of `knowledge.source.worker_assign`, kept in the source registry beside the
+sealed worker registration (`mcp_worker_source`). Pure: no I/O.
+
+The row names who syncs (`worker_subject`: an agent's own subject, or a service
+account's that is no agent's), through which reader (`reader`, a name the worker
+resolves) and which of the host's connections (`ref`, the host's own id for it). It
+holds no endpoint, tool name or credential: the host's tool channel adds those, and Loom
+never sees them. The copies live in the namespace itself, so every reader of the
+namespace reads them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import unicodedata
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+)
+
+from server.knowledge.domain.sources import (
+    NAMESPACE_ACCESS,
+    KnowledgeSource,
+    WorkerSourceHistory,
+    is_assigned,
+    json_object,
+    stored_items,
+)
+
+# The key of an assigned row's config, beside `mcp_worker_source.WORKER_REGISTRATION`.
+ASSIGNMENT = "worker_assignment"
+# A `selected` source's documents, at most; a `listed` one names exactly one container.
+MAX_ASSIGNED_ITEMS = 1000  # not a setting: the assign op's wire contract
+MAX_ITEM_ID_BYTES = 2048  # not a setting: the assign op's wire contract
+# The ceiling `knowledge_source_max_documents` itself has; the op holds a new value to
+# the setting, and a stored one stays readable when the setting is lowered.
+MAX_DOCUMENTS_CEILING = 200_000  # not a setting: the bound of a stored registration
+DEFAULT_MAX_DOCUMENTS = 2000  # not a setting: the assign op's wire contract
+_MAX_CONFIG_BYTES = 4096  # not a setting: bounds a stored assignment
+
+
+# The start of every assigned source's addresses.
+_COPY_ADDRESSES = "source-doc:"
+
+
+def assigned_prefix(source_id: str) -> str:
+    """The start of every address one assigned source's copies live at: one key range of
+    `loom.documents`, so what the source owns is found by its id, never by its name."""
+    return f"{_COPY_ADDRESSES}{source_id}:"
+
+
+def is_copy_address(source_uri: str) -> bool:
+    """Whether `source_uri` is in the addresses assigned sources' copies live at,
+    whichever source's. A worker's copy is written there and never moved, so a document
+    at any other address is no worker's copy; one a member wrote may be at such an
+    address, so the row's actor still decides."""
+    return source_uri.startswith(_COPY_ADDRESSES)
+
+
+def assigned_uri(source_id: str, document_id: str) -> str:
+    """The `source_uri` of an assigned source's copy of the host's document
+    `document_id`: the id is hashed, so the address has one form whatever the host's
+    id holds."""
+    return assigned_prefix(source_id) + hashlib.sha256(document_id.encode("utf-8")).hexdigest()
+
+
+class AssignedSourceRefused(ValueError):
+    """A source is not a current assignment to a worker subject."""
+
+
+def _item_id(value: str) -> str:
+    if (
+        not value.strip()
+        or len(value.encode("utf-8")) > MAX_ITEM_ID_BYTES
+        or any(unicodedata.category(char) == "Cc" for char in value)
+    ):
+        raise ValueError("invalid item id")
+    return value
+
+
+class AssignedItem(BaseModel):
+    """One document (`selected`) or the one container (`listed`), by the host's id:
+    opaque text with no alphabet of its own, shown to every reader of the namespace."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    id: Annotated[str, AfterValidator(_item_id)]
+
+
+class AssignedSourceConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    version: Literal[1]
+    # The reader the worker runs, by the name its own catalog gives it.
+    reader: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,31}$")]
+    # The host's own id for the connection the worker reads through.
+    ref: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
+    # The connection's generation at the host; a later one is a change, never a new source.
+    generation: Annotated[int, Field(ge=1, le=2**63 - 1)]
+    # The reader profile the administrator approved, pinned by its digest.
+    profile_digest: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    # `selected`: the items are the documents; `listed`: the one item is a container the
+    # worker lists on each pass.
+    selection: Literal["selected", "listed"]
+    # Whether a pass asks the container only for what changed since the last one.
+    changed_since: bool
+    max_documents: Annotated[int, Field(ge=1, le=MAX_DOCUMENTS_CEILING)]
+    paused: bool
+
+
+_Items: TypeAdapter[tuple[AssignedItem, ...]] = TypeAdapter(
+    Annotated[tuple[AssignedItem, ...], Field(min_length=1, max_length=MAX_ASSIGNED_ITEMS)]
+)
+
+
+def _checked_items(config: AssignedSourceConfig, raw: Any) -> tuple[AssignedItem, ...]:
+    items = _Items.validate_python(raw, strict=True)
+    if len({item.id for item in items}) != len(items):
+        raise ValueError("an item is named twice")
+    if config.selection == "listed" and len(items) != 1:
+        raise ValueError("a listed source names exactly one container")
+    return items
+
+
+def _config(raw_config: dict[str, Any]) -> AssignedSourceConfig:
+    """The assignment a row's parsed `config_json` holds; a ValueError for anything else."""
+    payload = raw_config.get(ASSIGNMENT)
+    if (
+        set(raw_config) != {ASSIGNMENT}
+        or not isinstance(payload, str)
+        or len(payload.encode("utf-8")) > _MAX_CONFIG_BYTES
+    ):
+        raise AssignedSourceRefused("assigned source unavailable")
+    return AssignedSourceConfig.model_validate_json(payload)
+
+
+def assigned_config(config_json: str) -> AssignedSourceConfig:
+    """The config of a stored assignment from its `config_json` column alone, for a read
+    that leaves the items out; AssignedSourceRefused for anything else. It says what the
+    registration asks for, never that the row is a current assignment: only
+    `decode_assigned_source` says that, from the whole row."""
+    try:
+        return _config(json_object(config_json))
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        raise AssignedSourceRefused("assigned source unavailable") from None
+
+
+def decode_assigned_source(
+    source: KnowledgeSource,
+) -> tuple[AssignedSourceConfig, tuple[AssignedItem, ...]]:
+    """The registration of an active assigned row; AssignedSourceRefused for any other
+    row, a sealed worker registration included, and for one a column of which says
+    something an assignment never holds (an owner, a credential, a crawl approval)."""
+    history = source.worker_history
+    if history is None or not is_assigned(source):
+        raise AssignedSourceRefused("assigned source unavailable")
+    raw_config = json_object(history.config_json)
+    if (
+        source.kind != "mcp"
+        or source.active is not True
+        or source.pending_delete
+        or source.owner_subject
+        or not source.registrant_subject
+        or source.credential_enc
+        or source.secret_enc
+        or source.approval_enc
+        or source.crawl_generation
+        or source.crawl_customer_id
+        or source.crawl_credential_hash
+    ):
+        raise AssignedSourceRefused("assigned source unavailable")
+    try:
+        if str(UUID(source.source_id)) != source.source_id or UUID(source.source_id).int == 0:
+            raise AssignedSourceRefused("assigned source unavailable")
+        config = _config(raw_config)
+        items = _checked_items(config, tuple(stored_items(history.items_json)))
+        if source.connection_id != config.ref:
+            raise AssignedSourceRefused("assigned source unavailable")
+        return config, items
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        raise AssignedSourceRefused("assigned source unavailable") from None
+
+
+def encode_assigned_source(
+    *,
+    org: str,
+    namespace: str,
+    name: str,
+    source_id: str,
+    worker_subject: str,
+    registrant: str,
+    config: AssignedSourceConfig,
+    items: tuple[AssignedItem, ...],
+) -> KnowledgeSource:
+    """The registry row of an assignment, as the raw history columns
+    `decode_assigned_source` reads back; AssignedSourceRefused when it would not decode."""
+    try:
+        checked = _checked_items(config, items)
+        row = KnowledgeSource(
+            org=org,
+            namespace=namespace,
+            name=name,
+            kind="mcp",
+            source_id=source_id,
+            access=NAMESPACE_ACCESS,
+            credential_mode="worker",
+            connection_id=config.ref,
+            registrant_subject=registrant,
+            worker_subject=worker_subject,
+            created_by=registrant,
+            worker_history=WorkerSourceHistory(
+                legacy_kind="",
+                source_kind="mcp",
+                config_json=json.dumps({ASSIGNMENT: config.model_dump_json()}),
+                items_json=_Items.dump_json(checked).decode("utf-8"),
+                options_json="{}",
+            ),
+        )
+    except (ValueError, TypeError, RecursionError):
+        raise AssignedSourceRefused("assigned source unavailable") from None
+    decode_assigned_source(row)
+    return row
+
+
+__all__ = [
+    "ASSIGNMENT",
+    "DEFAULT_MAX_DOCUMENTS",
+    "MAX_ASSIGNED_ITEMS",
+    "MAX_DOCUMENTS_CEILING",
+    "MAX_ITEM_ID_BYTES",
+    "AssignedItem",
+    "AssignedSourceConfig",
+    "AssignedSourceRefused",
+    "assigned_config",
+    "assigned_prefix",
+    "assigned_uri",
+    "decode_assigned_source",
+    "encode_assigned_source",
+    "is_copy_address",
+]

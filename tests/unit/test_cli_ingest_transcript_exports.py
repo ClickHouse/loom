@@ -298,27 +298,42 @@ def test_recording_disabled_stops_without_storing(
 async def test_conversation_import_honors_ts_source_class_and_retention(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from contextlib import asynccontextmanager
+
     from server.knowledge.api.models_conversations import ConversationImportInput
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
 
     written_rows: list[Any] = []
 
+    stored_ids: set[tuple[str, str]] = set()
+    drop_once_ids: set[str] = {"m-dropped"}
+
     async def enabled(org: str, ns: str, **k: Any) -> bool:
         return True
 
-    async def not_exists(*a: Any, **k: Any) -> bool:
-        return False
+    async def fake_exists(
+        org: str, ns: str, agent: str, thread_id: str, msg_id: str, **k: Any
+    ) -> bool:
+        return (thread_id, msg_id) in stored_ids
 
-    async def fake_append(msg: Any, **k: Any) -> None:
-        written_rows.append(msg)
+    async def fake_append(msg: Any, *, once_per_identity: bool = False, **k: Any) -> None:
+        if once_per_identity and msg.msg_id in drop_once_ids:
+            return
+        stored_ids.add((msg.thread_id, msg.msg_id))
+        written_rows.append((msg, once_per_identity))
 
     async def fake_retention(org: str, ns: str) -> int:
         return 30
 
+    @asynccontextmanager
+    async def fake_lock(*a: Any, **k: Any) -> Any:
+        yield
+
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
-    monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
+    monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
     monkeypatch.setattr(conversation_repo, "append", fake_append)
+    monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
 
     recent = datetime.now(UTC) - timedelta(days=5)
@@ -339,8 +354,28 @@ async def test_conversation_import_honors_ts_source_class_and_retention(
     assert out_ok.stored is True
     assert out_ok.ts == recent.replace(tzinfo=None)
     assert len(written_rows) == 1
-    assert written_rows[0].ts == recent.replace(tzinfo=None)
-    assert json.loads(written_rows[0].metadata)["source_class"] == "imported"
+    assert written_rows[0][0].ts == recent.replace(tzinfo=None)
+    assert written_rows[0][1] is True
+    assert json.loads(written_rows[0][0].metadata)["source_class"] == "imported"
+
+    # Stale dedup window drop on once_per_identity=True falls back to once_per_identity=False.
+    out_fb = await h.handle_conversation_import(
+        ConversationImportInput(
+            org="dev",
+            namespace="x",
+            agent="ingest-cli",
+            thread_id="claude-conv-1",
+            msg_id="m-dropped",
+            role="system",
+            content="reimported after erasure",
+            ts=recent,
+            source_class="imported",
+        )
+    )
+    assert out_fb.stored is True
+    assert len(written_rows) == 2
+    assert written_rows[1][0].msg_id == "m-dropped"
+    assert written_rows[1][1] is False
 
     expired = datetime.now(UTC) - timedelta(days=60)
     out_old = await h.handle_conversation_import(
@@ -358,7 +393,7 @@ async def test_conversation_import_honors_ts_source_class_and_retention(
     )
     assert out_old.stored is False
     assert out_old.reason == "deleted"
-    assert len(written_rows) == 1
+    assert len(written_rows) == 2
 
 
 def test_noninteractive_import_requires_select_or_filter(
@@ -426,6 +461,7 @@ def test_export_only_flags_rejected_for_non_zip(
 
 @pytest.mark.asyncio
 async def test_retention_lookup_failure_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+
     from server.identity.app import registration
     from server.knowledge.api.models_conversations import ConversationImportInput
     from server.knowledge.app import conversations as h
@@ -471,6 +507,8 @@ def test_chatgpt_missing_current_node_picks_latest_single_branch(
 
 @pytest.mark.asyncio
 async def test_future_ts_is_clamped_to_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+
     from server.knowledge.api.models_conversations import ConversationImportInput
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
@@ -489,9 +527,14 @@ async def test_future_ts_is_clamped_to_now(monkeypatch: pytest.MonkeyPatch) -> N
     async def fake_retention(org: str, ns: str) -> int:
         return 30
 
+    @asynccontextmanager
+    async def fake_lock(*a: Any, **k: Any) -> Any:
+        yield
+
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
     monkeypatch.setattr(conversation_repo, "append", fake_append)
+    monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
 
     future = datetime.now(UTC) + timedelta(days=365)
@@ -783,3 +826,839 @@ def test_transcript_export_max_content_chars_setting_bounds_redact_head(
 
     monkeypatch.setattr(settings, "transcript_export_max_content_chars", 42)
     assert len(redact_head("x" * 100)) == 42
+
+
+@pytest.mark.asyncio
+async def test_conversation_import_replay_finishes_missing_embedding_after_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_conversations import ConversationImportInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.knowledge.store.conversations import StoredEmbedding, StoredMessage
+
+    stored_msgs: dict[str, dict[str, Any]] = {}
+    stored_embs: dict[str, tuple[str, h.EmbeddedTurn, datetime]] = {}
+    cancel_next_embed = True
+
+    @asynccontextmanager
+    async def fake_lock(*a: Any, **k: Any) -> Any:
+        yield
+
+    async def enabled(*a: Any, **k: Any) -> bool:
+        return True
+
+    async def fake_exists(
+        org: str, ns: str, agent: str, tid: str, msg_id: str, *, live_only: bool = False, **k: Any
+    ) -> bool:
+        rec = stored_msgs.get(msg_id)
+        if rec is None:
+            return False
+        return not (live_only and rec["tombstoned"])
+
+    async def fake_append(msg: Any, *, once_per_identity: bool = False, **k: Any) -> None:
+        stored_msgs[msg.msg_id] = {
+            "role": msg.role,
+            "content": msg.content,
+            "user_id": msg.user_id,
+            "run_id": msg.run_id,
+            "ts": msg.ts,
+            "tombstoned": False,
+        }
+
+    async def fake_state(
+        org: str, ns: str, agent: str, tid: str, msg_id: str, *, user_id: str, **k: Any
+    ) -> StoredMessage | None:
+        rec = stored_msgs.get(msg_id)
+        if rec is None:
+            return None
+        return StoredMessage(
+            role=rec["role"],
+            content=rec["content"],
+            user_id=rec["user_id"],
+            run_id=rec["run_id"],
+            ts=rec["ts"],
+            owners=(rec["user_id"],),
+            tombstoned=rec["tombstoned"],
+            unsaved=0,
+        )
+
+    async def fake_emb_state(*a: Any, **k: Any) -> StoredEmbedding:
+        msg_id = a[4]
+        entry = stored_embs.get(msg_id)
+        return StoredEmbedding(
+            current=1 if (entry is not None and entry[1].dim > 0) else 0,
+            unsaved=0,
+            foreign=0,
+            version_ts=entry[2] if entry is not None else None,
+        )
+
+    async def fake_embed(
+        content: str, *, org: str, namespace: str, thread_id: str, msg_id: str
+    ) -> h.EmbeddedTurn:
+        if cancel_next_embed:
+            raise asyncio.CancelledError
+        return h.EmbeddedTurn(content[:50], [0.1, 0.2], 2, "fake-model", "")
+
+    async def fake_store_emb(msg: Any, embedded: h.EmbeddedTurn) -> None:
+        stored_embs[msg.msg_id] = (msg.user_id, embedded, msg.ts)
+
+    async def no_owner(*a: Any, **k: Any) -> None:
+        return None
+
+    async def noop_tombstone(*a: Any, **k: Any) -> None:
+        return None
+
+    async def fake_retention(*a: Any, **k: Any) -> int:
+        return 40
+
+    monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
+    monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
+    monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(conversation_repo, "append", fake_append)
+    monkeypatch.setattr(conversation_repo, "message_state", fake_state)
+    monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
+    monkeypatch.setattr(conversation_repo, "saved_message_owner", no_owner)
+    monkeypatch.setattr(conversation_repo, "tombstone_embedding_if_message_gone", noop_tombstone)
+    monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
+    monkeypatch.setattr(h, "_embed_turn", fake_embed)
+    monkeypatch.setattr(h, "_store_embedding", fake_store_emb)
+    monkeypatch.setattr(h, "get_embedder", lambda: SimpleNamespace(model_name="fake-model"))
+    monkeypatch.setattr(h, "reads_high", lambda text: "TOPSECRET" in text)
+
+    recent = datetime.now(UTC) - timedelta(days=2)
+    req = ConversationImportInput(
+        org="dev",
+        namespace="x",
+        agent="ingest-cli",
+        thread_id="thr-cancel",
+        msg_id="m-cancel",
+        role="user",
+        content="stored historical prose",
+        user_id="alice",
+        ts=recent,
+        source_class="imported",
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await h.handle_conversation_import(req)
+    assert "m-cancel" in stored_msgs and "m-cancel" not in stored_embs
+
+    # Replay finishes the missing embedding using stored content & stored user_id
+    # even if the retry arrives from a different caller/text.
+    cancel_next_embed = False
+    out = await h.handle_conversation_import(
+        req.model_copy(update={"user_id": "bob", "content": "benign replay"})
+    )
+    assert out.stored is True and out.reason == "duplicate"
+    assert stored_embs["m-cancel"][0] == "alice"
+    assert stored_embs["m-cancel"][1].excerpt == "stored historical prose"
+
+    # A late failed embed (dim=0) never overwrites an existing live vector (dim>0).
+    from server.knowledge.store.conversations import MessageInsert
+
+    await h._store_turn_embedding(
+        conversation_repo,
+        MessageInsert(
+            org="dev",
+            namespace="x",
+            agent="ingest-cli",
+            thread_id="thr-cancel",
+            msg_id="m-cancel",
+            role="user",
+            content="stored historical prose",
+            user_id="alice",
+            run_id="-",
+            ts=recent.replace(tzinfo=None),
+        ),
+        req,
+        "m-cancel",
+        recent.replace(tzinfo=None),
+        h.EmbeddedTurn("stored historical prose", [], 0, "fake-model", "timeout"),
+        guard_existing_vector=True,
+    )
+    assert stored_embs["m-cancel"][1].dim == 2
+
+    # Replay repairing a dim=0 failure placeholder keeps ts >= version_ts
+    # without crossing a toYYYYMM(ts) partition boundary at month-end.
+    month_end_ts = datetime.now(UTC).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0, tzinfo=None
+    ) - timedelta(milliseconds=1)
+    for mid, p_ts in (
+        ("m-fail", recent.replace(tzinfo=None, microsecond=123000)),
+        ("m-month", month_end_ts),
+    ):
+        stored_msgs[mid] = {
+            "role": "user",
+            "content": f"failed earlier embed {mid}",
+            "user_id": "alice",
+            "run_id": "-",
+            "ts": p_ts,
+            "tombstoned": False,
+        }
+        stored_embs[mid] = (
+            "alice",
+            h.EmbeddedTurn(f"failed earlier embed {mid}", [], 0, "fake-model", "timeout"),
+            p_ts,
+        )
+        out_fail = await h.handle_conversation_import(req.model_copy(update={"msg_id": mid}))
+        assert out_fail.stored is True and out_fail.reason == "duplicate"
+        assert stored_embs[mid][1].dim == 2
+        assert stored_embs[mid][2] >= p_ts
+    assert (stored_embs["m-month"][2].year, stored_embs["m-month"][2].month) == (
+        month_end_ts.year,
+        month_end_ts.month,
+    )
+
+    # A concurrent dim=0 placeholder written while _embed_turn is in flight still loses
+    # to the subsequent _store_turn_embedding write because version_ts is checked inside the lock.
+    late_ts = recent.replace(tzinfo=None, microsecond=456000)
+    stored_msgs["m-race"] = {
+        "role": "user",
+        "content": "raced turn",
+        "user_id": "alice",
+        "run_id": "-",
+        "ts": late_ts,
+        "tombstoned": False,
+    }
+    stored_embs["m-race"] = (
+        "alice",
+        h.EmbeddedTurn("raced turn", [], 0, "fake-model", "transient"),
+        late_ts,
+    )
+    await h._store_turn_embedding(
+        conversation_repo,
+        MessageInsert(
+            org="dev",
+            namespace="x",
+            agent="ingest-cli",
+            thread_id="thr-cancel",
+            msg_id="m-race",
+            role="user",
+            content="raced turn",
+            user_id="alice",
+            run_id="-",
+            ts=late_ts,
+        ),
+        req,
+        "m-race",
+        late_ts,
+        h.EmbeddedTurn("raced turn", [0.3, 0.4], 2, "fake-model", ""),
+        guard_existing_vector=True,
+    )
+    assert stored_embs["m-race"][1].dim == 2
+    assert stored_embs["m-race"][2] >= late_ts
+
+    # Sensitivity check on stored content blocks embedding on replay.
+    stored_msgs["m-sens"] = {
+        "role": "user",
+        "content": "contains TOPSECRET",
+        "user_id": "alice",
+        "run_id": "-",
+        "ts": recent.replace(tzinfo=None),
+        "tombstoned": False,
+    }
+    out_sens = await h.handle_conversation_import(
+        req.model_copy(update={"msg_id": "m-sens", "content": "benign text"})
+    )
+    assert out_sens.stored is True and out_sens.reason == "duplicate"
+    assert "m-sens" not in stored_embs
+
+    # Deletion check prevents embedding tombstoned turns on replay.
+    stored_msgs["m-del"] = {
+        "role": "user",
+        "content": "normal deleted turn",
+        "user_id": "alice",
+        "run_id": "-",
+        "ts": recent.replace(tzinfo=None),
+        "tombstoned": True,
+    }
+    out_del = await h.handle_conversation_import(req.model_copy(update={"msg_id": "m-del"}))
+    assert out_del.stored is False and out_del.reason == "deleted"
+    assert "m-del" not in stored_embs
+
+    # Retention still blocks unstored expired turns, while a stored live turn whose
+    # stored ts is past the current retention cutoff keeps stored=True, reason="duplicate"
+    # without writing an un-TTL'd embedding excerpt (even if replayed with ts=None).
+    expired_ts = datetime.now(UTC) - timedelta(days=45)
+    out_new_expired = await h.handle_conversation_import(
+        req.model_copy(update={"msg_id": "m-new-exp", "ts": expired_ts})
+    )
+    assert out_new_expired.stored is False and out_new_expired.reason == "deleted"
+    assert "m-new-exp" not in stored_msgs and "m-new-exp" not in stored_embs
+
+    stored_msgs["m-stored-exp"] = {
+        "role": "user",
+        "content": "stored before retention tightened",
+        "user_id": "alice",
+        "run_id": "-",
+        "ts": expired_ts.replace(tzinfo=None),
+        "tombstoned": False,
+    }
+    for replay_ts in (expired_ts, None):
+        out_stored_exp = await h.handle_conversation_import(
+            req.model_copy(update={"msg_id": "m-stored-exp", "ts": replay_ts})
+        )
+        assert out_stored_exp.stored is True and out_stored_exp.reason == "duplicate"
+        assert "m-stored-exp" not in stored_embs
+
+    stored_msgs["m-tomb-exp"] = {
+        "role": "user",
+        "content": "deleted expired turn",
+        "user_id": "alice",
+        "run_id": "-",
+        "ts": expired_ts.replace(tzinfo=None),
+        "tombstoned": True,
+    }
+    out_tomb_exp = await h.handle_conversation_import(
+        req.model_copy(update={"msg_id": "m-tomb-exp", "ts": expired_ts})
+    )
+    assert out_tomb_exp.stored is False and out_tomb_exp.reason == "deleted"
+    assert "m-tomb-exp" not in stored_embs
+
+    # Pre-1900 timestamps are rejected at validation instead of hitting ClickHouse DateTime64 range errors.
+    from pydantic import ValidationError
+
+    for bad_ts in (
+        datetime(1899, 12, 31, tzinfo=UTC),
+        "0001-01-01T00:00:00+01:00",
+        "9999-12-31T23:59:59-01:00",
+    ):
+        with pytest.raises(ValidationError, match="1900"):
+            ConversationImportInput(
+                org="dev",
+                namespace="x",
+                agent="ingest-cli",
+                thread_id="thr-old",
+                msg_id="m-old",
+                role="user",
+                content="ancient",
+                ts=bad_ts,  # type: ignore[arg-type]
+            )
+
+
+def test_read_export_zip_handles_utf8_bom_and_pre_1900_timestamps(tmp_path: Path) -> None:
+    payload = [
+        {
+            "uuid": "conv-bom",
+            "name": "BOM test",
+            "created_at": "0001-01-01T00:00:00+01:00",
+            "chat_messages": [
+                {
+                    "uuid": "m1",
+                    "sender": "human",
+                    "text": "hello",
+                    "created_at": "1899-12-31T23:59:59Z",
+                },
+                {
+                    "uuid": "m2",
+                    "sender": "assistant",
+                    "text": "hi",
+                    "created_at": "9999-12-31T23:59:59-01:00",
+                },
+            ],
+        }
+    ]
+    src = tmp_path / "bom.zip"
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr("conversations.json", b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8"))
+    fmt, convs = read_export_zip(src)
+    assert fmt == "claude"
+    assert len(convs) == 1
+    assert convs[0].created_at is None
+    assert [t.ts for t in convs[0].turns] == [None, None]
+
+
+def test_damaged_zip_member_reports_invalid_export_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A zip whose central directory opens cleanly but whose conversations.json member
+    fails CRC raises ValueError and exits cleanly via the CLI invalid-export handler."""
+    src = tmp_path / "damaged_member.zip"
+    payload = b'[{"uuid": "c1", "chat_messages": []}]'
+    with zipfile.ZipFile(src, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("conversations.json", payload)
+
+    # Flip one byte inside the stored member payload (past the 30-byte local header)
+    # so the zip directory opens normally and zf.read() fails its CRC check.
+    raw = bytearray(src.read_bytes())
+    raw[40] ^= 0xFF
+    src.write_bytes(bytes(raw))
+
+    with pytest.raises(ValueError, match="invalid zip archive"):
+        read_export_zip(src)
+
+    monkeypatch.setenv("LOOM_TOKEN", "test-tok")
+    code = shell._cmd_ingest_transcript(_args(src, list=True))
+    err = capsys.readouterr().err
+    assert code == 4
+    assert "invalid zip archive" in err
+
+
+def test_chatgpt_missing_current_node_ranks_undated_leaf_by_ancestry() -> None:
+    """When current_node is missing, an undated leaf on a newer branch beats an older
+    abandoned branch whose leaf has an earlier timestamp."""
+    from server.cli import _transcript_exports as _exports
+
+    conv = {
+        "id": "conv-undated-leaf",
+        "title": "Branch test",
+        "create_time": 1700000000,
+        "mapping": {
+            "root": {"id": "root", "parent": None, "children": ["old_u", "new_u"], "message": None},
+            "old_u": {
+                "id": "old_u",
+                "parent": "root",
+                "children": ["old_a"],
+                "message": {
+                    "id": "old_u",
+                    "author": {"role": "user"},
+                    "create_time": 1700000010,
+                    "content": {"parts": ["old prompt"]},
+                },
+            },
+            "old_a": {
+                "id": "old_a",
+                "parent": "old_u",
+                "children": [],
+                "message": {
+                    "id": "old_a",
+                    "author": {"role": "assistant"},
+                    "create_time": 1700000020,
+                    "content": {"parts": ["old reply"]},
+                },
+            },
+            "new_u": {
+                "id": "new_u",
+                "parent": "root",
+                "children": ["new_a"],
+                "message": {
+                    "id": "new_u",
+                    "author": {"role": "user"},
+                    "create_time": 1700000500,
+                    "content": {"parts": ["new prompt"]},
+                },
+            },
+            "new_a": {
+                "id": "new_a",
+                "parent": "new_u",
+                "children": ["new_end"],
+                "message": {
+                    "id": "new_a",
+                    "author": {"role": "assistant"},
+                    "create_time": 1700000600,
+                    "content": {"parts": ["new reply"]},
+                },
+            },
+            "new_end": {
+                "id": "new_end",
+                "parent": "new_a",
+                "children": [],
+                "message": None,
+            },
+        },
+    }
+    parsed = _exports._parse_chatgpt_conversation(conv, 0)
+    assert parsed is not None
+    assert [t.content for t in parsed.turns] == ["new prompt", "new reply"]
+
+
+def test_normalize_turn_timestamps_floors_at_1900_and_zip_bounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Leading undated turns before 1900-01-01 never underflow into 1899, and
+    oversized or unsupported-compression zips raise ValueError."""
+    from server.cli import _transcript_exports as _exports
+
+    t0 = _exports.ExportTurn(role="user", content="first", msg_id="m0", ts=None)
+    t1 = _exports.ExportTurn(
+        role="assistant",
+        content="second",
+        msg_id="m1",
+        ts=datetime(1900, 1, 1, 0, 0, 0, tzinfo=UTC),
+    )
+    norm = _exports._normalize_turn_timestamps([t0, t1], conv_ts=None)
+    assert norm[0].ts == datetime(1900, 1, 1, 0, 0, 0, tzinfo=UTC)
+    assert norm[1].ts == datetime(1900, 1, 1, 0, 0, 0, 1000, tzinfo=UTC)
+
+    src = tmp_path / "big.zip"
+    with zipfile.ZipFile(src, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("conversations.json", b'[{"uuid": "c1", "chat_messages": []}]')
+    monkeypatch.setattr(_exports, "_MAX_EXPORT_JSON_BYTES", 8)
+    with pytest.raises(ValueError, match="exceeds maximum supported size"):
+        read_export_zip(src)
+
+
+@pytest.mark.asyncio
+async def test_cross_agent_import_does_not_overwrite_foreign_saved_embedding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Importing the same (org, namespace, thread_id, msg_id) under another agent must
+    not overwrite another user's live saved embedding on the shared replacement key."""
+    from contextlib import asynccontextmanager
+
+    from server.knowledge.api.models_conversations import ConversationImportInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.knowledge.store.conversations import StoredEmbedding
+
+    stored_embs: list[tuple[str, str]] = []
+
+    @asynccontextmanager
+    async def noop_lock(*_a: Any, **_kw: Any) -> Any:
+        yield
+
+    async def fake_exists(*_a: Any, **_kw: Any) -> bool:
+        return bool(_kw.get("live_only"))
+
+    async def fake_emb_state(*_a: Any, **k: Any) -> StoredEmbedding:
+        uid = k.get("user_id")
+        return StoredEmbedding(
+            current=0,
+            unsaved=0,
+            foreign=0,
+            key_current=1,
+            key_foreign=1 if uid != "alice" else 0,
+            key_other_agent=1,
+            version_ts=datetime.now(UTC).replace(tzinfo=None),
+        )
+
+    async def fake_store_emb(msg_row: Any, embedded: Any) -> None:
+        stored_embs.append((msg_row.agent, msg_row.user_id))
+
+    async def fake_saved_owner(*_a: Any, **_kw: Any) -> str | None:
+        return None
+
+    async def fake_retention(*_a: Any, **_kw: Any) -> int:
+        return 0
+
+    async def fake_enabled(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def fake_append(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def fake_embed(*_a: Any, **_kw: Any) -> Any:
+        return h.EmbeddedTurn("hello", [0.1, 0.2], 2, "fake-model", "")
+
+    monkeypatch.setattr(conversation_repo, "saved_message_write_lock", noop_lock)
+    monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", fake_enabled)
+    monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
+    monkeypatch.setattr(conversation_repo, "append", fake_append)
+    monkeypatch.setattr(conversation_repo, "saved_message_owner", fake_saved_owner)
+    monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
+    monkeypatch.setattr(h, "reads_high", lambda _t: False)
+    monkeypatch.setattr(h, "_embed_turn", fake_embed)
+    monkeypatch.setattr(h, "_store_embedding", fake_store_emb)
+
+    req = ConversationImportInput(
+        org="dev",
+        namespace="x",
+        agent="other-agent",
+        thread_id="t1",
+        msg_id="m1",
+        role="user",
+        content="hello",
+        user_id="bob",
+        ts=datetime.now(UTC) - timedelta(minutes=1),
+    )
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc_info:
+        await h.handle_conversation_import(req)
+    assert exc_info.value.status_code == 409
+    assert stored_embs == []
+
+
+def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
+    """Quoted secret assignments containing escaped quotes or trailing escaped
+    backslashes must be redacted in full without leaking the suffix."""
+    from server.cli._transcript_exports import redact_secrets
+
+    s1 = redact_secrets('{"password": "prefix\\"remaining-secret", "ok": "yes"}')
+    assert "remaining-secret" not in s1
+    assert '"ok": "yes"' in s1
+
+    s2 = redact_secrets("{'token': 'pre\\'suf', 'safe': '1'}")
+    assert "suf" not in s2
+    assert "'safe': '1'" in s2
+
+    s3 = redact_secrets('{"secret": "abc\\\\", "next": "keep"}')
+    assert "abc" not in s3
+    assert '"next": "keep"' in s3
+
+    s4 = redact_secrets('password="secret\\"')
+    assert "secret" not in s4
+
+    s5 = redact_secrets("token='secret\\'")
+    assert "secret" not in s5
+
+    s6 = redact_secrets('password="prefix remaining-secret')
+    assert "remaining-secret" not in s6
+
+    s7 = redact_secrets('password="secret\\" trailing-secret')
+    assert "trailing-secret" not in s7
+
+    s8 = redact_secrets("password=abc Bearer tok_1234567890")
+    assert "abc" not in s8
+    assert "tok_1234567890" not in s8
+
+    s9 = redact_secrets('password="unclosed\nnormal text\nmore text')
+    assert "unclosed" not in s9
+    assert "normal text\nmore text" in s9
+
+    s10 = redact_secrets("API_KEY=\nPUBLIC_URL=https://example.com")
+    assert "PUBLIC_URL=https://example.com" in s10
+
+    s11 = redact_secrets("Bearer\nsafe-line")
+    assert "safe-line" in s11
+
+    s12 = redact_secrets('api_key="first-line\nsecond-line-secret", ok=1')
+    assert "first-line" not in s12
+    assert "second-line-secret" not in s12
+    assert "ok=1" in s12
+
+    s13 = redact_secrets("password=prefix\\remaining-secret next=ok")
+    assert "remaining-secret" not in s13
+    assert "next=ok" in s13
+
+    s14 = redact_secrets('password="unclosed\nHere is normal prose with "a quote" inside')
+    assert "unclosed" not in s14
+    assert 'Here is normal prose with "a quote" inside' in s14
+
+    s15 = redact_secrets("password='unclosed\ndon't swallow this line")
+    assert "unclosed" not in s15
+    assert "don't swallow this line" in s15
+    # A plural possessive on the next line is prose, not the closing quote.
+    s16 = redact_secrets("password='unclosed\nthe dogs' bowls are full")
+    assert "unclosed" not in s16
+    assert "the dogs' bowls are full" in s16
+    # A value closed before sentence punctuation is redacted through its close.
+    s17 = redact_secrets('Set password="abc\ndef". Then restart.')
+    assert "abc" not in s17 and "def" not in s17
+    assert "Then restart." in s17
+    # A single-quoted value wrapped onto an indented line (YAML) is redacted whole.
+    s18 = redact_secrets("password: 'abc\n  def'\nnext: ok")
+    assert "abc" not in s18 and "def" not in s18
+    assert "next: ok" in s18
+
+
+def test_max_timestamp_followed_by_undated_reply_in_zip_and_large_tree_perf(
+    tmp_path: Path,
+) -> None:
+    """9999-12-31T23:59:59.999Z followed by an undated reply must not raise OverflowError,
+    and a 400-node regenerated ChatGPT tree without current_node completes quickly."""
+    payload = [
+        {
+            "uuid": "conv-max-ts",
+            "name": "Max TS",
+            "created_at": "2026-01-01T00:00:00Z",
+            "chat_messages": [
+                {
+                    "uuid": "m1",
+                    "sender": "human",
+                    "text": "first",
+                    "created_at": "9999-12-31T23:59:59.999Z",
+                },
+                {"uuid": "m2", "sender": "assistant", "text": "reply"},
+            ],
+        }
+    ]
+    src = tmp_path / "max_ts.zip"
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr("conversations.json", json.dumps(payload))
+    fmt, convs = read_export_zip(src)
+    assert fmt == "claude"
+    assert len(convs) == 1
+    assert convs[0].turns[0].ts is not None
+    assert convs[0].turns[1].ts is not None
+    assert convs[0].turns[0].ts < convs[0].turns[1].ts <= datetime.now(UTC)
+
+    # 400-node tree with one side branch per exchange and missing current_node.
+    mapping: dict[str, Any] = {
+        "root": {"id": "root", "parent": None, "children": ["n0"], "message": None}
+    }
+    prev = "root"
+    for i in range(200):
+        main_id = f"n{i}"
+        side_id = f"s{i}"
+        mapping[main_id] = {
+            "id": main_id,
+            "parent": prev,
+            "children": [side_id],
+            "message": {
+                "id": main_id,
+                "author": {"role": "user" if i % 2 == 0 else "assistant"},
+                "create_time": 1700000000 + i,
+                "content": {"parts": [f"msg {i}"]},
+            },
+        }
+        mapping[side_id] = {
+            "id": side_id,
+            "parent": main_id,
+            "children": [],
+            "message": None,
+        }
+        prev = main_id
+    from server.cli import _transcript_exports as _exports
+
+    chain = _exports._chatgpt_active_nodes(mapping, None)
+    assert len(chain) == 202  # root + n0..n199 + s199
+
+
+@pytest.mark.asyncio
+async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """1. A concurrent unsave_message during _replay_import_turn prevents _store_turn_embedding
+    from writing is_saved=True onto loom.conversation_embeddings.
+    2. _save_message refuses on emb.key_foreign before writing/marking loom.conversations."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_conversations import (
+        ConversationImportInput,
+        ConversationSaveMessageInput,
+    )
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.knowledge.store.conversations import StoredEmbedding, StoredMessage
+
+    @asynccontextmanager
+    async def noop_lock(*_a: Any, **_kw: Any) -> Any:
+        yield
+
+    written_embs: list[Any] = []
+    conv_writes: list[str] = []
+
+    async def fake_state(*_a: Any, **_kw: Any) -> StoredMessage:
+        return StoredMessage(
+            role="user",
+            content="saved turn",
+            user_id="alice",
+            run_id="-",
+            ts=datetime.now(UTC).replace(tzinfo=None),
+            owners=("alice",),
+            tombstoned=False,
+            unsaved=0,
+            saved_at=datetime.now(UTC).replace(tzinfo=None),
+        )
+
+    async def fake_emb_state(*_a: Any, **_kw: Any) -> StoredEmbedding:
+        return StoredEmbedding(current=0, unsaved=0, foreign=0, key_current=0, key_foreign=0)
+
+    async def fake_exists(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def fake_retention(*_a: Any, **_kw: Any) -> int:
+        return 0
+
+    async def fake_enabled(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def fake_embed(*_a: Any, **_kw: Any) -> Any:
+        return h.EmbeddedTurn("saved turn", [0.1, 0.2], 2, "fake-model", "")
+
+    async def fake_store_emb(msg_row: Any, _emb: Any) -> None:
+        written_embs.append(msg_row)
+
+    async def no_owner(*_a: Any, **_kw: Any) -> str | None:
+        return None
+
+    monkeypatch.setattr(conversation_repo, "saved_message_write_lock", noop_lock)
+    monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", fake_enabled)
+    monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(conversation_repo, "message_state", fake_state)
+    monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
+    monkeypatch.setattr(conversation_repo, "saved_message_owner", no_owner)
+    monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
+    monkeypatch.setattr(h, "_embed_turn", fake_embed)
+    monkeypatch.setattr(h, "_store_embedding", fake_store_emb)
+    monkeypatch.setattr(h, "get_embedder", lambda: SimpleNamespace(model_name="fake-model"))
+    monkeypatch.setattr(h, "reads_high", lambda _t: False)
+
+    req = ConversationImportInput(
+        org="dev",
+        namespace="x",
+        agent="a1",
+        thread_id="t1",
+        msg_id="m1",
+        role="user",
+        content="saved turn",
+        user_id="alice",
+        ts=datetime.now(UTC) - timedelta(minutes=1),
+    )
+    await h.handle_conversation_import(req)
+    assert len(written_embs) == 1
+    assert written_embs[0].is_saved is False
+    assert written_embs[0].saved_at is None
+
+    # Now verify _save_message refuses on emb.key_foreign before writing loom.conversations.
+    async def no_stored(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def foreign_emb(*_a: Any, **_kw: Any) -> StoredEmbedding:
+        return StoredEmbedding(current=0, unsaved=0, foreign=0, key_current=1, key_foreign=1)
+
+    async def track_write(*_a: Any, **_kw: Any) -> None:
+        conv_writes.append("write")
+
+    monkeypatch.setattr(h, "_stored_turn", no_stored)
+    monkeypatch.setattr(conversation_repo, "embedding_state", foreign_emb)
+    monkeypatch.setattr(h, "_write_saved_turn", track_write)
+    monkeypatch.setattr(h, "_mark_saved", track_write)
+
+    save_req = ConversationSaveMessageInput(
+        org="dev",
+        namespace="x",
+        agent="a2",
+        conversation_id="t1",
+        message_id="m1",
+        role="user",
+        content="saved turn",
+        user_id="bob",
+    )
+    save_out = await h.handle_conversation_save_message(save_req)
+    assert save_out.indexed is False
+    assert save_out.reason == "owner_mismatch"
+    assert conv_writes == []
+
+    # _save_message also refuses with 409 EMBEDDING_KEY_CONFLICT when another agent
+    # already indexes a different turn under the shared replacement key (even for
+    # the same user_id).
+    from fastapi import HTTPException
+
+    async def other_agent_emb(*_a: Any, **_kw: Any) -> StoredEmbedding:
+        return StoredEmbedding(
+            current=0, unsaved=0, foreign=0, key_current=1, key_foreign=0, key_other_agent=1
+        )
+
+    monkeypatch.setattr(conversation_repo, "embedding_state", other_agent_emb)
+    with pytest.raises(HTTPException) as save_exc:
+        await h.handle_conversation_save_message(save_req.model_copy(update={"user_id": "alice"}))
+    assert save_exc.value.status_code == 409
+    assert conv_writes == []
+
+    # _append_turn clamps extreme UTC-overflowing timestamps without raising OverflowError.
+    from datetime import timezone
+
+    async def no_other_emb(*_a: Any, **_kw: Any) -> StoredEmbedding:
+        return StoredEmbedding(current=0, unsaved=0, foreign=0)
+
+    async def not_exists(*_a: Any, **kw: Any) -> bool:
+        return bool(kw.get("live_only"))
+
+    async def noop_append(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(conversation_repo, "embedding_state", no_other_emb)
+    monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
+    monkeypatch.setattr(conversation_repo, "append", noop_append)
+    overflow_ts = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone(timedelta(hours=-2)))
+    out_overflow = await h._append_turn(req, ts=overflow_ts, source_class="imported")
+    assert out_overflow.stored is True
+    assert out_overflow.ts <= datetime.now(UTC).replace(tzinfo=None)

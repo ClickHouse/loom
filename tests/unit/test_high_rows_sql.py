@@ -225,6 +225,8 @@ async def test_a_proposal_lists_a_high_row_without_its_preview(monkeypatch) -> N
         _row(_A, "trial/tea", "likes tea", status="proposed"),
         _row(_B, "trial/door", "code 4412", status="proposed", sensitivity="high"),
     )
+    # The namespace holds no regression suite: no proposal lists checks.
+    ch.setup.append(ddl("knowledge_suites"))
 
     async def _policy(*_a: Any, **_k: Any) -> Any:
         from server.memory.domain.proposal_policy import ProposalPolicy

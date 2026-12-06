@@ -323,6 +323,7 @@ stateDiagram-v2
     proposed --> active: memory.proposal_decide (accept)
     proposed --> conflicted: memory.proposal_decide (accept, contradicted on trial)
     proposed --> rejected: memory.proposal_decide (reject)
+    proposed --> rejected: run.grade (auto policy, at reject_after_fails)
     active --> rejected: memory.reject
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore
@@ -1033,7 +1034,8 @@ so `memory.ask` keeps unattested `external` rows out of its synthesis
   extracted fact was drawn from, and `memory.lineage` walks how a shared memory was
   promoted.
 - **Attestation.** `memory.verify` records who vouched for the content, bound to its
-  hash. Reads report `verification`: `human` or `process` while the content is unchanged,
+  hash. A caller that sends `if_match_sha256` attests only the content it read. Reads
+  report `verification`: `human` or `process` while the content is unchanged,
   `stale` once it changes, `none` if never attested. An edit keeps the attestation and
   reads as `stale`; it never transfers trust to new content.
 

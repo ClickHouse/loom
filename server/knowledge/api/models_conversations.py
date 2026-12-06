@@ -6,10 +6,10 @@ surfaces (Claude Desktop, Cursor, custom agents) append to.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from server.knowledge.domain.conversations import ConversationRole
 from server.operations.read_projection import ProjectedRow
@@ -70,6 +70,20 @@ class ConversationImportInput(ConversationAppendInput):
     ts: datetime | None = None
     # Provenance class for imported turns (always "imported").
     source_class: Literal["imported"] = "imported"
+
+    @field_validator("ts")
+    @classmethod
+    def _ts_in_ch_range(cls, value: datetime | None) -> datetime | None:
+        if value is not None:
+            try:
+                norm = (
+                    value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+                )
+            except OverflowError as e:
+                raise ValueError("ts must be 1900-01-01 or later and within UTC range") from e
+            if norm.year < 1900:
+                raise ValueError("ts must be 1900-01-01 or later")
+        return value
 
 
 class ConversationAppendOutput(BaseModel):

@@ -98,10 +98,10 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 
     auth = current_auth()
 
-    # A token's claims and its subject's grants belong to its own org: a
-    # subject string is not unique across orgs, so another org's grants under
-    # the same name are not this caller's (the rule check_authorized applies
-    # before any grant read).
+    # A subject string is not unique across orgs, so a caller that may not act in `org`
+    # reads none of its grants (the rule check_authorized applies before any grant read).
+    # A platform admin or an org-wide token may act there, and, as at the gate, the grants
+    # held there under its subject name count.
     if auth is not None and not may_act_in_org(auth, org):
         return []
 
@@ -112,13 +112,13 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     # Scoped token: the ordered namespace claim is authoritative. Preserve
     # order (= read priority); do not union other grants (= subset restrict).
     if auth is not None and auth.has_ns_roles():
-        return await _gate_readable(auth, org, named_claims(auth))
+        return await _gate_readable(auth, org, named_claims(auth, org))
 
     jwt_namespaces: set[str] = set()
     resolved_subject: str | None = None
     if auth is not None and auth.subject:
         resolved_subject = auth.subject
-        jwt_namespaces = set(named_claims(auth))
+        jwt_namespaces = set(named_claims(auth, org))
     if not resolved_subject:
         resolved_subject = subject
 
@@ -148,8 +148,12 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     return [*await _gate_readable(auth, org, others), *shared]
 
 
-def named_claims(auth: AuthInfo) -> list[str]:
-    """The namespaces the token's claim names, in order, without `*`."""
+def named_claims(auth: AuthInfo, org: str) -> list[str]:
+    """The namespaces of `org` the token's claim names, in order, without `*`. A claim
+    names namespaces of the token's own org (of every org for an org-wide token): in
+    another org it names none, as a namespace there only shares a claimed name."""
+    if auth.org not in ("*", org):
+        return []
     return list(dict.fromkeys(ns for ns in auth.namespaces if ns and ns != "*"))
 
 
@@ -207,7 +211,7 @@ async def readable_named_claims(
     if auth is None or not may_act_in_org(auth, org):
         return []
     gate = gate or CachedGate(auth, org)
-    return [ns for ns in named_claims(auth) if await gate.admits(ns, Role.VIEWER)]
+    return [ns for ns in named_claims(auth, org) if await gate.admits(ns, Role.VIEWER)]
 
 
 async def delegated_reach(
@@ -222,7 +226,7 @@ async def delegated_reach(
     from server.operations.base import Role
 
     gate = gate or CachedGate(auth, org)
-    candidates = named_claims(auth)
+    candidates = named_claims(auth, org)
     if "*" in auth.namespaces:
         ranks = (await gate.grants(auth.creator)).ranks
         candidates += sorted(ns for ns, rank in ranks.items() if rank and ns not in candidates)
@@ -327,7 +331,7 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
         return OrgScopeFilter(accessible=False, where="", params={})
     auth = current_auth()
     if auth is not None:
-        named = named_claims(auth)
+        named = named_claims(auth, org)
         refused = set(named) - set(await readable_named_claims(auth, org))
         hidden = sorted(set(hidden) | refused)
     where, params = await collection_clause(org, column)

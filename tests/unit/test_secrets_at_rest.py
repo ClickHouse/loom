@@ -135,6 +135,10 @@ def test_every_sealing_purpose_is_resealed() -> None:
 # a Keeper claim with a TTL): nothing stored to reseal. Each with its reason.
 SHORT_LIVED: dict[str, str] = {
     "oidc sign-in in flight": "the state cookie of an SSO round trip, refused after ten minutes",
+    "knowledge_sources.worker_setup_evidence": (
+        "a worker setup preview's evidence, which the caller holds and registration refuses "
+        "after the 300-second evidence age"
+    ),
 }
 
 
@@ -249,7 +253,10 @@ async def test_reseal_push_registry_uses_the_supplied_client(
     async def source_lease(name: str, *, ttl_s: float, wait_s: float, ch=None, settle_writes: bool):
         assert ch is client and name == "knowledge-source:o:docs"
         assert settle_writes is True
-        assert ttl_s == 60.0 and wait_s == 5.0
+        # The process queue comes first and the lease store gets the rest of the caller's
+        # 5 s wait: never more, and more than half of it with nobody queued, a floor that
+        # leaves room for a stalled runner.
+        assert ttl_s == 60.0 and 2.5 < wait_s <= 5.0
         calls.append("lease")
         yield True
 
