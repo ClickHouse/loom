@@ -8,6 +8,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
+import { Switch } from "@clickhouse/click-ui/Switch";
 import { Table } from "@clickhouse/click-ui/Table";
 import {
   getSuite,
@@ -44,6 +45,7 @@ import {
   documentProblem,
   NO_CHANGES,
   rebase,
+  setRequired,
   removeCase,
   saveCase,
   setName,
@@ -283,6 +285,7 @@ function SuiteList() {
                           {row.suite}
                         </Link>
                         {retired && <div className="text-xs text-text-muted">Covers nothing</div>}
+                        {row.required && <div className="text-xs text-text-muted">Required</div>}
                       </div>
                     ),
                     overflowMode: "wrap",
@@ -381,6 +384,8 @@ function SuitePage({ name }: { name: string }) {
   const [gone, setGone] = useState(false);
   // Why the last Publish wrote nothing, in the server's words.
   const [refusal, setRefusal] = useState<string | null>(null);
+  // The requirement the last Publish sent, when the answer does not hold it.
+  const [untaken, setUntaken] = useState<boolean | null>(null);
   // The case form holds text that is not one of the changes yet.
   const [drafting, setDrafting] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -428,6 +433,7 @@ function SuitePage({ name }: { name: string }) {
     if (!detail || !next) return;
     setBusy(true);
     setRefusal(null);
+    setUntaken(null);
     try {
       const answer = await publishSuite(identity, name, detail.revision, next);
       if (answer.conflict) {
@@ -450,8 +456,12 @@ function SuitePage({ name }: { name: string }) {
         );
         setMoved(null);
         setChanges(NO_CHANGES);
-        // What was sent is the suite now; the read after it brings who wrote it and when.
-        setRead({ detail: { ...detail, ...next, revision: answer.revision }, error: null });
+        // A server a release behind ignores the requirement and answers without one.
+        setUntaken(next.required !== undefined && answer.required !== next.required ? next.required : null);
+        // What was sent is the suite now, with the requirement the answer holds; the read
+        // after it brings who wrote it and when.
+        const required = answer.required ?? detail.required;
+        setRead({ detail: { ...detail, ...next, required, revision: answer.revision }, error: null });
         setRetry((n) => n + 1);
       }
     } catch (e) {
@@ -547,6 +557,18 @@ function SuitePage({ name }: { name: string }) {
           text={`Couldn't publish, and your changes are kept. ${refusal}`}
         />
       )}
+      {detail && untaken !== null && (
+        <Alert
+          role="alert"
+          state="warning"
+          className="mb-3"
+          text={
+            untaken
+              ? "This server did not take the requirement: it runs a release that does not check a required suite. Accepting a proposal on these keys needs no results. Turn it on again once the server is upgraded."
+              : "This server did not turn the requirement off: it runs a release that does not read it. The suite is still required, and a server on the newer release still holds proposals on these keys. Turn it off again once the server is upgraded."
+          }
+        />
+      )}
       {detail && next && (
         <SuiteBody
           name={name}
@@ -570,6 +592,7 @@ function SuitePage({ name }: { name: string }) {
           name={name}
           revision={detail.revision}
           changes={changes}
+          required={next?.required ?? detail.required ?? false}
           busy={busy}
           onCancel={() => setConfirming(false)}
           onPublish={() => void publish()}
@@ -579,11 +602,15 @@ function SuitePage({ name }: { name: string }) {
   );
 }
 
+/** The switch that makes a suite's checks a condition of accepting a proposal. */
+const REQUIRE_LABEL = "Require passing results to accept a proposal";
+
 /** What Publish is about to send, by kind of change, before it sends it. */
 function PublishDialog({
   name,
   revision,
   changes,
+  required,
   busy,
   onCancel,
   onPublish,
@@ -592,6 +619,8 @@ function PublishDialog({
   /** The revision the changes were made on, which this publish replaces. */
   revision: number;
   changes: SuiteChanges;
+  /** Whether the suite is required once this is published. */
+  required: boolean;
   busy: boolean;
   onCancel: () => void;
   onPublish: () => void;
@@ -609,13 +638,14 @@ function PublishDialog({
     ["Memory keys removed", changes.keys.removed],
     ["Key prefixes added", changes.prefixes.added],
     ["Key prefixes removed", changes.prefixes.removed],
+    [REQUIRE_LABEL, changes.required === undefined ? [] : [changes.required ? "Turned on" : "Turned off"]],
   ];
   return (
     <Modal
       open
       onOpenChange={(open) => !open && !busy && onCancel()}
       title={`Publish ${name}?`}
-      description={`These changes are published together, as the suite's next revision. Results recorded for revision ${fmtInt(revision)} stop counting.`}
+      description={`These changes are published together, as the suite's next revision. Results recorded for revision ${fmtInt(revision)} stop counting${required ? "; proposals on these keys wait for new results" : ""}.`}
       className="w-full max-w-[520px]"
     >
       <div className="space-y-3">
@@ -626,7 +656,7 @@ function PublishDialog({
               <div className="text-xs text-text-muted">{label}</div>
               <ul aria-label={label} className="m-0 list-none space-y-0.5 p-0">
                 {names.map((n) => (
-                  <li key={n} className="break-all font-mono text-sm">
+                  <li key={n} className={label === REQUIRE_LABEL ? "text-sm" : "break-all font-mono text-sm"}>
                     {n}
                   </li>
                 ))}
@@ -740,6 +770,18 @@ function SuiteBody({
           names={next.memory_key_prefixes}
           {...selection("prefixes", detail.memory_key_prefixes)}
         />
+        <div>
+          <Switch
+            label={REQUIRE_LABEL}
+            checked={next.required ?? detail.required ?? false}
+            onCheckedChange={(on) => onChange(setRequired(detail, changes, on === true))}
+            aria-describedby={`${panels}required`}
+          />
+          <p id={`${panels}required`} className={`${MUTED_LINE} mt-1`}>
+            Holds proposals on these keys. A direct write, a definition draft approved in the review queue and a
+            promotion are not checked.
+          </p>
+        </div>
       </section>
       <section aria-labelledby={`${panels}cases`}>
         <SectionHeading

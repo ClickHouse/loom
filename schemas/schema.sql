@@ -2419,7 +2419,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_suites
     `case_kinds` Array(LowCardinality(String)),
     `cases` String,
     `written_by` String,
-    `written_at` DateTime64(3, 'UTC')
+    `written_at` DateTime64(3, 'UTC'),
+    `required` Int8 DEFAULT -1
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, suite, revision)

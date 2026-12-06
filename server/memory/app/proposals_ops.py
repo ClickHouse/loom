@@ -179,6 +179,7 @@ def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
         usage_read=usage_read,
         created_at=parse_iso_dt(p.created_at),
         now=now,
+        checks_held=(p.checks is not None and p.checks.required and p.checks.state != "satisfied"),
     )
     p.advice_reasons = [ProposalAdviceReason(code=r.code, title=r.title) for r in reasons]
 

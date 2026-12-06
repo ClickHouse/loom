@@ -12,7 +12,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 # The closed set a result's `code` is drawn from: "" for a decided key, else why the key
-# is left as it is. `not_proposed` words its sentence with the status the row holds.
+# is left as it is. `not_proposed` words its sentence with the status the row holds, and
+# `checks_required` with the suite and what its checks say (`checks_reason`).
+CHECKS_REQUIRED = "checks_required"
 NOT_FOUND = "not_found"
 NOT_PROPOSED = "not_proposed"
 HASH_REQUIRED = "hash_required"
@@ -35,6 +37,27 @@ REASONS: dict[str, str] = {
 }
 
 Head = Mapping[str, Any]
+
+
+def checks_reason(suite: str, revision: int, state: str, failed: int, unavailable: int) -> str:
+    """The sentence of `checks_required`: the required suite that covers the key, at its
+    current revision, and what its checks say of the proposed content. `state` is the
+    content's state under the suite, not `satisfied`; `failed` and `unavailable` count
+    the deciding set's cases. A set with a case that could not run and no set at all both
+    read `missing`, and the sentence tells them apart."""
+
+    def cases(n: int) -> str:
+        return f"{n} case" if n == 1 else f"{n} cases"
+
+    if state == "failed":
+        what = f"{cases(failed)} failed for this content"
+    elif state == "outdated":
+        what = "its results are for other content or an earlier revision"
+    elif unavailable:
+        what = f"{cases(unavailable)} could not run for this content"
+    else:
+        what = "no results for this content"
+    return f"suite {suite} (revision {revision}) is required: {what}"
 
 
 def pick(pending: Sequence[Head], sent: str, bound: bool) -> tuple[Head | None, str]:
