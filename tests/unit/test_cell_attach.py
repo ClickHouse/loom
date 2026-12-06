@@ -184,13 +184,20 @@ def test_a_partial_state_refuses_at_once_before_and_after_the_commit(enforced: b
 @pytest.mark.parametrize("enforced", [False, True])
 def test_a_process_still_reporting_open_is_waited_on(enforced: bool) -> None:
     # Its read is from before prepare: a workers-only pod's null router does not count.
+    drifted = {
+        **_value(serves=False, router=None),
+        **cell.as_value({**FIELDS, "oidc_client_id": "x"}),
+    }
     found = [
         _beat("a", mode="open", value=_value(serves=False, router=None)),
         _beat("b", mode="open", value=_value(router=None)),
+        _beat("c", mode="open", value=drifted),
     ]
     verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=enforced)
-    assert (verdict.refusals, verdict.live) == ([], 0)
-    assert verdict.booting == {"a": beats.STALE_OPEN, "b": beats.STALE_OPEN}
+    assert _reasons(verdict) == [
+        "process c: runs neither loom.cell_self's current nor its next configuration"
+    ]
+    assert (verdict.live, verdict.booting) == (0, {"a": beats.STALE_OPEN, "b": beats.STALE_OPEN})
 
 
 @pytest.mark.asyncio
@@ -1413,7 +1420,7 @@ async def test_wait_0_runs_one_try_of_each_wait(
     )
     marks: list[str] = []
 
-    async def ok() -> list[str]:
+    async def ok() -> list[Refusal]:
         return []
 
     async def nothing() -> None:

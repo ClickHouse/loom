@@ -31,7 +31,7 @@ from server.cli import cell as cell_cli
 from server.cli import cell_attach, cell_attach_pg, cell_prepare
 from server.core import cell, cell_probe, cell_sync, cell_triggers, instances, pg
 from server.core import ch as ch_core
-from server.core.cell_ch import Refused
+from server.core.cell_ch import Refusal, Refused
 from server.core.schema import pg_migrate
 from server.router import app as router_app
 from server.router import directory
@@ -650,7 +650,7 @@ async def test_the_mode_commit_waits_out_a_for_share_holder(cell_stores) -> None
     await _prepare(cell_stores, _Network())
     logged: list[str] = []
 
-    async def ok() -> list[str]:
+    async def ok() -> list[Refusal]:
         return []
 
     async with pg.dedicated() as holder, pg.dedicated() as conn:

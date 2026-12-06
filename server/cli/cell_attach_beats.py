@@ -10,14 +10,15 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
   out, as the caller's `stopped_unset` says;
 - then the keys a current build reports (`serves`, `marked`, `router`): a cell row
   without them refuses, even while booting;
-- then booting: a live instance with no cell row yet, no tenancy mode yet or `open` (a
-  read from before prepare, named so in its refusal at the deadline), `marked` null, or
-  `router` null where `serves` is true in `recording` or `enforced`, is waited on;
+- then booting: a live instance with no cell row yet, no tenancy mode yet, `marked` null,
+  or `router` null where `serves` is true in `recording` or `enforced`, is waited on;
   `marked` false, or `router` false where `serves` is true, refuses, naming the process
   and the router's cause;
 - then the fingerprint: each live process's matches `loom.cell_self`'s current or next;
-- and the cell state: one reporting `partial` refuses in every check, before the commit
-  included; in the final checks a live process still reporting `recording` is waited on.
+- and the cell state: one still reporting `open` (a read from before prepare) is waited
+  on, named so in its refusal at the deadline; one reporting `partial` refuses in every
+  check, before the commit included; in the final checks a live process still reporting
+  `recording` is waited on.
 """
 
 from __future__ import annotations
@@ -176,9 +177,6 @@ def judge(
             why = value.get("router_why") or "no cause reported"
             out.refusals.append(Refusal(who, f"cannot read its router: {why}"))
             continue
-        if b.mode == "open":
-            out.booting[b.instance_id] = STALE_OPEN
-            continue
         if (
             value["marked"] is None
             or (serves and value["router"] is None and b.mode in cell.MODES)
@@ -191,6 +189,9 @@ def judge(
             out.refusals.append(
                 Refusal(who, "runs neither loom.cell_self's current nor its next configuration")
             )
+            continue
+        if b.mode == "open":
+            out.booting[b.instance_id] = STALE_OPEN
             continue
         # Prepare writes the full set in one transaction: `partial` reads other rows, or
         # rows from before a prepare rerun wrote the missing ones back.
