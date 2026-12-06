@@ -28,19 +28,21 @@ A memory namespace holds skills of its own, saved with `skill.save`. Each save i
 
 A skill has a state, and each of its revisions has one:
 
-| A skill is    | When                                            |
-| ------------- | ----------------------------------------------- |
-| `unpublished` | No revision is served, and no decision says why |
-| `published`   | A revision is served                            |
-| `archived`    | A decision serves nothing                       |
+| A skill is    | When                                            | The dashboard says |
+| ------------- | ----------------------------------------------- | ------------------ |
+| `unpublished` | No revision is served, and no decision says why | Not published      |
+| `published`   | A revision is served                            | Published          |
+| `archived`    | A decision serves nothing                       | Archived           |
 
-| A revision is | When                                             |
-| ------------- | ------------------------------------------------ |
-| `draft`       | No decision names it                             |
-| `published`   | It is the served revision                        |
-| `rejected`    | Its last decision is a rejection                 |
-| `superseded`  | It was published, and another revision is served |
-| `withdrawn`   | It was published, and nothing is served          |
+| A revision is | When                                             | The dashboard says |
+| ------------- | ------------------------------------------------ | ------------------ |
+| `draft`       | No decision names it                             | Waiting for review |
+| `published`   | It is the served revision                        | Published          |
+| `rejected`    | Its last decision is a rejection                 | Sent back          |
+| `superseded`  | It was published, and another revision is served | Superseded         |
+| `withdrawn`   | It was published, and nothing is served          | Withdrawn          |
+
+The operations, the SDKs and the command line use the names on the left. The dashboard's words are the ones a reviewer reads: its **Send back** is the `reject` decision, and its **Send for review** is a save.
 
 What a caller reads follows its role on the namespace that holds the skill:
 
@@ -77,11 +79,11 @@ The token is the only one. Other values of a team, such as a channel or a tracke
 | [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder against the package rules  | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`                  | **Check a folder**     |
 | [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir>`                   | The editor, the import |
 | [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill        | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>`    | **Delete…**            |
-| [`skill.decide`](../reference/operations/skill.md#skilldecide) | Publishes, rejects or archives             | `POST /v1/skill.decide` | Not served                         | `skill.decide` method | `loom skill publish`, `reject`, `archive` | None                   |
+| [`skill.decide`](../reference/operations/skill.md#skilldecide) | Publishes, rejects or archives             | `POST /v1/skill.decide` | Not served                         | `skill.decide` method | `loom skill publish`, `reject`, `archive` | A skill page's review  |
 
 The three reads need `viewer` on the namespace the call names, also for a built-in skill, `skill.save` needs `writer`, and `skill.delete` and `skill.decide` need `admin`: a caller outside the namespace is refused as on any op. A token bounded below its namespace, to one user or one session, is refused. No MCP toolset lists the reads and the save as tools; `loom_op` calls them by name. MCP does not serve `skill.delete` or `skill.decide`: a session must not remove a team's reviewed text, and a session that read a draft must not publish it, so `loom_op` refuses both and names no other operation. Every generated SDK carries the six, at the same names. The [status page](../reference/status.md) gives their maturity.
 
-The dashboard's [Skills page](dashboard.md#skills) lists the built-in skills and the skills of your namespaces: to a writer with their drafts, to any other reader the published ones. It opens each skill on its own page, checks a folder picked in the browser, saves a draft from its editor or from a picked folder, and deletes a revision or a whole skill for an administrator.
+The dashboard's [Skills page](dashboard.md#skills) lists the built-in skills and the skills of your namespaces: to a writer with their drafts, to any other reader the published ones. It opens each skill on its own page, checks a folder picked in the browser, saves a draft from its editor or from a picked folder, and deletes a revision or a whole skill for an administrator. A writer's page of a skill is its review: what changed against the published revision, what a check finds, and the skill's history. On it an administrator publishes a draft, sends it back with a note, or archives the skill.
 
 ## List the skills
 
