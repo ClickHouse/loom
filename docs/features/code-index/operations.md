@@ -238,6 +238,23 @@ none of the definition's leads. `test_link_state` is `executed` or
 `linked` when a call chain links a test to it and `unlinked` when none does.
 `unlinked` is not proof that no test runs it.
 
+`at_commit` reads the `path:line` and `path:symbol` names of `code.edit_context`
+at an older commit, such as a merged PR's merge commit, and answers them at the
+indexed head. A file renamed since is read at its new path, and a line moves by
+the lines the changes above it added and removed. A line the head rewrote lands
+in what replaced it, and a line it removed on the line kept before the removal.
+The response's `at_commit` block lists each name the head reads elsewhere or whose
+line it rewrote or removed, with `at_head` and `line_changed_since_at` (about the
+line: the head rewrote or removed it). `at_head` is empty for a file the head no
+longer holds, or holds as a submodule or with its type changed between regular file
+and symlink, and that name is answered not found. A path that is a submodule at the
+commit holds no file there and is refused. In a range with more added and removed
+files than git's rename limit pairs, git finds only renames without edits, so a file
+renamed and edited there reads as removed. Below the head a name gives the file's
+full repository path, and a `path:symbol` is looked up at that path, never by its
+suffix: a name the commit holds no file at is refused. `at_commit` with `clues`,
+which are text of the indexed head, is refused too.
+
 A batch of `names` can place a bare name that several files define. The files
 that place it hold the definitions of the batch's other names that spell a path
 (`path:symbol` or `path:line`) or have one definition. A name that resolves to
@@ -646,7 +663,9 @@ line the diff adds that the unmapped-line rule does not exempt (a blank line or 
 `//`, prose or doxygen comment line, with the limits in [history and
 PRs](history-and-prs.md)) sits in no function, and so does each line of a hunk sent with
 its header alone that replaces lines: `causes` holds `unmapped_changes` and `epistemic`
-is `lower_bound`.
+is `lower_bound`. A member line of a C++ or Python class body and a C++ prototype are
+placed on the class and the function they declare instead, which join `touched_symbols`
+and seed the radius ([history and PRs](history-and-prs.md) lists the rules).
 `impacted_tests` holds the rows `code.test_gate` lists for the same change at its default
 depth, whatever `depth` the radius is walked at, with the same `why` kinds, so the two ops
 name the same tests; test-map rows of the impacted paths ride as `test_map` rows. At

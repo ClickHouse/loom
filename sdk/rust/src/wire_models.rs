@@ -9751,6 +9751,8 @@ pub struct CodeSymbolOutput {
     pub summary: std::collections::HashMap<String, Vec<String>>,
     #[serde(default = "default_code_symbol_output_edit_targets")]
     pub edit_targets: Vec<CodeEditContextTarget>,
+    #[serde(default = "default_code_symbol_output_at_commit")]
+    pub at_commit: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_symbol_output_read_sources")]
     pub read_sources: Option<Vec<CodeEditReadSource>>,
 }
@@ -9824,6 +9826,12 @@ pub struct CodeEditContextInput {
         deserialize_with = "present_value"
     )]
     pub include_related_source: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub at_commit: Option<String>,
 }
 impl Default for CodeEditContextInput {
     fn default() -> Self {
@@ -9844,6 +9852,7 @@ impl CodeEditContextInput {
             clues: None,
             names: None,
             include_related_source: None,
+            at_commit: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -9891,6 +9900,10 @@ impl CodeEditContextInput {
     }
     pub fn include_related_source(mut self, include_related_source: bool) -> Self {
         self.include_related_source = Some(include_related_source);
+        self
+    }
+    pub fn at_commit(mut self, at_commit: impl Into<String>) -> Self {
+        self.at_commit = Some(at_commit.into());
         self
     }
     pub async fn send(
@@ -69601,6 +69614,9 @@ fn default_code_edit_context_target_picked_by() -> String {
 }
 fn default_code_symbol_output_edit_targets() -> Vec<CodeEditContextTarget> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_symbol_output_at_commit() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_code_symbol_output_read_sources() -> Option<Vec<CodeEditReadSource>> {
     serde_json::from_str("null").expect("schema default")

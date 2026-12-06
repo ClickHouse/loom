@@ -5,6 +5,7 @@ linked to it, owners and the verdict of what the radius can vouch for.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -33,11 +34,10 @@ from server.code.app.symbol.diff import (
     DEFINITION_KINDS,
     NewSide,
     _parse_unified_diff_full,
-    _touched_rows_for_diff,
     paired_extents,
-    unmapped_lines,
+    touched_by_diff,
 )
-from server.code.app.symbol.dispatch import _dispatch_missing, _dispatch_seeds
+from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S, _dispatch_missing, _dispatch_seeds
 from server.code.app.symbol.edges import (
     _IMPACT_READ_LIMIT,
     _expand_impact,
@@ -55,9 +55,14 @@ from server.code.app.symbol.test_links import (
     link_tests,
     touched_of,
 )
+from server.code.app.ttl_cache import TtlCache
+from server.code.domain.extract.extractor_stamp import heal_stages, stage_stamps
+from server.code.domain.extract.treesitter import lang_for_path
+from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import (
     CAUSE_NEW_SIDE_FAILED,
     CAUSE_NEW_SIDE_UNREAD,
+    CAUSE_PLACEMENT_PENDING,
     CAUSE_UNMAPPED,
 )
 from server.code.domain.index.epistemic import envelope as _envelope
@@ -71,7 +76,9 @@ from server.code.domain.index.verdicts import (
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
 from server.code.store.index import CodeRepo
-from server.core.errors import NotFoundError
+from server.code.store.index.symbols import FUNCTION_KINDS
+from server.core.ch import shared_work
+from server.core.errors import NotFoundError, caller_text
 from server.observability import degradations
 from server.settings import settings
 
@@ -150,6 +157,69 @@ async def _impact_inputs(
     return overlay, in_files, in_diff
 
 
+# The most definition rows impact reads for the diff's files, and the most parser-tier
+# struct and function rows it reads of their C++ files for placement.
+_ROWS_LIMIT = 2000
+# Per namespace, whether its rows come from the running symbol extraction, and the error
+# that kept the state from being read.
+_SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(300.0)
+
+
+def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
+    """Whether the state records a re-extraction of the symbol stage under way: the
+    `extractor_stamp` row names a target, and the stages it re-runs hold `symbol`
+    (`heal_stages`, the ingest's own rule). A detail that is no JSON object reads as one
+    under way. This sees a re-extraction only once its first batch is recorded, and no
+    row an older build writes as it ingests a commit."""
+    raw = str((state.get("extractor_stamp") or {}).get("detail") or "{}")
+    try:
+        detail = json.loads(raw)
+    except ValueError:
+        return True
+    if not isinstance(detail, dict):
+        return True
+    return bool(detail.get("target")) and "symbol" in heal_stages(detail)
+
+
+async def placement_held(repo: CodeRepo, org: str, ns: str) -> bool:
+    """Whether `code.impact` places no line in the namespace now and a later call may:
+    the recorded `symbol` stage stamp is not the running one, a re-extraction of that
+    stage is under way or the state was not read, and `code_extractor_rechunk_enabled`
+    is on (`placement_pending`)."""
+    return _held(await _symbol_stage_converged(repo, org, ns))
+
+
+def _held(converged: bool) -> bool:
+    """`placement_held` over a stage read already made: one call reads the state once."""
+    return not converged and settings.code_extractor_rechunk_enabled
+
+
+async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
+    """Whether the namespace's recorded `symbol` stage stamp is the running one. While
+    the ingest re-extracts after a parser change, the index's rows are the old parser's:
+    a type or a method it gave no row reads as part of the class around it, so a line is
+    placed only on rows of the running parser, and none while a re-extraction of the
+    symbol stage is under way (`_symbol_stage_migrating`). One state read per namespace
+    per five minutes; an unreadable state places nothing, and that answer is kept only
+    `PROBE_ERROR_TTL_S`, so one transient error does not hold the namespace."""
+    hit = _SYMBOL_STAGE_CACHE.get((org, ns))
+    if hit is None:
+        ttl: float | None = None
+        try:
+            with shared_work():
+                state = await repo.all_state(org, ns)
+        except Exception as e:  # noqa: BLE001 — state unreadable: place no line
+            hit, ttl = (False, caller_text(e)), PROBE_ERROR_TTL_S
+        else:
+            recorded = state_value(state, "extractor_stamp_symbol")
+            current = bool(recorded) and recorded == stage_stamps()["symbol"]
+            hit = (current and not _symbol_stage_migrating(state), "")
+        _SYMBOL_STAGE_CACHE.put((org, ns), hit, ttl_s=ttl)
+    if hit[1]:
+        degradations.partial("code_index", "symbol_stage_unread", hit[1])
+    return hit[0]
+
+
 async def _diff_seeds(
     repo: CodeRepo,
     org: str,
@@ -170,18 +240,20 @@ async def _diff_seeds(
     ids the walk seeds, the definitions the diff touches and those of its files as
     code.test_gate reads them: classes included, the index's rows only, none of a test
     file; the causes that say a changed line was not placed, `new_side_unread`,
-    `new_side_failed` and `unmapped_changes`). The changed lines narrow whole files to the
-    functions actually edited, which is what makes this sharper than a flat file-level
-    reaching set; the functions an open PR adds are seeds the index lacks, appended as
-    tier `overlay`. A line the diff adds is placed on its new side (`_new_side`), read
-    from an open PR's overlay or at `new_side_sha`."""
+    `new_side_failed`, `unmapped_changes` and `placement_pending`). The changed lines
+    narrow whole files to the functions actually edited, which is what makes this sharper
+    than a flat file-level reaching set; the functions an open PR adds are seeds the index
+    lacks, appended as tier `overlay`. A line the diff adds is placed on its new side
+    (`_new_side`), read from an open PR's overlay or at `new_side_sha`."""
     with code_span("impact.diff_parse") as sp:
         hunks, _, changes = _parse_unified_diff_full(in_diff) if in_diff else ({}, {}, {})
         span_attrs(sp, results=len(hunks))
     seed_paths = list(dict.fromkeys([*in_files, *hunks.keys()]))[:200]
     with code_span("impact.functions_for_paths", seeds=len(seed_paths)) as sp:
         definitions = (
-            await repo.functions_for_paths(org, ns, seed_paths, limit=2000, kinds=DEFINITION_KINDS)
+            await repo.functions_for_paths(
+                org, ns, seed_paths, limit=_ROWS_LIMIT, kinds=DEFINITION_KINDS
+            )
             if seed_paths
             else []
         )
@@ -189,33 +261,84 @@ async def _diff_seeds(
     # Only the files the index reads: a path outside its prefixes holds no function
     prefixes = _indexed_prefixes(org, ns)
     changes = {p: h for p, h in changes.items() if not prefixes or p.startswith(prefixes)}
-    new_side, unread, failed = await _new_side(
-        repo, org, ns, changes, definitions, overlay, new_side_sha
+    # a line is placed by the rows around it: a file past the 200 read has no rows at all,
+    # so its class-body lines would read as file scope, and with either read cut at its
+    # limit, or the rows an older parser's, a missing row (a method, a struct) would leave
+    # its lines in the class around it
+    read = set(seed_paths)
+    within = all(p in read for p in changes)
+    (new_side, unread, failed), parsed, current = await asyncio.gather(
+        _new_side(repo, org, ns, changes, definitions, overlay, new_side_sha),
+        _parser_rows(repo, org, ns, changes if within else {}),
+        _symbol_stage_converged(repo, org, ns),
     )
-    # Classes are read so that a line of a class body is not taken for the method below it;
-    # the radius is seeded by functions only.
-    touched_rows, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
     added_rows = _overlay_added_rows(overlay)
+    complete = within and current and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
+    structs = [r for r in parsed if str(r.get("kind")) == "struct"]
+    signatures = {
+        str(r["symbol_id"]): str(r.get("signature") or "")
+        for r in parsed
+        if str(r.get("kind")) in FUNCTION_KINDS
+    }
+    touched_rows, gate_touched, unmapped = touched_by_diff(
+        [*definitions, *structs],
+        changes,
+        new_side=new_side,
+        added=added_rows,
+        placing=complete,
+        signatures=signatures,
+    )
     causes = [CAUSE_NEW_SIDE_UNREAD] if unread else []
     if failed:
         causes.append(CAUSE_NEW_SIDE_FAILED)
-    # a changed line in no function: the touched functions are then a floor
-    if unmapped_lines(definitions, changes, new_side=new_side):
+    # a changed line in no function and on no definition its text names: the touched
+    # functions are then a floor
+    if unmapped:
         causes.append(CAUSE_UNMAPPED)
+        if _held(current):
+            causes.append(CAUSE_PLACEMENT_PENDING)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.
     gate_rows = (
-        [r for r in touched_rows if not is_test_path(str(r["path"]))],
+        [r for r in gate_touched if not is_test_path(str(r["path"]))],
         [r for r in definitions if not is_test_path(str(r["path"]))],
     )
-    touched_rows = [r for r in touched_rows if str(r.get("kind")) != "class"]
     seed_ids = list(dict.fromkeys(sid for r in touched_rows for sid in r["tier_ids"]))
     symbol_rows = [r for r in definitions if str(r.get("kind")) != "class"]
     if added_rows:
-        touched_rows = [*touched_rows, *added_rows]
+        # a prototype placed on an added function names it already
+        held = {(str(r["path"]), str(r["symbol_id"])) for r in touched_rows}
+        touched_rows = [
+            *touched_rows,
+            *(r for r in added_rows if (str(r["path"]), str(r["symbol_id"])) not in held),
+        ]
         seed_ids = list(dict.fromkeys([*seed_ids, *(str(r["symbol_id"]) for r in added_rows)]))
         symbol_rows = [*symbol_rows, *(s.row() for s in overlay.symbols)]
     return seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, causes
+
+
+async def _parser_rows(
+    repo: CodeRepo, org: str, ns: str, changes: dict[str, list[Any]]
+) -> list[dict[str, Any]]:
+    """The parser tier's struct and function rows of the diff's C++ files, which
+    `place_lines` reads alone. A struct is no definition impact reads, but a line of its
+    body declares in it, not in the class or the file around it; a function's parser row
+    holds its parameter list, which a prototype is matched by, where the compiler tier's
+    signature names an overload by a hash."""
+    cpp = [p for p in changes if lang_for_path(p) == "cpp"]
+    if not cpp:
+        return []
+    with code_span("impact.parser_rows", seeds=len(cpp)) as sp:
+        rows = await repo.functions_for_paths(
+            org,
+            ns,
+            cpp,
+            limit=_ROWS_LIMIT,
+            kinds=("struct", *FUNCTION_KINDS),
+            source_only=True,
+        )
+        span_attrs(sp, results=len(rows))
+    return list(rows)
 
 
 async def _new_side(
