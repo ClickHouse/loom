@@ -128,7 +128,7 @@ knowledge: no request of the example holds one of them.
 | The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                                                                                            | The reporter uses a definition only from a governed hit                                                     |
 | The link from the problem to the correction                 | Held: a report keeps the revision it was filed against and, once resolved, its `resolution_revision` ([knowledge reports](../architecture/knowledge-reports.md)) | Files the report and resolves it with the revision the promotion published                                  |
 | One problem is one report                                   | Enforced: the same reporter, kind, target and problem text give the same `report_id`                                                                             | Sends the same `knowledge.reports.submit` twice                                                             |
-| A report changes only through an administrator              | Enforced: `knowledge.reports.update` needs `admin` on the namespace                                                                                              | The reviewer takes and resolves; the curator holds `writer` and calls no report op                          |
+| Only an administrator takes, resolves or dismisses a report | Enforced: `knowledge.reports.update` needs `admin` on the namespace                                                                                              | The reviewer takes and resolves; the curator holds `writer` and calls no report op                          |
 | A resolution names a newer revision                         | Enforced: 422 while the target holds no revision newer than the reported one, and for a number other than the version `memory.get` serves                        | The reviewer's `resolve` before the correction is refused                                                   |
 | A resolution names a published revision                     | Not enforced: a newer revision of the source row resolves a report, promoted or not                                                                              | The reviewer resolves after the promotion; a limit, below                                                   |
 | The revision a run was served                               | Kept as a read receipt where one is written; `run.reliance` lists it ([what a run read](../features/runs.md#what-a-run-read))                                    | Reads it after each run and compares it with the copy the last promotion wrote; a run with no receipt fails |
@@ -189,14 +189,15 @@ explains when a definition is governed and how a query matches its term.
     evidence: `run:<run 1>` and `reflection:<run 1>`. The same request sent a second
     time answers the same `report_id`, state and version. The report the reviewer then
     reads names that revision, reads `target_changed: false` and serves both references.
-11. A report changes only through an administrator, and resolves only with a newer
-    revision. The reviewer takes the report. Its `resolve` that names the reported
-    revision answers 422 `VALIDATION_FAILED` with a message that names that revision,
-    and the report stays `taken` at version 2. Only its reporter and an administrator
-    read a report, so the reviewer hands the curator the target the report names and
-    its id; the curator reads that revision and calls no report op. After the promotion
-    the reviewer resolves the report with the `version_text` that `memory.get` served,
-    and the reporter reads its report as `resolved` with that `resolution_revision`.
+11. Only an administrator takes, resolves or dismisses a report, and a report resolves
+    only with a newer revision. The reviewer takes the report. Its `resolve` that names
+    the reported revision answers 422 `VALIDATION_FAILED` with a message that names
+    that revision, and the report stays `taken` at version 2. Only its reporter and an
+    administrator read a report, so the reviewer hands the curator the target the
+    report names and its id; the curator reads that revision and calls no report op.
+    After the promotion the reviewer resolves the report with the `version_text` that
+    `memory.get` served, and the reporter reads its report as `resolved` with that
+    `resolution_revision`.
 12. Every link between the stages is typed and says who holds it: `loom`, or `client`
     for a link that is only text the example wrote.
 
@@ -411,6 +412,12 @@ them runs in the agent host. In the example a script plays every part.
   `run_id` the caller does not set, and `knowledge.reports.submit` reads it as a run:
   the call answers 422 with `evidence 'run:-' was not found`. The example sends the
   failed run's id.
+- **The report stage needs every replica on the reports migration.** While a live
+  replica runs a schema below the migration that adds the reports table,
+  `knowledge.reports.submit` and `knowledge.reports.update` answer 503. The run then
+  ends `failed` at the `report` stage, after `setup` registered both namespaces, whose
+  names are spent. Run the example once the rolling upgrade is done
+  ([rolling upgrades](../architecture/knowledge-reports.md#rolling-upgrades)).
 - **The copy's version is read by a search.** `memory.promote` and `memory.lineage`
   answer no version of the shared copy, and `memory.get` serves the source row. The
   example reads the copy with a `memory.search` of the shared scope, so the read
@@ -427,9 +434,12 @@ them runs in the agent host. In the example a script plays every part.
   run evidence differs.
 - **Minted, flat tokens only.** The tokens come from `loom mint-token` with
   `--namespaces` and `--roles`. Preflight refuses a token minted with
-  `--namespace-role`. A token minted with a `--read-scope` below the namespace is
-  refused every `knowledge.reports.*` op, which fails the `report` stage. A reviewer signed in through an identity provider, and a token
-  pinned to one user, are not covered by the example's tests.
+  `--namespace-role`. A token minted with a `--read-scope` below the namespace fails
+  the run: Loom refuses it `memory.promote`, `run.reliance` and every
+  `knowledge.reports.*` op, and bounds its reads to one user or session
+  ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)).
+  A reviewer signed in through an identity provider, and a token pinned to one user,
+  are not covered by the example's tests.
 - **Preview ops.** The example calls these ops that the [status page](../reference/status.md) lists as preview:
   - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `run.reliance`, `run.grade`, `audit.list`, `erasure.status`, `erasure.list`
 
