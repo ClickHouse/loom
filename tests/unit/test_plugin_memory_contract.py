@@ -2,7 +2,7 @@
 memory wire models serve."""
 
 import json
-from fnmatch import fnmatchcase
+import re
 from pathlib import Path
 
 import pytest
@@ -13,7 +13,6 @@ from server.memory.domain.provenance import source_class_for
 from server.operations import read_projection
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/tests/fixtures"
-_WIRE = _FIXTURES / "test-cost-wire.json"
 
 
 @pytest.mark.parametrize("name", ["test-cost-wire.json", "command-flags-wire.json"])
@@ -42,13 +41,15 @@ def test_a_row_hooks_requests_and_reply_match_the_memory_wire_models(name: str) 
     assert source_class_for(default="asserted", requested=stored.source_class) == "external"
 
 
-def test_the_audit_and_the_mentor_know_the_key_the_prompt_hook_reads():
-    """`namespace.audit` and the mentor leave the hook's read out of their exact-key counts
-    by the key it names. A key the plugin changes fails here: they would count a read in
+@pytest.mark.parametrize("name", ["test-cost-wire.json", "command-flags-wire.json"])
+def test_the_audit_and_the_mentor_know_the_keys_the_prompt_hook_reads(name: str) -> None:
+    """`namespace.audit` and the mentor leave the hook's reads out of their exact-key counts
+    by the key each names. A key the plugin changes fails here: they would count a read in
     every session against the namespace and the session's agent."""
-    wire = json.loads(_WIRE.read_text())
+    wire = json.loads((_FIXTURES / name).read_text())
     key = wire["requests"]["memory.get"]["memory_key"]
     assert key == wire["requests"]["memory.set"]["memory_key"]
-    # The pattern is a LIKE with no `_` and no escape: `%` is its only wildcard.
-    assert "_" not in HOOK_READ_KEYS and "\\" not in HOOK_READ_KEYS
-    assert fnmatchcase(key, HOOK_READ_KEYS.replace("%", "*"))
+    # The pattern holds the whole key: a key that only contains one of the two is counted.
+    assert re.search(HOOK_READ_KEYS, key)
+    assert not re.search(HOOK_READ_KEYS, f"team/{key}")
+    assert not re.search(HOOK_READ_KEYS, f"{key}/notes")

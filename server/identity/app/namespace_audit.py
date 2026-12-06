@@ -128,8 +128,9 @@ _HOT_KEY = "read_key != '' AND reads >= {hot:UInt32}"
 # The key a ledger read names: the column over HTTP, the argument over MCP (whose rows
 # leave the column empty). A `memory.bulk_get` names no single key.
 _READ_KEY = "if(memory_key != '', memory_key, args['memory_key'])"
-# An exact-key read the object-store gauge counts: not a plugin hook's read of a test cost row.
-_GET = f"operation IN {_LEDGER_GETS} AND {_READ_KEY} NOT LIKE {{hook_keys:String}}"
+# An exact-key read the object-store gauge counts: not a plugin hook's read of a test cost
+# row or a command conventions row.
+_GET = f"operation IN {_LEDGER_GETS} AND NOT match({_READ_KEY}, {{hook_keys:String}})"
 # The reports on a namespace: their own ledger rows say nothing about whether the window's
 # calls were recorded.
 _REPORT_OPS = (
@@ -314,13 +315,15 @@ _CONTRACT: dict[str, RuleContract] = {
         "usage_heuristic",
         # 2: reads of structured-by-design rows are left out of the gauge.
         # 3: so is a coding-agent plugin's read of a repository's test cost row.
-        3,
+        # 4: and its read of the repository's command conventions row.
+        4,
         windowed=True,
         exceptions=(
             "Reads of rows whose type is structured by design are not counted "
             "(intentional_exact_key_reads), nor are reads of a repository's test cost row "
-            "(`repo:<id>/test-cost/pytest`), which a coding-agent plugin's prompt hook reads "
-            "by its key in a session: such a read is matched by its key, whoever sent it."
+            "(`repo:<id>/test-cost/pytest`) and command conventions row "
+            "(`repo:<id>/command-flags/shell`), which a coding-agent plugin's prompt hook reads "
+            "by their keys in a session: such a read is matched by its key, whoever sent it."
         ),
         uncertainty=(
             "A workflow that reads known keys on purpose shows the same ratio, and the ledger "
@@ -330,11 +333,12 @@ _CONTRACT: dict[str, RuleContract] = {
     "intentional_exact_key_reads": RuleContract(
         "usage_heuristic",
         # 2: a read of a test cost row, which exact_key_store leaves out, is not counted here.
-        2,
+        # 3: nor is a read of a command conventions row.
+        3,
         windowed=True,
         exceptions=(
-            "A read of a repository's test cost row is not counted, whatever the row's type "
-            "(exact_key_store)."
+            "A read of a repository's test cost row or command conventions row is not "
+            "counted, whatever the row's type (exact_key_store)."
         ),
         uncertainty=(
             "Only the structured-by-design types are recognised; an agent's other workflows "

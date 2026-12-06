@@ -12,7 +12,7 @@
       "namespace": "coding",
       "agent": "claude-code",
       "memory_key": "repo:315f533aed/command-flags/shell",
-      "value": "In the repository tagged repo:315f533aed, flags that sessions added to a command they had already run: mypy --no-incremental in 1 of 1 sessions that ran mypy, on the first run in 0.",
+      "value": "In the repository tagged repo:315f533aed, flags that sessions added to a command they had already run: mypy flag:e8354afc8ced in 1 of 1 sessions that ran mypy, on the first run in 0.",
       "tags": ["repo:315f533aed", "source:claude-code", "command-flags"],
       "files": [],
       "source_class": "external",
@@ -22,7 +22,7 @@
   "responses": {
     "memory.get": {
       "found": true,
-      "value": "In the repository tagged repo:315f533aed, flags that sessions added to a command they had already run: mypy --no-incremental in 1 of 1 sessions that ran mypy, on the first run in 0.",
+      "value": "In the repository tagged repo:315f533aed, flags that sessions added to a command they had already run: mypy flag:e8354afc8ced in 1 of 1 sessions that ran mypy, on the first run in 0.",
       "content_sha256": "abc",
       "agent": "claude-code"
     }

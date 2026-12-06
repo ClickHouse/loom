@@ -98,9 +98,10 @@ end of this section are the exceptions. The plugin sends:
   `memory.get` at a bug report, unless it keeps the row it read in that checkout
   ([what a whole run costs](#what-a-whole-run-costs); `LOOM_TEST_REPORT=off` stops both,
   `LOOM_SESSION_MEMORY=off` the write; Claude Code only);
-- for a flag a session added to a command it had already run, the program's name, the
-  flag's word and three counts of sessions, to `memory.set` at the session's end, as one
-  memory row a repository; a session that has the test report reads that row with one
+- for a flag a session added to a command it had already run, the program's name, three
+  counts of sessions and the flag's word or a hash of it, to `memory.set` at the
+  session's end, as one memory row a repository; a session that has the test report
+  reads that row with one
   `memory.get` at a bug report, unless it keeps the row it read in that checkout
   ([command conventions](#command-conventions); the same switches; Claude Code only);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
@@ -1942,53 +1943,88 @@ The reader refuses a shape it does not know. A missed convention costs nothing. 
 line is read by every later session.
 
 **What is read.** After each shell command, failed or not, the launcher reads the
-command's text and notes its runs in the session's private state:
+command's text and notes its runs in the session's private state. A call is not read at
+all where it holds one of these:
 
+- a backquote, `$(` or `$'` outside single quotes;
+- a backslash outside quotes, or before a double quote inside double quotes;
+- a quote left open;
+- a parenthesis or a brace outside quotes;
+- a simple command that starts with `if`, `then`, `else`, `elif`, `fi`, `for`, `while`,
+  `until`, `do`, `done`, `case`, `esac`, `select` or `function`;
+- a here-document whose word is not a plain word, alone or in one pair of quotes, or
+  whose body has no end line;
+- more than 64 KiB.
+
+In a call that is read:
+
+- the lines of a here-document's body and comments are left out;
 - a run is a simple command of the call. The call is cut at `;`, `&&`, `||`, `|` and
   line ends;
 - a later stage of a pipeline is no run;
-- the lines of a here-document's body are left out. A call whose body has no end line is
-  not read;
-- a call that holds a backquote, `$(` or `$'` outside single quotes is not read. Neither
-  is one with a quote left open, or one over 64 KiB;
-- a simple command that holds a backslash outside single quotes is not read;
-- a simple command that holds `&`, `<`, `>`, a parenthesis or a brace outside quotes is
-  not read. A redirect between descriptors (`2>&1`) or to `/dev/null` is passed over;
-- a simple command of more than 24 words is not read;
-- a word that starts with `#` starts a comment.
+- a simple command that holds `&`, `<` or `>` outside quotes is no run. A redirect
+  between descriptors (`2>&1`) or to `/dev/null` is passed over;
+- a simple command of more than 24 words is no run;
+- a run is noted where its folder is in the checkout of the row the session read. Its
+  folder is the command's, or the one a `cd` of the call to one plain path changed to.
+  After any other `cd`, a `pushd` or a `popd`, the rest of the call is not read.
 
 **The program.** The program of a run is the first word after its variable assignments:
 
 - it is a bare name of 40 characters at most: a letter or `_`, then letters, digits and
   `._+-`;
-- or it is the module of `python -m`. The interpreter is `python`, `python3` or
-  `python3.N` by its bare name, and `-m` is its first word;
+- or it is the module of `python -m` or `pypy -m`. The interpreter is named by its bare
+  name, with or without a version, and `-m` is its first word;
 - a path is no program, so a script never is one;
-- a word that starts another command is no program, since the flags after it are that
-  command's: `if`, `then`, `else`, `elif`, `fi`, `for`, `while`, `until`, `do`, `done`,
-  `case`, `esac`, `select`, `function`, `time`, `env`, `exec`, `command`, `nohup`,
-  `nice`, `timeout`, `xargs`, `eval`, `watch`, `sudo`, `doas`, `su`, `bash`, `sh`, `zsh`,
-  `uv`, `poetry`, `pipx` and `npx`;
-- a program that acts outside the checkout is never counted: `git`, `gh`, `rm`, `rmdir`,
-  `mv`, `dd`, `chmod`, `chown`, `kill`, `pkill`, `killall`, `ssh`, `scp`, `rsync`,
-  `docker`, `docker-compose`, `podman`, `kubectl`, `helm`, `terraform`, `aws`, `gcloud`,
-  `az`, `curl`, `wget`, `pip`, `pip3`, `npm`, `pnpm`, `yarn`, `bun`, `conda`, `brew`,
-  `apt` and `apt-get`;
-- a program that writes no file, such as `cat`, `grep`, `ls` or `sed`, is not counted
-  either.
+- a word that starts another command is no program, since the flags after it are not
+  its own: `time`, `env`, `exec`, `command`, `nohup`, `nice`, `timeout`, `gtimeout`,
+  `xargs`, `eval`, `watch`, `sudo`, `doas`, `su`, `bash`, `sh`, `zsh`, `uv`, `poetry`,
+  `pipx`, `npx`, `pdm`, `hatch`, `pipenv`, `bunx`, `stdbuf`, `strace`, `ltrace` and
+  `parallel`;
+- an interpreter that is given a script is no program: `node`, `deno`, `bun`, `tsx`,
+  `ts-node`, `ruby`, `perl`, `php`, `lua` and `java`. Nor is a module that runs one:
+  `cProfile`, `profile`, `pdb`, `trace`, `timeit` and `runpy`;
+- a program of this list is never counted. It acts outside the checkout, or runs what a
+  file of recipes names: `git`, `gh`, `hg`, `svn`, `rm`, `rmdir`, `mv`, `dd`, `shred`,
+  `truncate`, `chmod`, `chown`, `kill`, `pkill`, `killall`, `ssh`, `scp`, `rsync`,
+  `docker`, `docker-compose`, `podman`, `kubectl`, `helm`, `terraform`, `pulumi`,
+  `ansible`, `ansible-playbook`, `aws`, `gcloud`, `az`, `vercel`, `netlify`, `heroku`,
+  `fly`, `flyctl`, `firebase`, `serverless`, `systemctl`, `service`, `launchctl`, `curl`,
+  `wget`, `pip`, `pip3`, `npm`, `pnpm`, `yarn`, `conda`, `brew`, `apt`, `apt-get`,
+  `twine`, `psql`, `mysql`, `sqlite3`, `mongosh`, `redis-cli`, `dropdb`, `createdb`,
+  `pg_dump`, `pg_restore`, `prisma`, `dbt`, `alembic`, `django-admin`, `make`, `just`
+  and `rake`;
+- the programs the plugin reads as writing no file are left out by their names,
+  whatever their arguments: `cat`, `grep`, `ls`, `sed`, `find` and the others of that
+  list.
 
-**The flag.** A flag is a word of the run that stands before a lone `--`:
+**The flag.** A flag is a word of the run:
 
 - it is two dashes and lower-case words joined by dashes, 40 characters at most;
 - a flag written with its value (`--name=value`) is no flag, and neither is a short flag
   (`-x`);
-- a flag followed by its value is not counted: the command without the flag's word still
-  holds the value, so it equals no earlier run;
-- a flag whose word holds one of these is never counted: `force`, `yes`, `hard`,
-  `delete`, `remove`, `purge`, `prune`, `destroy`, `overwrite`, `reset`, `skip`,
-  `ignore`, `verify`, `check`, `strict`, `unsafe`, `insecure`, `allow`, `disable`,
-  `update`, `fix`, `write`, `bypass` and `danger`. Such a flag forces, destroys, skips or
-  weakens a check, or rewrites files, and no line may lead a session to one.
+- it stands before the run's first bare word, and before a lone `--`. A bare word starts
+  with no dash and holds no dot and no slash. It can be a subcommand, or the command a
+  wrapper runs, and the flags after it are that one's: `--locked` in
+  `cargo build --locked` is not counted;
+- a flag whose word holds one of these words is never counted: `force`, `yes`,
+  `confirm`, `accept`, `approve`, `assume`, `input`, `interactive`, `hard`, `delete`,
+  `remove`, `purge`, `prune`, `destroy`, `overwrite`, `reset`, `clear`, `clean`,
+  `clobber`, `wipe`, `erase`, `drop`, `zero`, `update`, `fix`, `write`, `place`,
+  `correct`, `regen`, `refresh`, `apply`, `noqa`, `skip`, `ignore`, `verify`, `check`,
+  `strict`, `unsafe`, `insecure`, `allow`, `disable`, `bypass`, `danger`, `exit`, `fail`,
+  `never`, `warn`, `quiet`, `silent`, `fast`, `notest`, `cov`, `sandbox`, `privileged`,
+  `trust`, `install`, `upgrade`, `prod`, `deploy`, `publish`, `push`, `upload`,
+  `release`, `remote`, `global`, `pdb`, `watch`, `serve`, `daemon`, `follow`, `open`,
+  `edit`, `help`, `version`, `verbose`, `debug`, `trace` and `usage`. Such a flag forces
+  or confirms, destroys or rewrites, skips or weakens a check, reaches outside the
+  checkout, waits for a person, or only prints what the program is;
+- the lists of programs and of words are the whole of that rule. A flag of a program
+  that is on neither list can be counted, whatever it does. The line states what earlier
+  sessions did and gives no instruction;
+- a flag followed by its value is counted only where an earlier run held that value as a
+  word of its own: the command without the flag's word still holds the value. The value
+  is never kept.
 
 **What a session counts.** For each program and each of its flags the session is one of
 three:
@@ -1996,17 +2032,21 @@ three:
 - it had the flag on its first run, when its first run of the program carries the flag;
 - it converged on the flag, when its first run of the program does not carry it, a run
   that carries it has an earlier run with the same words but for the flag's word, and
-  from the first run that carries it at least half of its runs of the program carry it;
+  from the first run that carries it more than half of its runs of the program carry it;
 - it only ran the program.
 
 Runs are compared by a hash of their words. The state holds the program's name, the
 flag's word and those hashes, and no other text of a command. It holds the session's
 first 32 programs and the first 48 runs of each.
 
-Runs are noted from the prompt that read the repository's row on, for commands run in
-that row's checkout. A session that ran a counted program before that prompt stores
-nothing, since its first run was not noted. Neither does a session that read the row of
-a second checkout.
+A session stores nothing where its first run of a program may be unknown:
+
+- runs are noted from the prompt that read the repository's row on. A session that ran a
+  counted program before that prompt stores nothing;
+- a session that read the row of a second checkout stores nothing;
+- a session that is resumed stores nothing: it knows what its earlier part learned;
+- two shell commands whose hooks run at the same time can lose the runs of one. A
+  session that loses its first run of a program so can read as one that converged.
 
 **What is stored.** When the session ends, its counts go to the repository's one memory
 row, in the hand-off that carries the session's turns (`memory.set`, key
@@ -2014,13 +2054,18 @@ row, in the hand-off that carries the session's turns (`memory.set`, key
 `source:<client>` and `command-flags`):
 
 ```text
-In the repository tagged repo:<id>, flags that sessions added to a command they had already run: mypy --no-incremental in 3 of 5 sessions that ran mypy, on the first run in 0.
+In the repository tagged repo:<id>, flags that sessions added to a command they had already run: mypy --no-incremental in 3 of 5 sessions that ran mypy, on the first run in 0; pytest flag:5d0c9a41e7b2 in 1 of 4 sessions that ran pytest, on the first run in 0.
 ```
 
 - a pair of a program and a flag enters the row with the first session that converged on
-  it, and its counts start there;
+  it, and its counts start there. A session before it that ran the program, with the
+  flag or without, is not counted;
 - for a pair the row holds, a session that ran the program counts one more session that
   ran it, and one more that converged or had the flag on its first run;
+- the row names a flag by its word only for a pair it hands. Any other pair holds a hash
+  of the word, which a session matches against its own flags. So recall of the row, and
+  the session primer's list of the newest memories, tell no session a flag that the line
+  would not;
 - a session that was handed a pair's line adds nothing to that pair's counts: it starts
   with the flag because it was told to. The counts of a pair stay as they were when it
   was first handed;
@@ -2032,33 +2077,34 @@ In the repository tagged repo:<id>, flags that sessions added to a command they 
   since refuses it, and the session's counts are dropped;
 - a row whose value is not that sentence is left as it is.
 
-What leaves the machine is the program's name, the flag's word and three counts, under
-the repository's id. A value the secret redaction would change is not sent.
+What leaves the machine is the program's name, three counts and, for a pair the row
+hands, the flag's word, under the repository's id. A value the secret redaction would
+change is not sent.
 
 **What a prompt gets.** A prompt that reads as a bug report and gets code pointers
 ([what a prompt gets](#what-a-prompt-gets)) carries a line under them, below the test
 cost line, for each pair the row hands:
 
 ```text
-Command conventions in this repository (counted in earlier sessions): of the 5 sessions that ran mypy, 3 first ran it without --no-incremental and then added that flag to a mypy command they had already run; none had the flag on its first mypy run.
+Command conventions in this repository (counted in earlier sessions, from the first that added the flag): of the 5 sessions that ran mypy, 3 first ran it without --no-incremental and then added that flag to a mypy command they had already run; none had the flag on its first mypy run.
 ```
 
-- the lines go to a session that has the test report, as the test cost line does. So a
-  session sends no read by key where it sent none before;
+- the lines go to a session that has the test report, as the test cost line does;
 - a pair is handed when three sessions or more converged on it, more converged on it
   than had the flag on their first run, and they are a tenth or more of the sessions
-  that ran the program;
+  that ran the program. Those counts start at the first session that converged on the
+  pair, and the line says so;
 - a prompt gets two lines at most, for the pairs with the most converged sessions;
 - the line gives the counts and no instruction;
 - the row is read with one `memory.get`, sent beside the prompt's search and never
   waited for past its answer. A read that fails or is slow adds nothing;
 - the session keeps the row it read, with the checkout it was read in. A later bug
   report in that checkout sends no read;
-- the line is made of the row's program, flag and counts, so a value someone rewrote is
-  neither printed nor overwritten;
-- `namespace.audit` and the mentor count the read among the exact-key reads of the
-  namespace and of the agent, one a session and checkout. They leave out the test cost
-  row's key only.
+- the line is made of the row's program, flag and counts. A value that is not the stored
+  sentence prints nothing and is not overwritten;
+- `namespace.audit` and the mentor leave that read out of the exact-key reads of the
+  namespace and of the agent, as they do the test cost row's. A server of an earlier
+  release counts it, one a session and checkout.
 
 What it does not do:
 
@@ -2069,7 +2115,8 @@ What it does not do:
 - a convention that no longer holds stays in the row, since the sessions that are handed
   it do not count. `memory.delete` on the row's key removes the row;
 - the row is an ordinary memory row, so recall can serve its sentence and the server's
-  conflict check reads it, as with the test cost row;
+  conflict check reads it, as with the test cost row. The sentence names the flags of
+  the pairs the row hands, and no other;
 - it is Claude Code only, in a checkout that configures pytest: a session without the
   test report reads no row, so it gets no line and stores nothing.
 

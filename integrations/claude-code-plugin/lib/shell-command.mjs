@@ -380,7 +380,7 @@ export function parseBashBulk(command) {
 }
 
 /** A command's list separators: `;`, `&&`, `||` and newlines. */
-const LIST_SEPARATORS = [";", "&&", "||", "\n"];
+export const LIST_SEPARATORS = [";", "&&", "||", "\n"];
 
 /** True when a command has more than one part: a `;` / `&&` / `||` / newline
  *  list or a pipeline, outside quotes. The shunt never refuses one: a refusal
@@ -556,13 +556,13 @@ const READS_WITH = {
 };
 // What a redirect that writes no file looks like: to the null device, or one
 // stream into another.
-const NO_FILE_REDIRECT = /\d*>>?\s*\/dev\/null(?![\w./-])|\d*>&\d+/g;
+export const NO_FILE_REDIRECT = /\d*>>?\s*\/dev\/null(?![\w./-])|\d*>&\d+/g;
 
 /** `command` without its quoted text, or null where it holds what the shell
  *  runs or what the quote rules here do not read: a substitution or an escape
  *  outside single quotes (an escaped quote inside double ones), and a quote
  *  left open. */
-function unquotedText(command) {
+export function unquotedText(command) {
   let out = "";
   let quote = "";
   for (let i = 0; i < command.length; i++) {

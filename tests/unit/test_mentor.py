@@ -539,12 +539,15 @@ def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_a_hooks_read_of_a_test_cost_row_is_not_one_of_the_agents_exact_key_reads() -> None:
+def test_a_hooks_reads_of_its_rows_are_not_among_the_agents_exact_key_reads() -> None:
     call = _ledger_call
     cost = "repo:315f533aed/test-cost/pytest"
+    flags = "repo:315f533aed/command-flags/shell"
     rows = [
-        # One read a session over HTTP, the key in the column: no row yet, so each misses.
-        *(call("memory.get", cost, out_found="false") for _ in range(50)),
+        # One read of each row a session over HTTP, the key in the column: no row yet, so
+        # each misses.
+        *(call("memory.get", cost, out_found="false") for _ in range(25)),
+        *(call("memory.get", flags, out_found="false") for _ in range(25)),
         # Another repository's row answers.
         *(call("memory.get", "repo:9f3c2a71be/test-cost/pytest", out_found="true") for _ in "ab"),
         # The same key over MCP, which records it in `args`.

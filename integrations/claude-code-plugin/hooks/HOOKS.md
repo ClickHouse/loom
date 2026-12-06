@@ -146,7 +146,7 @@ receives on stdout.
 
 | Event                                                         | Script                | Reads                              | Output                                              | Side effects                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Off                                |
 | ------------------------------------------------------------- | --------------------- | ---------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| SessionStart                                                  | loom-session-start    | cwd, session_id, source            | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning; in a checkout that configures pytest, one line in the file `CLAUDE_ENV_FILE` names and an empty result file                                                                                                                                                       | `LOOM_INJECT_CONTEXT=false`        |
+| SessionStart                                                  | loom-session-start    | cwd, session_id, source            | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning; in a checkout that configures pytest, one line in the file `CLAUDE_ENV_FILE` names and an empty result file; at a resume, one mark in the session's state for the command conventions                                                                             | `LOOM_INJECT_CONTEXT=false`        |
 | UserPromptSubmit                                              | loom-record           | the payload                        | JSON additionalContext                              | keeps the run's begin in the run state; starts one detached process, which runs the event's `detached` rows; runs the event's `in loom-record` rows itself and prints their context as one answer                                                                                                                                                                                                                                                                                        | each script's own                  |
 | UserPromptSubmit, in loom-record                              | loom-prompt-pack      | prompt, cwd, session_id            | its context                                         | code.search, or code.symbol, code.callers or code.impact for a named definition; no request with the pointers off; under `auto` none of those unless the server holds the checkout's own repository, and one code.repos where no lookup has answered; for a test line one `git ls-files`, and the test is noted in the test gate's session state; under a bug report's pointers, with the test report, one memory.get each of the test cost row and command conventions row, unless kept | `LOOM_PROMPT_PACK=off`             |
 | UserPromptSubmit, in loom-record                              | loom-prompt-recall    | prompt, cwd, session_id            | its context                                         | context.pack                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_PROMPT_RECALL=off`           |
@@ -1014,25 +1014,28 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   carries a line for each pair of a program and a flag that the
   repository's command conventions row hands (**loom-record, command
   conventions**, below), two at most:
-  `Command conventions in this repository (counted in earlier sessions): of
-the <R> sessions that ran <program>, <C> first ran it without <flag> and
-then added that flag to a <program> command they had already run; none had
-the flag on its first <program> run.` The last clause reads `<F> had the
-flag on their first <program> run` where some did (`renderFlag` in
-  lib/command-flags.mjs). A pair is handed when three sessions or more
-  converged on it, more converged on it than had the flag on their first
-  run, and they are a tenth or more of the sessions that ran the program.
-  The two pairs with the most converged sessions are printed. The line
+  `Command conventions in this repository (counted in earlier sessions, from
+the first that added the flag): of the <R> sessions that ran <program>, <C>
+first ran it without <flag> and then added that flag to a <program> command
+they had already run; none had the flag on its first <program> run.` The
+  last clause reads `<F> had the flag on their first <program> run` where
+  some did (`renderFlag` in lib/command-flags.mjs). A pair is handed when
+  the row names its flag by its word, three sessions or more converged on
+  it, more converged on it than had the flag on their first run, and they
+  are a tenth or more of the sessions that ran the program. The counts
+  start at the first session that converged on the pair, and the line says
+  so. The two pairs with the most converged sessions are printed. The line
   gives counts and no instruction. The row is a second `memory.get` by
   key, sent, bounded, kept in the session's state and asked again as the
   test cost row is, and the two reads share one resolution of the
   checkout's scope. The line is made of the row's program, flag and counts
   and never of its text: a value that is not the stored sentence prints
-  nothing. namespace.audit and the mentor count this read among the
-  exact-key reads, one a session and checkout: `HOOK_READ_KEYS` names the
-  test cost row's key only. The lines need the memory plane and a
-  session that has the test report, as the test cost line does, so a
-  session sends no read by key where it sent none before.
+  nothing. namespace.audit leaves reads of the row's key out of its
+  exact-key count (`exact_key_store` from rule version 4) and the mentor
+  out of the agent's exact-key reads, as with the test cost row
+  (`HOOK_READ_KEYS`); a server of an earlier release counts it in both, one
+  a session and checkout. The lines need the memory plane and a session
+  that has the test report, as the test cost line does.
   **The listwise pick.** For a request that reads as a bug report (twelve
   words or more, or the vocabulary of a failure, as the search reads it) the
   search carries `rerank: "builtin:pick"`. On a server that names a pick
@@ -1639,59 +1642,73 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   PostToolUse and PostToolUseFailure itself, with the memory plane on and
   neither LOOM_TEST_REPORT nor LOOM_SESSION_MEMORY off. The reader refuses
   a shape it does not know: a missed convention costs nothing, and a wrong
-  line is read by every later session.
-  - **A run.** A run is a simple command of the call, which is cut at `;`,
-    `&&`, `||`, `|` and line ends. A later stage of a pipeline is no run.
-    The lines of a here-document's body are left out, and a call whose
-    body has no end line is not read. A call that holds a backquote, `$(`
-    or `$'` outside single quotes, a quote left open or more than 64 KiB
-    is not read. A simple command is not read where it holds a backslash
-    outside single quotes, or `&`, `<`, `>`, a parenthesis or a brace
-    outside quotes, or more than 24 words. A redirect between descriptors
-    (`2>&1`) or to `/dev/null` is passed over. A word that starts with `#`
-    starts a comment.
+  line is read by every later session. The lists named here are written
+  out in the feature page
+  ([command conventions](../../../docs/features/integrations/claude-code.md#command-conventions)).
+  - **A call that is not read.** A call is not read at all where it holds
+    a backquote, `$(` or `$'` outside single quotes, a backslash outside
+    quotes or before a double quote inside double quotes, a quote left
+    open (`unquotedText` in lib/shell-command.mjs), or a parenthesis or a
+    brace outside quotes. Nor is one with a simple command that starts
+    with a shell keyword (`KEYWORDS`), one with a here-document whose word
+    is not a plain word, alone or in one pair of quotes, or whose body has
+    no end line, or one over 64 KiB.
+  - **A run.** The lines of a here-document's body and comments are left
+    out. A run is a simple command of the call, which is cut at `;`, `&&`,
+    `||`, `|` and line ends (`splitOutsideQuotes`). A later stage of a
+    pipeline is no run. A simple command that holds `&`, `<` or `>`
+    outside quotes is no run; a redirect between descriptors (`2>&1`) or
+    to `/dev/null` is passed over (`NO_FILE_REDIRECT`). A simple command of
+    more than 24 words is no run.
+  - **The folder.** A run is noted where its folder is in the checkout of
+    the row the session read. Its folder is the payload's `cwd`, or the
+    one a `cd` of the call to one plain path changed to. After any other
+    `cd`, a `pushd` or a `popd`, the rest of the call is not read.
   - **The program.** The program is the first word after the variable
     assignments. It is a bare name of 40 characters at most, or the module
-    of `python -m`, where the interpreter is `python`, `python3` or
-    `python3.N` by its bare name and `-m` is its first word. A path is no
-    program, so a script never is one. A word that starts another command
-    is no program (`OTHER_COMMAND`: shell keywords, `env`, `exec`,
-    `command`, `nohup`, `nice`, `timeout`, `xargs`, `eval`, `watch`,
-    `time`, `sudo`, `doas`, `su`, `bash`, `sh`, `zsh`, `uv`, `poetry`,
-    `pipx`, `npx`). A program that acts outside the checkout is never
-    counted (`OUTSIDE`: `git`, `gh`, `rm`, `rmdir`, `mv`, `dd`, `chmod`,
-    `chown`, `kill`, `pkill`, `killall`, `ssh`, `scp`, `rsync`, `docker`,
-    `docker-compose`, `podman`, `kubectl`, `helm`, `terraform`, `aws`,
-    `gcloud`, `az`, `curl`, `wget`, `pip`, `pip3`, `npm`, `pnpm`, `yarn`,
-    `bun`, `conda`, `brew`, `apt`, `apt-get`). Nor is a program that
-    writes no file (`READ_PROGRAMS` in lib/shell-command.mjs).
-  - **The flag.** A flag is a word of the run before a lone `--` that is
-    two dashes and lower-case words joined by dashes, 40 characters at
-    most. A flag written with its value (`--name=value`) and a short flag
-    are no flags. A flag followed by its value is not counted: the command
-    without the flag's word still holds the value, so it equals no earlier
-    run. A flag whose word holds one of `REFUSED` is never counted:
-    `force`, `yes`, `hard`, `delete`, `remove`, `purge`, `prune`,
-    `destroy`, `overwrite`, `reset`, `skip`, `ignore`, `verify`, `check`,
-    `strict`, `unsafe`, `insecure`, `allow`, `disable`, `update`, `fix`,
-    `write`, `bypass`, `danger`. Such a flag forces, destroys, skips or
-    weakens a check, or rewrites files, and no line may lead a session to
-    one.
+    of `python -m` or `pypy -m`, where the interpreter is named by its
+    bare name, with or without a version, and `-m` is its first word. A
+    path is no program, so a script never is one. A word that starts
+    another command, an interpreter that is given a script and a module
+    that runs one are no programs (`OTHER_COMMAND`). A program that acts
+    outside the checkout, or runs what a file of recipes names, is never
+    counted (`OUTSIDE`). The programs of `READ_PROGRAMS` in
+    lib/shell-command.mjs are left out by their names, whatever their
+    arguments.
+  - **The flag.** A flag is a word of the run that is two dashes and
+    lower-case words joined by dashes, 40 characters at most. A flag
+    written with its value (`--name=value`) and a short flag are no flags.
+    A flag stands before the run's first bare word and before a lone `--`.
+    A bare word starts with no dash and holds no dot and no slash: it can
+    be a subcommand, or the command a wrapper runs, and the flags after it
+    are that one's. A flag whose word holds one of `REFUSED` is never
+    counted. Such a flag forces or confirms, destroys or rewrites, skips
+    or weakens a check, reaches outside the checkout, waits for a person,
+    or only prints what the program is. `OUTSIDE` and `REFUSED` are the
+    whole of that rule: a flag of a program that is on neither list can be
+    counted, whatever it does. A flag followed by its value is counted
+    only where an earlier run held that value as a word of its own; the
+    value is never kept.
   - **What a session counts.** A session had a flag on its first run when
     its first run of the program carries it. It converged on the flag when
     its first run does not carry it, a run that carries it has an earlier
     run with the same words but for the flag's word, and from the first
-    run that carries it at least half of its runs of the program carry it
+    run that carries it more than half of its runs of the program carry it
     (`sessionCounts`). Runs are compared by a hash of their words. The
     state holds the program's name, the flag's word and those hashes, and
     no other text of a command. It holds the session's first 32 programs
     and the first 48 runs of each.
-  - **When a run is noted.** Runs are noted from the prompt that read the
-    repository's row on, for commands whose folder is in that row's
-    checkout. A session that ran a counted program before that prompt is
-    marked and stores nothing: its first run was not noted. So is a
-    session that read the row of a second checkout. A command with no run
-    reads and writes no state.
+  - **A session that stores nothing.** Runs are noted from the prompt that
+    read the repository's row on. A session that ran a counted program
+    before that prompt is marked and stores nothing: its first run was not
+    noted. So is a session that read the row of a second checkout, and one
+    that is resumed (`loom-session-start` marks it where the payload's
+    `source` is `resume`): it knows what its earlier part learned. The
+    mark is written again after the row, so the day-old sweep removes it
+    no sooner than the row. A command with no run reads and writes no
+    state. Two shell commands whose hooks run at the same time can lose
+    the runs of one, and a session that loses its first run so can read as
+    one that converged.
   - **The row.** At SessionEnd `loom-session-memory` hands one
     `memory.set` to the flusher with the turns' hand-off, whether or not
     the turns are sent (`flagsPost`). The key is
@@ -1703,23 +1720,29 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
 command they had already run: <program> <flag> in <C> of <R> sessions that
 ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     pair enters the row with the first session that converged on it, and
-    its counts start there. For a pair the row holds, a session that ran
-    the program counts one more session that ran it, and one more that
-    converged or had the flag on its first run (`revised`). A session that
-    was handed a pair's line adds nothing to that pair's counts: it starts
-    with the flag because it was told to. The counts of a pair therefore
-    stay as they were when it was first handed, and a convention that no
-    longer holds leaves the row only by `memory.delete` on its key. The
-    row holds eight pairs: a new pair takes the place of the pair one
-    session converged on whose program the most sessions ran, and is not
-    stored where the row has no such pair. The write revises the row the
-    session read (`if_match_sha256`), under the agent that wrote it, and
-    is create-only (`absent`) after a miss. A row that another session
-    wrote since refuses it, and the session's counts are dropped. A value
-    that is not that sentence is left as it is.
-  - **What leaves the machine.** The program's name, the flag's word and
-    three counts, under the repository's id. A value the secret redaction
-    would change is not sent.
+    its counts start there: a session before it that ran the program is
+    not counted. For a pair the row holds, a session that ran the program
+    counts one more session that ran it, and one more that converged or
+    had the flag on its first run (`revised`). The row names a flag by its
+    word only for a pair it hands (`handed`). Any other pair holds
+    `flag:<hash>`, a hash of the program and the word, which a session
+    matches against its own flags. So recall of the row, and the primer's
+    list of the newest memories, tell no session a flag that the line
+    would not. A session that was handed a pair's line adds nothing to
+    that pair's counts: it starts with the flag because it was told to.
+    The counts of a pair therefore stay as they were when it was first
+    handed, and a convention that no longer holds leaves the row only by
+    `memory.delete` on its key. The row holds eight pairs: a new pair
+    takes the place of the pair one session converged on whose program the
+    most sessions ran, and is not stored where the row has no such pair.
+    The write revises the row the session read (`if_match_sha256`), under
+    the agent that wrote it, and is create-only (`absent`) after a miss. A
+    row that another session wrote since refuses it, and the session's
+    counts are dropped. A value that is not that sentence is left as it
+    is.
+  - **What leaves the machine.** The program's name, three counts and, for
+    a pair the row hands, the flag's word, under the repository's id. A
+    value the secret redaction would change is not sent.
   - **What it does not do.** The line names no time: the hooks hold no
     duration of a shell call. A session none of whose prompts read the row
     stores nothing. It is Claude Code only: a Codex session has no test
