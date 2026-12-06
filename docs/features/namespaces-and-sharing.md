@@ -391,7 +391,7 @@ and erasure.
 ## A namespace a team shares
 
 A team that keeps its conventions, decisions and runbooks in one namespace registers it
-once, picks the conflict policy that fits several writers, and grants each member a role:
+once, picks the conflict policy that fits several writers, and adds each member with a role:
 
 ```python
 from loom import Agent
@@ -405,7 +405,8 @@ async with Agent(org="acme", namespace="platform-team", agent="setup") as agent:
     for person in ("dev-one@acme.example", "dev-two@acme.example"):
         added = await agent.client.grants.invite({"to": person, "role": "writer"})
         if added["outcome"] == "invited" and not added["emailed"]:
-            print(person, added["url"] or added["link_path"])  # a link to pass on
+            # A link to pass on: the dashboard is served at the server's own address.
+            print(person, added["url"] or agent.transport.base_url + added["link_path"])
 ```
 
 What its members can then count on:

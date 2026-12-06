@@ -468,8 +468,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # ---- Grants (per-namespace access control) ----
     "grants.create": (
         "Grant another subject (user or service-account) viewer / writer "
-        "/ admin role on a namespace. Call to grant a service account, a group "
-        'or everyone, or to change the role of a member — "make Carol an admin of Y"; to add a '
+        "/ admin role on a namespace. Call to grant a service account, or on a "
+        "collection a group, an agent or everyone, or to change the role of a member — "
+        '"make Carol an admin of Y"; to add a '
         "person by login handle or email, call grants.invite. The caller must "
         "already be admin on the target namespace. Lowering someone's current "
         "role is refused (409 GRANT_WOULD_DOWNGRADE) unless replace=true is passed."

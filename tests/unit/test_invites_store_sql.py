@@ -110,6 +110,7 @@ async def test_a_login_email_is_held_by_an_active_password_account_of_the_org(
     held = namespaces_repo.holds_login_email
     assert await held("acme", "pat@gmail.EXAMPLE", ch=ch) is True  # type: ignore[arg-type]
     assert await held("other", "pat@gmail.example", ch=ch) is False  # type: ignore[arg-type]
-    # Not a retired account, nor a row with no password, whose contact_email nobody proved.
+    # Not a retired account, nor a row with no password, whose verified email `_held`
+    # grants at once.
     for email in ("old@corp.example", "sso@corp.example", "team@corp.example"):
         assert await held("acme", email, ch=ch) is False  # type: ignore[arg-type]
