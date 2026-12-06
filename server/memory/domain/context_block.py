@@ -357,7 +357,7 @@ def _seated(row: Any, score: float) -> Any:
     row.score_components = {
         **comps,
         NEWEST_OF_KEY: 1.0,
-        NEWEST_OF_KEY_LIFT: float(comps.get(NEWEST_OF_KEY_LIFT) or 0.0) + score - _rank_of(row),
+        NEWEST_OF_KEY_LIFT: score - _rank_of(row),
         "rank_score": score,
     }
     row.rank_score = score

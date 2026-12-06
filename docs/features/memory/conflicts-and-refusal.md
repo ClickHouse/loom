@@ -537,10 +537,11 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
 
 - **A conflict is a flag, not a refusal.** Both rows are served until resolved, inside the
   search's bound on the rows of one key (`LOOM_MEMORY_SEARCH_PER_KEY_CAP`): of a key with
-  more ranked rows than the bound, the best-ranked keep their places and the newest row
-  the search ranked takes the last of them. A place past `top_k`, and the key's other
-  rows, are on later [pages](./search-and-ask.md#paging). A reader should prefer the
-  later `valid_at`, or ask.
+  more ranked rows than the bound, the best-ranked keep their places and, with a bound
+  above 1, the newest row the search ranked takes the last of them when rank alone leaves
+  it out. A place past `top_k`, and the key's other rows, are on later
+  [pages](./search-and-ask.md#paging). A reader should prefer the later `valid_at`, or
+  ask.
 - **Standing compares sources, not truth.** A true correction from a lower-standing
   source waits for review beside the row it corrects. When the rows `memory.ask` read
   hold two `active` fact rows that state one single-valued attribute of one subject in
