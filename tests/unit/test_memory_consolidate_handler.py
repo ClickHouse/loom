@@ -608,9 +608,6 @@ async def test_a_dry_run_asks_the_model_per_cluster_and_records_no_run(
 
     monkeypatch.setattr(_mr, "tombstone_embeddings_for_key", _no_emb_tomb)
 
-    def _tables(ch: _CH) -> set[str]:
-        return {table for table, _ in ch.inserts}
-
     # A merging call first: the stub records the rows and the runs a preview must not leave.
     llm = _Asked()
     merging = _CH(_rows())
@@ -618,7 +615,7 @@ async def test_a_dry_run_asks_the_model_per_cluster_and_records_no_run(
     written = await handle_memory_consolidate(_input())
     assert sorted(llm.asked) == ["cat", "dog"]
     assert len(written.consolidated) == 1 and written.clusters_failed == 1
-    assert {"loom.memory", "loom.consolidation_runs"} <= _tables(merging)
+    assert {"loom.memory", "loom.consolidation_runs"} <= {table for table, _ in merging.inserts}
     runs = [r for t, rows in merging.inserts if t == "loom.consolidation_runs" for r in rows]
     assert sorted(r["status"] for r in runs) == ["failed", "written"]
 
@@ -645,6 +642,8 @@ async def test_a_dry_run_asks_the_model_per_cluster_and_records_no_run(
         assert "no consolidation run" in text, (name, text)
         # the op's audit row is left by a preview too
         assert "no record" not in text and "writes nothing" not in text, (name, text)
+    # the description ties the cost to the preview; the field is about the preview already
+    assert "also under `dry_run`" in texts["description"]
 
 
 def test_canonical_row_inherits_the_most_sensitive_source() -> None:
