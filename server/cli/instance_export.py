@@ -615,6 +615,8 @@ async def _left_behind(
         for kind, table, live in _LEFT_BEHIND
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
+    # A count as a number, as a bundle's reader takes it, whichever format the client read.
+    rows = [{**r, "n": int(r["n"])} for r in rows]
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
 
 

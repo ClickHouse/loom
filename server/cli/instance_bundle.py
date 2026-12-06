@@ -224,7 +224,8 @@ def unpack(stream: BinaryIO, dest: Path) -> None:
                 with src, open(dest / name, "xb", opener=_private) as fh:
                     shutil.copyfileobj(src, fh, _CHUNK)
     except FileExistsError as e:
-        raise BundleError(f"{e.filename} appears twice in the tar") from None
+        name = os.path.relpath(e.filename, dest)
+        raise BundleError(f"{name} appears twice in the tar") from None
     except tarfile.TarError as e:
         raise BundleError(f"the bundle is not a readable tar: {e}") from None
 
@@ -292,23 +293,23 @@ class Bundle:
             manifest = json.loads(raw)
         except FileNotFoundError:
             raise BundleError(
-                f"{path} has no {MANIFEST}: the export did not finish, or this is not a bundle"
+                f"the bundle has no {MANIFEST}: the export did not finish, or this is not a bundle"
             ) from None
         except json.JSONDecodeError as e:
-            raise BundleError(f"{path / MANIFEST} is not JSON: {e}") from None
+            raise BundleError(f"the bundle's {MANIFEST} is not JSON: {e}") from None
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
-            raise BundleError(f"{path} is not a {FORMAT}")
+            raise BundleError(f"the bundle is not a {FORMAT}")
         if manifest.get("version") != VERSION:
             raise BundleError(
-                f"{path} is bundle version {manifest.get('version')}; this build reads {VERSION}"
+                f"the bundle is version {manifest.get('version')}; this build reads {VERSION}"
             )
         # Its version's shape: a reader would otherwise fail on a field part way.
         if not _shaped(manifest):
             raise BundleError(
-                f"its {MANIFEST} is not shaped as an export writes it: export it again"
+                f"the bundle's {MANIFEST} is not shaped as an export writes it: export it again"
             )
         if missing := sorted(SECTIONS - set(manifest["sections"])):
-            raise BundleError(f"{path} lacks sections an export writes: {', '.join(missing)}")
+            raise BundleError(f"the bundle lacks sections an export writes: {', '.join(missing)}")
         for name, s in manifest["sections"].items():
             file = Path(s["file"])
             if file.name != s["file"] or file.suffixes[-2:] != [".jsonl", ".gz"]:
@@ -316,9 +317,9 @@ class Bundle:
             try:
                 sha, size = _sha256_file(path / file)
             except FileNotFoundError:
-                raise BundleError(f"{path / file} is missing") from None
+                raise BundleError(f"the bundle's {file} is missing") from None
             if (sha, size) != (s["sha256"], s["bytes"]):
-                raise BundleError(f"{path / file} differs from the manifest")
+                raise BundleError(f"the bundle's {file} differs from the manifest")
         return cls(path, manifest, hashlib.sha256(raw).hexdigest())
 
     def rows(self, name: str) -> int:

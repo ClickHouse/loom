@@ -90,10 +90,13 @@ def _cmd_import(args: argparse.Namespace) -> int:
     from server.identity.domain.instance_map import MapError, load_map
     from server.memory.app.blacklist_guard import whole_checks
 
-    try:
+    try:  # the bundle's messages name its files; the operator's path names the bundle
         bundle = Bundle.open(args.bundle)
+    except (BundleError, OSError) as e:
+        raise SystemExit(f"{args.bundle}: {e}") from None
+    try:
         rules = load_map(args.map.read_text() if args.map else "")
-    except (BundleError, MapError, OSError) as e:
+    except (MapError, OSError) as e:
         raise SystemExit(str(e)) from None
 
     async def _run(ch: Any) -> int:

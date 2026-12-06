@@ -193,8 +193,8 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         with pytest.raises(BundleError, match="manifest.json is not shaped as an export writes"):
             Bundle.open(out)
     for other, says in (
-        ({"version": 2}, "is bundle version 2; this build reads 1"),
-        ({"version": 2, "source": None}, "is bundle version 2"),
+        ({"version": 2}, "the bundle is version 2; this build reads 1"),
+        ({"version": 2, "source": None}, "the bundle is version 2"),
         ({"format": "x"}, "is not a loom-instance-bundle"),
     ):
         (out / "manifest.json").write_text(json.dumps({**shaped, **other}))
@@ -355,6 +355,28 @@ def test_a_merge_needs_its_end_users_decided_and_its_grant_subjects_when_it_carr
     rules["namespaces"]["acme/team"]["grants"] = True
     p = _plan(rows, target=target, rules=rules, by_namespace=by_namespace)
     assert p.proposals == {"subjects": {"acme/group:eng": "drop", "acme/user:42": "drop"}}
+
+
+def test_a_bundle_that_left_rows_behind_opens_and_its_plan_counts_them(tmp_path: Path) -> None:
+    """What an export left behind, as it writes it, opens and is counted in the plan."""
+    from server.cli.instance_import import plan_lines
+
+    w = BundleWriter(tmp_path / "b")
+    where = {"org": "acme", "namespace": "team"}
+    left = {
+        "code_repos": [{**where, "repo": "r", "git_remote": "https://example.com/r.git"}],
+        "knowledge_sources": [{**where, "name": "wiki", "kind": "notion"}],
+        "rows": [{"kind": "conversations", **where, "n": 3}],
+    }
+    _finish(w, {"source": {"deployment_id": SOURCE}, "left_behind": left})
+    bundle = Bundle.open(tmp_path / "b")
+    lines = plan_lines(bundle, _plan([]), {"acme": EMPTY})
+    for line in (
+        "  left behind: code_repos: 1 to register again",
+        "  left behind: knowledge_sources: 1 to register again",
+        "  left behind: conversations: 3 row(s)",
+    ):
+        assert line in lines, lines
 
 
 def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land() -> None:
@@ -1594,7 +1616,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
             return run(setup, sql, params)
 
     def got(only: dict[str, list[str]] | None) -> list[tuple[str, str, int]]:
-        return [(r["kind"], r["namespace"], int(r["n"])) for r in left[str(only)]["rows"]]
+        return [(r["kind"], r["namespace"], r["n"]) for r in left[str(only)]["rows"]]
 
     left = {str(o): await exp._left_behind(Local(), ["o"], o) for o in (None, {"o": ["n"]})}
     own = [("extraction_policies", "", 1)]

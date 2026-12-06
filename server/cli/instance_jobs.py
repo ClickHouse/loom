@@ -1,8 +1,9 @@
-"""The `instance_transfers` worker: runs the exports, uploads and imports a platform admin
-queues over the API (`server.identity.app.instance_transfers`) with the engine the
-`loom instance` commands run, one transfer a pass, each under its own lease, as the admin
-who asked for it. An export's bundle, and an upload's once checked, is stored as a tar in
-`loom.instance_transfer_parts`."""
+"""Runs the exports, uploads and imports a platform admin queues over the API, one a pass.
+
+The `instance_transfers` worker takes each transfer `server.identity.app.instance_transfers`
+queues and runs it with the engine the `loom instance` commands run, under its own lease,
+as the admin who asked for it. An export's bundle, and an upload's once checked, is stored
+as a tar in `loom.instance_transfer_parts`."""
 
 from __future__ import annotations
 
@@ -123,7 +124,7 @@ async def _run(transfer_id: str) -> bool:
             log.exception("instance transfer %s failed; it runs again", transfer_id)
             await _end(row, {"error": caller_text(e)[:2000]})
             return True
-        changes = {"status": "failed", "error": str(e)}
+        changes = {"status": "failed", "error": str(e)[:2000]}  # may echo an upload's text
     await _end(row, changes)
     return True
 
