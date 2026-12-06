@@ -1770,12 +1770,12 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     before a redirect (`cd>log pkg`) or in a pipeline, where it may change
     no folder. Nor is one with a lone `&` after a `cd` that starts it: a
     list in the background runs in a shell of its own, and its `cd` with
-    it. Nor is one with a here-document whose
-    word is not a plain word, alone or in one pair of quotes, whose body
-    has no end line, or whose `<<` stands inside quotes or after a `#` that
-    starts a word on its line, or on a line that ends inside quotes. But for the backslash at a line's end, these
-    shapes are looked for outside the call's comments and the bodies of its
-    here-documents.
+    it. Nor is one with a here-document whose word is not a plain word,
+    alone or in one pair of quotes, whose body has no end line, or whose
+    `<<` stands inside quotes or after a `#` that starts a word on its
+    line, or on a line that ends inside quotes. But for the backslash at a
+    line's end, these shapes are looked for outside the call's comments and
+    the bodies of its here-documents.
   - **A run.** The lines of a here-document's body and comments are left
     out. A run is a simple command of the call, which is cut at `;`, `&&`,
     `||`, `|` and line ends (`splitOutsideQuotes`). A later stage of a

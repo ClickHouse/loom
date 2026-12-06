@@ -29,9 +29,9 @@
 // shell keyword (behind a lone `&` too), or a here-document whose word is not
 // a plain one, whose body has no end line, whose opener stands after a `#`
 // that starts a word on its line or inside quotes, or whose opener's line
-// ends inside quotes. A here-document's body
-// and a comment are left out before the other shapes are looked for, but for
-// the backslash at a line's end.
+// ends inside quotes. A here-document's body and a comment are left out
+// before the other shapes are looked for, but for the backslash at a line's
+// end.
 //
 // Only the `cd` that starts a call is followed: `cd` and one plain path,
 // ended by `&&`, `;` or a line end. Its runs are that folder's (`dir`). A
@@ -108,7 +108,7 @@ const wordList = (...lines) => lines.join(" ").split(" ");
 
 // A call that holds a command starting with one of these is not read: the
 // commands of a loop, a condition or a function are not the call's own runs.
-export const KEYWORDS = new Set(wordList("if then else elif fi for while until do done case esac select function"));
+export const KEYWORDS = new Set(wordList("if then else elif fi for while until do done case esac select function [["));
 // A word that starts another command, an interpreter given a script, and a
 // module that runs one: the flags after it are not its own.
 export const OTHER_COMMAND = new Set(
@@ -309,9 +309,8 @@ function commandWords(part) {
 
 /** The simple commands of `text`, a shell call without its here-document
  *  bodies and comments: the words of each one's first stage from its program
- *  on, whether it is
- *  `read`, and the folder the `cd` that starts the call changed to (`cwd`);
- *  null for a call that is not read. */
+ *  on, whether it is `read`, and the folder the `cd` that starts the call
+ *  changed to (`cwd`); null for a call that is not read. */
 function simpleCommands(text) {
   const open = unquotedText(text);
   if (open === null || /[(){}]/.test(open) || OPEN_PIPE.test(open)) return null;

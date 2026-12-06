@@ -268,6 +268,10 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "if true; then\n  mytool --pretty b\nfi",
     "while read f; do mytool $f; done",
     "A=1 if mytool b",
+    // A test's `||` joins no commands.
+    "[[ $T == ruff || mytool == $T ]]",
+    // A redirect's file stands on its line: the comment ends there, and the cd after it is one.
+    "mytool b # see >\n/dev/null; cd pkg",
     // A line that ends in a backslash, wherever it stands: the shell joins the next line to it in a
     // here-document's body, and the reader joins none.
     "mytool --pretty \\\n  b",

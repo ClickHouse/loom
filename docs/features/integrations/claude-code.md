@@ -2069,7 +2069,7 @@ here-documents:
 - a parenthesis or a brace outside quotes;
 - a `|` at a line's end. The pipeline goes on in the next line;
 - a simple command that starts with `if`, `then`, `else`, `elif`, `fi`, `for`, `while`,
-  `until`, `do`, `done`, `case`, `esac`, `select` or `function`. A keyword that
+  `until`, `do`, `done`, `case`, `esac`, `select`, `function` or `[[`. A keyword that
   starts a command behind a lone ampersand refuses the call too;
 - the word `cd`, `pushd`, `popd` or `chdir` in a simple command, but for one `cd` that
   starts the call: `cd` and one plain path, ended by `&&`, `;` or a line end. A later
