@@ -938,6 +938,29 @@ def test_a_test_changed_with_the_file_is_named_ahead_of_longer_call_chains() -> 
     assert "tests/test_history.py" not in [r["test_path"] for r in named.tests]
 
 
+def test_a_test_changed_with_the_file_ranks_after_a_test_that_uses_it_through_a_helper() -> None:
+    """A co-change test-map row stands after a lead whose test uses the change through a
+    helper, two hops away, and ahead of a chain of two calls that uses no helper."""
+    rows = {
+        **_chains([2]),
+        "h": _node("make_base", "tests/test_helped.py", 1, ["s1"]),
+        "u": _node("test_helped", "tests/test_helped.py", 2, ["s1"], callees=["h"]),
+    }
+    cochange = {
+        "test_path": "tests/test_history.py",
+        "src_path": "src/a.py",
+        "confidence": 0.2,
+        "methods": ["pr_cooccurrence"],
+    }
+    gate = _leads(impacted=rows, test_map=[cochange])
+    assert [r["test_path"] for r in gate.tests] == [
+        "tests/test_helped.py",
+        "tests/test_history.py",
+        "tests/test_f00.py",
+    ]
+    assert not any(r["must_run"] for r in gate.tests)
+
+
 def test_map_rows_rank_by_what_ties_them_to_the_file_and_are_cut_beside_a_changed_test() -> None:
     """A changed test beside ninety-three map rows of one source file: the row that changed
     with the file, then the rows that name it, then a suite only a coverage run ties to it,

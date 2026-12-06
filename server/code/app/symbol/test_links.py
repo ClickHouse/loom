@@ -229,13 +229,13 @@ async def _walk(
             if direct and is_test_path(node["path"]) and is_teardown(node["qualified_name"]):
                 teardown_lines.setdefault(sid, set()).add(int(r.get("line") or 0))
             if kind in _CALL_EDGE_KINDS and to in impacted and to != sid:
-                callees = impacted[sid].setdefault("callees", [])
+                callees = node.setdefault("callees", [])
                 if to not in callees:
                     callees.append(to)
-            _chain_step(chains, impacted[sid], sid, to, kind, hop)
+            _chain_step(chains, node, sid, to, kind, hop)
             merged = roots_of.setdefault(sid, set())
             merged |= roots_of.get(to) or set()
-            impacted[sid]["roots"] = sorted(merged)
+            node["roots"] = sorted(merged)
         frontier = nxt
     return impacted, capped, teardown_lines
 

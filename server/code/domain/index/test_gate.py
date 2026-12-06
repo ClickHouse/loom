@@ -328,7 +328,8 @@ def run_first(
     all. `must_run_left_out` counts the gate's `must_run` files under no listed test, and
     `others_left_out` its other test files under none, every one that does not say
     `must_run`, which `code.test_gate` lists or counts; `note` says both, and says plainly
-    when no test is tied to the change. `tests_total`, `must_run_total` and `tests_unnamed`
+    when no test is tied to the change, or how many tied files are left out with none
+    listed. `tests_total`, `must_run_total` and `tests_unnamed`
     are the gate's counts of the rows `tests` was cut from: a row past `tests` and a lead
     the gate cut are counted, and the cut leads are a lower bound."""
     listed = [g for g in _test_groups(tests) if g[0].get("must_run")][:RUN_FIRST]
@@ -383,16 +384,19 @@ def static_test_files(
     impacted: dict[str, dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """(per test file a call chain reaches the change from: its surest test node, whether
-    that node uses the change (`uses`, `use_nodes`) and whether it uses it itself (`must`:
-    `direct`, at one hop, and no teardown), the touched symbol ids its tests link to and
-    how many of its definitions the walk reaches; the touched symbol ids any test links
-    to)."""
+    that node uses the change itself (`must`: `direct`, at one hop, and no teardown) and
+    whether it uses it, itself or through a helper, and is no teardown (`helped`,
+    `use_nodes`), the touched symbol ids its tests link to and how many of its definitions
+    the walk reaches; the touched symbol ids any test links to)."""
     files: dict[str, dict[str, Any]] = {}
     linked: set[str] = set()
     uses = use_nodes(impacted)
 
     def must(s: str, v: dict[str, Any]) -> bool:
         return s in uses and bool(v.get("direct")) and not v.get("teardown")
+
+    def helped(s: str, v: dict[str, Any]) -> bool:
+        return s in uses and not v.get("teardown")
 
     # A test that uses the change itself first, then one that uses it (`use_nodes`) and is
     # no teardown, then the nearest hop; within that the walk's own order stands (the surest
@@ -401,7 +405,7 @@ def static_test_files(
         ((s, v) for s, v in impacted.items() if is_test_path(str(v.get("path") or ""))),
         key=lambda kv: (
             not must(*kv),
-            kv[0] not in uses or bool(kv[1].get("teardown")),
+            not helped(*kv),
             int(kv[1].get("hop") or 0),
         ),
     )
@@ -410,7 +414,7 @@ def static_test_files(
         linked |= roots
         f = files.setdefault(
             str(v["path"]),
-            {"node": v, "uses": s in uses, "must": must(s, v), "roots": set(), "callers": 0},
+            {"node": v, "must": must(s, v), "helped": helped(s, v), "roots": set(), "callers": 0},
         )
         f["roots"] |= roots
         f["callers"] += 1
@@ -527,7 +531,7 @@ def _test_rows(
     # a lead whose test uses the change through a helper comes before a longer chain or a
     # teardown the parser tier confirms at one hop; a teardown that reaches the change
     # through a helper is never confirmed, and ranks with the helper users
-    helped = {str(f["path"]) for f in static if f["uses"] and not f["node"].get("teardown")}
+    helped = {str(f["path"]) for f in static if f["helped"]}
 
     # 2. tests a coverage run measured executing a touched definition. A file a call chain
     # links too keeps the chain's test name, `hop` and `callers`.
