@@ -549,6 +549,8 @@ class _FakeLoom:
             reached = [e for e in self._entities.get(namespace, []) if e != body["seed_entity"]]
             nodes = [{"entity": e, "hop": 1 if e in linked else 2} for e in reached]
             return {"nodes": sorted(nodes, key=lambda n: n["hop"])}
+        if op == "memory.set_from_messages":
+            return {"llm_provider": "write-provider", "llm_model": "write-model"}
         return {}
 
 
@@ -563,7 +565,7 @@ def loom(monkeypatch: pytest.MonkeyPatch) -> _FakeLoom:
     return server
 
 
-def _retire_args(**over: object) -> argparse.Namespace:
+def _loom_args(**over: object) -> argparse.Namespace:
     args = {"loom_url": "http://loom.test", "loom_run": "run", "settle_s": 0.0}
     return argparse.Namespace(**{**args, **over})
 
@@ -576,7 +578,9 @@ def test_the_retirement_check_records_each_step_s_verdict_and_the_walk_s_hops(
     loom: _FakeLoom,
 ) -> None:
     (note,) = _multi(1)
-    (entry,) = lre.check_retire([note], _retire_args())
+    report = lre.check_retire([note], _loom_args())
+    assert list(report) == ["settle_s", "instrument", "check_retire"]
+    (entry,) = report["check_retire"]
     assert list(entry)[:2] == ["note", "erasure"] and list(entry)[-1] == "reads"
     verdict = {step: entry[step] for step in lre.RETIRE_STEPS}
     assert verdict == {
@@ -597,10 +601,33 @@ def test_the_retirement_check_records_each_step_s_verdict_and_the_walk_s_hops(
     assert entry["reads"]["erase"] == {"triples": [], "traverse": {}}
 
 
+INSTRUMENT = {
+    "server_version": "9.8.7",
+    "embedding_model": "fake-ngram-1024",
+    "embedding_dim": 1024,
+    "llm_model": "fake-llm",
+    "llm_provider": "fake",
+    "build_commit": "abc1234",
+}
+
+
+def test_a_loom_result_names_its_server_s_build_and_never_its_host(loom: _FakeLoom) -> None:
+    assert lre.server_instrument(HEALTH) == INSTRUMENT
+    assert lre.server_instrument({})["server_version"] == ""
+
+    result = lre.run_arm("loom-extract", [GOLD], _loom_args())
+    assert result["instrument"] == INSTRUMENT
+    assert result["version"] == "loom write-provider:write-model", "the write's own model"
+    report = lre.check_retire(_multi(1), _loom_args(settle_s=0.5))
+    assert (report["settle_s"], report["instrument"]) == (0.5, INSTRUMENT)
+    for stored in (json.dumps(result), json.dumps(report)):
+        assert "instance" not in stored and "bench-host-1" not in stored and "iso:1" not in stored
+
+
 def test_the_retirement_table_prints_every_step_and_how_many_notes_pass_it(
     loom: _FakeLoom,
 ) -> None:
-    results = lre.check_retire(_multi(2), _retire_args())
+    results = lre.check_retire(_multi(2), _loom_args())["check_retire"]
     table = lre.render_retire(results).splitlines()
     assert table[0] == (
         "| note | set | revise_at_once | revise | revise_walk | delete | delete_walk | erase |"

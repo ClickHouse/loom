@@ -40,7 +40,9 @@ whose entity scores are therefore an upper bound. A Loom arm's entities are the
 endpoints of the relations read back. A triple
 carries the server's `llm_model` as its `adapter_name` whichever extractor stated
 it, so the triples a client-side extractor passed on `memory.set` cannot be
-expired on their own with `facts.expire_by_adapter`.
+expired on their own with `facts.expire_by_adapter`. A Loom arm's result and the
+`--check-retire` report name the server under `instrument`: its version, build
+commit, LLM and embedder, from `/v1/health`.
 
 Reported per arm: entity precision and recall (exact span and type), span
 accuracy (exact boundaries among predictions that overlap a labeled entity of
@@ -877,6 +879,17 @@ def lost_in_graph(text: str, written: list[Relation], back: list[Relation]) -> l
     return [r for r in written if key(r) not in found]
 
 
+def server_instrument(health: dict[str, Any]) -> dict[str, Any]:
+    """The server a Loom result was read from: its version and the embedder, LLM and build
+    that `run_metadata` names. Named fields only: the health answer also holds the
+    server's host name and process id, which a run file must not carry."""
+    try:
+        from bench.quality import run_metadata
+    except ImportError:  # run from bench/ without the repository root on the path
+        from quality import run_metadata
+    return {"server_version": str(health.get("version") or ""), **run_metadata(health)}
+
+
 class LoomExtractArm:
     """Each note through `memory.set_from_messages` in a namespace of its own (the
     extractor reads a namespace's memories, so notes sharing one leak into each other),
@@ -892,6 +905,7 @@ class LoomExtractArm:
         self._client: Any = None
         self.version = "loom"
         self.extra: dict[str, Any] = {
+            "instrument": {},  # the server, read at load
             "loom_triples": {},
             "loom_rejected": {"declared": 0, "rejected": 0, "reversed": 0},
         }
@@ -913,6 +927,7 @@ class LoomExtractArm:
         except Exception as e:  # noqa: BLE001 — an unreachable server is a reported outcome
             raise ExtractorUnavailable(f"{type(e).__name__}: {e}") from e
         self.version = f"loom {health.get('version', '?')}"
+        self.extra["instrument"] = server_instrument(health)
 
     def _write(self, note: Note, namespace: str) -> tuple[Entity, ...] | list[Entity]:
         """Write the note; the typed entities the graph's names are read back against."""
@@ -1085,12 +1100,12 @@ def _read_graph(loom: Any, namespace: str, seed: str) -> GraphRead:
     return rows, {str(n["entity"]): int(n["hop"]) for n in walk["nodes"]}
 
 
-def check_retire(notes: list[Note], args: argparse.Namespace) -> list[dict[str, Any]]:
+def check_retire(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
     """Writes each note with two or more relations through `memory.set` in a namespace of its
     own, revises it to a value that states all but its first relation
     (`memory.update_by_id`), deletes it
     (`memory.delete`) and erases the namespace (`erasure.request`), reading the graph after
-    each step. One verdict per note and step."""
+    each step. The report: the settle time, the server, and one verdict per note and step."""
     loom = LoomExtractArm(notes, args.loom_url, args.loom_run)
     loom.load()
     results = []
@@ -1134,7 +1149,11 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> list[dict[str, 
         )
         reads["erase"] = _read_graph(loom, namespace, seed)
         results.append(retire_entry(note, erased.get("status"), reads))
-    return results
+    return {
+        "settle_s": args.settle_s,
+        "instrument": loom.extra["instrument"],
+        "check_retire": results,
+    }
 
 
 def render_retire(results: list[dict[str, Any]]) -> str:
@@ -1516,10 +1535,10 @@ def main() -> int:
             print(f"\n-> {args.out}")
         return 0
     if args.check_retire:
-        results = check_retire(load_notes(args.dataset), args)
-        print(render_retire(results))
+        report = check_retire(load_notes(args.dataset), args)
+        print(render_retire(report["check_retire"]))
         if args.out:
-            _save(args.out, {"settle_s": args.settle_s, "check_retire": results})
+            _save(args.out, report)
         return 0
     if args.write_fixture:
         print(f"wrote {write_fixture(args.dataset)} notes -> {args.dataset}")
