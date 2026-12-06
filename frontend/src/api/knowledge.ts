@@ -329,7 +329,7 @@ export interface SyncedFrom {
   document_id: string;
   /**
    * How old the copy's text is at most, ISO UTC: an assigned source's last verified turn,
-   * an MCP worker copy's last read; "" when unknown.
+   * an MCP worker copy's last read that matched its text; "" when unknown.
    */
   synced_at: string;
   uploaded_by: string;
