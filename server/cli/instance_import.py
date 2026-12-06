@@ -65,7 +65,7 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
 from server.memory.domain.memory_types import is_namespace_definition
-from server.memory.store.rows import KeyInNamespace, key_in_namespace
+from server.memory.store.rows import KeyInNamespace, key_in_namespace, parse_memory_value
 
 LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
@@ -667,29 +667,31 @@ def _replanned(
     return change
 
 
-# A created namespace's own rows, each table with the key the target is checked by and
-# the column naming who wrote a row, mapped as the plan maps its subject (`_actor`).
+# A created namespace's own rows, each table with the key the target is checked by, the
+# column naming who wrote a row, mapped as the plan maps its subject (`_actor`), and
+# whether any row the target holds leaves the namespace's rows out: a guide's highest
+# revision is the guide.
 _CARRIED = {
-    "namespace_types": ("memory_type", None),
-    "namespace_policies": ("policy_id", "created_by"),
-    "namespace_guides": ("revision", "updated_by"),
+    "namespace_types": ("memory_type", None, False),
+    "namespace_policies": ("policy_id", "created_by", False),
+    "namespace_guides": ("revision", "updated_by", True),
 }
 
 
 async def _carry(run: _Run, d: NsDecision) -> None:
     """A created namespace's per-type settings, policies and guide revisions: a merged one
     keeps the target's. A row the target holds under the same key, in any state, is left
-    as it is, and a namespace that holds any guide revision takes none: its highest
-    revision is its guide, and a run writes them all in one insert, so one held is that
-    insert's or its owners' guide. A resumed run never writes back what they changed."""
-    for table, (key, by) in _CARRIED.items():
+    as it is, and a namespace that holds any guide revision takes none: a run writes them
+    all in one insert, so one held is that insert's or its owners' guide. A resumed run
+    never writes back what they changed."""
+    for table, (key, by, whole) in _CARRIED.items():
         have = await run.ch.query_all(
             f"SELECT DISTINCT toString({key}) AS k FROM loom.{table} "
             "WHERE org = {org:String} AND namespace = {ns:String}",
             params={"org": d.target_org, "ns": d.target},
         )
         held = {str(r["k"]) for r in have}
-        if held and table == "namespace_guides":
+        if held and whole:
             continue
         rows = [
             {**t, "org": d.target_org, "namespace": d.target}
@@ -1154,7 +1156,7 @@ def _bulk_entry(m: Any) -> dict[str, Any]:
     return {
         "memory_key": m.memory_key,
         "memory_type": m.memory_type,
-        "value": json.loads(m.value),
+        "value": parse_memory_value(m.value),
         "confidence": m.confidence,
         "source_trace": m.source_trace,
         "source_class": "imported",

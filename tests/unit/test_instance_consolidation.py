@@ -1251,6 +1251,44 @@ async def test_the_export_refuses_before_it_writes(
     assert not out.exists()
 
 
+async def test_an_account_brought_for_its_row_brings_no_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An account a bundle brings only for the grants it holds (`alice`) brings its
+    refusals and single sign-on link, not its per-type settings, policies or guide: the
+    bundle that brings its content lands them, a guide its highest revision included."""
+    from server.cli import instance_export as exp
+
+    def rows(*names: str, **row: Any) -> list[dict[str, Any]]:
+        return [{"org": "acme", "namespace": n, **row} for n in (*names, "other")]
+
+    tables = {
+        "namespace_types": rows("team", "alice", memory_type="fact"),
+        "namespace_policies": rows("team", "alice", policy_id="p"),
+        "namespace_guides": rows("team", "alice", revision=1),
+        "sso_links": rows("team", "alice", email="a@x"),
+        "blacklist": rows("team", "alice", pattern="x"),
+    }
+
+    async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
+        for r in tables.get(sql.split("FROM loom.", 1)[1].split()[0], []):
+            yield r
+
+    monkeypatch.setattr(exp, "stream_rows", stream_rows)
+    w = BundleWriter(tmp_path / "b")
+    await exp._identity_sections(w, None, ["acme"], {"acme": ["alice", "team"]}, {"acme": ["team"]})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    b = Bundle.open(tmp_path / "b")
+    got = {t: sorted(r["namespace"] for r in b.records(t)) for t in tables}
+    assert got == {
+        "namespace_types": ["team"],
+        "namespace_policies": ["team"],
+        "namespace_guides": ["team"],
+        "sso_links": ["alice", "team"],
+        "blacklist": ["alice", "team"],
+    }
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_synced_copy_stays_behind_only_while_a_source_writes_it_again() -> None:
     """A copy whose source is registered there, or retiring its copies, stays behind; one
@@ -2146,7 +2184,9 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every entry checked, oldest first, with no update detection, no reinforcement and
     no pin; an entry admission declines is counted, and one whose value the target's
-    writers deleted is left out, counted, so the fence does not refuse the call."""
+    writers deleted is left out, counted, so the fence does not refuse the call. A value
+    is read as the server reads it: one stored as raw text, as `namespace.restore` keeps
+    it, is written as that text."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
@@ -2184,12 +2224,13 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(imp, "utc_now", lambda: datetime(2026, 2, 1, tzinfo=UTC))
     rows = [
         _SnapshotMemoryRow.model_validate(
-            _head("n", key, valid_at=at, expires_at=expires, pinned=True)
+            _head("n", key, valid_at=at, expires_at=expires, pinned=True, value=value)
         )
-        for key, at, expires in (
-            ("k-undated", None, None),
-            ("k-new", "2025-03-01T00:00:00Z", "2026-01-15T00:00:00"),  # since the run began
-            ("k-old", "2025-01-01T00:00:00", "2026-02-01T01:00:00"),
+        for key, at, expires, value in (
+            ("k-undated", None, None, '"v"'),
+            # since the run began
+            ("k-new", "2025-03-01T00:00:00Z", "2026-01-15T00:00:00", '{"a": 1}'),
+            ("k-old", "2025-01-01T00:00:00", "2026-02-01T01:00:00", "Alice likes coffee"),
         )
     ]
     rows.append(_SnapshotMemoryRow.model_validate(_head("n", "k-gone", value=f'"{DELETED}"')))
@@ -2207,6 +2248,7 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     assert checked == [3, 1]
     [(body, kw)] = calls
     assert [e.memory_key for e in body.entries] == ["k-old", "k-new"]
+    assert [e.value for e in body.entries] == ["Alice likes coffee", {"a": 1}]
     assert kw == {"conflict_check_cap": 2, "reinforce": False}
     assert body.detect_updates is False and not any(e.pinned for e in body.entries)
     assert [e.ttl_seconds for e in body.entries] == [3600, 1]  # from the write

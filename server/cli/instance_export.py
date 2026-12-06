@@ -260,15 +260,22 @@ async def _identity_sections(
     ch: Any,
     orgs: list[str],
     selected: dict[str, list[str]],
+    content: dict[str, list[str]],
 ) -> None:
     p: dict[str, Any] = {"orgs": orgs}
     in_orgs = "org IN {orgs:Array(String)}"
-    # The selected namespaces of the orgs, kept here: a list of them could pass what one
-    # parameter carries, and these tables hold an org's few rows per namespace.
-    pairs = {(org, ns) for org, names in selected.items() for ns in names}
+    # The namespaces of the orgs, kept here: a list of them could pass what one parameter
+    # carries, and these tables hold an org's few rows per namespace. Settings, policies
+    # and guides come with a namespace's content, so the bundle that brings it lands them
+    # (`instance_import._carry`); refusals and single sign-on links with its row.
+    rows = {(org, ns) for org, names in selected.items() for ns in names}
+    full = {(org, ns) for org, names in content.items() for ns in names}
 
     def mine(r: Mapping[str, Any]) -> bool:
-        return (r["org"], r["namespace"]) in pairs
+        return (r["org"], r["namespace"]) in full
+
+    def row(r: Mapping[str, Any]) -> bool:
+        return (r["org"], r["namespace"]) in rows
 
     await _table(
         w,
@@ -296,7 +303,7 @@ async def _identity_sections(
         "sso_links",
         f"SELECT * FROM loom.sso_links FINAL WHERE {in_orgs} AND linked = 1",
         p,
-        mine,
+        row,
     )
     # Listed for their owners to set up again: credentials the source issued or encrypted,
     # and trust it placed in an outside issuer, never move.
@@ -334,7 +341,7 @@ async def _identity_sections(
         f"SELECT * FROM loom.blacklist FINAL WHERE ({in_orgs} OR org = '*') "
         "AND tombstoned_at IS NULL",
         p,
-        lambda r: r["org"] == "*" or r["namespace"] == "*" or mine(r),
+        lambda r: r["org"] == "*" or r["namespace"] == "*" or row(r),
     )
 
 
@@ -613,7 +620,7 @@ async def export(
     grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]
     _write(w, "namespaces", rows)
     _write(w, "grants", grants)
-    await _identity_sections(w, ch, orgs, selected)
+    await _identity_sections(w, ch, orgs, selected, content)
     counts: Counts = {}
     users = await _memories(w, ch, content, counts)
     await _documents(w, ch, content, counts)
