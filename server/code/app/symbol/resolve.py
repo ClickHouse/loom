@@ -108,8 +108,7 @@ async def _symbols_at_location(
     function), one row per definition (`definitions_at_head`). Other definitions of the
     name in other files, such as a declaration in a header, are not the code at that
     line."""
-    rows = await definitions_at_head(repo, org, ns, [path])
-    return _containing(rows, line)[:2]
+    return (await symbols_at_locations(repo, org, ns, [(path, line)]))[(path, line)]
 
 
 async def symbols_at_locations(

@@ -898,7 +898,7 @@ async def _named_edit_targets(
     by_name.update(zip(named, found, strict=True))
     resolved = {name: by_name[name] for name in names}
     # `path:line` and `path:symbol` name their file; every other name is bare.
-    spelled = {name for name in names if _parse_location(name) or _parse_file_symbol(name)}
+    spelled = {name for name in names if name in lines or _parse_file_symbol(name)}
     near = _batch_near_paths(resolved, spelled)
     targets: dict[str, EditTarget] = {}
     for name, rows in resolved.items():
