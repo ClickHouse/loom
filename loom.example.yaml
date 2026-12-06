@@ -905,6 +905,11 @@ settings:
   # opens it. [restart]
   # invite_ttl_seconds: 604800
 
+  # Comma-separated email domains `grants.invite` invites, e.g. `example.com` (each
+  # exact, not its subdomains); an address elsewhere is refused unless an account
+  # verified it. Empty admits any domain. [restart]
+  # invite_email_domains: ""
+
   # How callers authenticate: "single-user" (no auth, one anonymous identity),
   # "trust-network" (self-signup, first claim wins) or "gateway" (an upstream proxy
   # mints short-lived Loom JWTs with the shared HS256 secret; Loom only validates).

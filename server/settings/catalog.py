@@ -149,6 +149,23 @@ class EndUserIssuer:
         return any(org_patterns.matches(o, org) for o in self.orgs)
 
 
+def _email_domains(raw: str) -> str:
+    """`raw` as comma-separated domains, lowercased and in IDNA's ASCII form, as an
+    address's domain is compared; an entry that is not a domain with a dot is refused."""
+    domains = []
+    for entry in (e.strip().lower() for e in raw.split(",")):
+        if not entry:
+            continue
+        try:
+            domain = idna.encode(entry).decode("ascii")
+        except idna.IDNAError:
+            domain = ""
+        if "." not in domain:
+            raise ValueError(f"name each domain as `example.com`, not {entry!r}")
+        domains.append(domain)
+    return ",".join(domains)
+
+
 def _one_mailbox(raw: str) -> str:
     """`raw` when an email's From header and its SMTP envelope both read it as the same
     one address with a domain: an unquoted `,` or `;` in a display name makes two. The
@@ -518,6 +535,10 @@ class AuthSettings(BaseModel):
     # Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever
     # opens it.
     invite_ttl_seconds: int = Field(default=7 * 86400, ge=3600, le=30 * 86400)
+    # Comma-separated email domains `grants.invite` invites, e.g. `example.com` (each exact, not
+    # its subdomains); an address elsewhere is refused unless an account verified it. Empty
+    # admits any domain.
+    invite_email_domains: Annotated[str, AfterValidator(_email_domains)] = ""
 
     # How callers authenticate: "single-user" (no auth, one anonymous identity),
     # "trust-network" (self-signup, first claim wins) or "gateway" (an upstream proxy
@@ -533,6 +554,10 @@ class AuthSettings(BaseModel):
     # aggregator passing each end-user's identity under one service token).
     # Empty disables the header.
     trusted_callers: str = ""
+
+    @property
+    def invite_email_domains_set(self) -> frozenset[str]:
+        return frozenset(d for d in self.invite_email_domains.split(",") if d)
 
     @property
     def trusted_callers_set(self) -> set[str]:

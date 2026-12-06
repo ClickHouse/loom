@@ -3318,6 +3318,11 @@
           "type": "number",
           "description": "Seconds between this process's loom.instances heartbeats, each of which also compares it with the deployment's published configuration. A row not renewed for three intervals is not live."
         },
+        "invite_email_domains": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated email domains `grants.invite` invites, e.g. `example.com` (each exact, not its subdomains); an address elsewhere is refused unless an account verified it. Empty admits any domain."
+        },
         "invite_ttl_seconds": {
           "default": 604800,
           "maximum": 2592000,
