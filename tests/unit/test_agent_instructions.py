@@ -228,8 +228,9 @@ def test_a_bundle_names_only_ops_and_tools_the_server_serves(doc: Path) -> None:
     assert ops <= OPERATIONS_BY_NAME.keys(), (
         f"no such op: {sorted(ops - OPERATIONS_BY_NAME.keys())}"
     )
-    # An op kept off MCP is named only where the text says it is not served there.
-    assert {op for op in ops if is_hidden(op)} <= {"conflicts.resolve"}
+    # A bundle names no op kept off MCP: a client with the MCP tools alone cannot call it.
+    hidden = sorted(op for op in ops if is_hidden(op))
+    assert not hidden, f"kept off MCP: {hidden}"
     tools = {op.mcp_tool_name for op in ALL_OPERATIONS if not is_hidden(op.name)}
     named = {m.name for m in mentions if m.kind == "tool"} - {
         "loom_deploy_window"
@@ -253,8 +254,8 @@ def test_the_mentor_skill_names_only_ops_the_server_serves() -> None:
         assert named[file], f"loom-mentor/{file} names no op"
         unknown = named[file] - OPERATIONS_BY_NAME.keys()
         assert not unknown, f"loom-mentor/{file}: no such op: {sorted(unknown)}"
-    # Routing is asserted for this op alone: the row that names it also names
-    # `conflicts.list`, which is kept off MCP and says so.
+    # Routing is asserted for this op alone: the row that names it sends `conflicts.list`
+    # over HTTP or the SDK, which a server that keeps that op off MCP needs.
     disputes = "memory.definitions.disputes"
     assert disputes in named["reference.md"]
     call = {
