@@ -680,7 +680,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.copy_rule.run": ("sdk_method",),
+    "memory.copy_rule.run": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.copy_rule.set": (
         "sdk_method",
         "dashboard",

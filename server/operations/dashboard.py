@@ -306,10 +306,4 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "Experimental source worker setup; the dashboard has no team source view yet"
         ),
     },
-    # ---- copy rules
-    {
-        "memory.copy_rule.run": (
-            "called through the API, an SDK or the CLI; the dashboard has no control for it"
-        ),
-    },
 )
