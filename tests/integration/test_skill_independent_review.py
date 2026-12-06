@@ -6,9 +6,10 @@ of a draft, a service account, a writer or a caller with no token publishes it; 
 reader below WRITER is served a draft or anything but the published revision; when an
 administrator publishes a draft that a token they minted or a child of that token
 saved, before or after that token is revoked; when a draft no person saved is not
-published by one administrator; or when the folder `loom skill pull` writes for a
+published by one administrator; when the folder `loom skill pull` writes for a
 reader is not the published revision, or `loom skill status` calls it current after a
-second publish.
+second publish; or when `skill.usage` counts a look as a fetch, misses a fetch the
+ledger holds, or tells who fetched to a caller below ADMIN.
 
 Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL, LOOM_CH_*).
 """
@@ -25,7 +26,7 @@ import jwt as pyjwt
 import pytest
 
 from server.settings import settings
-from tests.integration._eventually import acl_change_adopted
+from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._skills import Space, folder, manifest_sha
 
 
@@ -284,3 +285,75 @@ def test_a_reader_pulls_the_published_revision_and_status_follows_the_server(
     assert cli.main(["skill", "status", str(to), *scope]) == 1
     assert f"{skill} revision 2  unchanged, no longer served" in capsys.readouterr().out
     assert (to / name / "SKILL.md").is_file()
+
+
+def test_a_fetch_is_counted_once_it_is_flushed(
+    space: Space,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A viewer's read of a published skill appears in `fetches` once the ledger holds
+    its row, and the command's `show` appears only in `inspector_fetches`. A writer's
+    read of the draft before it was published is no fetch, and who fetched is told to
+    an administrator alone."""
+    from loom import cli
+
+    name = space.name()
+    author, reviewer = space.token("sa:skill-author"), space.person("reviewer@example.test")
+    reader = space.token("sa:skill-reader", "viewer")
+    saved = space.save(author, folder(name))
+    # The author reads the draft: the hash is not published yet, so this is no fetch.
+    assert space.ok("skill.get", author, name=name, revision=1)["revision_state"] == "draft"
+    assert space.publish(reviewer, name, saved).status_code == 200
+    # A publish is recorded in whole seconds, and a fetch counts from the next one.
+    time.sleep(1.1)
+
+    # The reader fetches twice in one session, then looks with the command.
+    for _ in range(2):
+        got = space.ok("skill.get", reader, name=name, session_id="usage-session")
+        assert got["content_sha256"] == saved["content_sha256"]
+    monkeypatch.setenv("LOOM_API_KEY", reader)
+    monkeypatch.delenv("LOOM_PROFILE", raising=False)
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    skill, scope = f"{space.ns}/{name}", ["--org", space.org, "--server", space.base]
+    assert cli.main(["skill", "show", skill, *scope]) == 0
+    capsys.readouterr()
+
+    def counted() -> dict[str, Any] | None:
+        [reported] = space.ok("skill.usage", reader, name=name)["skills"]
+        fetches = reported["fetches"]
+        flushed = fetches and fetches[0]["sessions"] and fetches[0]["inspector_fetches"]
+        return reported if flushed else None
+
+    reported = wait_until(counted, max_wait=30, interval=0.5, description="the ledger to flush")
+    [fetched] = reported["fetches"]
+    assert fetched["last_at"] is not None
+    assert {k: v for k, v in fetched.items() if k != "last_at"} == {
+        "revision": 1,
+        "content_sha256": saved["content_sha256"],
+        "sessions": 1,
+        "subjects": 1,
+        "inspector_fetches": 1,
+    }
+    assert (reported["published_revision"], reported["stale"], reported["subjects"]) == (1, [], [])
+    assert reported["statement"] == (
+        "Revision 1 was fetched by at least 1 session of at least 1 principal in the last 30 days."
+    )
+
+    # The command prints the server's sentences.
+    assert cli.main(["skill", "usage", skill, *scope]) == 0
+    out = capsys.readouterr().out
+    assert reported["statement"] in out and "Counts cover the last 30 days" in out
+
+    # Who fetched is an administrator's to read: the reader and the author are refused.
+    for token in (reader, author):
+        refused = space.post("skill.usage", token, name=name, by_subject=True)
+        assert refused.status_code == 403, refused.text
+        assert "sa:skill-reader" not in refused.text
+    [named] = space.ok("skill.usage", reviewer, name=name, by_subject=True)["skills"]
+    who = {(s["subject"], s["revision"], s["transport"], s["consumer"]) for s in named["subjects"]}
+    assert who == {
+        ("sa:skill-reader", 1, "http", "service-account"),
+        ("sa:skill-reader", 1, "http", "loom-cli-inspect"),
+    }

@@ -45,6 +45,7 @@ import {
   sourceFormProblems,
   sourceFormTouched,
   sourceLinks,
+  syncRequestWords,
   type AccessRule,
   type KnowledgeSource,
   type KnowledgeSourceCheckResult,
@@ -148,8 +149,9 @@ type AddSourceProps = DialogProps & {
   label: string;
   /** What the copy calls the place the source is added to. */
   noun: PlaceNoun;
-  /** With a `destination`, also where the source was added. */
-  onAdded: (name: string, to?: { namespace: string; title: string }) => void;
+  /** `to`: with a `destination`, where the source was added. `shared`: the stored source's
+   *  answer says everyone who can see that place reads the copies. */
+  onAdded: (name: string, to: { namespace: string; title: string } | undefined, shared: boolean) => void;
   allowShared?: boolean;
   /** The person picks where the copies go; without it the place is fixed to `namespace`. */
   destination?: SourceDestination;
@@ -328,8 +330,8 @@ function SourceRegistration({
       }
       if (dryRun) setChecked({ fingerprint, probe: out.probe, rule: out.access_rule ?? null });
       else {
-        if (destination) onAdded(out.name, { namespace, title: destination.title });
-        else onAdded(out.name);
+        const shared = out.access_rule?.reader_policy === "collection_wide";
+        onAdded(out.name, destination ? { namespace, title: destination.title } : undefined, shared);
         onOpenChange(false);
       }
     } catch (e) {
@@ -540,8 +542,14 @@ export function SyncNowDialog({
   org,
   namespace,
   name,
+  assigned = false,
   onRequested,
-}: DialogProps & { name: string; onRequested: () => void }) {
+}: DialogProps & {
+  name: string;
+  /** A worker subject syncs the source. */
+  assigned?: boolean;
+  onRequested: () => void;
+}) {
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -550,12 +558,7 @@ export function SyncNowDialog({
     setError(null);
     try {
       const out = await syncKnowledgeSourceNow({ org, namespace }, name, full);
-      toast(
-        out.enabled
-          ? `Sync requested: ${name} is synced next`
-          : `Sync requested; sync is off on this deployment, so it waits until it is on`,
-        "ok",
-      );
+      toast(syncRequestWords(out, assigned), "ok");
       onRequested();
       onOpenChange(false);
     } catch (e) {
