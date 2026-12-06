@@ -10,11 +10,15 @@ tool mappings use the same size, request, schema and deadline bounds.
 The worker package contains no Loom server, database client or indexing code.
 Loom integration, refresh and publication are separate from this package.
 
-## Two ways to run the package
+## Three ways to run the package
 
 - **The companion** (`loom-source-worker`): a process that holds upstream
   credentials and serves live reads, access checks and enrollment to the Loom
-  service. The rest of this page describes it.
+  service. The sections from here to Docker Compose describe it.
+- **The sync worker** (`loom-source-sync`): a process an operator runs for a
+  shared namespace. It syncs the document sources assigned to a service account
+  into Loom over HTTPS, and listens to nothing.
+  [Running the sync worker](#running-the-sync-worker) describes it.
 - **Beside an account host** (`loom_source_worker.host.run_once`): a call the
   host's job makes. It syncs the document sources assigned to the host identity
   into Loom through two functions of the host's tool channel, `call_tool` and
@@ -489,3 +493,83 @@ The hosted package test uses owned SDK resource and mapped-tool servers with
 synthetic accounts. The separate deployment smoke uses the Compose image and
 proxy with synthetic certificates and a credential fixture. These tests do not
 qualify production credential infrastructure or a particular external service.
+
+## Running the sync worker
+
+`loom-source-sync` is the package's second entry point. It syncs the document
+sources an administrator assigned to one service account
+(`knowledge.source.worker_assign`) into shared namespaces: it claims a source,
+reads it with the reader its profile names, uploads what changed and commits,
+one turn at a time. It opens no listener, holds no sealed credential, writes no
+file and keeps no state: a turn that stops anywhere is resumed by the next
+claim from the checkpoint Loom holds. The
+[guide](../docs/guides/document-worker-as-a-service.md) has the deployment from
+profile to status.
+
+The process reads one settings file, named by the environment variable
+`LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key
+stops the process.
+
+| Key                  | Value                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------ |
+| `loom_origin`        | Where Loom is served, written exactly as `https://host[:port]`. Another scheme is refused. |
+| `loom_ca_file`       | Optional. PEM roots that verify Loom, for a deployment with its own CA.                    |
+| `loom_token_file`    | The file that holds the service account's token.                                           |
+| `org`                | The org whose sources the worker claims.                                                   |
+| `profiles_dir`       | The directory of the approved profiles, one a `*.json` file.                               |
+| `poll_seconds`       | The longest wait between two claims, 15 to 3600 seconds. Default 60.                       |
+| `documents_per_turn` | The uploads one turn sends at most, 1 to 1000. Default 40.                                 |
+
+Every path is absolute. The token file is a regular file owned by root or the
+worker's user with mode `0400` or `0440`. The worker reads it before each
+request, so a rotated file is used by the next request, and sends the token only
+in the `Authorization` header of a request to `loom_origin`: it follows no
+redirect and reads no proxy setting from its environment. A token file that
+cannot be read when the process starts stops it.
+
+**The token's role.** The token is a service account's own token, not one that
+acts for a person. Loom answers its claim with the sources assigned to its
+subject, in the namespaces where the token holds the writer role, and with
+nothing else. Give it the writer role on the namespaces it syncs and no role
+elsewhere.
+
+**Profiles.** A profile is a JSON object `{"reader": "<name>", ...}`: the reader
+to run and that reader's own configuration. Its digest is the SHA-256 of its
+canonical JSON (sorted keys, no spaces, UTF-8), so every spelling of one profile
+has one digest. `loom-source-sync --check` parses the settings and the profiles,
+prints each profile's digest beside its file name, and exits without sending a
+request; an administrator passes that digest as `--profile-digest` when
+assigning a source. The worker claims only a source whose digest it holds. What
+a reader reaches comes from its profile alone: a claim names no address, root
+or credential. Two keys are the same for every reader:
+
+- `origin`: the upstream's `https://host[:port]`.
+- `credential_file`: an absolute path to a file that holds a bearer credential,
+  under the rules of the token file. It needs `origin`. The worker reads it
+  before each request and sends it only to `origin`, following no redirect.
+
+A file that is not a profile, more than 64 profiles or 16 reader names, and a
+profile its reader does not admit stop the process when it starts. A profile
+whose reader this build has no class for is held: its source's turn ends
+`blocked` with the reason `tool_not_allowed`. The profiles are read when the
+process starts; restart it after changing one.
+
+**The loop.** After a turn that ended, the next claim follows at once. When
+nothing is due the worker waits what the claim answered, `poll_seconds` at most
+and up to a tenth longer, so workers started together spread out. A server that
+does not serve the turn ops is asked again every `poll_seconds` and logged about
+once a day. With no profile the worker sends no claim. `SIGTERM` stops the
+process after the request in flight: no further request is sent, the turn's
+lease ends by its age and the next claim resumes from the committed checkpoint.
+The worker logs one line a turn, with the source's namespace and name, the
+outcome and the counts, and never a claim, a title or a document's text. It
+exposes no health endpoint: a source's status is read in Loom.
+
+One process runs one turn at a time. For more throughput run more processes
+under more service accounts.
+
+In `compose.yaml` the `source-sync` profile starts the sync worker alone. Place
+`config.json`, and the CA roots when `loom_ca_file` names them, under
+`operator/sync/settings`, the profiles under `operator/sync/profiles`, and the
+token and any credential file under `operator/sync/credentials`. The
+[chart](chart/README.md#the-sync-deployment) runs it as a second Deployment.

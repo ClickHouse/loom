@@ -159,7 +159,8 @@ async def run_turn(
         return TurnReport("stopped")
     report = await turn.run()
     log.info(
-        "source turn: outcome=%s listing=%s error=%s counts=%s retired=%d",
+        "source turn: source=%r outcome=%s listing=%s error=%s counts=%s retired=%d",
+        turn.source,
         report.outcome,
         report.listing,
         report.error,
@@ -197,6 +198,8 @@ class _Turn:
             changed_since=_read(source, "changed_since", bool),
             items=tuple(_read(item, "id", str) for item in items if isinstance(item, dict)),
         )
+        # The source as a log line names it: its namespace and name, never an item.
+        self.source = f"{self._binding.namespace}/{self._binding.name}"
         self._full: bool = _read(source, "full", bool)
         # The cursor the server holds: the claim's, then that of each commit that landed.
         self._checkpoint: str = _read(source, "checkpoint", str)

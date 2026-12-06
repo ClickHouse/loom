@@ -121,6 +121,72 @@
           }
         }
       ]
+    },
+    "sync": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "image": {
+          "$ref": "#/definitions/digestImage"
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["configMap", "profilesConfigMap", "tokenSecret"],
+          "properties": {
+            "configMap": {
+              "$ref": "#/definitions/objectName"
+            },
+            "profilesConfigMap": {
+              "$ref": "#/definitions/objectName"
+            },
+            "tokenSecret": {
+              "$ref": "#/definitions/objectName"
+            },
+            "credentialsSecret": {
+              "$ref": "#/definitions/objectName"
+            }
+          }
+        },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["dns"],
+          "properties": {
+            "dns": {
+              "$ref": "#/properties/network/properties/dns"
+            },
+            "httpsPods": {
+              "$ref": "#/properties/network/properties/httpsPods"
+            },
+            "httpsCidrs": {
+              "$ref": "#/properties/network/properties/httpsCidrs"
+            }
+          },
+          "anyOf": [
+            {
+              "$ref": "#/properties/network/anyOf/0"
+            },
+            {
+              "$ref": "#/properties/network/anyOf/1"
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "enabled": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": ["image", "inputs", "network"]
+      }
     }
   },
   "if": {

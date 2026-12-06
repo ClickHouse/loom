@@ -97,6 +97,49 @@ isolate. Do not permit broad policies or service-mesh injection in this
 namespace. NetworkPolicy applies to the whole Pod, not individual containers;
 nginx shares its egress policy but has no Vault token or worker config mount.
 
+## The sync deployment
+
+`sync.enabled: true` renders a second Deployment, the
+[sync worker](../README.md#running-the-sync-worker), with its own
+ServiceAccount and NetworkPolicy. It is independent of `enabled`: either
+workload runs without the other. The sync Pod has one container, no Service, no
+proxy and no ingress rule: it listens to nothing. It runs as UID/GID `10001`
+with no Linux capabilities and a read-only root filesystem, and writes no file.
+
+- `sync.image`: the worker image, an `@sha256:` reference.
+- `sync.inputs.configMap`: `config.json`, the worker's settings, and the CA
+  roots when `loom_ca_file` names them. Read-only at
+  `/etc/loom-source-sync/settings`, so the settings name
+  `/etc/loom-source-sync/settings/<key>`.
+- `sync.inputs.profilesConfigMap`: one key a profile, each named `<name>.json`.
+  Read-only at `/etc/loom-source-sync/profiles`, the settings' `profiles_dir`.
+- `sync.inputs.tokenSecret`: `loom-token`, the service account's token.
+  Read-only at `/run/loom-source-sync/credentials/loom-token`, mode `0440`,
+  group `10001`: the settings' `loom_token_file`.
+- `sync.inputs.credentialsSecret` (optional): the readers' credential files,
+  one key a file, beside the token in `/run/loom-source-sync/credentials`. A
+  profile's `credential_file` names one of them.
+- `sync.network.dns`, `sync.network.httpsPods` and `sync.network.httpsCidrs`:
+  the Pod's resolvers and its only egress destinations, under the rules of
+  [Network boundary](#network-boundary). Allow Loom and each profile's origin.
+
+The worker rereads the token file before each request, so a same-name token
+update follows kubelet projection latency. It reads the settings and the
+profiles when it starts: use versioned ConfigMap names and update the
+references to roll a change. The Pod's termination grace period is 150 seconds,
+above the worker's wait for one answer from Loom, so a stop ends after the
+request in flight. `loom-source-sync --check` in the same image prints the
+digest of each mounted profile.
+
+The [sync fixture](examples/sync-values.yaml) is for lint and render only:
+
+```sh
+helm lint --strict "$chart" --kube-version 1.30.0 -f "$chart/examples/sync-values.yaml"
+helm template source-worker "$chart" --kube-version 1.30.0 \
+  -f "$chart/examples/sync-values.yaml" > sync.yaml
+kubeconform -strict -summary -kubernetes-version 1.30.0 sync.yaml
+```
+
 ## Hosted qualification
 
 Run on the exact reviewed revision, using synthetic credentials and endpoints.
