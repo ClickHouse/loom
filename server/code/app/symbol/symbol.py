@@ -1021,8 +1021,10 @@ async def _read_edit_targets(
         with code_span("edit_context.target"):
             return await _edit_context_for_target(input, lookups[name], in_batch=True)
 
-    first = {_shared_read_key(lookups[name]): name for name in reversed(names)}
-    readers = list(dict.fromkeys(first.values()))
+    first: dict[str, str] = {}
+    for name in names:
+        first.setdefault(_shared_read_key(lookups[name]), name)
+    readers = list(first.values())
     with code_span("edit_context.batch", seeds=len(readers)):
         async with share_edit_example_reads():
             results = await asyncio.gather(
@@ -1034,24 +1036,16 @@ async def _read_edit_targets(
 
 
 def _shared_read_key(target: EditTarget) -> str:
-    """What a target's read depends on besides the batch: its rows, the revision and
-    source matches that verify them, how they were placed and the other candidates. A name
-    that resolved nothing keeps its own read, since its candidates come from the name."""
+    """What a target's read depends on besides the batch: its rows, every field of them
+    (how a name reached a row, `resolved_by`, and the ids a walk seeds included), the
+    revision and source matches that verify them, how they were placed and the other
+    candidates. A name that resolved nothing keeps its own read, since its candidates come
+    from the name."""
     if not target.rows:
         return f"name:{target.name}"
-    rows = [
-        (
-            str(row["symbol_id"]),
-            str(row["path"]),
-            int(row.get("start_line") or 0),
-            int(row.get("end_line") or 0),
-            tuple(row.get("tier_ids") or ()),
-        )
-        for row in target.rows
-    ]
     return repr(
         (
-            rows,
+            [sorted(row.items()) for row in target.rows],
             target.revision,
             target.matches,
             target.grouped,

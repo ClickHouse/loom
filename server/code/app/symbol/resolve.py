@@ -5,6 +5,7 @@ the chunk body and file row of a definition.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from difflib import get_close_matches
@@ -114,11 +115,11 @@ async def _symbols_at_location(
 async def symbols_at_locations(
     repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
 ) -> dict[tuple[str, int], list[dict[str, Any]]]:
-    """`_symbols_at_location` for several lines, one read of their files."""
+    """`_symbols_at_location` for several lines, one read per distinct file, the reads
+    side by side; each file keeps the row bound of a read of it alone."""
     paths = list(dict.fromkeys(path for path, _ in locations))
-    by_path: dict[str, list[dict[str, Any]]] = {path: [] for path in paths}
-    for row in await definitions_at_head(repo, org, ns, paths):
-        by_path.setdefault(str(row["path"]), []).append(row)
+    reads = await asyncio.gather(*(definitions_at_head(repo, org, ns, [path]) for path in paths))
+    by_path = dict(zip(paths, reads, strict=True))
     return {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
 
 

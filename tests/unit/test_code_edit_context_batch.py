@@ -427,3 +427,25 @@ def test_the_owning_type_and_the_test_links_are_read_together(owner_has_examples
         assert unit.examples == [example] and not unit.tests
     else:
         assert unit.test_link_state == "linked" and unit.tests
+
+
+def test_two_spellings_of_one_definition_keep_each_its_own_disclosure():
+    """A name that reached the definition through another form (`resolved_by`) reads it
+    apart from a name that reached it directly, so each target discloses its own form."""
+    from server.code.app.symbol import symbol as h
+
+    repo = _Repo([GET_IN_X])
+
+    async def resolve(r, org, ns, *, symbol_id, name):
+        row = dict(GET_IN_X)
+        if name == "pkg/a/x.py:get":
+            row["resolved_by"] = "file_symbol"
+        return [row]
+
+    with patch.object(h, "_resolve_symbols", new=resolve):
+        out = _edit(repo, names=["pkg.a.x::Reader::get", "pkg/a/x.py:get"])
+    assert [(t.name, t.resolved_by) for t in out.edit_targets] == [
+        ("pkg.a.x::Reader::get", ""),
+        ("pkg/a/x.py:get", "file_symbol"),
+    ]
+    assert [d.unit_id for d in out.definitions] == ["get-x"]
