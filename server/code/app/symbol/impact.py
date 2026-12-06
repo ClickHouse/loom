@@ -340,7 +340,9 @@ async def _diff_seeds(
     )
     added_rows = _overlay_added_rows(overlay)
     complete = within and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
-    held_paths = _held(stage, changes)
+    # every file whose rows are read: one the request names and the diff does not change
+    # still lends its rows to a prototype
+    held_paths = _held(stage, [*seed_paths, *changes])
     structs = [r for r in parsed if str(r.get("kind")) == "struct"]
     signatures = {
         str(r["symbol_id"]): str(r.get("signature") or "")

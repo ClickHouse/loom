@@ -745,8 +745,9 @@ def touched_by_diff(
     prototype placed on it (`place_lines`); a class that holds only lines that stay
     changes in no definition is the test gate's alone. A `struct` row is read by
     `place_lines` alone, and so are the functions an open PR adds (`added`). With
-    `placing` off (the rows of the diff's files were not all read) no line is placed, and
-    none of a file in `held` or on its rows. `signatures` are `place_lines`'."""
+    `placing` off (the rows of the diff's files were not all read) no line is placed; no
+    line of a file in `held` is placed, and no line is placed on a held file's rows.
+    `signatures` are `place_lines`'."""
     rows = [r for r in definitions if str(r.get("kind")) != "struct"]
     gate, _, _ = _touched_rows_for_diff(rows, changes, new_side=new_side)
     placement = place_lines(
@@ -853,7 +854,8 @@ def place_lines(
     A prototype is placed by its parameter types, read off a row's `signature`, or off
     the parser tier's of the same definition (`signatures`, by the parser row's id in the
     row's `tier_ids`): a compiler-tier row's signature names no parameter. With `placing`
-    off no line is placed this way, and none of a file in `held` or on its rows."""
+    off no line is placed this way; no line of a file in `held` is placed, and no line is
+    placed on a held file's rows."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:

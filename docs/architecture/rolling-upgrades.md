@@ -1717,7 +1717,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      healed). A record N-1 writes names neither: N holds every file and starts the heal
      again at the first path, so the path it records covers no file N-1's index skipped.
      When N-1 and N run the same extractor stamp, N-1 continues N's heal at the index N
-     records; when they do not, each build restarts the heal onto its own stamp. A
+     records; when they do not, each build restarts the heal onto its own stamp, and
+     until N-1 records its restart (and for up to the five minutes N keeps a state read)
+     N places lines on the rows N-1 rewrote in files N's record covers, the same gap as
+     the rows of the commits N-1 ingests. A
      build that cannot store its brief writes the old one again with `rebuilt_for` set to
      its version, with the replaced row's `version` column plus one, so any build stored
      later replaces it, and neither build tries that row again until a higher version

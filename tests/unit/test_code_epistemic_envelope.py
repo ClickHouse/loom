@@ -435,6 +435,7 @@ class _ClassRepo(_Repo):
             "end_line": 10,
         }
         rows += [area] if "src/W.cpp" in paths else []
+
         return rows + [_sym(f"ui::f{k}", f"f{k}", "src/F.cpp") for k in range(self.filler)]
 
 
@@ -580,6 +581,23 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     # a held file whose lines are all in functions holds nothing back
     assert await causes(member + inside, through="src/W.h", **cpp) == []
     assert await causes(member + inside, through="src/V.h", **cpp) == pending
+    # a file the request reads and the diff does not change lends its rows to no line
+    # while it is held
+    seen: list[Any] = []
+
+    def touched(*a: Any, **k: Any) -> Any:
+        seen.append(set(k["held"]))
+        return real(*a, **k)
+
+    real = impact.touched_by_diff
+    with patch.object(impact, "touched_by_diff", touched):
+        impact._SYMBOL_STAGE_CACHE.clear()
+        heal = {"target": extractor_stamp(), "stages": ["symbol"], "through": "src/W.h", **cpp}
+        repo = _ClassRepo(stamp="an older parser", detail=json.dumps(heal))
+        await _impact(
+            impact, repo, diff=member, files=["src/W.h", "src/Y.cpp"], new_side_sha="c" * 40
+        )
+    assert seen == [{"src/Y.cpp"}]
     for detail in (
         {"through": "", **cpp},
         {"through": "src/W.h"},
