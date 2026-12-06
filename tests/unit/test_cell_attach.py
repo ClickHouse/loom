@@ -138,12 +138,12 @@ def test_no_tenancy_mode_yet_is_booting() -> None:
 
 
 def test_once_the_mode_is_committed_a_process_still_reading_recording_is_waited_on() -> None:
-    # It serves from its last read until its next refresh and beat.
+    # It serves from its last read until its next refresh, and reports it until the beat after.
     found = [_beat("a", mode="recording"), _beat("b", mode="enforced")]
     before = beats.judge(found, "first", (CURRENT, NEXT), "refuse")
     after = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=True)
-    assert (before.refusals, before.reading, before.live) == ([], [], 2)
-    assert (after.refusals, after.reading, after.live) == ([], ["a"], 1)
+    assert (before.refusals, before.recording, before.live) == ([], [], 2)
+    assert (after.refusals, after.recording, after.live) == ([], ["a"], 1)
 
 
 def test_once_the_mode_is_committed_another_state_refuses_at_once() -> None:
@@ -171,8 +171,8 @@ async def test_a_process_that_never_reads_enforced_is_refused_by_its_mode(clock:
             until="the final checks",
         )
     assert [str(r) for r in e.value.refusals] == [
-        "process a: still reports mode 'recording' at the end of the final checks: check its "
-        "log for 'cell state: read failed'"
+        "process a: still reports cell state 'recording' at the end of the final checks: "
+        "check its log for 'cell state: read failed'"
     ]
     assert clock.now == 3  # only a booting process extends the wait
 
@@ -1069,14 +1069,22 @@ def _final_run() -> Any:
 async def test_the_final_checks_wait_for_every_live_process_to_read_enforced(
     monkeypatch: pytest.MonkeyPatch, clock: _Clock
 ) -> None:
-    reads = [[_beat("a", mode="recording")], [_beat("a", mode="enforced")]]
+    # The last SCIM check runs only once every process requires provisioning.
+    events: list[str] = []
+    reads = ["recording", "enforced"]
 
     async def read(*_a: Any, **_kw: Any) -> list[beats.Beat]:
-        return reads.pop(0)
+        events.append(reads[0])
+        return [_beat("a", mode=reads.pop(0))]
 
+    async def scim_precondition() -> None:
+        events.append("scim")
+
+    run = _final_run()
+    run.scim_precondition = scim_precondition
     monkeypatch.setattr(beats, "read_beats", read)
-    await _final_run().final_checks(beats.Watch(None, "", "first"))
-    assert reads == []
+    await run.final_checks(beats.Watch(None, "", "first"))
+    assert events == ["recording", "enforced", "scim"]
 
 
 @pytest.mark.asyncio

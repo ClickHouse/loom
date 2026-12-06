@@ -15,8 +15,8 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
   where `serves` is true, refuses, naming the process and the router's cause;
 - then the fingerprint: each live process's matches `loom.cell_self`'s current or next;
 - and, in the final checks, the mode: a live process still reporting `recording` after the
-  commit is waited on (it serves from that read until its next refresh and beat), and one
-  reporting any state but `recording` or `enforced` refuses.
+  commit is waited on (it serves from that read until its next refresh, and reports it
+  until the beat after), and one reporting any state but `recording` or `enforced` refuses.
 """
 
 from __future__ import annotations
@@ -96,14 +96,14 @@ def _decoded(text: str) -> dict[str, Any] | None:
 
 @dataclass
 class Verdict:
-    """What one read found: the refusals; the processes waited on (`booting`; `reading`,
+    """What one read found: the refusals; the processes waited on (`booting`; `recording`,
     still reporting `recording` after the commit; and `aging`, a stopped process with
     `LOOM_CELL` unset); the live processes judged, their `keys_fp` values, and whether one
     reports SCIM on."""
 
     refusals: list[Refusal] = field(default_factory=list)
     booting: list[str] = field(default_factory=list)
-    reading: list[str] = field(default_factory=list)
+    recording: list[str] = field(default_factory=list)
     aging: list[str] = field(default_factory=list)
     live: int = 0
     keys_fps: set[str] = field(default_factory=set)
@@ -121,7 +121,7 @@ def judge(
     """The verdict on `beats` for the cell `name`, whose processes run `accepted` (its
     `loom.cell_self` current and next). With `enforced` (the mode is committed), a live
     process that still reports `recording` is waited on: it serves from that read until
-    its next refresh (`LOOM_TENANCY_MODE_CACHE_S`) and beat."""
+    its next refresh (`LOOM_TENANCY_MODE_CACHE_S`), and reports it until the beat after."""
     values = [v for v in accepted if v is not None]
     out = Verdict()
     for b in beats:
@@ -171,7 +171,7 @@ def judge(
             )
             continue
         if enforced and b.mode == "recording":
-            out.reading.append(b.instance_id)
+            out.recording.append(b.instance_id)
             continue
         if enforced and b.mode != "enforced":
             out.refusals.append(
@@ -245,7 +245,7 @@ async def _settle(
         verdict = judge_beats(await read())
         if verdict.refusals:
             raise Refused(verdict.refusals)
-        if not verdict.booting and not verdict.reading and not verdict.aging:
+        if not verdict.booting and not verdict.recording and not verdict.aging:
             if refusals := final_refusals(verdict):
                 raise Refused(refusals)
             return verdict
@@ -266,10 +266,10 @@ async def _settle(
             + [
                 Refusal(
                     f"process {i}",
-                    f"still reports mode 'recording' at the end of {until}: check its log for "
-                    "'cell state: read failed'",
+                    f"still reports cell state 'recording' at the end of {until}: check its "
+                    "log for 'cell state: read failed'",
                 )
-                for i in verdict.reading
+                for i in verdict.recording
             ]
             + [
                 Refusal(

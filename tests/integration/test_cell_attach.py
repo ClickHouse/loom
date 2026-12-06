@@ -206,7 +206,8 @@ async def cell_stores(
         real_durable = cell_attach.Run.durable
 
         async def durable(self: Any) -> int:
-            # The prepared process rereads the mode, as a live one does, once it commits.
+            # The prepared process rereads the mode, as a live one does, once attach's mode
+            # commit lands.
             xmax = await real_durable(self)
             await _beat(stores, stores["pid"], mode="enforced")
             return xmax
