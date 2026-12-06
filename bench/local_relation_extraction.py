@@ -910,12 +910,17 @@ class LoomExtractArm:
             "loom_rejected": {"declared": 0, "rejected": 0, "reversed": 0},
         }
 
-    def _post(self, op: str, body: dict[str, Any]) -> Any:
+    def _post(self, op: str, body: dict[str, Any], attempts: int = 1) -> Any:
         from _http import post_json
 
         body = {"org": "default", "agent": "bench", **body}
         return post_json(
-            self._client, f"{self._url}/v1/{op}", body, token=self._token, timeout_s=900
+            self._client,
+            f"{self._url}/v1/{op}",
+            body,
+            token=self._token,
+            timeout_s=900,
+            attempts=attempts,
         )
 
     def load(self) -> None:
@@ -1017,6 +1022,8 @@ class LoomStatedArm(LoomExtractArm):
 # once and again after `--settle-s`. `revise_walk` and `delete_walk` judge the settled
 # traversal apart: it walks co-occurrence edges, not the relations `facts.list` reads.
 RETIRE_STEPS = ("set", "revise_at_once", "revise", "revise_walk", "delete", "delete_walk", "erase")
+# Requests a write of the retirement check sends before a 5xx ends the check.
+RETIRE_WRITE_ATTEMPTS = 3
 
 # The entities of one `facts.traverse` walk: each with the hop that reached it, or the
 # names alone as a run file written without hops holds them.
@@ -1108,6 +1115,13 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
     each step. The report: the settle time, the server, and one verdict per note and step."""
     loom = LoomExtractArm(notes, args.loom_url, args.loom_run)
     loom.load()
+
+    def write(op: str, body: dict[str, Any]) -> Any:
+        # The server refuses a write with a retryable 5xx when another write moved the
+        # row's head. The report is written after the last note, so one refusal must not
+        # end the check.
+        return loom._post(op, body, attempts=RETIRE_WRITE_ATTEMPTS)
+
     results = []
     for note in (n for n in notes if len(n.relations) >= 2):
         namespace, key = f"{args.loom_run}-retire-{note.id}", f"note-{note.id}"
@@ -1117,14 +1131,14 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
 
         entities = sorted({note.text[e.start : e.end] for e in note.entities})
         set_body = {"namespace": namespace, "memory_key": key, "value": note.text}
-        wrote = loom._post(
+        wrote = write(
             "memory.set",
             {**set_body, "entities": entities, "relations": stated_facts(note.text, written)},
         )
         reads["set"] = _read_graph(loom, namespace, seed)
         kept = [r for r in written if r not in dropped]
         revised = stated_facts(note.text, kept)
-        loom._post(
+        write(
             "memory.update_by_id",
             {
                 "memory_id": wrote["memory_id"],
@@ -1136,10 +1150,10 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
         reads["revise_at_once"] = _read_graph(loom, namespace, seed)
         time.sleep(args.settle_s)
         reads["revise"] = _read_graph(loom, namespace, seed)
-        loom._post("memory.delete", {"namespace": namespace, "memory_key": key})
+        write("memory.delete", {"namespace": namespace, "memory_key": key})
         time.sleep(args.settle_s)
         reads["delete"] = _read_graph(loom, namespace, seed)
-        erased = loom._post(
+        erased = write(
             "erasure.request",
             {
                 "scope_type": "namespace",

@@ -624,6 +624,22 @@ def test_a_loom_result_names_its_server_s_build_and_never_its_host(loom: _FakeLo
         assert "instance" not in stored and "bench-host-1" not in stored and "iso:1" not in stored
 
 
+def test_a_write_the_server_refuses_with_a_5xx_is_retried_and_the_check_goes_on(
+    loom: _FakeLoom,
+) -> None:
+    loom.refuse = {"memory.set": 2, "memory.update_by_id": 1, "memory.delete": 1}
+    (entry,) = lre.check_retire(_multi(1), _loom_args())["check_retire"]
+    assert (entry["set"], entry["revise"], entry["erase"]) == (True, True, True)
+    sent = [op for op, _ in loom.calls]
+    writes = ("memory.set", "memory.update_by_id", "memory.delete", "erasure.request")
+    assert [sent.count(op) for op in writes] == [3, 2, 2, 1]
+    # Three requests a write, no more: a server that keeps refusing ends the check.
+    loom.refuse = {"erasure.request": 3}
+    with pytest.raises(httpx.HTTPStatusError, match="503"):
+        lre.check_retire(_multi(1), _loom_args(loom_run="again"))
+    assert [op for op, _ in loom.calls].count("erasure.request") == 1 + 3
+
+
 def test_the_retirement_table_prints_every_step_and_how_many_notes_pass_it(
     loom: _FakeLoom,
 ) -> None:
