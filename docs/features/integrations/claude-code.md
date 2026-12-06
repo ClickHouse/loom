@@ -1801,10 +1801,12 @@ session's private state, by the file:
     first quote (`git diff --stat # then; pytest tests/test_big.py` holds a comment
     and no run). A `#` after a quote may be an argument's, as in
     `sed -i '5a\  # note' src/parser.py`, and decides nothing;
-  - the run and what follows it close a parenthesis or a quote opened before them: the
-    run is in a group that waits on an earlier command
-    (`python edit.py && (git diff --stat; pytest tests/test_big.py)`), or it is the
-    text of a quoted argument (`git commit -m "fix; pytest tests/test_big.py"`);
+  - the run and what follows it close a parenthesis they did not open, or hold an odd
+    number of `"` or of `'`: the run is in a group that waits on an earlier command
+    (`python edit.py && (git diff --stat; pytest tests/test_big.py)`), or it may be the
+    text of a quoted argument (`git commit -m "fix; pytest tests/test_big.py"`). One
+    apostrophe after the run is such a number too
+    (`git diff --stat; pytest tests/test_big.py -q; echo "it's done"`);
   - a `&` puts the run in the background, alone or with what reads its output
     (`tail -5 out.txt; pytest tests/test_big.py > out2.txt 2>&1 &`): the call does not
     wait for the run, and a summary line its output shows may be an earlier run's. The

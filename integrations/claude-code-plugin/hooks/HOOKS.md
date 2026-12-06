@@ -1514,12 +1514,14 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     Quotes are not read, so a `#` after one may be an argument's, as in
     `sed -i '5a\  # note' src/parser.py`, and a comment that starts there
     is not told apart.
-    Fourth, the run and what follows it close a parenthesis or a quote
-    opened before them: the run is in a group that waits on an earlier
-    command (`edit && (git diff; pytest <file>)`), or it is the text of a
-    quoted argument (`git commit -m "fix; pytest <file>"`). Quotes are
-    counted, not paired, so a quoted run is not told where a quote of the
-    same kind stands inside a later one
+    Fourth, the run and what follows it close a parenthesis they did not
+    open, or hold an odd number of `"` or of `'`: the run is in a group
+    that waits on an earlier command (`edit && (git diff; pytest <file>)`),
+    or it may be the text of a quoted argument
+    (`git commit -m "fix; pytest <file>"`). Quotes are counted, not
+    paired: one apostrophe after the run refuses it
+    (`git diff --stat; pytest <file> -q; echo "it's done"`), and a quoted
+    run is not told where a quote of the same kind stands inside a later one
     (`git commit -m 'fix; pytest <file>' && echo "it's in"`).
     Fifth, a `&` puts the run in the background, alone or with what reads
     its output (`tail -5 out.txt; pytest <file> > out2.txt 2>&1 &`): the
