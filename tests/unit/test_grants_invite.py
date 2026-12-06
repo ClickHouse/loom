@@ -1,8 +1,9 @@
-"""grants.invite gives a person a role by their handle or email: a grant when an account
-or a live grant holds it, an invitation link for an email no account holds, and a refusal
-for a handle neither holds; with no token, as auth off serves, those are granted as typed.
-grants.accept_invite spends a link once, for the signed-in person, stamped as granted by
-the invitation's maker; a failed grant leaves it open."""
+"""grants.invite gives a person a role by their handle or email: a grant for a handle that
+owns an active namespace or holds a live grant, or for a verified email, an invitation link
+for any other email, and a refusal for any other handle; with no token, as auth off serves,
+those are granted as typed. grants.accept_invite spends a link once, for the signed-in
+person, stamped as granted by the invitation's maker; a grant that fails opens it again,
+unless a grant at or above its role landed first."""
 
 from __future__ import annotations
 
@@ -342,8 +343,8 @@ async def test_a_request_with_no_token_grants_a_person_nothing_holds_as_typed(wo
     assert (out.outcome, out.subject) == ("granted", "new@example.com")
     # Answered under the subject the grant is written under.
     assert (await invite("sso@example.com")).subject == "sso-handle"
-    # A handle no account or grant holds is granted, not refused; a held one keeps its
-    # stored spelling.
+    # A handle that owns no namespace and holds no grant is granted, not refused; a held
+    # one keeps its stored spelling.
     assert (await invite("robinn")).subject == "robinn"
     assert (await invite("carol")).subject == "Carol"
     assert world.invites == {}
@@ -499,6 +500,23 @@ async def test_the_code_ceiling_is_read_as_the_active_check_reads(
         seen.append(sequential_reads_active())
 
     monkeypatch.setattr(mod, "enforce_code_ceiling", ceiling)
+    await invite("robin@example.com")
+    assert seen == [True]
+
+
+@pytest.mark.asyncio
+async def test_the_makers_grant_is_read_as_the_gate_reads_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the admin grant of a namespace just registered: a lagging read would refuse
+    the admin the gate let in."""
+    seen: list[bool] = []
+
+    async def role(*_a: Any) -> Role:
+        seen.append(sequential_reads_active())
+        return Role.ADMIN
+
+    monkeypatch.setattr(mod, "subject_grant_role", role)
     await invite("robin@example.com")
     assert seen == [True]
 

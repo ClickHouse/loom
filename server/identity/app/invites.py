@@ -11,8 +11,8 @@ without single sign-on. Where sign-in is single sign-on only (`oauth_login_provi
 "oidc"`), every account's email is verified by the identity provider, so the email is
 granted as typed and reaches that person at their first sign-in, with no link to pass
 on. Any other handle is refused, so a typo is never kept as a grant for whoever signs up
-under it later. A request with no token, which only auth off
-serves, grants such a handle or email as typed.
+under it later. A request with no token, which only auth off serves, grants such a handle
+or email as typed.
 
 An invitation stands on its maker as a delegated token stands on its creator
 (`_maker_stands`): grants that make them admin there, read as the gate reads them, an
@@ -220,7 +220,11 @@ async def _maker_admin(org: str, namespace: str, maker: str) -> bool:
 
 
 async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInviteOutput:
-    if not await _maker_stands(input.org, input.namespace, maker, int(time.time())):
+    # Read as the gate's grant cache reads, past the admin grant of a namespace just
+    # registered on another replica: a lagging read refuses the admin the gate let in.
+    with own_write_reads():
+        stands = await _maker_stands(input.org, input.namespace, maker, int(time.time()))
+    if not stands:
         raise ValidationError(
             f"an invitation link stands on its maker's grants on {input.org}/{input.namespace}, "
             f"and those of {maker!r} do not make them admin there with an active account: an "

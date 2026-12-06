@@ -235,3 +235,65 @@ def test_a_link_stops_when_its_maker_loses_admin(
     assert [(x["invite_id"], x["stopped"]) for x in r.json()["rows"]] == [(invite_id, True)]
     r = _post(control_plane_url, bea, "grants.cancel_invite", {**scope, "invite_id": invite_id})
     assert r.status_code == 200 and r.json()["cancelled"] is True, r.text
+
+
+def _accept_as_robin(base: str, mint_test_token: Any, org: str, ns: str, made: dict) -> dict:
+    assert made["outcome"] == "invited", made
+    secret = parse_qs(urlsplit(made["link_path"]).fragment)["invite"][0]
+    person = mint_test_token(
+        is_service_account=False,
+        org=org,
+        subject="robin",
+        namespaces=[f"home-{ns}"],
+        roles=["viewer"],
+    )
+    r = _post(base, person, "grants.accept_invite", {"org": org, "namespace": ns, "secret": secret})
+    assert r.status_code == 200, r.text
+    return dict(r.json())
+
+
+def test_a_repository_invitation_gives_a_reader_and_a_writer_link_is_refused(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    org = unique_org("invite")
+    ns = f"repo-{uuid.uuid4().hex[:8]}"
+    admin = mint_test_token(
+        is_service_account=False, org=org, subject="ann-admin", namespaces=[ns], roles=["admin"]
+    )
+    body = {"org": org, "namespace": ns, "owner_email": "ann-admin", "kind": "code"}
+    r = _post(control_plane_url, admin, "namespace.register", body)
+    assert r.status_code == 200, r.text
+
+    ask = {"org": org, "namespace": ns, "to": "robin@example.com"}
+    r = _post(control_plane_url, admin, "grants.invite", {**ask, "role": "writer"})
+    assert r.status_code == 422, r.text
+    r = _post(control_plane_url, admin, "grants.invite", {**ask, "role": "viewer"})
+    assert r.status_code == 200, r.text
+    accepted = _accept_as_robin(control_plane_url, mint_test_token, org, ns, r.json())
+    assert accepted == {"namespace": ns, "role": "viewer"}
+
+    grants = _post(control_plane_url, admin, "grants.list", {"org": org, "namespace": ns})
+    mine = [g for g in grants.json()["rows"] if g["subject"] == "robin"]
+    assert [(g["role"], g["granted_by"]) for g in mine] == [("viewer", "ann-admin")]
+
+
+def test_a_collection_invitation_is_accepted_as_granted_by_its_maker(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    org = unique_org("invite")
+    ns = f"col-{uuid.uuid4().hex[:8]}"
+    admin = mint_test_token(
+        is_service_account=False, org=org, subject="ann-admin", namespaces=[ns], roles=["admin"]
+    )
+    r = _post(control_plane_url, admin, "collection.create", {"org": org, "namespace": ns})
+    assert r.status_code == 200, r.text
+
+    ask = {"org": org, "namespace": ns, "to": "robin@example.com", "role": "writer"}
+    r = _post(control_plane_url, admin, "grants.invite", ask)
+    assert r.status_code == 200, r.text
+    accepted = _accept_as_robin(control_plane_url, mint_test_token, org, ns, r.json())
+    assert accepted == {"namespace": ns, "role": "writer"}
+
+    grants = _post(control_plane_url, admin, "grants.list", {"org": org, "namespace": ns})
+    mine = [g for g in grants.json()["rows"] if g["subject"] == "robin"]
+    assert [(g["role"], g["granted_by"]) for g in mine] == [("writer", "ann-admin")]
