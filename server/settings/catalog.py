@@ -3007,7 +3007,8 @@ class MemorySettings(BaseModel):
     # flags or clears. Unset, it is resolved at load: off when the LLM provider or
     # conflict_resolver_model's provider is `fake`, else on (without the key, writes are
     # marked and judged once it is set); true / false force it. ~$0.005 per judged write
-    # on gpt-6.1-sol.
+    # on gpt-6.1-sol. On, it needs numpy (the `code` extra): a server installed without
+    # it refuses to start.
     memory_conflict_resolver_enabled: bool = False
     # Peers down to this cosine (same memory_type) mark a write for the resolver and
     # join the cluster it is judged in. The cosine `conflicted` flag stays at the

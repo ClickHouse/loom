@@ -40,12 +40,22 @@ pip install -e ".[dev,code]"
 
 `make install` runs `pip install -e ".[dev]"` into the active interpreter.
 
-| Extra            | Adds                                                                                        |
-| ---------------- | ------------------------------------------------------------------------------------------- |
-| `dev`            | test, lint and type tools, the lemmatizer                                                   |
-| `code`           | tree-sitter grammars and numpy for the code index and its tests (CI installs `.[dev,code]`) |
-| `local-embedder` | the CPU embedder                                                                            |
-| `ingest`         | the S3 client `dev/loom_ingest.py` fetches an `s3://` source with                           |
+| Extra            | Adds                                                              |
+| ---------------- | ----------------------------------------------------------------- |
+| `dev`            | test, lint and type tools, the lemmatizer                         |
+| `code`           | tree-sitter grammars and numpy (CI installs `.[dev,code]`)        |
+| `local-embedder` | the CPU embedder                                                  |
+| `ingest`         | the S3 client `dev/loom_ingest.py` fetches an `s3://` source with |
+
+Three features need the `code` extra:
+
+- The code index and its tests: tree-sitter parses, numpy ranks.
+- The conflict resolver, which compares the rows of a bulk write with numpy. A server
+  with `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` on refuses to start without the extra;
+  unset, the resolver is on unless the LLM provider is `fake`.
+- The [Postgres memory authority](../operations/postgres.md), which measures vector
+  distances with numpy when another write commits between a write's conflict check and
+  its commit.
 
 ## A local ClickHouse
 

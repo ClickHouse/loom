@@ -16,8 +16,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-import numpy as np
-
 from server.memory.domain.memory_types import DEFINITION
 
 UPDATE = "update"
@@ -326,6 +324,9 @@ def later_close_siblings(vectors: list[list[float]], types: list[str], floor: fl
     cosine >= `floor`. The verdicts compare each row with the store only, so an
     update inside one batch is marked here; the later row is the newer statement
     (the batch keeps reading order). Rows without a vector, and definitions, never pair."""
+    # numpy is in the `code` extra: imported here, the module loads on an install without it.
+    import numpy as np
+
     groups: dict[tuple[str, int], list[int]] = {}
     for i, (vec, kind) in enumerate(zip(vectors, types, strict=True)):
         if vec and kind != DEFINITION:

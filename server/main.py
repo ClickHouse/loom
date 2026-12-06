@@ -198,8 +198,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     retirement.get_gate().install("server")
     track = retirement.get_gate().track
     from server.core.object_store import require_client
+    from server.memory.app.conflict_resolver import require_numpy
 
     require_client()
+    require_numpy()
     await boot.require_clickhouse_ready()
     ch = get_client()
     await ch.connect()
