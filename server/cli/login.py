@@ -21,8 +21,8 @@ SDK_COMMANDS = {
     "curator": "Report what in a namespace needs a person, and set its curator mode "
     "(`loom curator --help`).",
     "skill": "List and read the server's skills, check a skill folder, save one as a draft, "
-    "publish, reject, archive or delete it, and write a published skill to a folder "
-    "(`loom skill --help`).",
+    "publish, reject, archive or delete it, write a published skill to a folder, and "
+    "report which revisions were fetched (`loom skill --help`).",
     "copy-rule": "Preview a namespace's copy rule, or run it to propose each new match "
     "(`loom copy-rule --help`).",
     "proposals": "List a namespace's pending proposals, read one whole, and accept or reject "

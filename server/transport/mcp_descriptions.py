@@ -1652,8 +1652,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "pack (files, callers, tests). Neither: a repo orientation map."
     ),
     "code.review_brief": (
-        "A merged PR's review brief, built once at merge and read as a "
-        "point. `verdict` answers first: gaps (`verdict_causes` names each) "
+        "A merged PR's review brief, built at merge (and again on a read of "
+        "one stored at an older payload version) and read as a point. "
+        "`verdict` answers first: gaps (`verdict_causes` names each) "
         "| no_source_change | nothing_to_check | covered_no_gaps (never on a "
         "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "

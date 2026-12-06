@@ -1,6 +1,7 @@
 """`loom skill list | show | diff | check | save | publish | reject | archive | delete |
-pull | status`: read the skills a server holds, check a folder, save one as a draft,
-decide a revision, delete a revision or a whole skill, and write a skill to a folder.
+pull | status | usage`: read the skills a server holds, check a folder, save one as a
+draft, decide a revision, delete a revision or a whole skill, write a skill to a folder,
+and report which revisions were fetched.
 
 `list` prints the catalog `skill.list` answers. `show` prints one skill as `skill.get`
 answers it: the server's notice, `SKILL.md`, then the files beside it. Exit 0 when the
@@ -46,6 +47,9 @@ the op answered, 1 when there is no such skill or revision to plan for, 2 when
 server answers it, and `list` names the namespaces whose skills no session of the
 caller is listed. A server that answers neither field prints neither.
 
+`usage` prints which revisions of a namespace's skills were fetched and which skills
+are stale, in the server's sentences (`loom.cli_skill_usage`).
+
 `pull` writes a revision to a folder beside a lock file and `status` compares such
 folders with what the server serves (`loom.cli_skill_pull`). `check`, `save` and `diff`
 refuse a pulled folder whose namespace token was replaced, before any request: its text
@@ -84,7 +88,8 @@ LISTING_DESCRIPTION_CHARS = 96
 
 _GROUP_HELP = """List and read the skills a Loom server holds, check a skill folder against
 its package rules, save one as a draft, publish, reject or archive it, delete a
-revision or a whole skill, and write a published skill to a folder.
+revision or a whole skill, write a published skill to a folder, and report which
+revisions were fetched.
 
   loom skill list
   loom skill show loom --builtin
@@ -95,6 +100,7 @@ revision or a whole skill, and write a published skill to a folder.
   loom skill delete team/deploy-notes --revision 2
   loom skill pull team/deploy-notes --to skills
   loom skill status skills
+  loom skill usage team
 """
 
 _LIST_HELP = """List skills: the ones your namespaces hold, then the ones built into the
@@ -278,7 +284,8 @@ def _caller_flags(p: Any) -> None:
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "skill",
-        help="list and read the server's skills, check a folder, save, decide, delete and pull",
+        help="list and read the server's skills, check a folder, save, decide, delete, pull "
+        "and report fetches",
         description=_GROUP_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -338,10 +345,11 @@ def add_parser(sub: Any) -> None:
     delete.add_argument("--apply", action="store_true", help="delete (default: only read)")
     _caller_flags(delete)
     _add_review_parsers(actions)
-    # Imported here: the module takes its helpers from this one.
-    from loom import cli_skill_pull
+    # Imported here: the modules take their helpers from this one.
+    from loom import cli_skill_pull, cli_skill_usage
 
     cli_skill_pull.add_parsers(actions)
+    cli_skill_usage.add_parsers(actions)
 
 
 def _add_review_parsers(actions: Any) -> None:
@@ -1141,7 +1149,7 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
 
 def run(args: argparse.Namespace, server: str | None) -> int:
     """Run `loom skill <action>`; a request that fails raises, as every command's does."""
-    from loom import cli_skill_pull
+    from loom import cli_skill_pull, cli_skill_usage
 
     actions = {
         "list": _list,
@@ -1155,5 +1163,6 @@ def run(args: argparse.Namespace, server: str | None) -> int:
         "delete": _delete,
         "pull": cli_skill_pull.pull,
         "status": cli_skill_pull.status,
+        "usage": cli_skill_usage.usage,
     }
     return actions[args.action](args, server)

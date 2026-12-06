@@ -64,6 +64,22 @@ async def namespace_acts(
     return rows
 
 
+async def usage_acts(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Every act on every skill of one namespace as a usage report folds it: what a
+    listing reads, and the operation names each row stored. Without text, by name and
+    `seq`."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"SELECT {_LIST_COLUMNS}, op_names FROM loom.skills "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "ORDER BY name, seq",
+        params={"org": org, "ns": namespace},
+    )
+    return rows
+
+
 async def last_acts_but(
     org: str,
     namespaces: list[str],
