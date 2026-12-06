@@ -906,8 +906,8 @@ async def test_a_stored_rebuild_keeps_the_notes_its_lookup_recorded(
 async def test_a_merge_commit_that_names_another_pr_marks_the_stale_row(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A rebuild stored under another PR's key leaves the stale row unreplaced: it is marked,
-    so the next read builds nothing."""
+    """A merge commit whose subject names another PR is no build of this row: nothing is
+    built, the stale row is marked, and the next read builds nothing."""
     repo = demo["repo"]
     repo.stored = stale = await _stale_row(demo)
 
@@ -918,13 +918,32 @@ async def test_a_merge_commit_that_names_another_pr_marks_the_stale_row(
     monkeypatch.setattr(review_brief_sources, "mirror_commit_facts", _names_43)
     out, notes = await _read()
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-    assert notes == [STALE, "code.review_brief: rebuilt_for_another_pr (43)"]
-    built, marker = (r for _t, [r] in repo.inserted)
-    assert (built["pr_number"], marker["pr_number"]) == (43, 42)
+    assert notes == [STALE, "code.review_brief: brief_missing"]
+    [(_table, [marker])] = repo.inserted
+    assert (marker["pr_number"], marker["merge_sha"]) == (42, DEMO_SHA)
     assert marker["version"] == stale["version"] + 1
     repo.stored = marker
     again, _ = await _read()
-    assert again.source == "precomputed" and len(repo.inserted) == 2 and len(demo["mirror"]) == 1
+    assert again.source == "precomputed" and len(repo.inserted) == 1 and len(demo["mirror"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stale_brief_names_its_cause_when_the_build_filled_the_note_cap(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.observability import degradations
+
+    demo["repo"].stored = await _stale_row(demo)
+
+    async def _noisy_miss(git_dir: str, merge_sha: str, **kw: Any) -> Any:
+        for i in range(12):
+            degradations.partial("git_mirror", f"read_{i}", "a test note")
+        return None
+
+    monkeypatch.setattr(review_brief_sources, "mirror_commit_facts", _noisy_miss)
+    out, notes = await _read()
+    assert out.source == "precomputed" and notes[0] == STALE
+    assert notes[1] == "git_mirror: read_0 (a test note)"
 
 
 @pytest.mark.asyncio
@@ -1160,12 +1179,3 @@ def test_sdk_body_is_unchanged_unless_store_is_false() -> None:
         "sections": [],
         "store": False,
     }
-
-
-def test_a_stale_brief_names_its_cause_when_the_build_filled_the_note_cap() -> None:
-    from server.observability import degradations
-
-    built = [f"git_mirror: read_{i}" for i in range(16)]
-    with degradations.scoped():
-        h._stale_served({}, h.REBUILD_FAILED, built)
-        assert degradations.current()[0] == STALE

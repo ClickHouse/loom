@@ -323,8 +323,8 @@ async def _rebuild(
     """Build a stored brief of an older payload version again at `sha`, its row's key (an
     open PR's head or the merge commit), and store it in its place, at most once per row
     and version; docs/features/code-index/history-and-prs.md says when the stored one is
-    served instead. A merged row is built from its own merge commit alone, so the build
-    lands on the row's key."""
+    served instead. A merged row is built from its PR number and its own merge commit, so
+    the build lands on the row's key."""
     from server.code.domain.index.repos import repo_for_namespace
 
     pr_number = int(stale.get("pr_number") or 0)
@@ -345,7 +345,7 @@ async def _rebuild(
                 org,
                 ns,
                 is_open=is_open,
-                pr_number=pr_number if is_open else 0,
+                pr_number=pr_number,
                 sha=sha,
                 store=True,
             )
@@ -354,14 +354,10 @@ async def _rebuild(
             degradations.partial("code.review_brief", "brief_missing", e)
             fresh = None
         span_attrs(sp, results=int(fresh is not None))
-        built_pr = int((fresh or {}).get("pr_number") or 0)
-        other = fresh is not None and built_pr != pr_number
-        if other:  # the commit names another PR: the stale row stays as it is, and is marked
-            degradations.partial("code.review_brief", "rebuilt_for_another_pr", built_pr)
         notes = degradations.current() or [
             "code.review_brief: " + ("brief_unstored" if fresh is not None else "brief_missing")
         ]
-    if fresh is not None and fresh.get("stored", True) and not other:
+    if fresh is not None and fresh.get("stored", True):
         degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
         return fresh, source
     try:
@@ -669,21 +665,25 @@ async def _build_on_miss(
 async def _mirror_facts(
     repo: CodeRepo, org: str, ns: str, cfg: Any, *, pr_number: int, merge_sha: str
 ) -> dict[str, Any] | None:
-    """The merge commit the mirror names for the PR (or the PR the merge
-    commit names); None on a miss, a merge the indexed head does not contain (the
-    mirror's branch runs ahead of an index of an older commit), a git failure (a miss,
-    logged) or no mirror here."""
+    """The facts of the named merge commit, or of the merge the mirror names for the PR
+    when no commit is named; None on a miss, a commit whose subject names another PR than
+    the one asked for, a merge the indexed head does not contain (the mirror's branch runs
+    ahead of an index of an older commit), a git failure (a miss, logged) or no mirror
+    here."""
     git_dir, gap = await history_dir(cfg)
     if gap:
         logger.info("code.review_brief: mirror lookup for PR %s skipped: %s", pr_number, gap)
         return None
     try:
-        if pr_number:
+        if merge_sha:  # a named commit is the exact key; a PR number is looked up by subject
+            facts = await review_brief_sources.mirror_commit_facts(git_dir, merge_sha)
+        else:
             facts = await review_brief_sources.mirror_merge_facts(
                 git_dir, cfg.git_branch, pr_number
             )
-        else:
-            facts = await review_brief_sources.mirror_commit_facts(git_dir, merge_sha)
+        if facts and pr_number and int(facts.get("pr_number") or 0) != pr_number:
+            logger.info("code.review_brief: %s names another PR than %s", merge_sha[:12], pr_number)
+            return None
         if facts and not await history_bound.holds(repo, org, ns, git_dir, str(facts["merge_sha"])):
             return None
         return facts
