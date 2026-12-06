@@ -468,6 +468,34 @@ async def test_a_refused_copy_whose_text_returns_to_the_stored_one_drops_its_ref
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["timeout", "unsupported"])
+async def test_a_copy_whose_read_for_its_keys_goes_unanswered_returns_to_access_checks(
+    world, reason
+) -> None:
+    """Fails when a stored snapshot copy without the keys, whose full read the worker
+    answers with a timeout or unsupported, is read in full again on every turn instead
+    of having its access checked, or when it is retired for it."""
+    world.stored, world.unnamed = {_uri("doc:one")}, {_uri("doc:one")}
+    world.src = _source(ids=("doc:one",))
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+    entry = {
+        "sha": _sha("text of doc:one"),
+        "copied_at": old.isoformat(),
+        "verified_at": old.isoformat(),
+    }
+    world.worker.refusals["doc:one"] = reason
+    result, _ = await world.turn({WORKER_COPIES: {resource_digest("doc:one"): entry}})
+    assert world.worker.calls == [("copy", "doc:one")] and not world.retired
+    kept = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    assert source_sync_worker._REFUSED_AT in kept
+
+    del world.worker.refusals["doc:one"]
+    world.worker.calls.clear()
+    await world.turn({WORKER_COPIES: result.kind_state[WORKER_COPIES]})
+    assert world.worker.calls == [("check", "doc:one")] and not world.retired
+
+
+@pytest.mark.asyncio
 async def test_an_access_check_does_not_move_the_copy_time(world) -> None:
     """Fails when a check, which reads no text, moves `copied_at`: a search hit serves it
     as how old the copy's text is at most."""

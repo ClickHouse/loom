@@ -386,7 +386,7 @@ class _Turn:
         try:
             answer = await self._ask(copy.item, content=content)
         except WorkerReadRefused as refusal:
-            await self._refused(copy, refusal, asked)
+            await self._refused(copy, refusal, asked, content=content)
             return
         if isinstance(answer, WorkerReading):
             if await self._write(copy, answer):
@@ -430,7 +430,9 @@ class _Turn:
             self._retry_later(copy, asked, resource_word=True)
             self.result.note = "copy_unconfirmable"
 
-    async def _refused(self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime) -> None:
+    async def _refused(
+        self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime, *, content: bool
+    ) -> None:
         reason, result = refusal.reason, self.result
         if result.status != "ok":
             # A request in flight beside it already ended the turn: that refusal stands, the
@@ -472,6 +474,11 @@ class _Turn:
         if reason in ("timeout", "unsupported"):
             result.complete = False
             result.note = reason
+            if copy.stored and content and not copy.named:
+                # The read for the keys alone went unanswered: the copy goes back to its
+                # access checks, and a refresh copy waits its interval, as when the store
+                # refuses the text.
+                copy.entry[_REFUSED_AT] = asked.isoformat()
             if not copy.stored:
                 self._retry_later(copy, asked, resource_word=False)
             elif reason == "unsupported" and not copy.confirmed_within(_lapsing(), asked):

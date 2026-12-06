@@ -537,13 +537,14 @@ the copy again (`knowledge.upsert` embeds every write, unchanged text included).
 copy whose resource changed upstream since it was copied takes the current text on that
 read, and its `copied_at` moves. A source with more such copies than the bound takes several
 passes, its turns marking `pass bound reached` (the dashboard's Incomplete) meanwhile. A
-copy whose rewrite the store refuses keeps its older text, and its entry records
-`refused_at`: while that is newer than its `copied_at`, it is read again at its refresh
-interval from the refusal, never on every turn, and a snapshot's is not read again for the
-keys alone; a `refused_at` older than `copied_at` (an older build read the copy since, which
-moves `copied_at` and keeps the entry) is ignored. The entry's `copied_at` is when the
-stored text last matched the worker's, which an access check never moves; a search hit
-serves it as the copy's `synced_from.synced_at`. A process runs up to
+copy whose rewrite the store refuses, or whose read for the keys the worker answers with a
+timeout or `unsupported`, keeps its older text, and its entry records `refused_at`: while
+that is newer than its `copied_at`, it is read again at its refresh interval from the
+refusal, never on every turn, and a snapshot's is not read again for the keys alone; a
+`refused_at` older than `copied_at` (an older build read the copy since, which moves
+`copied_at` and keeps the entry) is ignored. The entry's `copied_at` is when the stored text
+last matched the worker's, which an access check never moves; a search hit serves it as the
+copy's `synced_from.synced_at`. A process runs up to
 `knowledge_source_worker_turn_concurrency` worker sources' turns at once (default 1, one
 after another), and a turn sends up to `knowledge_source_worker_copy_concurrency` copies and
 checks at once (default 1, one at a time), in one channel share per worker of the two
