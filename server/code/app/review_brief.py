@@ -20,7 +20,11 @@ from server.code.api.models_conventions import CodeSettingFactsInput
 from server.code.api.models_history import CodeBlameRangeInput, CodeSymbolHistoryInput
 from server.code.api.models_review import CodeReviewBriefOutput
 from server.code.api.models_symbol import CodeImpactInput
-from server.code.api.models_testing import CodeCoverageClaimInput, CodeTestHomeInput
+from server.code.api.models_testing import (
+    CodeCoverageClaimInput,
+    CodeTestGateInput,
+    CodeTestHomeInput,
+)
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -52,12 +56,14 @@ async def call_code_op(op: str, body: dict[str, Any]) -> dict[str, Any]:
     from server.code.app.coverage import handle_code_coverage_claim, handle_code_test_home
     from server.code.app.settings import handle_code_setting_facts
     from server.code.app.symbol import handle_code_impact
+    from server.code.app.symbol.gate import handle_code_test_gate
     from server.code.app.symbol_history import handle_code_symbol_history
 
     table: dict[str, tuple[Any, Any]] = {
         "code.impact": (CodeImpactInput, handle_code_impact),
         "code.coverage_claim": (CodeCoverageClaimInput, handle_code_coverage_claim),
         "code.test_home": (CodeTestHomeInput, handle_code_test_home),
+        "code.test_gate": (CodeTestGateInput, handle_code_test_gate),
         "code.setting_facts": (CodeSettingFactsInput, handle_code_setting_facts),
         "code.symbol_history": (CodeSymbolHistoryInput, handle_code_symbol_history),
         "code.blame_range": (CodeBlameRangeInput, handle_code_blame_range),

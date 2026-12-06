@@ -409,6 +409,17 @@ at most eight sites, outside the methods of its own class (the
 its head's, which the index rows are not at, so its brief collapses nothing. The
 section's `note` gives both counts.
 
+The first `tests` row, `kind: "run_first"`, names the tests to run first: the first five
+tests `code.test_gate` lists for the PR's diff, in its order, so every test that says
+`must_run` comes before a lead and the strongest evidence comes first. Files that share a
+run command, or a directory and a name up to the first dot (a case's script and its
+expected output), are one test, listed once with every file in `test_paths`. Each test
+carries the gate's `why`, `evidence`, `run` and `must_run` for its first file. `left_out`
+counts the test files the gate holds under none of the five, the leads it cut included, and
+`must_run_left_out` how many of them say `must_run`; `code.test_gate` lists them all. The
+row is advice no verdict rests on: a read of the gate that raised keeps the brief unstored,
+and a gate that lists no test leaves the row out.
+
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier
 by repository path, and `tests_at_tier`, how many tests of that tier the claim listed (it

@@ -64,7 +64,7 @@ from server.code.app.index.review_brief import (
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
-from server.code.domain.index.test_gate import is_test_path
+from server.code.domain.index.test_gate import is_test_path, run_first
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -149,7 +149,9 @@ async def build_brief(
 
     ranges = deleted_ranges(facts, src_only=is_graphed_path)
 
-    tests_t = _tests_section(call, inp, names[:MAX_COVERAGE_SYMBOLS], setting_names, stems)
+    tests_t = _tests_section(
+        call, inp, names[:MAX_COVERAGE_SYMBOLS], setting_names, stems, paths=paths
+    )
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
     defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
     history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
@@ -730,6 +732,8 @@ async def _tests_section(
     names: list[str],
     setting_names: list[str],
     stems: list[str],
+    *,
+    paths: list[str],
 ) -> dict[str, Any]:
     base = {"org": inp.org, "namespace": inp.ns}
     subjects = [("symbol", n) for n in names] + [
@@ -754,8 +758,12 @@ async def _tests_section(
                 },
             )
         )
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    rows: list[dict[str, Any]] = []
+    (results, (first, advice_failed)) = await asyncio.gather(
+        asyncio.gather(*tasks, return_exceptions=True), _run_first_row(call, inp, paths)
+    )
+    # The tests to run first are advice no verdict rests on, first so a token budget trims
+    # them last
+    rows: list[dict[str, Any]] = [first] if first else []
     causes: list[str] = []
     left = 0  # claims an op refused to read: a cap
     epistemic = "lower_bound"
@@ -785,13 +793,12 @@ async def _tests_section(
         )
     # The home is advice no verdict rests on: a read of it that raised only keeps the
     # brief unstored, and a refused one leaves the row out
-    home_failed: list[str] = []
     if home_wanted:
         res = results[-1]
         if isinstance(res, BaseException):
             if not refused(res):
                 degradations.partial("code.review_brief", "test_home_failed", res)
-                home_failed.append(failure_cause("test_home", res))
+                advice_failed.append(failure_cause("test_home", res))
         else:
             rows.append(
                 {
@@ -805,7 +812,8 @@ async def _tests_section(
                     "next_free_stateless_number": int(res.get("next_free_stateless_number") or 0),
                 }
             )
-    if rows and all(r.get("epistemic") == "exact" for r in rows if r.get("kind") != "home"):
+    claims = [r for r in rows if r.get("kind") in ("symbol", "setting")]
+    if rows and all(r.get("epistemic") == "exact" for r in claims):
         epistemic = "exact"
     out = section(
         SERVED,
@@ -813,10 +821,47 @@ async def _tests_section(
         epistemic=epistemic,
         causes=causes,
         rows=rows,
-        failed=[*causes, *home_failed],  # every cause here is a read that raised
+        failed=[*causes, *advice_failed],  # every cause here is a read that raised
     )
     _cut(out, NOT_CLAIMED, left)
     return out
+
+
+async def _run_first_row(
+    call: CallOp, inp: BriefInputs, paths: list[str]
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """(the `run_first` row of the tests section, the read of it that raised): the first
+    tests code.test_gate lists for the PR's diff (`run_first`), None when it lists none. The
+    diff is read as written: a merged PR's new side is the merge, which the index holds. A
+    read that raised only keeps the brief unstored, and a refused one leaves the row out."""
+    if not (paths or inp.diff):
+        return None, []
+    try:
+        gate = await call(
+            "code.test_gate",
+            {
+                "org": inp.org,
+                "namespace": inp.ns,
+                "files": paths[:IMPACT_SEED_FILES],  # code.test_gate's cap too
+                "diff": inp.diff[:MAX_DIFF_CHARS],
+            },
+        )
+    except Exception as e:  # noqa: BLE001 — the tests to run first are advice
+        if refused(e):
+            return None, []
+        degradations.partial("code.review_brief", "test_gate_failed", e)
+        return None, [failure_cause("test_gate", e)]
+    tests = list(gate.get("tests") or [])
+    unnamed = int(gate.get("tests_unnamed") or 0)
+    if not (tests or unnamed):
+        return None, []
+    picked = run_first(
+        tests,
+        tests_total=int(gate.get("tests_total") or 0),
+        must_run_total=int(gate.get("must_run_total") or 0),
+        tests_unnamed=unnamed,
+    )
+    return {"kind": "run_first", **picked}, []
 
 
 async def _settings_section(

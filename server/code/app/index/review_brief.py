@@ -24,9 +24,11 @@ tokens, truncated}`:
                 weekly fan-in; the wiring the PR adds that nothing but a registry
                 or its own class reaches (`WIRING_KINDS`) is a count per kind in
                 `collapsed`, not a row, and is claimed like any other row;
-- `tests`     — a coverage claim per touched function and setting, with the
-                claim's strongest evidence tier and only the tests of that tier,
-                and the test file this PR's fingerprint belongs in;
+- `tests`     — the first tests code.test_gate lists for the diff, one per test
+                with the reason it is there and how many were left out; a coverage
+                claim per touched function and setting, with the claim's strongest
+                evidence tier and only the tests of that tier; and the test file this
+                PR's fingerprint belongs in;
 - `settings`  — the facts of every setting the diff declares, changes in the
                 history file or uses in a new stateless test;
 - `history`   — each touched function's regression record;

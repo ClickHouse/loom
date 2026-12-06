@@ -225,6 +225,8 @@ async def _call(op: str, body: dict[str, Any]) -> dict[str, Any]:
             "tests_total": 2 if covered else 0,
             "epistemic": "lower_bound",
         }
+    if op == "code.test_gate":
+        return {"tests": [], "tests_total": 0, "must_run_total": 0, "tests_unnamed": 0}
     if op == "code.test_home":
         return {
             "verdict": "add_case_to",

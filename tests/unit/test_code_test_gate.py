@@ -219,6 +219,64 @@ def test_each_row_says_whether_its_test_is_tied_to_the_change_or_to_its_file() -
     assert [(r["why"], r["must_run"]) for r in few.tests] == [("file_neighbor", False)]
 
 
+def _gate_row(path: str, why: str, must_run: bool) -> dict[str, Any]:
+    run, unknown = tg.run_command_for(path)
+    return {
+        "test_path": path,
+        "why": why,
+        "evidence": f"{why} evidence",
+        "run": run,
+        "run_unknown": unknown,
+        "must_run": must_run,
+    }
+
+
+def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
+    """A case's script and its expected output are one test, as are the files of one run
+    command, under the stronger row; the list stops at `limit` and counts the test files it
+    leaves out."""
+    rows = [
+        _gate_row("tests/cases/a.expected", "changed_test", True),
+        {**_gate_row("tests/cases/a.sh", "changed_test", True), "run": "sh tests/cases/a.sh"},
+        _gate_row("src/x/tests/check_x.cpp", "static_call", True),
+        _gate_row("pkg/store/store_test.go", "coverage", True),
+        _gate_row("pkg/store/load_test.go", "test_map", False),
+        _gate_row("tests/unit/test_b.py", "stem_partner", False),
+        _gate_row("tests/unit/test_c.py", "test_map", False),
+    ]
+    out = tg.run_first(rows, tests_total=7, must_run_total=4, tests_unnamed=3, limit=3)
+    assert [(t["test_path"], t["why"], t["must_run"]) for t in out["tests"]] == [
+        ("tests/cases/a.expected", "changed_test", True),
+        ("src/x/tests/check_x.cpp", "static_call", True),
+        ("pkg/store/store_test.go", "coverage", True),
+    ]
+    # the expected output's test is run by its script's command
+    assert out["tests"][0]["test_paths"] == ["tests/cases/a.expected", "tests/cases/a.sh"]
+    assert out["tests"][0]["run"] == "sh tests/cases/a.sh" and not out["tests"][0]["run_unknown"]
+    assert out["tests"][2]["run"] == "go test ./pkg/store/" and out["tests"][2]["test_paths"] == [
+        "pkg/store/store_test.go",
+        "pkg/store/load_test.go",
+    ]
+    # a test of one file names no `test_paths`
+    assert "test_paths" not in out["tests"][1] and out["tests"][1]["run_unknown"]
+    # 5 of the 7 rows are listed; the 3 cut leads are left out too
+    assert out["left_out"] == 5 and out["must_run_left_out"] == 0
+    # with the list shorter than the must-run tests, the rest are counted
+    one = tg.run_first(rows, tests_total=7, must_run_total=4, tests_unnamed=0, limit=1)
+    assert one["left_out"] == 5 and one["must_run_left_out"] == 2
+    # two tests of one name with different commands stay two
+    pair = [
+        _gate_row("web/a.test.ts", "coverage", True),
+        _gate_row("web/a.spec.ts", "coverage", True),
+    ]
+    assert len(tg.run_first(pair, tests_total=2, must_run_total=2, tests_unnamed=0)["tests"]) == 2
+    assert tg.run_first([], tests_total=0, must_run_total=0, tests_unnamed=4) == {
+        "tests": [],
+        "left_out": 4,
+        "must_run_left_out": 0,
+    }
+
+
 def test_a_one_hop_row_whose_test_uses_no_touched_definition_is_a_lead() -> None:
     """A test double that overrides the change and a call of the function a touched nested
     function is defined in are one hop away and not `direct`: they come after the direct

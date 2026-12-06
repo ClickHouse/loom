@@ -583,6 +583,30 @@ class _Calls:
                 "tests_total": 4523 if covered else 0,
                 "epistemic": "lower_bound",
             }
+        if op == "code.test_gate":
+            return {
+                "tests": [
+                    {
+                        "test_path": "tests/integration/test_parts/test.py",
+                        "why": "static_call",
+                        "evidence": "test_load reaches the change in 1 hop(s)",
+                        "run": "pytest tests/integration/test_parts",
+                        "run_unknown": False,
+                        "must_run": True,
+                    },
+                    {
+                        "test_path": "tests/integration/test_parts/__init__.py",
+                        "why": "test_map",
+                        "evidence": "test map (pr_cooccurrence), confidence 0.70",
+                        "run": "pytest tests/integration/test_parts",
+                        "run_unknown": False,
+                        "must_run": False,
+                    },
+                ],
+                "tests_total": 2,
+                "must_run_total": 1,
+                "tests_unnamed": 6,
+            }
         if op == "code.test_home":
             return {
                 "verdict": "add_case_to",
@@ -781,8 +805,31 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     assert secs["symbols"]["verdict"] == "touched" and secs["symbols"]["causes"] == [
         "treesitter_only"
     ]
-    # tests: a claim per symbol and per setting, then the home; Settings::dump is uncovered
-    kinds = [(r["kind"], r["subject"]) for r in secs["tests"]["rows"]]
+    # tests: the tests to run first, a claim per symbol and per setting, then the home;
+    # Settings::dump is uncovered
+    first = secs["tests"]["rows"][0]
+    assert first == {
+        "kind": "run_first",
+        "tests": [
+            {
+                "test_path": "tests/integration/test_parts/test.py",
+                "run": "pytest tests/integration/test_parts",
+                "run_unknown": False,
+                "why": "static_call",
+                "evidence": "test_load reaches the change in 1 hop(s)",
+                "must_run": True,
+                "test_paths": [
+                    "tests/integration/test_parts/test.py",
+                    "tests/integration/test_parts/__init__.py",
+                ],
+            }
+        ],
+        "left_out": 6,
+        "must_run_left_out": 0,
+    }
+    gate_body = next(b for op, b in calls.calls if op == "code.test_gate")
+    assert gate_body["diff"] == _inputs().diff and "src/Core/Settings.cpp" in gate_body["files"]
+    kinds = [(r["kind"], r.get("subject")) for r in secs["tests"]["rows"][1:]]
     assert ("symbol", "DB::MergeTreeData::loadDataParts") in kinds and (
         "setting",
         "new_flag",
@@ -791,7 +838,7 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     assert secs["tests"]["verdict"] == "uncovered"
     # a claim row keeps its strongest tier and that tier's tests by path; the grep total
     # of every tier is not carried
-    claim = secs["tests"]["rows"][kinds.index(("symbol", "DB::MergeTreeData::loadDataParts"))]
+    claim = secs["tests"]["rows"][1:][kinds.index(("symbol", "DB::MergeTreeData::loadDataParts"))]
     assert claim["strongest_tier"] == "exact_scoped" and claim["tests_at_tier"] == 2
     assert claim["tests"] == [
         "tests/queries/0_stateless/02994_parts.sql",
@@ -1004,9 +1051,16 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_test_home_decides_no_verdict() -> None:
-    """The test home is advice: a read of it that raised or was refused leaves a settled
-    brief settled, and one that raised keeps the brief unstored."""
+@pytest.mark.parametrize(
+    ("op", "kind", "cause"),
+    [("code.test_home", "home", "test_home"), ("code.test_gate", "run_first", "test_gate")],
+)
+async def test_the_test_home_and_the_tests_to_run_first_decide_no_verdict(
+    op: str, kind: str, cause: str
+) -> None:
+    """The test home and the tests to run first are advice: a read of one that raised or
+    was refused leaves a settled brief settled, and one that raised keeps the brief
+    unstored."""
     from server.core.errors import ValidationError
 
     async def build(fail: set[str], error: type[Exception] = RuntimeError) -> dict[str, Any]:
@@ -1020,12 +1074,12 @@ async def test_the_test_home_decides_no_verdict() -> None:
 
     base = await build(set())
     assert rb.brief_verdict(base) == ("covered_no_gaps", [])
-    assert any(r["kind"] == "home" for r in base["tests"]["rows"])
-    for error, failed in ((RuntimeError, ["tests:test_home:RuntimeError"]), (ValidationError, [])):
-        secs = await build({"code.test_home"}, error)
+    assert any(r["kind"] == kind for r in base["tests"]["rows"])
+    for error, failed in ((RuntimeError, [f"tests:{cause}:RuntimeError"]), (ValidationError, [])):
+        secs = await build({op}, error)
         assert rb.brief_verdict(secs) == ("covered_no_gaps", [])
         assert rb.failed_reads(secs) == failed
-        assert not any(r["kind"] == "home" for r in secs["tests"]["rows"])
+        assert not any(r["kind"] == kind for r in secs["tests"]["rows"])
 
 
 @pytest.mark.asyncio
@@ -3544,6 +3598,7 @@ def _merge_reads(monkeypatch: pytest.MonkeyPatch, tracker: Any) -> None:
         ("symbol_stats", "code_index: fan_in_unread (TimeoutError)"),
         ("code.coverage_claim", "code.review_brief: coverage_claim_failed (RuntimeError)"),
         ("code.test_home", "code.review_brief: test_home_failed (RuntimeError)"),
+        ("code.test_gate", "code.review_brief: test_gate_failed (RuntimeError)"),
         ("code.setting_facts", "code.review_brief: setting_facts_failed (RuntimeError)"),
         ("code.symbol_history", "code.review_brief: symbol_history_failed (RuntimeError)"),
         ("code.blame_range", "code.review_brief: blame_range_failed (RuntimeError)"),

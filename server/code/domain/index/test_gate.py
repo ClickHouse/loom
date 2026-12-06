@@ -247,6 +247,80 @@ def _links_to(roots: set[str], names: dict[str, str]) -> list[str]:
     return sorted(names[r] for r in roots if r in names)[:_LINKS_SHOWN]
 
 
+# Tests a brief names to run first (`run_first`).
+# not a setting: the length of the list the brief's readers asked for
+RUN_FIRST = 5
+
+
+def _stem_key(path: str) -> str:
+    """A test file's directory and its name up to the first dot: `a.sql` and `a.expected`."""
+    p = PurePosixPath(path)
+    return f"{p.parent}/{p.name.split('.', 1)[0]}"
+
+
+def _test_groups(tests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The gate's rows as tests, in their order: rows that share a run command are one
+    test, and a row with none joins a test of its directory and name (`_stem_key`, a case's
+    expected output beside its script), as one with a command joins such rows that have
+    none. Rows with different commands are never one test."""
+    groups: list[dict[str, Any]] = []
+    for r in tests:
+        run, stem = str(r.get("run") or ""), _stem_key(str(r["test_path"]))
+        group = next(
+            (
+                g
+                for g in groups
+                if (run and g["run"] == run) or (stem in g["stems"] and not (run and g["run"]))
+            ),
+            None,
+        )
+        if group is None:
+            groups.append({"run": run, "stems": {stem}, "rows": [r]})
+            continue
+        group["run"] = group["run"] or run
+        group["stems"].add(stem)
+        group["rows"].append(r)
+    return groups
+
+
+def run_first(
+    tests: list[dict[str, Any]],
+    *,
+    tests_total: int,
+    must_run_total: int,
+    tests_unnamed: int,
+    limit: int = RUN_FIRST,
+) -> dict[str, Any]:
+    """The first `limit` tests of a gate's `tests` rows (`_test_groups`), in the gate's
+    order: every `must_run` row first, the strongest evidence first. A test carries its
+    first row's path, `why`, `evidence` and `must_run`, and its run command. `left_out`
+    counts the gate's test files under no listed test, the leads it cut included, and
+    `must_run_left_out` those of them that say `must_run`; `tests_total`, `must_run_total`
+    and `tests_unnamed` are the gate's counts of the rows `tests` was cut from."""
+    listed = _test_groups(tests)[: max(0, limit)]
+    shown = [r for g in listed for r in g["rows"]]
+    return {
+        "tests": [
+            {
+                "test_path": g["rows"][0]["test_path"],
+                "run": g["run"],
+                "run_unknown": not g["run"],
+                "why": g["rows"][0]["why"],
+                "evidence": g["rows"][0].get("evidence") or "",
+                "must_run": bool(g["rows"][0].get("must_run")),
+                **(
+                    {"test_paths": [r["test_path"] for r in g["rows"]]}
+                    if len(g["rows"]) > 1
+                    else {}
+                ),
+            }
+            for g in listed
+        ],
+        "left_out": max(0, tests_total + tests_unnamed - len(shown)),
+        "must_run_left_out": max(0, must_run_total - sum(1 for r in shown if r.get("must_run"))),
+    }
+
+
 def link_state(run: dict[str, Any] | None, linked: bool) -> str:
     """What the index knows of one definition's tests: what a verified coverage run
     measured of it when there is one (`executed`, `unexecuted`), else whether a call
