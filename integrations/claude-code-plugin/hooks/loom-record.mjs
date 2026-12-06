@@ -82,7 +82,7 @@ import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
 import { readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
-import { endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
+import { countsRuns, endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 
 /** The scripts each event records with, in the order they start. At
@@ -254,19 +254,10 @@ async function hook(script, event, client) {
   const names = rows.map((row) => row.script);
   const waits = rows.map((row) => row.waitMs);
   const waited = names.length ? run(raw, names, payload, waits) : null;
-  // The runs of a shell command, failed or not, where the session's end may
-  // store their counts and a prompt reads the row: `notesOn` in the library,
-  // read here first to leave it unloaded. With no credential neither
-  // happens, and no state is written: the session's start has marked it.
-  if (
-    event.startsWith("PostToolUse") &&
-    payload.tool_name === "Bash" &&
-    process.platform !== "win32" &&
-    planeEnabled("memory") &&
-    testReportOn() &&
-    envSwitch("LOOM_SESSION_MEMORY", true) &&
-    (agentMode() || resolveToken())
-  ) {
+  // The runs of a shell command, failed or not, where the session's commands
+  // are counted for the command conventions (`countsRuns`), asked here to
+  // leave the library unloaded where they are not.
+  if (event.startsWith("PostToolUse") && payload.tool_name === "Bash" && countsRuns()) {
     const { noteRuns } = await import("../lib/command-flags.mjs");
     noteRuns(payload.session_id, commandText(payload.tool_input), payload.cwd);
   }
@@ -277,7 +268,7 @@ async function hook(script, event, client) {
     spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
   } else if (event === "SessionEnd") {
     // No copy runs with no credential, so loom-session-memory does not remove
-    // the command conventions mark of a session that started with none.
+    // the command conventions state of a session that lost its own.
     (await import("../lib/command-flags.mjs")).endFlags(payload.session_id);
   }
   const answer = waited ? mergedAnswer(event, await waited) : null;

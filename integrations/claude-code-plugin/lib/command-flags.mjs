@@ -5,10 +5,11 @@
 // runs it again with the flag.
 //
 // It is counted from the session's shell commands, with no model call, in a
-// Claude Code session on a POSIX host (`flagsOn`). The launcher
-// (hooks/loom-record.mjs) notes the runs of each shell command in the
-// session's private state (`noteRuns`), from the prompt that read the
-// repository's row on, in a session whose end can store them (`notesOn`).
+// Claude Code session on a POSIX host (`conventionsOn`). A session is counted
+// only while it holds the state its start wrote (`startFlags`): one whose
+// state is not there, or was removed, stores nothing. The launcher
+// (hooks/loom-record.mjs) notes the runs of each shell command in that state
+// (`noteRuns`), from the prompt that read the repository's row on.
 // hooks/loom-prompt-pack.mjs reads that one memory row by its key beside a
 // bug report's search and prints a line for at most two of its pairs under
 // the pointers (`flagsLine`). At the session's end
@@ -30,7 +31,9 @@
 // outside quotes but for a redirect between descriptors or to the null
 // device, and has 24 words at most. After a `cd` to one plain path the runs
 // are that folder's (`dir`); after any other `cd`, a `pushd` or a `popd` the
-// rest of the call is not read.
+// rest of the call is not read. A run is noted where its folder is the
+// checkout's own (`place`): in the checkout of the row the session read, and
+// in no other checkout under it.
 //
 // The program is the first word after the variable assignments: a bare name
 // with no dot, or the module of `python -m` or `pypy -m`, where the
@@ -58,25 +61,20 @@
 // The run may have been in a shape this does not read, with the flag. Such a
 // program is not counted.
 //
-// The state holds, for each program, a hash of each run's words and, for each
-// of its flags, a hash of the words without the flag, and a hash of each name
-// that is not counted: no other text of a command. What leaves the machine
-// is the program's name, three counts and, for a pair the row hands, the
-// flag's word (a hash of it before), under the repository's id.
+// The state holds, for each program, a hash of each run's folder and words
+// and, for each of its flags, a hash of them without the flag, and a hash of
+// each name that is not counted: no other text of a command. What leaves the
+// machine is the program's name, three counts and the flag's word for a pair
+// the row hands, or a hash of the program's name and that word for any other
+// pair, under the repository's id. The hash has no secret part: who reads the
+// row can try the program's flags against it.
 
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 
-import {
-  agentMode,
-  envSwitch,
-  hookClient,
-  pathUnder,
-  planeEnabled,
-  postBounded,
-  redactSecrets,
-  resolveToken,
-} from "./loom-client.mjs";
+import { pathUnder, redactSecrets } from "./loom-client.mjs";
+import { heldRow, rowPost } from "./repo-row.mjs";
 import {
   LIST_SEPARATORS,
   NO_FILE_REDIRECT,
@@ -85,7 +83,7 @@ import {
   splitOutsideQuotes,
   unquotedText,
 } from "./shell-command.mjs";
-import { testReportOn } from "./test-report.mjs";
+import { conventionsOn, countsRuns } from "./test-report.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
 
 /** The words of `lines`, each a list of words with a space between them. */
@@ -108,10 +106,13 @@ export const OTHER_COMMAND = new Set(
     "cProfile profile pdb trace timeit runpy",
   ),
 );
-// A program that acts outside the checkout, or runs what a file of recipes names.
+// A program that acts outside the checkout, moves or writes the files its
+// operands name, or runs what a file of recipes names.
 export const OUTSIDE = new Set(
   wordList(
-    "git gh hg svn rm rmdir mv dd shred truncate chmod chown kill pkill killall ssh scp rsync",
+    "git gh hg svn rm rmdir mv cp ln install dd shred truncate chmod chown chgrp touch mkdir mktemp unlink link tee",
+    "tar unzip zip gzip gunzip bzip2 xz zstd cpio patch kill pkill killall mount umount crontab shutdown reboot",
+    "ssh scp sftp ftp rsync nc ncat telnet open xdg-open",
     "docker docker-compose podman kubectl helm terraform pulumi ansible ansible-playbook aws gcloud az",
     "vercel netlify heroku fly flyctl firebase serverless systemctl service launchctl curl wget",
     "pip pip3 npm pnpm yarn conda brew apt apt-get twine cargo gem composer go dnf yum",
@@ -126,17 +127,22 @@ export const OUTSIDE = new Set(
 // of these can be counted, whatever its flag does.
 export const REFUSED = wordList(
   "force yes yolo confirm accept approve assume input interact prompt ask auto",
+  "override batch attend agree consent always",
   "hard delete remove purge prune destroy overwrite reset clear clean clobber wipe erase drop zero",
   "truncate create replace discard revert rollback migrat",
+  "kill flush cascade destruct reverse bless nuke undo restore amend rebase squash unlink expunge trash empty",
+  "modify mutate rename merge init record snapshot baseline abort terminate cancel restart",
   "update fix write place correct gen refresh apply noqa format save commit",
   "exec dry run real live plan",
-  "skip only collect stepwise ignore verify check strict unsafe insecure allow disable bypass danger",
-  "bail changed quick exclude select filter",
+  "skip only collect stepwise ignore verif check strict unsafe insecure allow disable bypass danger",
+  "bail changed quick exclude select filter partial subset sample",
+  "suppress lenient permi loose tolera waive exempt",
   "exit fail never warn quiet silent fast test lint valid error continue keep audit sign hook lock lax",
   "cov sandbox privileged trust",
-  "install upgrade prod deploy publish push upload release remote global send submit download fetch pull sync",
-  "pdb watch serve daemon follow open edit wait pause shell",
-  "help version verbose debug trace usage",
+  "install grade prod deploy publish push upload release remote global send submit download fetch pull sync",
+  "public share expose tunnel cloud proxy telemetry notify mail sudo admin system",
+  "pdb watch serve daemon follow open edit wait pause shell reload repl browse gui attach inspect stdin",
+  "help version verbose debug trace usage list print dump",
 );
 
 const PROGRAM = /^[A-Za-z_][\w+-]{0,39}$/;
@@ -172,17 +178,19 @@ const MIN_CONVERGED = 3;
 const MAX_RAN = 30;
 const MAX_VALUE = 4096;
 
-// The session's runs: `{ programs, named, unsure }`, each program's runs in
-// order as `[hash of the words, { flag: hash of the words without it }]`,
+// The session's runs: `{ programs, named }`, each program's runs in order as
+// `[hash of the folder and the words, { flag: hash of them without it }]`,
 // with "" for a flag that stands where it is not counted as added. `named`
-// holds a hash of each name whose program is not counted (`noted`). `unsure`
-// marks a session whose first run of a program may not be among them: it
-// stores nothing.
+// holds a hash of each name whose program is not counted (`noted`). The
+// session's start writes the state with no program (`startFlags`), and a
+// session whose first run of a program may not be among its runs has no
+// state: it stores nothing. The sweep of day-old state files
+// (`sweepStaleStateFiles`) removes the state like any other, and a session
+// that lost it stores nothing either.
 const RUNS = "command-flags";
-// The repository's row as the session read it, in the checkout at `root`:
-// `{ read, root, repo, asked, row }`, with the repository's id and the
-// identity the read named, which the session's end writes to. `row` is null
-// for a miss, and its `pairs` are null for a value that is not `claim`'s text.
+// The repository's row as the session read it (`heldRow` in
+// lib/repo-row.mjs). Its `pairs` are null for a value that is not `claim`'s
+// text.
 const ROW = "command-flags-row";
 
 /** Whether runs of `program` are counted. A name every object has
@@ -314,7 +322,8 @@ export function names(command) {
   return found;
 }
 
-/** What two runs are compared by: a hash of their words. */
+/** A short hash of `words`, joined by a character none of them holds. Two
+ *  runs are compared by the hash of their folder and their words. */
 const digest = (words) => crypto.createHash("sha1").update(words.join("\0")).digest("hex").slice(0, 12);
 
 /** What a row holds in place of the word of `flag` of `program` until it
@@ -329,7 +338,9 @@ const HIDDEN = /^flag:[0-9a-f]{12}$/;
  *  no run of it is noted from then on. A program's first `MAX_RUNS` runs and
  *  the first `MAX_PROGRAMS` programs are kept, and no program starts once
  *  `MAX_NAMES` names are. A run carries each counted flag it holds: one
- *  that stands where it is not counted as added has no hash. */
+ *  that stands where it is not counted as added has no hash. A run's hashes
+ *  are of its folder (`at`, the two parts `place` gives) and its words: the
+ *  same words in another folder are another command. */
 export function noted(state, found, held) {
   const programs = { ...state.programs };
   const named = new Set(state.named);
@@ -339,65 +350,88 @@ export function noted(state, found, held) {
     if (!programs[name] && times > ran && named.size < MAX_NAMES) named.add(digest([name]));
   }
   let added = false;
-  for (const { program, words, flags } of found) {
+  for (const { program, words, flags, at = ["", ""] } of found) {
     const history = programs[program] || [];
     const closed =
       named.has(digest([program])) || named.size >= MAX_NAMES || Object.keys(programs).length >= MAX_PROGRAMS;
     if (history.length >= MAX_RUNS || (!history.length && closed)) continue;
     const less = Object.fromEntries([
       ...words.filter(countedFlag).map((flag) => [flag, ""]),
-      ...flags.map((flag) => [flag, digest(words.filter((word) => word !== flag))]),
+      ...flags.map((flag) => [flag, digest([...at, ...words.filter((word) => word !== flag)])]),
     ]);
-    programs[program] = [...history, Object.keys(less).length ? [digest(words), less] : [digest(words)]];
+    const whole = digest([...at, ...words]);
+    programs[program] = [...history, Object.keys(less).length ? [whole, less] : [whole]];
     added = true;
   }
   return added || named.size > before ? { ...state, programs, named: [...named] } : state;
 }
 
-/** Whether this session's prompts are told: the switch is on, the client is
- *  Claude Code, whose launcher reads the shell commands, and the host is not
- *  Windows, where a `cd` names a folder by a path this does not resolve. */
-const flagsOn = () => testReportOn() && hookClient() === "claude-code" && process.platform !== "win32";
+/** Whether the folder at `rel` under the checkout at `root` is the
+ *  checkout's own: it is in the checkout (`rel` is no null), and no folder
+ *  from below the root down to it holds a `.git`, as the root of a submodule,
+ *  a worktree or another clone does. */
+const own = (root, rel) =>
+  rel !== null &&
+  rel.split("/").every((_, i, parts) => !rel || !fs.existsSync(path.join(root, ...parts.slice(0, i + 1), ".git")));
 
-/** Whether a session's end stores the row: its prompts are told (`flagsOn`),
- *  the memory plane runs and session memory is not switched off. */
-const storesOn = () => flagsOn() && planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true);
+/**
+ * Where a run of a shell call ran, as its hashes hold it (a folder under the
+ * root, and a relative `cd` from it or ""), or null for a folder that is not
+ * the own one (`own`) of the checkout at `root`: a run there is another
+ * repository's. `cwd` is the payload's folder and `dir` the path the call's
+ * `cd` changed to, "" for none.
+ *
+ * The payload's folder is the session's before the call or after it. With
+ * no `cd` the two are one, and after a `cd` to an absolute path the run's
+ * folder is that path: either is named by its path under the root. After a
+ * `cd` to a relative path the run's folder is that path from the session's
+ * folder before the call, which the payload may not hold. It is then named
+ * by the payload's folder and the path as the call wrote it: the same as
+ * another run's only after the same `cd` from the same folder. Both the
+ * payload's folder and the path from it are then the checkout's own.
+ */
+function place(root, cwd, dir) {
+  const here = pathUnder(root, cwd);
+  if (!dir) return own(root, here) ? [here, ""] : null;
+  const there = pathUnder(root, path.resolve(cwd, dir));
+  if (!own(root, there)) return null;
+  if (path.isAbsolute(dir)) return [there, ""];
+  return own(root, here) ? [here, dir] : null;
+}
 
-/** Whether the session has a credential, as the launcher reads it. */
-const credential = () => Boolean(agentMode() || resolveToken());
+/** Whether `state` is the one a session's start wrote, with nothing noted since. */
+const untouched = (state) => Boolean(state.programs) && !Object.keys(state.programs).length && !state.named?.length;
 
-/** Whether this session's runs are noted: its end stores the row (`storesOn`)
- *  and it has a credential. Any other session writes no state at a shell
- *  command. The launcher reads the same before it loads this library. */
-const notesOn = () => storesOn() && credential();
+/** The session is counted no more: it stores nothing. */
+const close = (sessionId) => removeFile(sessionStatePath(RUNS, sessionId));
 
 /**
  * Note the runs and the names (`noted`) of the shell command `command`, run
- * in `cwd`, in the state of a session whose runs are noted (`notesOn`) and
- * whose prompt has read the repository's row. A run is noted where its
- * folder, `cwd` or the one a `cd` of the call changed to, is in that row's
- * checkout: a run in another folder is another repository's, and only names
- * its program. A session that runs a shell command before a prompt read the
- * row is marked `unsure`, and notes nothing after: its first run of a
- * program is unknown. So is one that runs a command over `MAX_CALL`, whose
- * names are not read, and one its start marked (`startFlags`). A command
- * that changes nothing writes no state. Two commands whose hooks run at the
- * same time can lose what one of them noted.
+ * in `cwd`, in the state of a session that is counted: the one its start
+ * wrote (`startFlags`) is there. The launcher calls this where the session's
+ * commands are counted (`countsRuns` in lib/test-report.mjs). A run is noted
+ * where its folder is the own one of the checkout of the row the session
+ * read (`place`): a run in another folder is another repository's, and only
+ * names its program. A session that runs a shell command before a prompt
+ * read the row is counted no more (`close`): its first run of a program is
+ * unknown. So is one that runs a command over `MAX_CALL`, whose names are
+ * not read. A command that changes nothing writes no state. Two commands
+ * whose hooks run at the same time can lose what one of them noted.
  */
 export function noteRuns(sessionId, command, cwd) {
   try {
-    if (!notesOn()) return;
     const state = readSessionState(RUNS, sessionId);
-    if (state.unsure) return;
+    if (!state.programs) return;
     const held = readSessionState(ROW, sessionId);
     const text = String(command || "");
     if (!held.read || text.length > MAX_CALL) {
-      writeSessionState(RUNS, sessionId, { unsure: true });
+      close(sessionId);
       return;
     }
-    const inside = runs(text).filter(
-      (run) => pathUnder(held.root, path.resolve(cwd || process.cwd(), run.dir || "")) !== null,
-    );
+    const inside = runs(text).flatMap((run) => {
+      const at = place(held.root, cwd || process.cwd(), run.dir || "");
+      return at === null ? [] : [{ ...run, at }];
+    });
     const next = noted(state, inside, names(text));
     if (next !== state) writeSessionState(RUNS, sessionId, next);
   } catch {
@@ -405,14 +439,22 @@ export function noteRuns(sessionId, command, cwd) {
   }
 }
 
-/** Mark a session `unsure` at its start, where its end stores the row
- *  (`storesOn`). One that is resumed (`resumed`) knows what its earlier part
- *  learned, so its first run from here on is no first run. One that starts
- *  with no credential runs shell commands that are not noted, so its first
- *  run after a credential comes, from this very start's sign-up or later, is
- *  no first run either. */
-export function startFlags(sessionId, resumed) {
-  if (storesOn() && (resumed || !credential())) writeSessionState(RUNS, sessionId, { unsure: true });
+/**
+ * At a session's start, from the payload's `source`: remove what an earlier
+ * part of the session left, and write the state of a session that is counted
+ * (`RUNS`). A session is counted where it is new (`startup`, `clear`) and its
+ * shell commands are (`countsRuns`). One that is resumed knows what its
+ * earlier part learned, so its first run from here on is no first run. One
+ * that starts with no credential runs shell commands that are not noted, so
+ * its first run after a credential comes, from this very start's sign-up or
+ * later, is no first run either. A start after a compaction is the same
+ * session's, and changes nothing. A session whose start did not run, or
+ * named no source, has no state and stores nothing.
+ */
+export function startFlags(sessionId, source) {
+  if (source === "compact") return;
+  endFlags(sessionId);
+  if (["startup", "clear"].includes(source) && countsRuns()) writeSessionState(RUNS, sessionId, { programs: {} });
 }
 
 /**
@@ -538,14 +580,16 @@ export function claim(repo, pairs) {
 
 const CLAIM =
   /^In the repository tagged repo:(\w+), flags that sessions added to a command they had already run: (.+)\.$/;
-const PAIR = /^(\S+) (\S+) in (\d{1,6}) of (\d{1,6}) sessions that ran (\S+), on the first run in (\d{1,6})$/;
+const PAIR = /^(\S+) (\S+) in (\d{1,2}) of (\d{1,2}) sessions that ran (\S+), on the first run in (\d{1,2})$/;
 
 /** The pairs a row's value claims of the repository whose id is `repo`,
  *  `{ program, flag, converged, first, ran }` each, with a hash as the `flag`
  *  of a pair the row does not hand; null for a value that is not `claim`'s
- *  text of program names and flags, with counts sessions can give. A pair
- *  whose program or flag is not counted is left out: a row written before a
- *  word joined a list still reads, and its next write is without the pair. */
+ *  text of program names and flags, with counts sessions can give: one that
+ *  converged at least, no more that converged or had the flag on their first
+ *  run than ran the program, and `MAX_RAN` of those at most. A pair whose
+ *  program or flag is not counted is left out: a row written before a word
+ *  joined a list still reads, and its next write is without the pair. */
 export function parseClaim(repo, value) {
   const found = typeof value === "string" && value.length <= MAX_VALUE ? CLAIM.exec(value) : null;
   if (!found || found[1] !== repo) return null;
@@ -554,7 +598,7 @@ export function parseClaim(repo, value) {
     if (!part || part[1] !== part[5] || !PROGRAM.test(part[1])) return null;
     if (!FLAG.test(part[2]) && !HIDDEN.test(part[2])) return null;
     const [converged, ran, first] = [part[3], part[4], part[6]].map(Number);
-    return converged >= 1 && converged + first <= ran
+    return converged >= 1 && converged + first <= ran && ran <= MAX_RAN
       ? { program: part[1], flag: part[2], converged, first, ran }
       : null;
   });
@@ -589,56 +633,23 @@ export function renderFlag({ program, flag, converged, first, ran }) {
  *  checkout with no remote: `<scope>/<kind>/<id>`. */
 export const flagsKey = (scope) => (scope?.repo?.id ? `repo:${scope.repo.id}/command-flags/shell` : "");
 
-// The row's read, its copy in the session's state and its conditional write
-// (`identity`, `flagsLine`, `flagsPost`, `endFlags`) are the test cost row's
-// (lib/test-cost.mjs), written here for this row's key and value: a change to
-// how one is read or written is a change to both.
-
-/** The identity a read of the row of `scope` names. The read finds another
- *  agent's row too, and a write to a row names the agent that wrote it. */
-const identity = (scope) => ({
-  org: scope.org,
-  namespace: scope.namespace,
-  agent: scope.agent,
-  memory_key: flagsKey(scope),
-});
-
 /**
- * The lines for a prompt of a session that is counted (`flagsOn`), in the
+ * The lines for a prompt of a session that is told (`conventionsOn`), in the
  * checkout at `root`, or "": one for each pair the repository's row hands
- * (`handed`). They go where the test cost line goes. The row is read with
- * `memory.get` by key (bounded by `options.timeoutMs`) and kept in the
- * session's state, a miss too, as the test cost row is (lib/test-cost.mjs): a
- * later prompt in the checkout sends no read. An answer that does not come
- * and an error give no line, and a later prompt asks again. A session that
- * reads the row of a second checkout is marked `unsure`: the runs it noted
- * are the first checkout's. The mark of a session that is `unsure` is
- * written again after the row.
+ * (`handed`). They go where the test cost line goes, and the row is read and
+ * kept in the session's state as the test cost row is (`heldRow` in
+ * lib/repo-row.mjs). A read keeps the session counted only where it has
+ * noted nothing yet (`untouched`). A session that reads a row after that is
+ * counted no more: the row is a second checkout's, whose runs the session
+ * did not note, or the copy of its own was removed.
  */
 export async function flagsLine(sessionId, root, scopeOf, options) {
   try {
-    if (!flagsOn()) return "";
-    let held = readSessionState(ROW, sessionId);
-    if (!held.read || held.root !== root) {
-      const scope = scopeOf();
-      if (!flagsKey(scope)) return "";
-      const asked = identity(scope);
-      const res = await postBounded("memory.get", { ...asked, fields: ["value", "content_sha256", "agent"] }, options);
-      if (!res) return "";
-      const unsure = held.read || readSessionState(RUNS, sessionId).unsure;
-      const repo = scope.repo.id;
-      const found = { sha: String(res.content_sha256 || ""), agent: String(res.agent || "") };
-      held = {
-        read: true,
-        root,
-        repo,
-        asked,
-        row: res.found ? { pairs: parseClaim(repo, res.value), ...found } : null,
-      };
-      writeSessionState(ROW, sessionId, held);
-      // After the row: the day-old sweep then removes the mark no sooner than the row.
-      if (unsure) writeSessionState(RUNS, sessionId, { unsure: true });
-    }
+    if (!conventionsOn()) return "";
+    const parse = (repo, value) => ({ pairs: parseClaim(repo, value) });
+    const held = await heldRow(ROW, sessionId, root, scopeOf, flagsKey, parse, options);
+    if (!held) return "";
+    if (held.fresh && !untouched(readSessionState(RUNS, sessionId))) close(sessionId);
     return handed(held.row?.pairs || [])
       .map(renderFlag)
       .join("\n");
@@ -648,43 +659,29 @@ export async function flagsLine(sessionId, root, scopeOf, options) {
 }
 
 /**
- * The flusher's post that stores the row with the session's counts, or null:
- * one `memory.set` where `revised` changes the row the session read, a miss
- * included. It is a revision of the row as read (`if_match_sha256`, under the
- * row's agent), else a first row (`absent`): a row another session wrote
- * since refuses it, and the session's counts are dropped. A row whose value
- * is not `claim`'s text is left as it is, and one with a pair that is not
- * counted is written without that pair. The write names the key and the
- * repository of the read, from the session's state. The value names no file
- * to the server (`files: []`), its class says a tool counted it, and it is
- * sent only where the secret redaction leaves it as it is.
+ * The flusher's post that stores the row with the session's counts
+ * (`rowPost` in lib/repo-row.mjs), or null: one `memory.set` where `revised`
+ * changes the row the session read, a miss included. A row another session
+ * wrote since refuses it, and the session's counts are dropped. A row whose
+ * value is not `claim`'s text is left as it is, and one with a pair that is
+ * not counted is written without that pair. The value is sent only where
+ * the secret redaction leaves it as it is.
  */
 export function flagsPost(sessionId) {
   try {
     const state = readSessionState(RUNS, sessionId);
     const held = readSessionState(ROW, sessionId);
-    if (state.unsure || !state.programs || !held.read || (held.row && !held.row.pairs)) return null;
+    if (!state.programs || !held.read || (held.row && !held.row.pairs)) return null;
     const next = revised(sessionCounts(state), held.row?.pairs || []);
     const value = next ? claim(held.repo, next) : "";
-    if (!value || redactSecrets(value) !== value) return null;
-    const body = {
-      ...held.asked,
-      agent: held.row?.agent || held.asked.agent,
-      value,
-      tags: [`repo:${held.repo}`, `source:${hookClient()}`, "command-flags"],
-      files: [],
-      source_class: "external",
-      if_match_sha256: held.row?.sha || "absent",
-    };
-    return { op: "memory.set", body };
+    return value && redactSecrets(value) === value ? rowPost(held, value, "command-flags") : null;
   } catch {
     return null;
   }
 }
 
 /** Remove the session's state. It goes with the session, whatever the
- *  session stores: a session that is resumed is marked at its start
- *  (`startFlags`). The launcher calls it for a session that ends with no
+ *  session stores. The launcher calls it for a session that ends with no
  *  credential, whose hand-off does not run. */
 export function endFlags(sessionId) {
   for (const kind of [RUNS, ROW]) removeFile(sessionStatePath(kind, sessionId));

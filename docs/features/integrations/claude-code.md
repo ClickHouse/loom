@@ -1969,7 +1969,9 @@ In a call that is read:
 - a simple command of more than 24 words is no run;
 - a run is noted where its folder is in the checkout of the row the session read. Its
   folder is the command's, or the one a `cd` of the call to one plain path changed to.
-  After any other `cd`, a `pushd` or a `popd`, the rest of the call is not read.
+  After any other `cd`, a `pushd` or a `popd`, the rest of the call is not read;
+- a run in another checkout under that one is not noted. A folder that holds a `.git`,
+  and every folder below it, is a submodule's, a worktree's or another clone's.
 
 **The program.** The program of a run is the first word after its variable assignments:
 
@@ -1997,9 +1999,13 @@ In a call that is read:
   runs one: `cProfile`, `profile`, `pdb`, `trace`, `timeit` and `runpy`. An interpreter
   that is not on this list is a program, and a flag after its script is counted as its
   own;
-- a program of this list is never counted. It acts outside the checkout, or runs what a
-  file of recipes names: `git`, `gh`, `hg`, `svn`, `rm`, `rmdir`, `mv`, `dd`, `shred`,
-  `truncate`, `chmod`, `chown`, `kill`, `pkill`, `killall`, `ssh`, `scp`, `rsync`,
+- a program of this list is never counted. It acts outside the checkout, moves or
+  writes the files its operands name, or runs what a file of recipes names: `git`, `gh`,
+  `hg`, `svn`, `rm`, `rmdir`, `mv`, `cp`, `ln`, `install`, `dd`, `shred`, `truncate`,
+  `chmod`, `chown`, `chgrp`, `touch`, `mkdir`, `mktemp`, `unlink`, `link`, `tee`, `tar`,
+  `unzip`, `zip`, `gzip`, `gunzip`, `bzip2`, `xz`, `zstd`, `cpio`, `patch`, `kill`,
+  `pkill`, `killall`, `mount`, `umount`, `crontab`, `shutdown`, `reboot`, `ssh`, `scp`,
+  `sftp`, `ftp`, `rsync`, `nc`, `ncat`, `telnet`, `open`, `xdg-open`,
   `docker`, `docker-compose`, `podman`, `kubectl`, `helm`, `terraform`, `pulumi`,
   `ansible`, `ansible-playbook`, `aws`, `gcloud`, `az`, `vercel`, `netlify`, `heroku`,
   `fly`, `flyctl`, `firebase`, `serverless`, `systemctl`, `service`, `launchctl`, `curl`,
@@ -2027,22 +2033,30 @@ In a call that is read:
   first run holds it there had the flag on its first run;
 - a flag whose word holds one of these words is never counted: `force`, `yes`, `yolo`,
   `confirm`, `accept`, `approve`, `assume`, `input`, `interact`, `prompt`, `ask`,
-  `auto`, `hard`, `delete`, `remove`, `purge`, `prune`, `destroy`, `overwrite`, `reset`,
-  `clear`, `clean`, `clobber`, `wipe`, `erase`, `drop`, `zero`, `truncate`, `create`,
-  `replace`, `discard`, `revert`, `rollback`, `migrat`, `update`, `fix`, `write`,
-  `place`, `correct`, `gen`, `refresh`, `apply`, `noqa`, `format`, `save`, `commit`,
-  `exec`, `dry`, `run`, `real`, `live`, `plan`, `skip`, `only`, `collect`, `stepwise`,
-  `ignore`, `verify`, `check`, `strict`, `unsafe`, `insecure`, `allow`, `disable`,
-  `bypass`, `danger`, `bail`, `changed`, `quick`, `exclude`, `select`, `filter`, `exit`,
-  `fail`, `never`, `warn`, `quiet`, `silent`, `fast`, `test`,
-  `lint`, `valid`, `error`, `continue`, `keep`, `audit`, `sign`, `hook`, `lock`, `lax`,
-  `cov`, `sandbox`, `privileged`, `trust`, `install`, `upgrade`, `prod`, `deploy`,
-  `publish`, `push`, `upload`, `release`, `remote`, `global`, `send`, `submit`,
-  `download`, `fetch`, `pull`, `sync`, `pdb`, `watch`, `serve`, `daemon`, `follow`,
-  `open`, `edit`, `wait`, `pause`, `shell`, `help`, `version`, `verbose`, `debug`,
-  `trace` and `usage`. Such a flag forces or confirms, destroys or rewrites, turns a
-  trial run into a real one or back, skips, narrows or weakens a check, reaches outside
-  the checkout, waits for a person, or only prints what the program is;
+  `auto`, `override`, `batch`, `attend`, `agree`, `consent`, `always`, `hard`, `delete`,
+  `remove`, `purge`, `prune`, `destroy`, `overwrite`, `reset`, `clear`, `clean`,
+  `clobber`, `wipe`, `erase`, `drop`, `zero`, `truncate`, `create`, `replace`,
+  `discard`, `revert`, `rollback`, `migrat`, `kill`, `flush`, `cascade`, `destruct`,
+  `reverse`, `bless`, `nuke`, `undo`, `restore`, `amend`, `rebase`, `squash`, `unlink`,
+  `expunge`, `trash`, `empty`, `modify`, `mutate`, `rename`, `merge`, `init`, `record`,
+  `snapshot`, `baseline`, `abort`, `terminate`, `cancel`, `restart`, `update`, `fix`,
+  `write`, `place`, `correct`, `gen`, `refresh`, `apply`, `noqa`, `format`, `save`,
+  `commit`, `exec`, `dry`, `run`, `real`, `live`, `plan`, `skip`, `only`, `collect`,
+  `stepwise`, `ignore`, `verif`, `check`, `strict`, `unsafe`, `insecure`, `allow`,
+  `disable`, `bypass`, `danger`, `bail`, `changed`, `quick`, `exclude`, `select`,
+  `filter`, `partial`, `subset`, `sample`, `suppress`, `lenient`, `permi`, `loose`,
+  `tolera`, `waive`, `exempt`, `exit`, `fail`, `never`, `warn`, `quiet`, `silent`,
+  `fast`, `test`, `lint`, `valid`, `error`, `continue`, `keep`, `audit`, `sign`, `hook`,
+  `lock`, `lax`, `cov`, `sandbox`, `privileged`, `trust`, `install`, `grade`, `prod`,
+  `deploy`, `publish`, `push`, `upload`, `release`, `remote`, `global`, `send`,
+  `submit`, `download`, `fetch`, `pull`, `sync`, `public`, `share`, `expose`, `tunnel`,
+  `cloud`, `proxy`, `telemetry`, `notify`, `mail`, `sudo`, `admin`, `system`, `pdb`,
+  `watch`, `serve`, `daemon`, `follow`, `open`, `edit`, `wait`, `pause`, `shell`,
+  `reload`, `repl`, `browse`, `gui`, `attach`, `inspect`, `stdin`, `help`, `version`,
+  `verbose`, `debug`, `trace`, `usage`, `list`, `print` and `dump`. Such a flag forces or
+  confirms, destroys or rewrites, turns a trial run into a real one or back, skips,
+  narrows or weakens a check, reaches outside the checkout, waits for a person, or only
+  prints what the program is;
 - the lists of programs and of words are the whole of that rule. A flag of a program
   that is on neither list can be counted, whatever it does: a session that reruns a
   command with one more flag may be making a trial run real. The line states what
@@ -2061,9 +2075,16 @@ three:
   runs of the program carry it;
 - it only ran the program.
 
-Runs are compared by a hash of their words. The state holds the program's name, the
-flag's word and those hashes, and no other text of a command. It holds the session's
-first 32 programs and the first 48 runs of each.
+Runs are compared by a hash of their folder and their words:
+
+- the same words in another folder are another command;
+- the folder is the command's own, or the absolute path a `cd` of the call named;
+- after a `cd` to a relative path, a run is the same as another only after the same `cd`
+  from the same folder. The hook is told the session's folder before the command or
+  after it, so that run's folder is not known by any other name.
+
+The state holds the program's name, the flag's word and those hashes, and no other text
+of a command. It holds the session's first 32 programs and the first 48 runs of each.
 
 A program is not counted where its first run may be unknown:
 
@@ -2081,15 +2102,23 @@ A program is not counted where its first run may be unknown:
 - a run the session starts another way, such as through a script or a build target, is
   not seen.
 
-A session stores nothing where it cannot tell at all:
+A session is counted only while its private state holds what its start wrote, and stores
+nothing where it cannot tell at all:
 
+- the start of a new session writes that state. A session whose start the hooks did not
+  see has none;
+- a session that is resumed gets none: it knows what its earlier part learned. A start
+  after a compaction is the same session's and changes nothing;
+- a session that starts with no credential gets none, also where a credential comes
+  later: its shell commands are not noted;
 - runs and names are noted from the prompt that read the repository's row on. A session
   that ran a shell command before that prompt stores nothing;
-- a session that starts with no credential stores nothing, also where a credential comes
-  later: its shell commands are not noted, and its start marks it;
 - a session that ran a shell command of more than 64 KiB stores nothing;
-- a session that read the row of a second checkout stores nothing;
-- a session that is resumed stores nothing: it knows what its earlier part learned;
+- a session that reads a row after it noted a run or a name stores nothing. The row is a
+  second checkout's, or the session's copy of its own row was removed;
+- the state is removed a day after its last write, at any session's start. A session
+  that lost it so stores nothing, and neither does one that lost its copy of the row:
+  that copy is written once, when the row is read;
 - two shell commands whose hooks run at the same time can lose what one of them noted.
   A session that loses its first run of a program so can read as one that converged.
 
@@ -2112,8 +2141,9 @@ In the repository tagged repo:<id>, flags that sessions added to a command they 
   the session primer's list of the newest memories, tell no session a flag that the line
   would not;
 - a session that was handed a pair's line adds nothing to that pair's counts: it starts
-  with the flag because it was told to. The counts of a pair stay as they were when it
-  was first handed;
+  with the flag because it was told to. The counts of a pair stay as they are while the
+  row hands it. A pair that a third pair overtakes is handed no more: the row names it
+  by its hash again, and it counts sessions again;
 - a pair counts sessions until 30 have run its program. A pair the row does not hand by
   then stays as it is: no later session writes the row for it, and it does not enter the
   row again while the row holds it;
@@ -2126,14 +2156,17 @@ In the repository tagged repo:<id>, flags that sessions added to a command they 
   after this one read it refuses the write, and the session's counts are dropped. A
   session reads the row at its first bug report, so a long session loses its counts more
   often than a short one;
-- a row whose value is not that sentence is left as it is;
+- a row whose value is not that sentence is left as it is. So is one with counts that no
+  sessions give, such as more than 30 sessions that ran a program;
 - a pair of the row whose program or flag is not counted is read as not there, as in a
   row written before a word joined a list. It prints no line, and the next write of the
   row leaves it out.
 
-What leaves the machine is the program's name, three counts and, for a pair the row
-hands, the flag's word, under the repository's id. A value the secret redaction would
-change is not sent.
+What leaves the machine is the program's name, three counts and the flag's word for a
+pair the row hands, or a hash of the program's name and that word for any other pair,
+under the repository's id. The hash has no secret part: who can read the row can try the
+program's flags against it and find the word. A value the secret redaction would change
+is not sent.
 
 **What a prompt gets.** A prompt that reads as a bug report and gets code pointers
 ([what a prompt gets](#what-a-prompt-gets)) carries a line under them, below the test
@@ -2167,10 +2200,11 @@ What it does not do:
 - a session none of whose prompts read the row stores nothing: one with no bug report,
   one in a checkout with no remote, and every session in `memory` mode, with the prompt
   pointers off or in a repository this Loom does not index;
-- a convention that no longer holds stays in the row, since the sessions that are handed
-  it do not count. So does a pair that 30 sessions did not hand, until a new pair takes
-  its place in a full row: while the row holds it, a convention that starts to hold later
-  is not counted. `memory.delete` on the row's key removes the row;
+- a convention that no longer holds stays in the row while the row hands it, since the
+  sessions that are handed it do not count. So does a pair that 30 sessions did not
+  hand, until a new pair takes its place in a full row: while the row holds it, a
+  convention that starts to hold later is not counted. `memory.delete` on the row's key
+  removes the row;
 - the row is an ordinary memory row, so recall can serve its sentence and the server's
   conflict check reads it, as with the test cost row. The sentence names the flags of
   the pairs the row hands, and no other;
@@ -2181,9 +2215,9 @@ What it does not do:
 
 `LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the note
 and the write, and [`code` mode](#modes) all three. A session with no credential notes
-nothing and reads no row. What a session noted, its mark and the row it read are removed
-from its private state when it ends, whatever it stores and with or without a credential,
-and a day after their last write where it has not ended by then.
+nothing and reads no row. What a session noted and the row it read are removed from its
+private state when it ends, whatever it stores and with or without a credential, and a
+day after their last write where it has not ended by then.
 
 ## The code shunt
 

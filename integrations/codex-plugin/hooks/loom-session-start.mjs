@@ -26,7 +26,6 @@
 // rest. LOOM_INJECT_CONTEXT=false turns the primer off.
 
 import {
-  agentMode,
   claudeEntryInUse,
   envNumber,
   envSwitch,
@@ -87,6 +86,7 @@ import {
 import { cacheIsFresh, countsBody, renderTaskLine, summarizeCounts } from "../lib/task-inbox.mjs";
 import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
+import { startFlags } from "../lib/command-flags.mjs";
 import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
@@ -117,15 +117,12 @@ async function main() {
   // An invalid endpoint has stopped the hook at saveInstall, so neither this
   // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
-  // A resumed session knows what its earlier part learned, and the shell
-  // commands of one that starts with no credential are not noted: neither is
-  // counted for the repository's command conventions (lib/command-flags.mjs,
-  // which marks it only where a session's end stores the row). Before the
-  // sign-up below: a session it signs up started with no credential.
-  const resumed = payload.source === "resume";
-  if (payload.session_id && (resumed || !(agentMode() || resolveToken()))) {
-    (await import("../lib/command-flags.mjs")).startFlags(payload.session_id, resumed);
-  }
+  // A session is counted for the repository's command conventions only from
+  // the state this writes (lib/command-flags.mjs): for a new session whose
+  // shell commands are noted, and not for a resumed one, which knows what its
+  // earlier part learned. Before the sign-up below: a session it signs up
+  // started with no credential, and its commands so far were not noted.
+  if (payload.session_id) startFlags(payload.session_id, payload.source);
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
     scheduleExit(0);
