@@ -426,9 +426,8 @@ def test_a_timed_out_read_for_the_keys_waits_whatever_an_older_build_did_meanwhi
             "retry_at": retry.isoformat(),
         }
         copy = source_sync_worker._Copy(
-            ResourceIdentity(type="resource", id="doc:one"), _uri("doc:one"), True, entry
+            ResourceIdentity(type="resource", id="doc:one"), _uri("doc:one"), True, entry, False
         )
-        copy.named = False
         for interval in (None, 600):
             assert copy.copy_due(interval, now) is due
 
