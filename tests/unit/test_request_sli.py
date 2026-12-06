@@ -1294,6 +1294,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's
         # row already counts as the server's.
         ("server/tasks/app/run.py", "_retract_run", never),
+        # A worker registration the op's gate admitted the caller to read: list and
+        # inspect show it either way; this picks whether its binding is shown.
+        ("server/knowledge/app/sources.py", "_role", never),
     }
 
 

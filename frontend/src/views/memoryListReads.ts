@@ -18,7 +18,7 @@ import {
   hasWriterTuple,
   resolveSearchWriter,
   hitIdentity,
-  rowIdentity,
+  rowIdOf,
 } from "../lib/memoriesSearch";
 
 // The fields the page and its cards read. Field names are a quarter of a row, so a field
@@ -118,7 +118,7 @@ export async function readSearchPreview(
     previewChars: CARD_VALUE_CHARS,
     signal,
   })) {
-    const entry = page.entries.find((row) => rowIdentity(namespace, row) === key);
+    const entry = page.entries.find((row) => rowIdOf(namespace, row) === key);
     if (entry) return { ...entry, namespace, value: entry.value ?? null };
   }
   return null;
@@ -157,7 +157,7 @@ export function useMemorySearch(
   memoriesVersion: number,
 ) {
   // Ordered array (not Set) to preserve the server's relevance ranking. Each entry is a row's
-  // whole identity (`rowIdentity`), not its key: two rows of one key in different sessions
+  // whole identity (`rowIdOf`), not its key: two rows of one key in different sessions
   // are two rows. Null = no active search.
   const [searchHits, setSearchHits] = useState<string[] | null>(null);
   // Per-hit ranking evidence: the server's `explanation` and `score_components`, keyed by
@@ -229,8 +229,8 @@ export function useMemorySearch(
     }
     let cancelled = false;
     const ac = new AbortController();
-    const idOf = (r: Parameters<typeof rowIdentity>[1]) => rowIdentity(identity.namespace, r);
-    const hitId = (h: Parameters<typeof rowIdentity>[1]) => hitIdentity(identity.namespace, h);
+    const idOf = (r: Parameters<typeof rowIdOf>[1]) => rowIdOf(identity.namespace, r);
+    const hitId = (h: Parameters<typeof rowIdOf>[1]) => hitIdentity(identity.namespace, h);
     const t = setTimeout(async () => {
       setSearching(true);
       try {
@@ -496,7 +496,7 @@ export function useMemoryListRead({
             const next = new Map(prev);
             // By the row's own id: the one row bulk_get answers for a key may be a namesake's.
             for (const [k, d] of Object.entries(b.results)) {
-              next.set(rowIdentity(identity.namespace, { ...d, memory_key: k }), d.value);
+              next.set(rowIdOf(identity.namespace, { ...d, memory_key: k }), d.value);
             }
             return next;
           });

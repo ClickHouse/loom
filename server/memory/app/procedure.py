@@ -201,6 +201,7 @@ async def _procedure_rows(
     A 'high' row is never a candidate: the locate leaves it out, so under the wildcard
     agent the plain row the search matched answers, and no key read is audited."""
     import server.memory.store as memory_repo
+    from server.memory.app.read_receipts import note_row
 
     rows: dict[tuple[str, str], Any] = {}
     for ns, keys in keys_by_ns.items():
@@ -221,6 +222,7 @@ async def _procedure_rows(
         for row in found:
             if isinstance(row.value, dict):
                 rows[(ns, row.memory_key)] = row
+                note_row(row)  # the body a match is built from
     return rows
 
 

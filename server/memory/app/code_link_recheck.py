@@ -24,7 +24,7 @@ from server.code.domain.anchor import (
     unnumbered,
 )
 from server.code.domain.declaration import fingerprint_version
-from server.code.domain.index.repos import repo_for_namespace
+from server.code.domain.index.repos import derived_once, repo_for_namespace
 from server.code.domain.successor import (
     Side,
     Successor,
@@ -125,7 +125,9 @@ async def recheck_repository(org: str, cns: str) -> link_pass.PassResult | None:
     with sequential_reads():
         async with link_pass.repository_locks.lease(link_pass.lock_name(org, cns)):
             budget = link_pass.Budget(judgements=0, revises=False)
-            await _recheck_repository(org, cns, budget, result)
+            # each git read and file read asks for the entry, each moved link for its trunk
+            with derived_once():
+                await _recheck_repository(org, cns, budget, result)
     return result
 
 

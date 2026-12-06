@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from server.core.errors import BadConfigError
@@ -86,12 +86,17 @@ _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _PROJECT_SLUG_ID_RE = re.compile(r"[0-9a-f]{12}")
 
 # The actor the sync worker writes a source's documents as. Its kind is neither
-# `human` nor `process`, the only kinds a token maps to, so no request writes as
-# it. A source's documents are the live documents tagged `source:<name>` that this
-# actor wrote. Their `source:*` tags belong to the worker: a write by anyone else
-# that keeps the worker as the author (a re-save of the same text, a tag edit) may
-# not change them (SOURCE_TAGS_LOCKED). A caller tags its own documents freely, and
-# such a document is never a source's.
+# `human` nor `process`, the only kinds a token maps to, so no token writes as it.
+# One request does: a worker subject's upload to its assigned source, where the
+# server sets this actor after it proved the turn, never from a request field, and
+# the row names the calling subject in its metadata (`source_worker_subject`). A
+# source's documents are the live documents tagged `source:<name>` that this actor
+# wrote; an assigned source's are those at its own addresses. Their `source:*` tags
+# and `source_*` metadata belong to the worker: a write by anyone else that keeps the
+# worker as the author (a re-save of the same text, a tag edit) may not change them
+# (SOURCE_TAGS_LOCKED, SOURCE_METADATA_LOCKED), so what a row of this actor says of its
+# source is what the sync recorded. A caller tags its own documents freely, and such a
+# document is never a source's.
 SYNC_WORKER_ACTOR = "worker:knowledge-source-sync"
 
 # The sync state of a source lives in loom.code_index_state under this key.
@@ -150,12 +155,18 @@ class KnowledgeSource:
     crawl_generation: str = ""
     crawl_customer_id: str = ""
     crawl_credential_hash: str = ""
+    # The worker subject an administrator assigned the source to (`is_assigned`); '' on
+    # every other row, and on one a build without the column rewrote.
+    worker_subject: str = ""
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
     pending_delete: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    # The row's version as stored, which every rewrite raises; 0 on a row not yet read
+    # back. A worker's turn ends when it changes.
+    version: int = 0
     worker_history: WorkerSourceHistory | None = field(default=None, repr=False)
     # The namespace's mirror, which the sync sets before a mirrored source's turn; never
     # stored.
@@ -239,6 +250,13 @@ def home(src: KnowledgeSource) -> tuple[str, str]:
 def source_tags(tags: list[str]) -> set[str]:
     """The `source:*` tags among `tags`."""
     return {t for t in tags if t.startswith("source:")}
+
+
+def source_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The `source_*` keys of a document's `metadata`: what a sync records about its
+    copy (the source, the revision, for an assigned source's upload or an MCP worker
+    copy the host's id and link, and for an upload the uploader)."""
+    return {key: value for key, value in metadata.items() if key.startswith("source_")}
 
 
 def parse_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -604,6 +622,22 @@ def is_worker_source(src: KnowledgeSource) -> bool:
     )
 
 
+# The migration that adds `worker_subject`: an assigned source is written only once
+# every live process runs it.
+ASSIGNED_SOURCE_MIGRATION = 124
+
+
+def is_assigned(src: KnowledgeSource) -> bool:
+    """Whether `src` is a source an administrator assigned to a worker subject, whose
+    copies live in the namespace itself. A row a build without the column rewrote has
+    no subject and is not one."""
+    return (
+        src.credential_mode == "worker"
+        and src.access == NAMESPACE_ACCESS
+        and src.worker_subject != ""
+    )
+
+
 def served(src: KnowledgeSource) -> bool:
     """Whether this build serves `src`: one shown to every reader of its namespace. A
     mirrored one, or any `access` a later build writes, is that build's."""
@@ -623,6 +657,81 @@ def mirror_synced(src: KnowledgeSource) -> bool:
         (src.kind == "gdrive" and src.credential_mode in {"shared", "connected", "crawl"})
         or (src.credential_mode == "connected" and src.kind in {"notion", "linear"})
     )
+
+
+# `AccessRule.reader_policy`: who reads the copies a source stores
+# (docs/features/knowledge.md, Who reads a source's copies).
+POLICY_COLLECTION_WIDE = "collection_wide"  # every reader of the namespace or collection
+POLICY_SOURCE_PERMISSION_CHECKED = "source_permission_checked"  # a reader the provider admits
+POLICY_OWNER_ONLY = "owner_only"  # the source's owner
+POLICY_UNAVAILABLE = "unavailable"  # nobody, for `reason`
+POLICY_NOT_STATED = "not_stated"  # the answer does not say; never "nobody"
+# `AccessRule.reason`: the switch that stops every read of an `unavailable` source.
+REASON_AUTH_OFF = "auth_off"
+REASON_MIRRORED_SOURCES_OFF = "mirrored_sources_off"
+# `AccessRule.limits`: the provider's shares the permission check does not follow.
+LIMIT_GROUPS_NOT_EXPANDED = "groups_not_expanded"
+LIMIT_SELECTED_GROUPS_ONLY = "selected_groups_only"
+LIMIT_LINK_SHARES_NOT_READ = "link_shares_not_read"
+
+
+@dataclass(frozen=True)
+class AccessRule:
+    """Who reads the copies a source stores, as `list`, `inspect` and `add` answer it."""
+
+    reader_policy: str
+    reason: str = ""
+    # Whether the source's mode stores copies; None when the rule is not stated.
+    stores_copy: bool | None = None
+    limits: tuple[str, ...] = ()
+
+
+def owner_only(src: KnowledgeSource) -> bool:
+    """Whether only the source's owner reads its copies: a connected page-store source,
+    whose turn reads no share list, so its documents are written with the owner alone."""
+    return src.credential_mode == "connected" and src.kind == "notion"
+
+
+def takes_later_matches(kind: str, items: list[dict[str, Any]]) -> bool:
+    """Whether a later pass may bring in documents the items do not name now: false only
+    when every item of a `gdrive` source is one `file`. A folder, drive, filter, page,
+    database or project, and a recording source, list a set on each pass."""
+    return not (kind == "gdrive" and items and all(i.get("type") == "file" for i in items))
+
+
+def access_rule(src: KnowledgeSource, *, auth_on: bool, mirrors_on: bool) -> AccessRule:
+    """The rule of `src`, the first that matches. `auth_on`: the deployment requires
+    sign-in; `mirrors_on`: it serves connected and crawl sources. An assigned source has
+    one policy: the namespace reads the copy it always keeps. Any other worker row, and
+    an `access` or mode this build does not write, state no rule, never
+    `collection_wide`; a switch that stops every read answers `unavailable`."""
+    if is_assigned(src):
+        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+    if is_worker_source(src):
+        return AccessRule(POLICY_NOT_STATED)
+    if served(src):
+        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+    if not mirror_synced(src):
+        return AccessRule(POLICY_NOT_STATED)
+    if not auth_on:
+        return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
+    if src.credential_mode in ("connected", "crawl") and not mirrors_on:
+        return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
+    if owner_only(src):
+        return AccessRule(POLICY_OWNER_ONLY, stores_copy=True)
+    if src.kind == "linear":
+        return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True)
+    if src.kind == "gdrive":
+        # Only a crawl reads group members, and only of the groups it selects.
+        crawl = src.credential_mode == "crawl"
+        groups = LIMIT_SELECTED_GROUPS_ONLY if crawl else LIMIT_GROUPS_NOT_EXPANDED
+        return AccessRule(
+            POLICY_SOURCE_PERMISSION_CHECKED,
+            stores_copy=True,
+            limits=(groups, LIMIT_LINK_SHARES_NOT_READ),
+        )
+    # A kind the sync gains states no rule until a row above names it.
+    return AccessRule(POLICY_NOT_STATED)
 
 
 def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
@@ -653,8 +762,9 @@ def json_object(raw: str) -> dict[str, Any]:
 
 
 # The parts of a stored sync state a reader sees, with their types. The rest
-# (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`, and
-# a page store's `child_pages`) is the worker's own bookkeeping.
+# (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
+# `request_idle_at`, `push_delivered_at`, and a page store's `child_pages`) is the
+# worker's own bookkeeping.
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -682,6 +792,31 @@ def sync_of(detail: str) -> dict[str, Any]:
     return {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
 
 
+def prompt_not_before(detail: dict[str, Any], *, gap_s: float, hold_s: float) -> datetime | None:
+    """The earliest time the request worker may start a turn on a source with the sync
+    state `detail`: `gap_s` after its last turn finished, so a source gets one turn per
+    gap however often it is asked for, and `hold_s` after a turn that served a request
+    found nothing to write (`request_idle_at`), so requests that concern none of the
+    source's documents start one turn per hold. None for a source no turn has finished
+    on, which may start at once."""
+    waits = (("last_synced_at", gap_s), ("request_idle_at", hold_s))
+    times = [
+        at + timedelta(seconds=wait_s)
+        for key, wait_s in waits
+        if (at := _aware(detail.get(key))) is not None
+    ]
+    return max(times, default=None)
+
+
+def _aware(stored: Any) -> datetime | None:
+    """A stored ISO time with its offset, or None when it is not one."""
+    try:
+        at = datetime.fromisoformat(str(stored or ""))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else None
+
+
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
 # reasons or its error text, which describe what the mirror holds.
 _MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
@@ -696,11 +831,14 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 
 __all__ = [
+    "ASSIGNED_SOURCE_MIGRATION",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
-    "KnowledgeSource",
+    "LIMIT_GROUPS_NOT_EXPANDED",
+    "LIMIT_LINK_SHARES_NOT_READ",
+    "LIMIT_SELECTED_GROUPS_ONLY",
     "MAX_DEPTH",
     "MAX_FOLDERS",
     "MAX_ITEMS",
@@ -710,12 +848,22 @@ __all__ = [
     "MAX_WALK_FOLDERS",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "POLICY_COLLECTION_WIDE",
+    "POLICY_NOT_STATED",
+    "POLICY_OWNER_ONLY",
+    "POLICY_SOURCE_PERMISSION_CHECKED",
+    "POLICY_UNAVAILABLE",
+    "REASON_AUTH_OFF",
+    "REASON_MIRRORED_SOURCES_OFF",
     "RECORDING_ID_RE",
     "SAMPLE_ITEMS",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_WORKER_ACTOR",
+    "AccessRule",
+    "KnowledgeSource",
     "WorkerSourceHistory",
+    "access_rule",
     "check_filters",
     "config_from_items",
     "fits_id_list",
@@ -723,6 +871,7 @@ __all__ = [
     "id_list_config",
     "include_in",
     "include_mime_types",
+    "is_assigned",
     "is_worker_source",
     "item_ids",
     "item_key",
@@ -734,18 +883,22 @@ __all__ = [
     "mirror_uri_suffix",
     "normalize_name",
     "options_in",
+    "owner_only",
     "parse_config",
     "parse_include",
     "parse_items",
+    "prompt_not_before",
     "served",
     "shown",
     "source_id_tag",
+    "source_metadata",
     "source_tag",
     "source_tags",
     "state_key",
     "stored_config",
     "sync_of",
     "sync_shown",
+    "takes_later_matches",
     "unique_items",
     "unknown_keys",
     "unread_file_note",

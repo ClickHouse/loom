@@ -2,6 +2,7 @@
 // the query text it sends, and the order it shows rows in — the memories whose text
 // holds the query (memory.list `contains`, newest first), then the ranked hits they do
 // not already hold.
+import { useStore } from "./state";
 
 import {
   listMemories,
@@ -19,7 +20,7 @@ export const KEYWORD_PAGE = 100;
 
 /** Whether a row carries a stored writer tuple: a server that predates the fields, the `*`
  *  wildcard and a chunk without them do not. A `-` or `_shared` writer is stored, so a listed
- *  row and its search hit share one identity (`rowIdentity`) even though nothing acts as it. */
+ *  row and its search hit share one identity (`rowIdOf`) even though nothing acts as it. */
 export function hasWriterTuple(r: { agent?: string; user_id?: string; session_id?: string }): boolean {
   return Boolean(r.agent && r.agent !== "*" && r.user_id && r.session_id);
 }
@@ -120,7 +121,7 @@ export async function resolveSearchWriter(
 /** A row's own id: `(namespace, agent, user, session, key)`, which is what two rows of one
  *  key differ by; `[namespace, key]` when the row does not name its writer. The two shapes differ
  *  in length, so a key cannot make one pass for the other. */
-export function rowIdentity(
+export function rowIdOf(
   namespace: string,
   r: { memory_key: string; agent?: string; user_id?: string; session_id?: string; namespace?: string },
 ): string {
@@ -131,8 +132,8 @@ export function rowIdentity(
 /** A ranked hit's id. A hit that names its writer in full is its row's id; one that leaves
  *  a field out is any of several rows, so its id matches none (a loaded row never stands in
  *  for it) until its writer is resolved in its own namespace. */
-export function hitIdentity(namespace: string, h: Parameters<typeof rowIdentity>[1]): string {
-  if (hasWriterTuple(h)) return rowIdentity(namespace, h);
+export function hitIdentity(namespace: string, h: Parameters<typeof rowIdOf>[1]): string {
+  if (hasWriterTuple(h)) return rowIdOf(namespace, h);
   return JSON.stringify([
     h.namespace || namespace,
     h.memory_key,
@@ -176,19 +177,11 @@ export function toggleQueryToken(query: string, token: string): string {
   return (kept.length < tokens.length ? kept : [...tokens, token]).join(" ");
 }
 
-// A search another surface opens Memories with (an assistant card's `agent:<name>`), taken
-// by the list once it draws.
-let pendingSearch: string | null = null;
-
-/** Open Memories searching for `query`, in place of what its search held. */
+/** Open Memories searching for `query` (an assistant card's `agent:<name>`), in place of
+ *  what its search held: the list takes the search from the store once it draws. It is set
+ *  after the navigation, as the store's own open actions set theirs, so a page that asks
+ *  before it is left puts it back when the answer is to stay. */
 export function openMemoriesSearching(query: string, navigate: () => void): void {
-  pendingSearch = query;
   navigate();
-}
-
-/** The search Memories was opened with, once. */
-export function takePendingSearch(): string | null {
-  const q = pendingSearch;
-  pendingSearch = null;
-  return q;
+  useStore.setState({ pendingMemoriesSearch: query });
 }

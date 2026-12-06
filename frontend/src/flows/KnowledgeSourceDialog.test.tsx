@@ -17,7 +17,13 @@ import {
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
-import { sourceAddBody, type SourceForm } from "../lib/knowledgeSources";
+import { listTimeTitle } from "../lib/format";
+import {
+  sourceAddBody,
+  type AccessRule,
+  type KnowledgeSourceSyncNowResult,
+  type SourceForm,
+} from "../lib/knowledgeSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import {
   AddSourceDialog,
@@ -83,19 +89,34 @@ async function fill() {
   fireEvent.change(screen.getByLabelText(/^Service account key/), { target: { value: KEY } });
 }
 
-const addResult = (dryRun: boolean) => ({
+/** A shared-credential source's rule, as the server states it on a dry run. */
+const SHARED_RULE: AccessRule = {
+  reader_policy: "collection_wide",
+  reason: "",
+  stores_copy: true,
+  later_matches: true,
+  limits: [],
+};
+
+/** An add answer; `stated` replaces the rule it carries, and `{}` is a server that sends none. */
+const addResult = (dryRun: boolean, stated: { access_rule?: AccessRule | null } = { access_rule: SHARED_RULE }) => ({
   name: "design-docs",
   kind: "gdrive",
   namespace: "code-x",
   config: {},
   probe: { documents: 12, more: false, sample: ["Storage design"] },
   dry_run: dryRun,
+  ...stated,
 });
 
 function renderAdd(onAdded = vi.fn()) {
-  render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Acme/x" onAdded={onAdded} />);
+  render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Acme/x" noun="repository" onAdded={onAdded} />);
   return onAdded;
 }
+
+const NO_RULE =
+  "This server did not say who can read the copies, so the source cannot be added yet. Check again in a moment.";
+const FORM_CHANGED = "The account or form changed since the check: check again.";
 
 describe("AddSourceDialog", () => {
   it("checks before it adds, and adds only the form that passed", async () => {
@@ -118,11 +139,33 @@ describe("AddSourceDialog", () => {
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "design-docs" } });
     expect(add).toBeEnabled();
     fireEvent.click(add);
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs"));
+    // The stored source's answer says everyone who can see the place reads the copies.
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true));
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[2]).toBe(false);
     expectKeyNowhere();
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("a repository card keeps its fixed destination and title", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    // No destinations are passed: the place is the card's, said in the title and as a fixed line.
+    expect(screen.getByRole("dialog", { name: "Add a document source · Acme/x" })).toBeInTheDocument();
+    expect(screen.getByText("Acme/x", { selector: "strong" }).parentElement).toHaveTextContent("Destination: Acme/x");
+    expect(
+      screen.getByText(
+        "The source is added here. To add it somewhere else, close this dialog and open Add a source from that place.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Destination/ })).toBeNull();
+    for (const radio of screen.getAllByRole("radio")) expect(radio).toBeEnabled();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    const probe = await screen.findByText(/lists 12 documents/);
+    // The review names no destination of its own, and every call goes to the card's namespace.
+    expect(probe.closest('[role="status"]')).not.toHaveTextContent("Of the people who can see");
+    expect(vi.mocked(addKnowledgeSource).mock.calls.map(([id]) => id)).toEqual([NS]);
   });
 
   it("unticking and ticking a file kind again leaves the checked form, so Add stays on", async () => {
@@ -176,6 +219,103 @@ describe("AddSourceDialog", () => {
     expect(add).toBeEnabled();
     expect(screen.getByText(/lists 12 documents/)).toBeInTheDocument();
     expectKeyNowhere();
+  });
+
+  it("shows the rule the check answered", async () => {
+    const access_rule: AccessRule = {
+      reader_policy: "source_permission_checked",
+      reason: "",
+      stores_copy: true,
+      later_matches: false,
+      limits: ["groups_not_expanded", "link_shares_not_read"],
+    };
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun, { access_rule }));
+    renderAdd();
+    await fill();
+    // Before a check the dialog states no rule of its own for the answer to contradict.
+    expect(screen.queryByText(/Someone reads a copy only if/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    const probe = await screen.findByText(/lists 12 documents/);
+    const review = probe.closest('[role="status"]');
+    expect([...(review?.querySelectorAll("p") ?? [])].map((line) => line.textContent)).toEqual([
+      "The key reads the folders: design-docs lists 12 documents.",
+      "Someone reads a copy only if they can see this repository and the provider's permissions, as Loom last listed them, also admit them.",
+      "A file shared only with a group is shown to no one through that group.",
+      "A file shared only by link is shown to no one through the link.",
+      "Only the files selected are imported.",
+    ]);
+    expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
+    expect(screen.queryByText(NO_RULE)).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("a rule that says nobody reads the copies for now still lets the source be added", async () => {
+    const access_rule: AccessRule = { reader_policy: "unavailable", reason: "auth_off", stores_copy: true, limits: [] };
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun, { access_rule }));
+    const onAdded = renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(
+      await screen.findByText("Nobody can read the copies while sign-in is off on this deployment."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false));
+  });
+
+  it.each<[string, { access_rule?: AccessRule | null }]>([
+    // A server one release behind sends no such field.
+    ["no rule", {}],
+    ["a null rule", { access_rule: null }],
+    [
+      "a rule it does not state",
+      { access_rule: { reader_policy: "not_stated", reason: "", stores_copy: null, limits: [] } },
+    ],
+  ])("a server that states %s keeps Add off and says so", async (_name, stated) => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun, stated));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    // The probe passed and is shown; only the rule is missing, and none is worded for it.
+    const probe = await screen.findByText(/lists 12 documents/);
+    expect(probe.closest('[role="status"]')?.querySelectorAll("p")).toHaveLength(1);
+    expect(screen.getByText(NO_RULE)).toHaveAttribute("role", "status");
+    expect(screen.queryByText(FORM_CHANGED)).toBeNull();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeDisabled();
+    fireEvent.click(add);
+    expect(addKnowledgeSource).toHaveBeenCalledTimes(1);
+
+    // The same form checked again by a server that states the rule can be added.
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(add).toBeEnabled());
+    expect(screen.queryByText(NO_RULE)).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("an unknown policy keeps Add off", async () => {
+    const access_rule: AccessRule = { reader_policy: "a_later_policy", reason: "", stores_copy: true, limits: [] };
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun, { access_rule }));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(NO_RULE)).toHaveAttribute("role", "status");
+    expect(screen.queryByText(FORM_CHANGED)).toBeNull();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeDisabled();
+    fireEvent.click(add);
+    expect(addKnowledgeSource).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the form-changed line for a form that changed, not for a missing rule", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun, {}));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(NO_RULE);
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "design-notes" } });
+    expect(screen.getByText(FORM_CHANGED)).toBeInTheDocument();
+    expect(screen.queryByText(NO_RULE)).toBeNull();
   });
 });
 
@@ -486,7 +626,42 @@ describe("SyncNowDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
     await waitFor(() => expect(onRequested).toHaveBeenCalled());
     expect(syncKnowledgeSourceNow).toHaveBeenCalledWith(NS, "design-docs", true);
-    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toContain("sync is off");
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toContain("Sync is off");
+  });
+
+  // Times as the server answers them: ISO, to the second, in UTC. One passed, one a day ahead.
+  const PAST = "2026-01-01T00:02:00+00:00";
+  const LATER = new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "+00:00");
+  const NEXT_PASS = "Requested. It starts at the next scheduled pass.";
+  it.each<[string, Partial<KnowledgeSourceSyncNowResult>, boolean, string]>([
+    ["now", { starts_after: PAST }, false, "Sync starts within a minute"],
+    ["later", { starts_after: LATER }, false, `Sync starts at ${listTimeTitle(LATER)}`],
+    ["empty", { starts_after: "" }, false, NEXT_PASS],
+    // A server that does not answer the time yet: read as an empty one.
+    ["a server without the time", {}, false, NEXT_PASS],
+    // Nothing starts with sync off, whatever time the server answered.
+    [
+      "sync disabled",
+      { enabled: false, starts_after: PAST },
+      false,
+      "Requested. Sync is off on this deployment: nothing runs until it is on.",
+    ],
+    // A worker subject starts an assigned source's turn, not the sync worker.
+    ["an assigned source", { starts_after: "" }, true, "Requested. Its worker starts it at its next check."],
+  ])("the confirmation states the start: %s", async (_case, answer, assigned, words) => {
+    vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({ name: "design-docs", enabled: true, ...answer });
+    render(
+      <SyncNowDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        assigned={assigned}
+        onRequested={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(words, "ok"));
   });
 });
 

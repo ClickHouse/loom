@@ -84,7 +84,8 @@ async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
     for a in links:
         by_mid[a["memory_id"]].append(a)
     heads = await store.heads_by_identity(org, [store.linked_memory(a) for a in links])
-    return [a for h in heads for a in current(org, h, by_mid.get(str(h["mid"]), []))]
+    with derived_once():  # each memory is asked for its trunk
+        return [a for h in heads for a in current(org, h, by_mid.get(str(h["mid"]), []))]
 
 
 # the states of a link whose code is not what its memory was written against
@@ -238,24 +239,25 @@ def _guidance_candidates(
     """The rows whose revision can have links, keyed by row index to (memory id, namespace,
     code namespace, inputs hash); a row with no code namespace settles in `states` here."""
     candidates: dict[int, tuple[str, str, str, str]] = {}
-    for index, row in enumerate(rows):
-        if not {"namespace", "tags", "files", "user_id"} <= row.keys():
-            continue
-        ns = str(row["namespace"])
-        tags = [str(tag) for tag in row["tags"] or ()]
-        try:
-            cns = code_namespace_for(org, ns, tags)
-        except RegistryUnread:
-            continue
-        if not cns:
-            if not any(tag.startswith("repo:") for tag in tags):
-                states[index] = "not_applicable"
-            continue
-        sha = hash_text(row.get("content_sha256"))
-        if row.get("memory_id") and is_content_hash(sha):
-            files = [str(path) for path in row["files"] or ()]
-            inputs = inputs_hash(sha, files, cns, str(row["user_id"]))
-            candidates[index] = (str(row["memory_id"]), ns, cns, inputs)
+    with derived_once():  # each row is asked for its trunk
+        for index, row in enumerate(rows):
+            if not {"namespace", "tags", "files", "user_id"} <= row.keys():
+                continue
+            ns = str(row["namespace"])
+            tags = [str(tag) for tag in row["tags"] or ()]
+            try:
+                cns = code_namespace_for(org, ns, tags)
+            except RegistryUnread:
+                continue
+            if not cns:
+                if not any(tag.startswith("repo:") for tag in tags):
+                    states[index] = "not_applicable"
+                continue
+            sha = hash_text(row.get("content_sha256"))
+            if row.get("memory_id") and is_content_hash(sha):
+                files = [str(path) for path in row["files"] or ()]
+                inputs = inputs_hash(sha, files, cns, str(row["user_id"]))
+                candidates[index] = (str(row["memory_id"]), ns, cns, inputs)
     return candidates
 
 
@@ -468,9 +470,11 @@ async def hit_memories(input: Any, hits: list[Any]) -> list[dict[str, Any] | Non
     """Each search hit's stored memory head, with its live links as `links`: the memory
     the hit was read from; None when that is not known, or when it holds no links (no
     memory head is read for those)."""
-    idents, links = await _hit_links(input, hits)
-    heads = await store.served_heads(input.org, _linked_keys(links)) if links else []
-    return _heads_of(input.org, idents, links, heads)
+    # whether a repository is indexed, then each hit's memory is asked for its trunk
+    with derived_once():
+        idents, links = await _hit_links(input, hits)
+        heads = await store.served_heads(input.org, _linked_keys(links)) if links else []
+        return _heads_of(input.org, idents, links, heads)
 
 
 async def _annotation_reads(
@@ -511,7 +515,9 @@ async def annotate_hits(input: Any, hits: list[Any]) -> None:
     and drop, in place, the hits about code that is gone (`code_change.hidden`). When
     the links cannot be read a hit gets the `unlinked` label alone, which needs no link."""
     try:
-        memories, seen, policies = await _annotation_reads(input, hits)
+        # each hit's memory is asked for its trunk, and the gate for each link's repository
+        with derived_once():
+            memories, seen, policies = await _annotation_reads(input, hits)
     except Exception as e:  # noqa: BLE001 — the links are additive to the read
         degradations.partial("memory.search", "code_links_unread", e)
         log.debug("code links unavailable: %s", e)

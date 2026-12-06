@@ -118,6 +118,29 @@ class KnowledgeUpsertOutput(BaseModel):
     source_uri: str = ""
 
 
+class _SyncedFrom(BaseModel):
+    """Where a hit's copy came from: an assigned source's upload or an MCP worker copy."""
+
+    # The source's name in the hit's namespace.
+    name: str = ""
+    # The document's title.
+    title: str = ""
+    # The https link to the document at the host; '' when it has none or the stored
+    # link is not one a reader may be shown.
+    link: str = ""
+    # The host's id of the document: what the host's own read tool takes (an MCP worker
+    # copy's selected resource id).
+    document_id: str = ""
+    # How old the copy's text is at most, ISO UTC: when the source's worker last
+    # completed a turn without an error, or for an MCP worker copy when a turn last read
+    # this resource's text and found the copy matched it. '' when no turn has, or the
+    # source's sync state could not be read.
+    synced_at: str = ""
+    # The worker subject that uploaded the copy; '' for an MCP worker copy, which the
+    # owner's worker account reads and no worker subject uploads.
+    uploaded_by: str = ""
+
+
 class _SearchHit(BaseModel):
     use_guidance: UseGuidance | None = None
     source_uri: str
@@ -175,8 +198,15 @@ class _SearchHit(BaseModel):
     keys_matched: list[str] = Field(default_factory=list)
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
+    # For a chunk of a document a source's worker uploaded or an MCP worker source
+    # copied: the source, the document's title, link and id at the host, how old the
+    # copy's text is at most and who uploaded it (no one for an MCP worker copy). None
+    # for every other chunk.
+    synced_from: _SyncedFrom | None = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
+    # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
+    _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 class KnowledgeSearchInput(BaseModel):
@@ -531,6 +561,11 @@ class KnowledgeGetOutput(BaseModel):
     parser: str | None = None
     # For an extracted file: what was extracted (unit, total, extracted, failed, lost).
     coverage: dict[str, Any] | None = None
+    # The hash the document's row stores for its title and text, unchanged by an edit
+    # to spacing or line breaks alone. Opaque: send it back as `if_match_sha256` of
+    # stewardship.review and compare it with no other hash. None on a row stored
+    # without one.
+    content_sha256: str | None = None
 
 
 class KnowledgeListInput(BaseModel):

@@ -422,19 +422,19 @@ async def shared_definitions(
     )
 
 
-async def definition_values(
+async def shared_values(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
-) -> dict[str, str]:
-    """The stored `value` of each live shared definition under `keys`."""
+) -> dict[str, tuple[str, int]]:
+    """The stored `value` (JSON text) and the version of each live shared row under `keys`."""
     if not keys:
         return {}
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
-        SELECT memory_key, value FROM loom.shared FINAL
+        SELECT memory_key, value, version FROM loom.shared FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
         """,
         params={"org": org, "ns": namespace, "keys": keys},
     )
-    return {r["memory_key"]: r["value"] for r in rows}
+    return {r["memory_key"]: (r["value"], int(r["version"])) for r in rows}

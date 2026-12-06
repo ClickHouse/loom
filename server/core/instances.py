@@ -44,7 +44,7 @@ from functools import cache
 from typing import Any
 
 from server.core import cell, cell_router, deployment_config, readiness
-from server.core.ch import query_tag, set_query_tag
+from server.core.ch import heartbeat_slot, query_tag, set_query_tag
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -80,6 +80,8 @@ _on_beat: Callable[[Any], Awaitable[None]] = _no_read
 _pruned_at = -math.inf  # monotonic counts from boot: a fresh host prunes at once
 # (monotonic read time, the live rows of this deployment); None = never read.
 _live: tuple[float, list[dict[str, Any]]] | None = None
+_live_seq = 0
+_live_cached_seq = 0
 
 
 def _this_process() -> tuple[int, str, datetime]:
@@ -218,7 +220,8 @@ async def _cell_loop(ch: Any) -> None:
     while True:
         await asyncio.sleep(float(settings.instance_heartbeat_seconds))
         try:
-            await cell_beat(ch)
+            with heartbeat_slot():
+                await cell_beat(ch)
         except Exception as error:  # noqa: BLE001 — the next tick retries a missed observation.
             log.warning("cell heartbeat failed: %s: %s", type(error).__name__, error)
 
@@ -226,7 +229,7 @@ async def _cell_loop(ch: Any) -> None:
 async def start_cell_heartbeat(ch: Any) -> asyncio.Task[None]:
     """Write the workers child's first cell heartbeat, then refresh it every interval
     in the returned task; a failed first write raises, so the child does not boot."""
-    with query_tag(QUERY_TAG):
+    with query_tag(QUERY_TAG), heartbeat_slot():
         await cell_beat(ch)
     return asyncio.create_task(_cell_loop(ch), name="loom-worker-cell-heartbeat")
 
@@ -234,7 +237,9 @@ async def start_cell_heartbeat(ch: Any) -> asyncio.Task[None]:
 async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
     """Newest live beat per process. Ordinary reads cache this process's kind;
     security checks can include every process sharing the database."""
-    global _live
+    global _live, _live_seq, _live_cached_seq
+    _live_seq += 1
+    seq = _live_seq
     rows = await ch.query_all(
         f"""
         SELECT instance_id,
@@ -263,7 +268,8 @@ async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str,
         },
     )
     out = [dict(r) for r in rows]
-    if not all_deployments:
+    if not all_deployments and seq >= _live_cached_seq:
+        _live_cached_seq = seq
         _live = (time.monotonic(), out)
     return out
 
@@ -306,6 +312,15 @@ def live_rows() -> list[dict[str, Any]]:
     return _live[1]
 
 
+def every_live_replica_at(migration: int) -> bool:
+    """Whether every live replica of this deployment runs `migration` or later, as of
+    the last read. A table that migration adds is written only then: an older replica's
+    erasure has no step for it, so a row written while one serves could outlive an
+    erasure it runs. Unknown (no recent heartbeat read) counts as no."""
+    live = live_rows()
+    return bool(live) and all(int(r["schema_version"] or 0) >= migration for r in live)
+
+
 def live_hosts() -> int | None:
     """Distinct hosts with a live serving row in this deployment, as of the
     last read: a workers-only process (LOOM_SERVES_TRAFFIC=false) shares no
@@ -346,8 +361,9 @@ async def tick(ch: Any, *, leader: bool) -> None:
     old keys. Never raises."""
     live: list[dict[str, Any]] | None = None
     try:
-        await beat(ch)
-        live = await read_live(ch)
+        with heartbeat_slot():
+            await beat(ch)
+            live = await read_live(ch)
     except Exception as e:  # noqa: BLE001 — a missed beat must not stop the loop
         log.warning("instance heartbeat failed: %s: %s", type(e).__name__, e)
     if live is not None:  # the beat reached ClickHouse
@@ -356,7 +372,8 @@ async def tick(ch: Any, *, leader: bool) -> None:
         except Exception as e:  # noqa: BLE001 — a missed read must not stop the loop
             log.warning("instance beat read failed: %s: %s", type(e).__name__, e)
     try:
-        await cell_beat(ch)
+        with heartbeat_slot():
+            await cell_beat(ch)
     except Exception as e:  # noqa: BLE001 — a missed cell beat must not stop the loop
         log.warning("cell heartbeat failed: %s: %s", type(e).__name__, e)
     await deployment_config.check(ch)
@@ -418,15 +435,17 @@ async def stop(ch: Any) -> None:
 
     try:
         async with asyncio.timeout(STOP_S):
-            with query_tag(QUERY_TAG), statement_timeout(STOP_S):
+            with query_tag(QUERY_TAG), statement_timeout(STOP_S), heartbeat_slot():
                 await beat(ch, stopped=True)
     except Exception as e:  # noqa: BLE001 — shutdown goes on; the row ages out
         log.warning("instance row not marked stopped: %s: %s", type(e).__name__, e)
 
 
 def _reset_for_tests() -> None:
-    global _live, _pruned_at, _on_beat
+    global _live, _live_seq, _live_cached_seq, _pruned_at, _on_beat
     _live = None
+    _live_seq = 0
+    _live_cached_seq = 0
     _pruned_at = -math.inf
     _on_beat = _no_read
 

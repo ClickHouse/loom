@@ -6,7 +6,7 @@ vi.mock("../api", () => ({
   storedToken: vi.fn(),
 }));
 import { listMemories, storedToken } from "../api";
-import { rowIdentity } from "../lib/memoriesSearch";
+import { rowIdOf } from "../lib/memoriesSearch";
 import { readSearchPreview } from "./memoryListReads";
 
 const identity = { org: "dev", namespace: "alice", agent: "loom-ui" };
@@ -81,6 +81,6 @@ describe("readSearchPreview for a hit that names no user or session", () => {
     const entry = await readSearchPreview(identity, named, ABORT);
     expect(entry).toMatchObject({ namespace: "bob" });
     // The page keys the preview as it keys the hit, so the two join.
-    expect(rowIdentity(identity.namespace, entry as never)).toBe(rowIdentity(identity.namespace, named));
+    expect(rowIdOf(identity.namespace, entry as never)).toBe(rowIdOf(identity.namespace, named));
   });
 });

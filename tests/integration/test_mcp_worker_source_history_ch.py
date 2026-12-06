@@ -21,7 +21,7 @@ from server.knowledge.app.connected_accounts import account_lease
 from server.knowledge.app.sources import sources_lease
 from server.knowledge.domain.sources import mirror_synced, served
 from server.knowledge.store import source_access, sources
-from tests.integration._resources import unique_org
+from tests.integration._resources import remove_worker_sources, unique_org, worker_history_orgs
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 NAMESPACE = "selected"
@@ -256,6 +256,7 @@ async def test_native_mirror_inventory_excludes_legacy_worker_history(registry: 
             "name": "native",
             "credential_mode": "shared",
             "source_id": native_id,
+            "owner_subject": OWNER,
         }
     ]
 
@@ -268,6 +269,28 @@ async def test_worker_history_is_found_by_owner_in_any_namespace(registry: Regis
     org = registry.org
     assert await sources.worker_history_exists(ch=registry.ch)
     assert await sources.worker_history_owners(org=org, ch=registry.ch) == [(org, OWNER)]
+
+
+async def test_the_suite_removes_every_worker_marked_row_of_an_org_and_no_native_one(
+    registry: Registry, ch_client: Any
+) -> None:
+    """What `worker_source_org` runs when a test ends. A delete that missed a marker, a
+    namespace or an ownerless row would leave history that `loom reconcile` refuses;
+    one that took the native row would delete what the test did not write for a worker."""
+    set_query_tag("test.mcp-worker-source-history.suite-removal")
+    await registry.seed("worker", worker=True)
+    await registry.seed("legacy", worker=True, legacy_only=True, namespace="other-namespace")
+    await registry.seed("ownerless", worker=True, owner="")
+    await registry.seed("native", worker=False)
+    org = registry.org
+    assert worker_history_orgs(ch_client, [org]) == {org: 3}
+    assert org in worker_history_orgs(ch_client)
+
+    remove_worker_sources(ch_client, [org])
+    assert worker_history_orgs(ch_client, [org]) == {}
+    assert org not in worker_history_orgs(ch_client)
+    assert await registry.raw("worker") is None
+    assert await registry.raw("native") is not None
 
 
 async def test_owner_erasure_deletes_every_worker_row_of_the_owner(registry: Registry) -> None:

@@ -396,7 +396,11 @@ effort leaves the format in place and a refused format leaves the effort. A 400 
 inside the sent schema (a keyword the API does not take) rejects that schema, not the
 model's structured output: the call is re-sent without the format, the directive still
 names the schema, and later requests send theirs. It strips code
-fences and marks the system block cacheable.
+fences and marks the system block cacheable, for the provider's default five minutes;
+inside `cache_ttl` (the deferred-extraction worker's replays) the breakpoint asks for
+the lifetime the scope names, one hour unless `LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`
+is `5m`, and a 400 that names the lifetime drops it for the model like any refused
+field.
 The caller parses (`server/llm/json_text.py`).
 
 **Request shape per model.** `server/llm/traits.py` seeds documented sampling
@@ -413,7 +417,8 @@ reasoning effort and an output cap), and their providers' responses teach them o
 traits once per model per process:
 
 - a 400 naming a field the model does not take (`temperature`, `reasoning_effort` or
-  `reasoning`, an `output_config`, a cap field under its other name) drops that field:
+  `reasoning`, an `output_config`, a cap field under its other name, the prompt-cache
+  lifetime) drops that field:
   the call is re-sent without it, and later calls leave it out. An error `param` that
   names a field the request cannot go without (`input`, `messages`, the Responses
   `max_output_tokens`) drops nothing;
@@ -611,7 +616,9 @@ gateway.
   preserves the work without spending an attempt. A `code.search` whose listwise pick is
   the refused call does not answer them: it keeps its ranking and sets
   `retrieval_work.pick_failed`, as after a failed pick call, since the gateway refused
-  the pick's model and no other call of the search.
+  the pick's model and no other call of the search. The call that writes the cause
+  sentence after a confident pick is a stage of its own (`code_cause`) on the same
+  model: refused, the search keeps its picks and sets `retrieval_work.cause_failed`.
 - **A job's hold.** After that answer, a job's calls (`customer.for_org`) for the identity to
   the same origin, path and model are held: refused by the request hook (`gateway.sending`) with
   nothing sent, for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` after a refusal and the answer's
@@ -731,7 +738,7 @@ the gate the fast posture and `context.pack` use; the other listed guards use
   namespace's `rerank_endpoint` and the code and knowledge search defaults
   (`LOOM_CODE_SEARCH_RERANK_DEFAULT`, `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`) do not run; a
   reranker the request names runs, except `builtin:openai` and code.search's
-  `builtin:pick`, which keep the fused order.
+  `builtin:pick`, which keep the fused order; with no pick there is no cause sentence.
 - `tracker.duplicate_check` and `tracker.answer`: no rerank or uncertainty judge; `code.bisect_candidates`:
   no rerank. Each keeps the deterministic answer it already falls back to.
 - `memory.ask` and `code.ask` answer 409 `READS_LLM_FREE` naming the setting unless the

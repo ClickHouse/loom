@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import json
 import re
 import textwrap
 from collections.abc import Callable
@@ -27,11 +28,18 @@ from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as handler
 from server.insights.app import mentor_rules
 from server.observability import degradations, ledger
+from server.observability.event_args import project_args
 from server.settings import settings
 from server.transport import mcp_call, mcp_op, mcp_outcome, mcp_primer, mcp_tools
 from server.transport.mcp_op import OP_MENTION
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses
+
+# The requests the plugin's test cost hooks send (the plugin's tests hold the hooks to it).
+_TEST_COST_WIRE = (
+    Path(__file__).resolve().parents[2]
+    / "integrations/claude-code-plugin/tests/fixtures/test-cost-wire.json"
+)
 
 
 class _CH:
@@ -493,6 +501,98 @@ def test_reliance_rules_stay_quiet_below_their_floors(monkeypatch: pytest.Monkey
     )
     codes = _codes(_profile(agent="clickgap"))
     assert not ({"relied_on_chunk_ids", "relied_on_missing_keys", "reads_miss"} & codes)
+
+
+def _ledger_call(operation: str, key: str = "", **args: str) -> str:
+    """One call of the agent `claude-code`, as an insert into the ledger."""
+    # A request id of its own: the table drops a repeat of an identical insert.
+    pairs = ", ".join(f"'{k}', '{v}'" for k, v in args.items())
+    return (
+        "INSERT INTO loom.agent_events (org, namespace, agent, operation, memory_key, "
+        f"kind, success, args, request_id, ts) VALUES ('o', 'ns', 'claude-code', "
+        f"'{operation}', '{key}', 'request', 1, map({pairs}), generateUUIDv4(), now())"
+    )
+
+
+def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
+    """The profile reads of `claude-code` over those calls, run by clickhouse-local."""
+    from server.insights.store import mentor as store
+
+    class _Local:
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            tables = [ddl("agent_events"), ddl("agent_events_private")]
+            return run([*tables, *rows], sql, params)
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            found = await self.query_all(sql, params)
+            return found[0] if found else None
+
+    return store.ProfileReads(
+        "o",
+        "ns",
+        "claude-code",
+        7 * 86400,
+        ops={"sets": sets, "gets": mentor_rules.GETS, "searches": (), "packs": ()},
+        limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
+        ch=_Local(),
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_hooks_read_of_a_test_cost_row_is_not_one_of_the_agents_exact_key_reads() -> None:
+    call = _ledger_call
+    cost = "repo:315f533aed/test-cost/pytest"
+    rows = [
+        # One read a session over HTTP, the key in the column: no row yet, so each misses.
+        *(call("memory.get", cost, out_found="false") for _ in range(50)),
+        # Another repository's row answers.
+        *(call("memory.get", "repo:9f3c2a71be/test-cost/pytest", out_found="true") for _ in "ab"),
+        # The same key over MCP, which records it in `args`.
+        call("memory.get", memory_key=cost, out_found="false"),
+        # The agent's own reads stay counted, and so does a read that names no single key.
+        call("memory.get", "team/fact", out_found="true"),
+        call("memory.get", "team/gone", out_found="false"),
+        call("memory.bulk_get", out_found_n="4", out_missing_n="1"),
+        call("memory.search"),
+    ]
+
+    def profile(hook_keys: str | None = None) -> tuple[dict[str, int], dict[str, int], set[str]]:
+        reads = _ledger_reads(rows)
+        if hook_keys is not None:
+            reads.params["hook_keys"] = hook_keys
+        usage, facts = asyncio.run(reads.op_counts()), asyncio.run(reads.key_reads())
+        hints = mentor_rules.evaluate_rules(usage, 50, facts, agent="claude-code", max_hints=32)
+        return usage, facts, {h.code for h in hints}
+
+    usage, facts, codes = profile()
+    assert usage == {"memory.get": 2, "memory.bulk_get": 1, "memory.search": 1}
+    assert facts == {"keys_asked": 7, "keys_missed": 2}
+    assert not ({"recall_by_key_only", "reads_miss"} & codes)
+    # Counted, the same rows are an agent that reads by key alone and misses.
+    usage, facts, codes = profile(hook_keys="no/such/key")
+    assert usage["memory.get"] == 55 and facts == {"keys_asked": 60, "keys_missed": 53}
+    assert {"recall_by_key_only", "reads_miss"} <= codes
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_hooks_write_of_a_test_cost_row_is_not_a_write_about_tests() -> None:
+    """The session-end hook stores the row under the session's agent, with the tags of the
+    fixture the plugin's tests hold it to. A tag the plugin changes to one the mentor reads
+    as a test tag fails here: one stored row would advise the agent to ask the tracker."""
+    sent = json.loads(_TEST_COST_WIRE.read_text())["requests"]["memory.set"]
+
+    def profile(body: dict[str, Any]) -> tuple[int, set[str]]:
+        # The ledger's row of the request: its key, and its arguments as the ledger keeps them.
+        rows = [_ledger_call("memory.set", body["memory_key"], **project_args(body))]
+        reads = _ledger_reads(rows, sets=mentor_rules.SETS)
+        usage, counted = asyncio.run(reads.op_counts()), asyncio.run(reads.outcomes())
+        facts = {"tracker_tagged_sets": counted["tracker_tagged_sets"], "tracker_sources": ["qa"]}
+        hints = mentor_rules.evaluate_rules(usage, 1, facts, agent="claude-code", max_hints=32)
+        return counted["tracker_tagged_sets"], {h.code for h in hints}
+
+    assert profile(sent) == (0, set())
+    # The same write under a tag that holds the word, as the row's key does.
+    assert profile({**sent, "tags": [*sent["tags"], "test-cost"]}) == (1, {"tracker_unused"})
 
 
 def test_a_missing_fact_keeps_its_rule_quiet_and_lands_in_skipped(
@@ -1857,7 +1957,7 @@ def test_brief_for_an_anonymous_caller_is_about_the_top_writer(
     assert ledger
     for sql, p in ledger:
         assert "consumer NOT IN {inspectors:Array(String)}" in sql, sql
-        assert p["inspectors"] == ["loom-ui", "loom-assistant"]
+        assert p["inspectors"] == ["loom-ui", "loom-assistant", "loom-cli-inspect"]
 
 
 # --- a public tracker namespace's brief -----------------------------
@@ -2104,7 +2204,7 @@ def test_every_profile_ledger_read_leaves_the_inspectors_out() -> None:
     assert len(ch.sqls) == 2
     for sql, params in zip(ch.sqls, ch.params, strict=True):
         assert "consumer NOT IN {inspectors:Array(String)}" in sql
-        assert params["inspectors"] == ["loom-ui", "loom-assistant"]
+        assert params["inspectors"] == ["loom-ui", "loom-assistant", "loom-cli-inspect"]
 
 
 def test_a_profile_whose_repository_fact_failed_is_remembered_briefly(

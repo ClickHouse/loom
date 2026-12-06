@@ -11,6 +11,7 @@ from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
 from server.core.tag_sql import TagFilter
 from server.identity.app.request_scope import request_scope
+from server.memory.app.read_receipts import note_row
 from server.memory.app.search import pg_validation
 from server.memory.app.search.context import StaleVersions
 from server.memory.app.search_tag_filter import request_hard_tags as _request_hard_tags
@@ -124,6 +125,7 @@ async def _prepend_tier(
         hit._row_version = int(getattr(r, "version", 0) or 0)
         # The body served: guidance takes the head's review only for this one.
         hit._row_content_sha256 = hash_text(getattr(r, "content_sha256", ""))
+        note_row(r)  # the row this tier read, for a receipt
         # `_apply_bodies` reads them: a constraint keeps its excerpt.
         tier_rows.append(stamp_row_tags(hit, getattr(r, "tags", None)))
     try:

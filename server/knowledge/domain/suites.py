@@ -1,0 +1,235 @@
+"""The rules of a regression suite: what a revision may hold, which origins a case
+keeps, the canonical form its cases are stored and compared in, and which suite covers
+a memory key. Pure: the handlers in server/knowledge/app/suites.py read and write.
+
+A case is a plain dict with the keys of the wire model `SuiteCase`."""
+
+from __future__ import annotations
+
+import json
+from bisect import bisect_left
+from collections import Counter
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from server.core.errors import ValidationError
+
+Case = dict[str, Any]
+
+# Suites a namespace holds, retired ones included.
+MAX_SUITES = 200  # not a setting: the list op and the overlap check read every head
+# Distinct namespaces the origins of one revision name: a read checks the caller's role
+# on each.
+MAX_ORIGIN_NAMESPACES = 16  # not a setting: the bound on a read's role checks
+# Case ids the server issues for drafts start with this; a publish introduces one only
+# by taking a pending draft.
+DRAFT_PREFIX = "draft-"
+# Pending drafts a suite holds before `add_draft` is refused. The check and the insert
+# are two statements under no claim, so drafts filed at once pass it by at most the
+# write bucket's burst.
+MAX_PENDING_DRAFTS = 200  # not a setting: `get` serves every pending draft in one answer
+
+
+def selection(values: Iterable[str]) -> list[str]:
+    """The keys or prefixes of a selection as they are stored and compared: each once,
+    sorted."""
+    return sorted(set(values))
+
+
+def requirement_change(
+    was: bool,
+    required: bool,
+    keys: tuple[Sequence[str], Sequence[str]],
+    prefixes: tuple[Sequence[str], Sequence[str]],
+    case_ids: tuple[Sequence[str], Sequence[str]],
+) -> dict[str, Any] | None:
+    """What a publish records about its suite's requirement, None when it records
+    nothing. `was` and `required` are the requirement before and after; each of `keys`,
+    `prefixes` and `case_ids` is the current revision's list and the next one's. A record
+    is due when the requirement changes, and when a required suite loses a key, a prefix
+    or a case: each lets through a proposal the suite held. It names the keys and the
+    prefixes and counts the cases: a case id can say what its case checks, and every
+    reader of the namespace reads the audit log."""
+    gone = [sorted(set(before) - set(after)) for before, after in (keys, prefixes, case_ids)]
+    if required == was and not (was and any(gone)):
+        return None
+    return {
+        "required_before": was,
+        "required": required,
+        "keys_removed": gone[0],
+        "prefixes_removed": gone[1],
+        "cases_removed": len(gone[2]),
+    }
+
+
+def check_case(case: Case, label: str) -> None:
+    """Refuse a case no revision may hold, naming it by `label` and the field: the rules
+    between a case's kind and its fields, the same for a published case and a draft."""
+    kind = case["kind"]
+    if kind == "expect" and not case["expectation"].strip():
+        raise ValidationError(f"{label}: kind 'expect' needs `expectation`")
+    if kind == "must_not_state" and not case["withdrawn"].strip():
+        raise ValidationError(f"{label}: kind 'must_not_state' needs `withdrawn`")
+    if kind != "must_not_state" and case["withdrawn"]:
+        raise ValidationError(
+            f"{label}: `withdrawn` belongs to kind 'must_not_state', not {kind!r}"
+        )
+
+
+def check_document(
+    expected_revision: int, keys: Sequence[str], prefixes: Sequence[str], cases: Sequence[Case]
+) -> None:
+    """Refuse a document no revision may hold, naming the case id and the field."""
+    seen: set[str] = set()
+    for case in cases:
+        case_id = case["case_id"]
+        if case_id in seen:
+            raise ValidationError(f"case {case_id!r}: `case_id` appears twice in `cases`")
+        seen.add(case_id)
+        check_case(case, f"case {case_id!r}")
+    covers = bool(keys or prefixes)
+    if not covers and expected_revision == 0:
+        raise ValidationError(
+            "a new suite covers a memory key: `memory_keys` and `memory_key_prefixes` are "
+            "both empty"
+        )
+    if covers and not cases:
+        raise ValidationError("a suite that covers a memory key holds a case: `cases` is empty")
+
+
+def _pair(origin: dict[str, Any]) -> tuple[str, str]:
+    return str(origin["namespace"]), str(origin["run_id"])
+
+
+def stored_origin(origin: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
+    """An origin as it is stored: each run once, sorted."""
+    pairs = sorted({_pair(o) for o in origin})
+    return [{"namespace": ns, "run_id": run_id} for ns, run_id in pairs]
+
+
+def with_stored_origins(
+    cases: Sequence[Case], head_cases: Sequence[Case], drafts: Sequence[Case] = ()
+) -> list[Case]:
+    """The cases as the next revision stores them, sorted by id. A case the head holds
+    keeps the origin it was stored with, and a case that takes the id of one of `drafts`
+    (pending drafts of the suite) keeps the origin its drafter stored: an entry the body
+    leaves out stays, and one the stored origin lacks is refused. Any other new case
+    takes the body's origin, and its id cannot take the prefix kept for drafts."""
+    stored = {case["case_id"]: case["origin"] for case in (*drafts, *head_cases)}
+    out: list[Case] = []
+    for case in sorted(cases, key=lambda case: str(case["case_id"])):
+        case_id = case["case_id"]
+        kept = stored.get(case_id)
+        if kept is None:
+            if case_id.startswith(DRAFT_PREFIX):
+                raise ValidationError(
+                    f"case {case_id!r}: a new `case_id` cannot start with {DRAFT_PREFIX!r} "
+                    "unless it is the id of a pending draft of this suite"
+                )
+            kept = stored_origin(case["origin"])
+        elif not {_pair(o) for o in case["origin"]} <= {_pair(o) for o in kept}:
+            raise ValidationError(
+                f"case {case_id!r}: `origin` is set when a case is drafted or first "
+                "published and takes no new entry"
+            )
+        out.append({**case, "origin": kept})
+    return out
+
+
+def check_origin_namespaces(cases: Sequence[Case]) -> None:
+    namespaces = {str(o["namespace"]) for case in cases for o in case["origin"]}
+    if len(namespaces) > MAX_ORIGIN_NAMESPACES:
+        raise ValidationError(
+            f"`origin` names {len(namespaces)} namespaces across `cases`; a revision takes "
+            f"at most {MAX_ORIGIN_NAMESPACES}"
+        )
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def canonical(cases: Sequence[Case]) -> str:
+    """The cases as stored: JSON sorted by case id, with sorted keys and no spaces, so
+    one set of cases has one text."""
+    return _compact(sorted(cases, key=lambda case: str(case["case_id"])))
+
+
+def canonical_case(case: Case) -> str:
+    """One case as a draft row stores it: JSON with sorted keys and no spaces."""
+    return _compact(case)
+
+
+def parse_cases(document: str) -> list[Case]:
+    """The cases of a stored revision."""
+    cases: list[Case] = json.loads(document)
+    return cases
+
+
+def parse_case(content: str) -> Case:
+    """The case of a stored draft."""
+    case: Case = json.loads(content)
+    return case
+
+
+def kind_counts(kinds: Iterable[str]) -> dict[str, int]:
+    """Cases by kind, for a listing that reads no case."""
+    return dict(sorted(Counter(str(kind) for kind in kinds).items()))
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """Which suite covers a memory key, over the current revisions of a namespace's
+    suites: the exact keys, the prefixes, and the prefixes' distinct lengths."""
+
+    keys: dict[str, str]
+    prefixes: dict[str, str]
+    lengths: tuple[int, ...]
+
+    def suite_for(self, key: str) -> str | None:
+        """The suite that covers `key`, by its exact key or by a prefix of it."""
+        suite = self.keys.get(key)
+        if suite is not None:
+            return suite
+        for n in self.lengths:
+            if n > len(key):
+                break
+            suite = self.prefixes.get(key[:n])
+            if suite is not None:
+                return suite
+        return None
+
+
+def coverage(heads: Iterable[tuple[str, Sequence[str], Sequence[str]]]) -> Coverage:
+    """The coverage of `(suite, memory_keys, memory_key_prefixes)` heads."""
+    keys: dict[str, str] = {}
+    prefixes: dict[str, str] = {}
+    for suite, memory_keys, memory_key_prefixes in heads:
+        keys.update(dict.fromkeys(memory_keys, suite))
+        prefixes.update(dict.fromkeys(memory_key_prefixes, suite))
+    return Coverage(keys, prefixes, tuple(sorted({len(p) for p in prefixes})))
+
+
+def overlap(
+    others: Coverage, keys: Sequence[str], prefixes: Sequence[str]
+) -> tuple[str, str] | None:
+    """The first key or prefix of a selection that a suite in `others` also covers,
+    with that suite; None when the selection shares no key with them. Two prefixes
+    overlap when one starts with the other."""
+    for key in keys:
+        suite = others.suite_for(key)
+        if suite is not None:
+            return key, suite
+    entries = sorted([*others.keys, *others.prefixes]) if prefixes else []
+    for prefix in prefixes:
+        # Another suite's key equal to the prefix, or its prefix this one starts with.
+        suite = others.suite_for(prefix)
+        if suite is not None:
+            return prefix, suite
+        # Another suite's key or prefix that starts with this one sorts right after it.
+        at = bisect_left(entries, prefix)
+        if at < len(entries) and entries[at].startswith(prefix):
+            entry = entries[at]
+            return prefix, others.keys.get(entry) or others.prefixes[entry]
+    return None

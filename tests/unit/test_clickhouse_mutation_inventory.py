@@ -94,6 +94,8 @@ _EXPECTED_MUTATIONS = Counter(
         # The repair's operator queue, narrow by failure id: one UPDATE resolves, one
         # abandons a failure no retry can repair, one carries a failed replay's closes.
         ("server/memory/app/projection_failures.py", "memory_projection_failures", "UPDATE"): 3,
+        # skill.delete removes text an administrator asked to remove; not waited on.
+        ("server/identity/store/skills.py", "skills", "DELETE"): 1,
     }
 )
 

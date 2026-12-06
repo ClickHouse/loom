@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from server.auth import authz
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.errors import PreconditionFailedError
 from server.core.hashing import sha256_value_json
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.app import after_write
@@ -353,6 +354,142 @@ async def test_revoke_clears_and_is_idempotent(monkeypatch: pytest.MonkeyPatch) 
     assert out.found and out.changed is False and ch.inserted == []
 
 
+# ---------------- the hash the caller read ----------------
+
+
+def _record_mirrors(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Record each scheduled embeddings mirror in place of running it."""
+    scheduled: list[tuple[Any, ...]] = []
+
+    def record(*args: Any, **kw: Any) -> None:
+        scheduled.append(args)
+
+    monkeypatch.setattr(mv, "_schedule_mirror", record)
+    return scheduled
+
+
+@pytest.mark.asyncio
+async def test_another_hash_than_the_live_one_is_refused_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = _row()
+    ch = _wire(monkeypatch, row)
+    scheduled = _record_mirrors(monkeypatch)
+    set_current_auth(_token("alice"))
+    live = mv.current_content_sha256(row)
+
+    with pytest.raises(PreconditionFailedError) as ei:
+        await mv.handle_memory_verify(
+            MemoryVerifyInput(
+                org="o", memory_id=row.memory_id, if_match_sha256=_sha("what alice read")
+            )
+        )
+
+    assert ei.value.extra["current_sha256"] == live
+    assert live not in ei.value.message
+    assert ch.inserted == [] and scheduled == []
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_on_a_high_row_carries_no_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusal writes no audit row, so it serves nothing the audited read serves."""
+    row = _row(sensitivity="high")
+    ch = _wire(monkeypatch, row)
+    scheduled = _record_mirrors(monkeypatch)
+    set_current_auth(_token("alice"))
+
+    with pytest.raises(PreconditionFailedError) as ei:
+        await mv.handle_memory_verify(
+            MemoryVerifyInput(
+                org="o", memory_id=row.memory_id, if_match_sha256=_sha("what alice read")
+            )
+        )
+
+    assert ei.value.extra["current_sha256"] == ""
+    assert ch.inserted == [] and scheduled == []
+
+
+@pytest.mark.asyncio
+async def test_the_live_hash_attests(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = _row()
+    ch = _wire(monkeypatch, row)
+    scheduled = _record_mirrors(monkeypatch)
+    set_current_auth(_token("alice"))
+
+    out = await mv.handle_memory_verify(
+        MemoryVerifyInput(
+            org="o", memory_id=row.memory_id, if_match_sha256=mv.current_content_sha256(row)
+        )
+    )
+
+    assert out.changed and out.verification == "human"
+    ((table, rows),) = ch.inserted
+    assert table == "loom.memory" and len(rows) == 1
+    assert len(scheduled) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_repeat_verify_still_checks_the_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the check a repeat verify by the same actor answers `changed=False`."""
+    sha = _sha("Tue and Thu only; never Friday.")
+    attested = _row(verified_by="human:alice", verified_sha256=sha, verified_at=_NOW)
+    ch = _wire(monkeypatch, attested)
+    set_current_auth(_token("alice"))
+
+    with pytest.raises(PreconditionFailedError) as ei:
+        await mv.handle_memory_verify(
+            MemoryVerifyInput(
+                org="o", memory_id=attested.memory_id, if_match_sha256=_sha("an earlier text")
+            )
+        )
+
+    assert ei.value.extra["current_sha256"] == sha and ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_revoke_checks_the_hash_when_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    sha = _sha("Tue and Thu only; never Friday.")
+    attested = _row(verified_by="human:alice", verified_sha256=sha, verified_at=_NOW)
+    ch = _wire(monkeypatch, attested)
+    scheduled = _record_mirrors(monkeypatch)
+    set_current_auth(_token("someone-else"))
+
+    with pytest.raises(PreconditionFailedError):
+        await mv.handle_memory_verify(
+            MemoryVerifyInput(
+                org="o",
+                memory_id=attested.memory_id,
+                revoke=True,
+                if_match_sha256=_sha("an earlier text"),
+            )
+        )
+    assert ch.inserted == [] and scheduled == []
+
+    out = await mv.handle_memory_verify(
+        MemoryVerifyInput(org="o", memory_id=attested.memory_id, revoke=True, if_match_sha256=sha)
+    )
+    assert out.changed and out.verification == "none" and len(ch.inserted) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_missing_row_answers_not_found_whatever_the_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = _row()
+    ch = _wire(monkeypatch, row)
+    set_current_auth(_token("alice"))
+    missing = await mv.handle_memory_verify(
+        MemoryVerifyInput(org="o", memory_id="nope", if_match_sha256=_sha("anything"))
+    )
+    assert missing == MemoryVerifyOutput(found=False)
+    # A row the caller cannot write reads as missing: no 409 carries its hash.
+    set_current_auth(_token("intruder", allowed=False))
+    foreign = await mv.handle_memory_verify(
+        MemoryVerifyInput(org="o", memory_id=row.memory_id, if_match_sha256=_sha("anything"))
+    )
+    assert foreign == MemoryVerifyOutput(found=False) and ch.inserted == []
+
+
 # ---------------- surfaces ----------------
 
 
@@ -367,6 +504,7 @@ def test_registered_audited_and_callable_by_name_over_mcp() -> None:
     assert "memory.verify" not in toolsets._MCP_HIDDEN_OPS
     assert "memory.verify" not in toolsets._MCP_CORE_OPS  # a human act, not a chat-loop verb
     assert "stale" in mcp_descriptions.TOOL_DESCRIPTIONS["memory.verify"]
+    assert "if_match_sha256" in mcp_descriptions.TOOL_DESCRIPTIONS["memory.verify"]
 
 
 def test_get_outputs_carry_the_derived_state() -> None:

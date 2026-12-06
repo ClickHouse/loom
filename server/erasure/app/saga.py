@@ -398,7 +398,7 @@ async def run_saga(
     census_purge = applied_purge(input.scope_type, input.scope_value, bool(input.purge))
     # The saga id names every mutation this run submits,
     # so a resumed step finds its own pending mutation instead of adding one.
-    with erasure_mutations.saga_scope(erasure_id):
+    with erasure_mutations.saga_scope(erasure_id), erasure_mutations.recorded_scope(requested_at):
         try:
             if input.scope_type == "user_id":
                 # A user's erasure purges when asked: the rows leave the parts, not just

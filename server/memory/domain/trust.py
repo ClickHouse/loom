@@ -110,6 +110,18 @@ def verification_state(
     return "stale"
 
 
+# ClickHouse form of the `stale` state, over the unaliased columns of `loom.memory`: an
+# actor, and an attested hash that does not bind the row's stored content hash. For a
+# row with an actor it holds exactly where `memory.store.sql.attested_sql` does not. A
+# row whose stored hash is unset is stale here, though a single-row read confirms it by
+# hashing the value (`live_sha256`): every attestation `memory.verify` writes stores the
+# hash.
+STALE_SQL = (
+    "verified_by != '' AND (verified_sha256 = '' OR content_sha256 IN ('', '0')"
+    " OR verified_sha256 != content_sha256)"
+)
+
+
 def row_verification(r: Mapping[str, Any]) -> VerificationState:
     """Verification state of a selected row; `value` is the stored JSON text, so it is
     hashed as selected."""
@@ -120,11 +132,14 @@ def row_verification(r: Mapping[str, Any]) -> VerificationState:
 
 def row_content_sha256(row: Any) -> str:
     """A MemoryRow's live hash (`live_sha256`); its `value` is decoded, so it is re-encoded
-    to hash a row whose column is unset."""
+    to hash a row whose column is unset, and only such a row."""
+    stored = getattr(row, "content_sha256", None)
+    text = hash_text(stored)
+    if hash_is_set(text):
+        return text
     value = getattr(row, "value", None)
     whole = value is not None and not getattr(row, "value_truncated", False)
-    value_json = json.dumps(value, default=str) if whole else None
-    return live_sha256(getattr(row, "content_sha256", None), value_json)
+    return sha256_value_json(json.dumps(value, default=str)) if whole else ""
 
 
 def live_sha256(stored: str | bytes | None, value_json: str | None) -> str:

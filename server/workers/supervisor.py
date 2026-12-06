@@ -255,7 +255,7 @@ class WorkerSupervisor:
         # scoped to the worker: every llm.*/embed.* span the pass creates
         # carries loom.operation=worker.<name> (per-repo code adds org/ns).
         set_worker_identity(spec.name)
-        deadline = spec.deadline_seconds()
+        deadline = spec.deadline_seconds()  # refreshed at each pass's admission
         stagger, state = await _begin_loop(spec)
         if stagger > 0:
             try:
@@ -290,6 +290,12 @@ class WorkerSupervisor:
                     # normally; changing models never cancels it mid-write.
                     started = time.monotonic()
                     in_pass = True
+                    # The deadline is read here, from the live settings: a
+                    # runtime update reaches the next pass, not this one. The
+                    # git timeout it is priced at is the one the pass's checkout
+                    # steps run under (`pass_context.git_fetch_timeout_s`).
+                    ctx.git_fetch_timeout_s = float(settings.code_git_fetch_timeout_s)
+                    deadline = spec.deadline_seconds(ctx.git_fetch_timeout_s)
                     async with asyncio.timeout(deadline):
                         await spec.pass_callable()
                 in_pass = False
@@ -414,7 +420,7 @@ def next_interval_seconds(
     no unentitied row) on a spec with an `idle_interval_seconds` waits that
     long. A pass with a noted failed leg on a worker whose interval is longer
     than `worker_partial_retry_s` retries after that long, doubled for each
-    further such pass in a row (`streak`), never past the interval. Every other
+    further failing pass in a row (`streak`), never past the interval. Every other
     pass waits the interval, so the poll follows the work instead of running
     hundreds of empty passes an hour."""
     idle = spec.idle_interval_seconds
@@ -555,9 +561,10 @@ def _after_pass(
     streak: int,
 ) -> int:
     """Record a pass that returned and give the new failure streak. A pass
-    with a failed leg finished, but counts toward the streak (DEGRADED after
-    three such passes) while the loop keeps its normal interval: the work
-    the pass did complete is still wanted on time. A clean pass resets it."""
+    with a failed leg finished, but adds one to the streak (DEGRADED from
+    three failing passes in a row); `next_interval_seconds` gives its wait.
+    A clean pass resets the streak; a pass that did private source work
+    leaves it as it was."""
     partial = ctx.count
     if ctx.private_work:
         _finish_pass(

@@ -1,0 +1,137 @@
+"""Knowledge problem reports: kinds, states and the transitions between them.
+
+A report says that a memory claim or a document passage is incorrect or outdated, or
+that knowledge is missing. Maintainers take it, ask for evidence, resolve it with the
+revision that corrected the target, or dismiss it with a reason. A report never edits
+its target. No I/O here; the handlers in `server/knowledge/app/reports.py` load and
+store rows.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+ReportKind = Literal["missing", "incorrect", "outdated"]
+ReportState = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
+TargetKind = Literal["memory", "document"]
+MaintainerAction = Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]
+
+FINAL_STATES: frozenset[str] = frozenset({"resolved", "dismissed"})
+
+# Evidence a report may cite, by prefix: a knowledge gap, a reflection, a graded run.
+EVIDENCE_PREFIXES: tuple[str, ...] = ("gap", "reflection", "run")
+_EVIDENCE_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+MAX_EVIDENCE = 20  # not a setting: a bound on one report's citations, not a capacity
+MAX_RELATED = 20  # not a setting: a bound on one report's links
+
+
+def writer_lease_name(org: str) -> str:
+    """The durable write fence every report write and both report erasers take."""
+    return f"knowledge_reports.writer/{org}"
+
+
+class ReportRefused(ValueError):
+    """The request breaks a report rule; the message says which."""
+
+
+def check_target(kind: str, target_kind: str, target_key: str, doc_id: str = "") -> None:
+    """Incorrect and outdated reports name what is wrong; a missing-knowledge report may
+    name nothing. A document names the doc_id it was read as: copies at one address can
+    share a revision and text, so only the doc_id says which copy was read."""
+    if target_kind and not target_key:
+        raise ReportRefused("a target names its memory key or document source URI")
+    if target_key and not target_kind:
+        raise ReportRefused("a target key needs target_kind memory or document")
+    if kind in ("incorrect", "outdated") and not target_kind:
+        raise ReportRefused(f"an {kind} report names the memory or document it is about")
+    if target_kind == "document" and not doc_id:
+        raise ReportRefused("a document report names the target_doc_id knowledge.get returned")
+    if doc_id and target_kind != "document":
+        raise ReportRefused("target_doc_id is only for a document")
+
+
+def check_problem(problem: str) -> str:
+    """The problem as stored: trimmed, and never empty."""
+    text = problem.strip()
+    if not text:
+        raise ReportRefused("a report says what is wrong or missing")
+    return text
+
+
+def check_evidence(refs: list[str]) -> list[str]:
+    """Each reference is `gap:<id>`, `reflection:<id>` or `run:<id>`. Returns them in
+    order with duplicates dropped; a repeat does not count toward `MAX_EVIDENCE`."""
+    seen: dict[str, None] = {}
+    for ref in refs:
+        if ref in seen:
+            continue
+        prefix, _, ident = ref.partition(":")
+        if prefix not in EVIDENCE_PREFIXES or not _EVIDENCE_ID.match(ident):
+            raise ReportRefused(
+                f"evidence reference {ref[:40]!r} is not gap:<id>, reflection:<id> or run:<id>"
+            )
+        seen[ref] = None
+        if len(seen) > MAX_EVIDENCE:
+            raise ReportRefused(f"at most {MAX_EVIDENCE} evidence references")
+    return list(seen)
+
+
+def next_state(state: ReportState, action: str) -> ReportState:
+    """The state a maintainer action moves a report to. Refuses an action that does not
+    apply in the current state."""
+    if action == "reopen":
+        if state not in FINAL_STATES:
+            raise ReportRefused(f"only a resolved or dismissed report reopens, not {state}")
+        return "open"
+    if state in FINAL_STATES:
+        raise ReportRefused(f"a {state} report changes only by reopen")
+    if action == "take":
+        return "taken"
+    if action == "release":
+        if state != "taken":
+            raise ReportRefused("only a taken report is released")
+        return "open"
+    if action == "request_evidence":
+        return "needs_evidence"
+    if action == "resolve":
+        return "resolved"
+    if action == "dismiss":
+        return "dismissed"
+    raise ReportRefused(f"unknown action {action!r}")
+
+
+def check_action(action: str, *, reason: str, resolution_revision: str) -> None:
+    """A dismissal and an evidence request say why. A resolution names the published
+    revision that corrected the target: a draft or a recommendation is not a fix."""
+    if action in ("dismiss", "request_evidence", "reopen") and not reason.strip():
+        raise ReportRefused(f"{action} needs a reason")
+    if action == "resolve" and not resolution_revision.strip():
+        raise ReportRefused("resolve names the published revision that corrected the target")
+    if action != "resolve" and resolution_revision:
+        raise ReportRefused("resolution_revision is only for resolve")
+
+
+def check_resolution(revision: str, reported: int, served: int | None) -> None:
+    """A resolution of a report about a target names the revision readers are served now,
+    which is newer than the reported one. Memory versions come from the clock, so a number
+    between the two may never have been published."""
+    if served is None:
+        raise ReportRefused("the target is gone, so no published revision corrects it")
+    # isdigit() alone passes digits int() refuses, such as '²'.
+    if not (revision.isascii() and revision.isdigit()):
+        raise ReportRefused("resolution_revision is the target's revision number")
+    if served <= reported:
+        raise ReportRefused(f"the target has no revision newer than reported revision {reported}")
+    if int(revision) != served:
+        raise ReportRefused(f"readers are served revision {served}, not {revision}")
+
+
+def after_evidence(state: ReportState, assignee: str) -> ReportState:
+    """Where a report goes when its reporter adds evidence: back to its maintainer when
+    one took it, else back to the queue."""
+    if state in FINAL_STATES:
+        raise ReportRefused(f"a {state} report takes no more evidence")
+    if state != "needs_evidence":
+        return state
+    return "taken" if assignee else "open"

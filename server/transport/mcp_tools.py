@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
+from server.core.datetimes import utc_now as _now
+from server.knowledge.domain.synced_from import imported_line
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
@@ -1025,6 +1027,10 @@ def search_answer(
             excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
             guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
             lines.append(f"  - [{uri}] {excerpt}".rstrip() + guidance)
+            if synced := h.get("synced_from"):
+                # An imported copy (an assigned source's upload or an MCP worker copy):
+                # how old its text may be, and where the current document is read.
+                lines.append(f"    {imported_line(synced, _now())}")
     if conv_hits:
         lines.append("\nConversation hits:")
         for h in conv_hits[:top_k]:

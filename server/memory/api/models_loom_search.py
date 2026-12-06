@@ -15,6 +15,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     StrictBool,
     ValidatorFunctionWrapHandler,
@@ -119,6 +120,11 @@ class SearchOutput(BaseModel):
     `tracker` carries similar issues and PRs; a duplicate-check verdict leads for a
     defect report; `withheld` counts what the answer-first rules held back
     and why."""
+
+    # The search models of `memory.results`, in their order. A dumped row has lost the
+    # stored version its text came from, which the read receipt records. Private, never
+    # on the wire.
+    _memory_hits: list[Any] = PrivateAttr(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

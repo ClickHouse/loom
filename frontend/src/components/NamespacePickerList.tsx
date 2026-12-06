@@ -1,4 +1,5 @@
 import {
+  lazy,
   useEffect,
   useId,
   useLayoutEffect,
@@ -13,15 +14,64 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { listMine, cancelNamespaceRequest, type MyNamespaceEntry } from "../api";
+import { listMine, cancelNamespaceRequest, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { WILDCARD_NAMESPACE, isCollectionName } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";
+import { isNamespaceAdmin } from "../lib/role";
+import { holdsDirectRow, manageLine, ROLE_LOADING, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
-import { Loading, Tip } from "./ui";
+import { Loading, Tip, Unavailable } from "./ui";
+
+// Each loads when first opened.
+const CreateNamespaceDialog = lazy(() =>
+  import("../flows/CreateNamespaceDialog").then((m) => ({ default: m.CreateNamespaceDialog })),
+);
+const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
+
+/** What the panel's footer opens once the panel has closed: the create dialog, or the
+ *  members dialog on a namespace's add field (with its kind from the panel's read, else from
+ *  the stored rows). */
+export type PickerDialogOpen = { create: true } | { invite: string; kind?: MyNamespaceEntry["kind"] };
+
+/** The footer's dialog, drawn by the picker: the panel unmounts as it closes. */
+export function PickerDialog({
+  dialog,
+  onClose,
+  triggerRef,
+}: {
+  dialog: PickerDialogOpen;
+  onClose: () => void;
+  /** The picker's trigger: the focus returns there, the panel's button being gone. */
+  triggerRef: RefObject<HTMLButtonElement>;
+}) {
+  const identity = useStore((s) => s.identity);
+  if (!identity) return null;
+  const onOpenChange = (v: boolean) => {
+    if (!v) onClose();
+  };
+  const toTrigger = (e: Event) => {
+    e.preventDefault();
+    triggerRef.current?.focus();
+  };
+  // The picker's Suspense holds these too.
+  return "invite" in dialog ? (
+    <MembersDialog
+      open={true}
+      onOpenChange={onOpenChange}
+      org={identity.org}
+      namespace={dialog.invite}
+      kind={dialog.kind}
+      startAdding
+      onCloseAutoFocus={toTrigger}
+    />
+  ) : (
+    <CreateNamespaceDialog open={true} onOpenChange={onOpenChange} onCloseAutoFocus={toTrigger} />
+  );
+}
 
 /**
  * The namespace picker's open panel: the search, the list and its footer
@@ -39,6 +89,7 @@ export function NamespacePickerList({
   onPick,
   onClose,
   onCreate,
+  onInvite,
 }: {
   /** The search field, which the popover focuses as it opens. */
   inputRef: RefObject<HTMLInputElement>;
@@ -49,6 +100,8 @@ export function NamespacePickerList({
   onClose: () => void;
   /** Close the popover and open the create dialog. */
   onCreate: () => void;
+  /** Close the popover and open the members dialog on `namespace`'s add field. */
+  onInvite: (namespace: string, kind?: MyNamespaceEntry["kind"]) => void;
 }) {
   const whoami = useStore((s) => s.whoami);
   const identity = useStore((s) => s.identity);
@@ -60,6 +113,8 @@ export function NamespacePickerList({
   const [query, setQuery] = useState("");
   const [showSystem, setShowSystem] = useState(false);
   const [rows, setRows] = useState<MyNamespaceEntry[] | null>(null);
+  // list_mine failed: the panel lists the stored rows, and Invite judges by them.
+  const [unread, setUnread] = useState(false);
   // Keyed by group: "code", "tracker" or a name prefix ("team-").
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState<Record<string, boolean>>({});
@@ -71,19 +126,40 @@ export function NamespacePickerList({
   // The option that holds the list's one tab stop (the last one focused).
   const [active, setActive] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  // The panel's list_mine reads, numbered as they start: an answer older than the one drawn
+  // is dropped, so a slow first read cannot undo a withdraw's newer one.
+  const reads = useRef({ started: 0, drawn: 0 });
+  const answer = (n: number, draw: () => void) => {
+    if (n < reads.current.drawn) return;
+    reads.current.drawn = n;
+    draw();
+  };
 
   // Read on each open, again when identity.org changes (rare, but happens when a
   // multi-tenant user switches orgs upstream). The shared read: the header, the banner and
   // the search palette ask the same question on the same page.
   useEffect(() => {
     if (!identity) return;
+    const n = ++reads.current.started;
     sharedMine(identity.org)
-      .then(setRows)
-      .catch(() => setRows([]));
+      .then((r) =>
+        answer(n, () => {
+          setRows(r);
+          setUnread(false);
+        }),
+      )
+      .catch(() =>
+        answer(n, () => {
+          setRows([]);
+          setUnread(true);
+        }),
+      );
   }, [identity?.org]);
 
   const current = identity?.namespace || "—";
-  const known = rows ?? stored;
+  // The stored rows until the panel's read lands, and again if it fails.
+  const known = unread ? (stored ?? []) : (rows ?? stored);
+  const currentRow = known?.find((r) => r.namespace === current);
 
   // The search field takes the focus: the popover finds none to focus while this panel
   // still loads. Only from where the open left it (the trigger, or nothing): someone who
@@ -244,8 +320,16 @@ export function NamespacePickerList({
       await cancelNamespaceRequest(identity.org, ns);
       toast(`Withdrew ${role} request`, "ok");
       invalidateShared("mine:");
+      // A read that lands ends a failed one's fallback to the stored rows; one that fails
+      // leaves the list as it is.
+      const n = ++reads.current.started;
       listMine(identity.org)
-        .then(setRows)
+        .then((r) =>
+          answer(n, () => {
+            setRows(r);
+            setUnread(false);
+          }),
+        )
         .catch(() => undefined);
     } catch (err) {
       toastError("Cancel failed", err);
@@ -413,6 +497,21 @@ export function NamespacePickerList({
             Find public namespaces to join
           </Button>
         )}
+        {/* Inviting is offered where the namespace is picked, for the one in use; the name is
+          in the trigger above, so the label stays one line whatever its length. */}
+        {known != null && current !== "—" && (
+          <Unavailable reason={inviteReason(whoami, known, current, { loading: rows === null, unread })}>
+            <Button
+              type="empty"
+              htmlType="button"
+              iconLeft="users"
+              align="left"
+              onClick={() => onInvite(current, currentRow?.kind)}
+            >
+              Invite people to this namespace
+            </Button>
+          </Unavailable>
+        )}
         <Button type="empty" htmlType="button" iconLeft="plus" align="left" onClick={onCreate}>
           Create namespace
         </Button>
@@ -444,6 +543,21 @@ const GROUP_META: Record<string, { title: string; icon: IconName }> = {
 };
 // An open group shows this many rows, then "Show all N".
 const GROUP_CAP = 8;
+
+/** Why Invite is unavailable on `namespace`, as its members dialog says it (`manageLine`); null for an admin of
+ *  it. Without a row in `known`, its role waits on the panel's read, or that read failed. */
+function inviteReason(
+  whoami: WhoAmI | null,
+  known: MyNamespaceEntry[],
+  namespace: string,
+  read: { loading: boolean; unread: boolean },
+): string | null {
+  if (isNamespaceAdmin(whoami, known, namespace)) return null;
+  const row = known.find((r) => r.namespace === namespace);
+  if (!row && read.loading) return ROLE_LOADING;
+  if (!row && read.unread) return unreadLine(false, namespace);
+  return manageLine(whoami, holdsDirectRow(known, namespace), row?.kind === "code", namespace);
+}
 
 /** The folded group a row belongs in, from the server's `kind`; a collection is set apart
  *  before this by its reserved `col-` prefix. */

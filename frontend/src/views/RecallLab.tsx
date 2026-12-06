@@ -24,7 +24,7 @@ import {
   namesWriter,
   parseSearchQuery,
   resolveSearchWriter,
-  rowIdentity,
+  rowIdOf,
   type SearchWriter,
 } from "../lib/memoriesSearch";
 import { signed, termText, whyTerms } from "../lib/whyNote";
@@ -152,6 +152,19 @@ function RecallHistoryRow({ r }: { r: SearchTraceLogRow }) {
   );
 }
 
+// Why the history is empty, from the server's `empty_reason`. An answer without one (a
+// server one build behind) and a code this page has no words for read as nothing
+// searched; under a run filter that case keeps the run's own sentence.
+function emptyHistoryWhy(reason: string, runFilter: string | null): string {
+  if (reason === "log_off")
+    return "This deployment does not record searches. An operator can turn that on in Deployment settings.";
+  if (reason === "own_rows_only")
+    return "No search of yours in this window. An admin of this namespace sees everyone's.";
+  return runFilter
+    ? "A search is listed under a run when the agent tags it with the run, as the coding-agent plugins and the SDK's run scope do; this run's searches, if any, were not tagged."
+    : "Nothing was searched in this window.";
+}
+
 // Searches that already ran, newest first. The scoring panel above re-runs a
 // query against memory as it is NOW; only this can answer "my agent answered
 // badly an hour ago — what did it actually retrieve then", because the memory
@@ -164,6 +177,7 @@ function RecallHistory() {
   const runFilter = useStore((s) => s.recallRunFilter);
   const setRunFilter = useStore((s) => s.setRecallRunFilter);
   const [rows, setRows] = useState<SearchTraceLogRow[] | null>(null);
+  const [emptyReason, setEmptyReason] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [hours, setHours] = useState(168);
@@ -180,7 +194,10 @@ function RecallHistory() {
           limit: 100,
           ...(runFilter ? { run_id: runFilter } : {}),
         });
-        if (!cancelled) setRows(r.rows || []);
+        if (!cancelled) {
+          setRows(r.rows || []);
+          setEmptyReason(r.empty_reason ?? "");
+        }
       } catch (e) {
         if (!cancelled) {
           setError(e);
@@ -242,11 +259,7 @@ function RecallHistory() {
         <EmptyState
           icon="history"
           title={runFilter ? "No recorded searches under this run" : "No recorded searches"}
-          description={
-            runFilter
-              ? "A search is listed under a run when the agent tags it with the run, as the coding-agent plugins and the SDK's run scope do; this run's searches, if any, were not tagged."
-              : "Either nothing has been searched in this window, or this deployment does not record searches; an operator can turn that on."
-          }
+          description={emptyHistoryWhy(emptyReason, runFilter)}
         />
       )}
 
@@ -295,7 +308,7 @@ function recallRowId(
   row: Pick<SearchHit, "namespace" | "agent" | "user_id" | "session_id" | "memory_key">,
   unidentified: string,
 ): string {
-  return namesWriter(row) ? rowIdentity(namespace, row) : unidentified;
+  return namesWriter(row) ? rowIdOf(namespace, row) : unidentified;
 }
 
 // The entity boost has its own column; the other terms that moved a hit sit under its score.
@@ -581,7 +594,7 @@ export function RecallLab() {
             const [id, h] = item;
             const writer = await resolveSearchWriter(identity, h, ac.signal).catch(() => undefined);
             if (!writer || ac.signal.aborted) continue;
-            const named = rowIdentity(identity.namespace, { ...h, ...writer });
+            const named = rowIdOf(identity.namespace, { ...h, ...writer });
             setRows((cur) => {
               const mine = cur?.find((x) => x.id === id);
               if (!cur || !mine) return cur;

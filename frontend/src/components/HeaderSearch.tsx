@@ -13,6 +13,7 @@ import {
   listProfile,
   searchMemory,
   setSavedNamespace,
+  type Identity,
   type MemoryListEntry,
   type MyNamespaceEntry,
   type BrowseEntry,
@@ -21,7 +22,7 @@ import {
   type SearchHit,
 } from "../api";
 import { isCollectionName } from "../lib/namespace";
-import { namesWriter, resolveSearchWriter, rowIdentity, type SearchWriter } from "../lib/memoriesSearch";
+import { namesWriter, resolveSearchWriter, rowIdOf, type SearchWriter } from "../lib/memoriesSearch";
 import { sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { useAbortableEffect } from "../lib/hooks";
@@ -351,12 +352,21 @@ export function HeaderSearch({
 
   // A namespace switch keeps the page: the view re-reads under the new namespace, and the
   // toast says what changed (a switch never also moves the person to another view). The
-  // switch itself drops the URL keys that name an object of the namespace left.
+  // switch itself drops the URL keys that name an object of the namespace left. The toast
+  // follows the identity this search asked for becoming the store's, not the request: a
+  // page that holds unsent work asks first, and may keep its namespace. Another control's
+  // switch to the same namespace sets an identity of its own, which is not said here.
+  const switchingTo = useRef<Identity | null>(null);
+  useEffect(() => {
+    if (identity && switchingTo.current === identity) toast(`Switched to ${identity.namespace}`, "info");
+    switchingTo.current = null;
+  }, [identity]);
   const switchNs = (ns: string) => {
     if (!identity) return;
-    setIdentity({ ...identity, namespace: ns });
+    const next = { ...identity, namespace: ns };
+    switchingTo.current = next;
+    setIdentity(next);
     setSavedNamespace(ns);
-    toast(`Switched to ${ns}`, "info");
     setOpen(false);
     setQ("");
   };
@@ -725,7 +735,7 @@ export function HeaderSearch({
                 {recentShown.map((e, i) => (
                   <button
                     type="button"
-                    key={namesWriter(e) ? rowIdentity(identity?.namespace ?? "", e) : offRecent + i}
+                    key={namesWriter(e) ? rowIdOf(identity?.namespace ?? "", e) : offRecent + i}
                     {...optionProps(offRecent + i)}
                     onClick={() => openMemory(e)}
                   >
@@ -807,7 +817,7 @@ export function HeaderSearch({
                   return (
                     <button
                       type="button"
-                      key={namesWriter(e) ? rowIdentity(identity?.namespace ?? "", e) : idx}
+                      key={namesWriter(e) ? rowIdOf(identity?.namespace ?? "", e) : idx}
                       {...optionProps(idx)}
                       aria-disabled={!e.inspectWriter || undefined}
                       onClick={() => openHit(e)}

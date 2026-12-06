@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
@@ -326,9 +326,9 @@ def same_user(row: Any, identity: Any) -> bool:
     return str(getattr(row, "user_id", "") or "") == str(getattr(identity, "user_id", "") or "")
 
 
-async def _point_lookup(identity: Any, input: MemoryGetInput) -> Any:
-    """The row at `input.memory_key` for this identity, else the same user's
-    row under any agent.
+async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = True) -> Any:
+    """The row at `input.memory_key` for this identity, else, when `wide`, the same
+    user's row under any agent.
 
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
@@ -356,9 +356,9 @@ async def _point_lookup(identity: Any, input: MemoryGetInput) -> Any:
             include_expired=False,  # an expired fact reads as gone, like search
             scope=request_scope(),
         )
-    if row is not None or identity.agent == "*":
+    if row is not None or identity.agent == "*" or not wide:
         return row
-    wide = memory_repo.Identity(
+    namespace_wide = memory_repo.Identity(
         org=identity.org,
         namespace=identity.namespace,
         agent="*",
@@ -367,7 +367,7 @@ async def _point_lookup(identity: Any, input: MemoryGetInput) -> Any:
     )
     with traced("ch.query.memory", op="point_lookup_wide", memory_key=input.memory_key):
         row = await memory_repo.get_by_key(
-            wide,
+            namespace_wide,
             input.memory_key,
             as_of=input.as_of,
             include_usage_totals=True,
@@ -400,13 +400,11 @@ def _verdict_from_status(status: Any, duplicate_of: Any = "") -> str:
     return _STATUS_VERDICT.get(s, s)
 
 
-async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
-    # Exact-key reads are still reads: apply the same token read-scope ceiling
-    # as search before constructing the point-lookup identity. Without this,
-    # a token pinned to one end user could name another user in the body and
-    # retrieve that row by key.
+def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
+    """Exact-key reads are still reads: the token's read-scope ceiling applies before the
+    point-lookup identity is built, so a token pinned to one end user cannot name another
+    user in the body and read that row by key."""
     from server.identity.domain.read_scope import resolve_read_filters
-    from server.operations import read_projection
 
     filters = resolve_read_filters(
         requested="namespace",
@@ -419,8 +417,55 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         identity_updates["user_id"] = filters.user_id
     if filters.session_id is not None and filters.session_id != input.session_id:
         identity_updates["session_id"] = filters.session_id
-    if identity_updates:
-        input = input.model_copy(update=identity_updates)
+    return input.model_copy(update=identity_updates) if identity_updates else input
+
+
+class ReadableRow(NamedTuple):
+    """A row `readable_version` found: its version, its served content hash and the
+    identity tuple it is stored under, never its value."""
+
+    version: int
+    content_sha256: str
+    agent: str
+    user_id: str
+    session_id: str
+
+
+async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> ReadableRow | None:
+    """The row `memory.get` would serve the caller at `input.memory_key`, or None when it
+    serves none; with `exact`, only a row stored under the input's own identity tuple.
+    Nothing of the row is served, so no read exposure or sensitive-read audit is
+    recorded."""
+    import server.memory.store as memory_repo
+    from server.core.ch import own_write_reads
+
+    if input.memory_key.startswith("chunk:"):
+        return None
+    input = _within_read_scope(input)
+    identity = memory_repo.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+    )
+    with own_write_reads():
+        row = await _point_lookup(identity, input, wide=not exact)
+    if row is None:
+        return None
+    return ReadableRow(
+        int(row.version or 0),
+        served_content_sha256(row.value),
+        row.agent,
+        row.user_id,
+        row.session_id,
+    )
+
+
+async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
+    from server.operations import read_projection
+
+    input = _within_read_scope(input)
 
     # Resolve the field whitelist before the read so an unknown name is a 422 that cost no
     # statement; None = every field.
@@ -498,6 +543,9 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     # content_sha256 isn't stored on loom.memory; compute from canonical
     # JSON so the wire shape matches the SDK precondition.
     sha = served_content_sha256(row.value)
+    from server.memory.app.read_receipts import note_row
+
+    note_row(row)  # past the unchanged poll: this answer carries the row
     recall_by_agent: list[_RecallByAgent] = []
     served: dict[str, Any] = {}
     if input.include_recall_breakdown:
@@ -1537,6 +1585,9 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
     # high value, so nothing sensitive was read and nothing is audited.
     omit_value = high and input.omit_high_value
     sha = served_content_sha256(row.value)
+    from server.memory.app.read_receipts import note_row
+
+    note_row(row)
     if high and not omit_value:
         # Key-only read of a 'high' row: audited. Never raises.
         from server.observability import audit as _audit

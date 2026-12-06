@@ -81,7 +81,10 @@ describe("mobileMoreItems", () => {
     const groups = (role: MyNamespaceEntry["role"]) =>
       mobileMoreItems(writer, [row(role)], NS, null).map((g) => g.group);
     expect(groups("admin")).toEqual(["Context", "Agent activity", "Sources", "Review", "Observe", "Workspace"]);
-    expect(groups("writer")).toEqual(["Context", "Agent activity", "Sources", "Workspace"]);
+    // A writer's Review group holds one entry, the Review queue open on Stewardship.
+    expect(groups("writer")).toEqual(["Context", "Agent activity", "Sources", "Review", "Workspace"]);
+    const review = mobileMoreItems(writer, [row("writer")], NS, null).find((g) => g.group === "Review");
+    expect(review?.items.map((i) => [i.id, i.query])).toEqual([["admin:review_queue", { tab: "stewardship" }]]);
     expect(groups("viewer")).not.toContain("Review");
     expect(groups("viewer")).not.toContain("Observe");
   });
@@ -120,6 +123,14 @@ describe("MobileNav", () => {
     render(<MobileNav />);
     expect(screen.getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Memories" })).not.toHaveAttribute("aria-current");
+  });
+
+  // Fails if a route of the Memories section leaves no tab current, or marks More.
+  it.each(["recall", "copy-rules"] as const)("keeps Memories current on its %s tab", (view) => {
+    useStore.setState({ view });
+    render(<MobileNav />);
+    expect(screen.getByRole("link", { name: "Memories" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "More" })).not.toHaveAttribute("aria-current");
   });
 });
 

@@ -19,6 +19,7 @@ from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.for_file import current_file_rows
+from server.memory.app.read_receipts import note_selected
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
@@ -149,7 +150,8 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
                content_sha256, source_resource_id, source_trace, conflict_with,
-               memory_id, namespace, tags, files, user_id, agent, session_id, version
+               memory_id, namespace, tags, files, user_id, agent, session_id, version,
+               redacted_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -166,6 +168,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         params=params,
     )
     pinned_rows = await current_file_rows(input.org, pinned_rows)
+    note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
     guidance = await recall_guidance_for_rows(input.org, pinned_rows)
     for r, use_guidance in zip(pinned_rows, guidance, strict=True):
         val = _value_str(r.get("value"))
@@ -215,7 +218,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
                evidence_count, last_recalled_at, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
                content_sha256, source_resource_id, source_trace, conflict_with,
-               memory_id, namespace, tags, files, user_id, agent, session_id, version
+               memory_id, namespace, tags, files, user_id, agent, session_id, version,
+               redacted_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -236,6 +240,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     )
     most_recent_excerpt = ""
     recent_rows = await current_file_rows(input.org, recent_rows)
+    note_selected(input.namespace, recent_rows)  # past the head filter: the rows served
     guidance = await recall_guidance_for_rows(input.org, recent_rows)
     for r, use_guidance in zip(recent_rows, guidance, strict=True):
         if r["memory_key"] in pinned_keys:

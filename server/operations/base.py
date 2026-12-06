@@ -67,7 +67,8 @@ MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an
-# erasure's two. 300 s is also how long Node's built-in `fetch` waits for headers.
+# erasure's two. The worker setup preview's selection proof, up to 242 s inline, takes it
+# too. 300 s is also how long Node's built-in `fetch` waits for headers.
 # not a setting: the generated TypeScript op table carries it, out of a setting's reach
 PUBLISHER_WAIT_TIMEOUT_S = 300
 
@@ -107,9 +108,10 @@ class Operation:
     # by caller role); the handler enforces its own rules. Role check still runs.
     skip_namespace_authz: bool = False
     # The op reads facts about the DEPLOYMENT (its build, its op registry, its
-    # incidents) and no namespace's data; an org-wide aggregate it also answers is
-    # authorized by its handler (ops.incidents' request counts). A scoped token — whose
-    # authority is per-namespace and which the transport would otherwise refuse with
+    # incidents) and no namespace's memory; an org-wide read it also answers
+    # (ops.incidents' request counts, and its failing sources, which name namespaces and
+    # sources) is authorized by its handler. A scoped token — whose authority is
+    # per-namespace and which the transport would otherwise refuse with
     # IDENTITY_INCOMPLETE for want of a namespace — passes the role gate with its best
     # per-namespace role, in its own org only.
     deployment_scoped: bool = False

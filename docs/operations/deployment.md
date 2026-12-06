@@ -155,9 +155,9 @@ The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 | `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`. |
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
-  `code.search`, `memory.aggregate`, `memory.record.query`) as `LOOM_CH_READER_USER`,
-  which `compose.yaml` and the local stack set to `loom_reader` (set it in `.env` for
-  `dev/docker-compose.cloud.yml`), so none of them can write,
+  `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`) as
+  `LOOM_CH_READER_USER`, which `compose.yaml` and the local stack set to `loom_reader`
+  (set it in `.env` for `dev/docker-compose.cloud.yml`), so none of them can write,
   change schema or grant. It has SELECT on `loom.*` only (it cannot read
   `system.query_log`) and a read-only profile whose time, memory and rows-read caps each
   have a ceiling no statement can raise and a floor no statement can go under (time:
@@ -309,7 +309,7 @@ back.
 | `LOOM_SELF_SIGNUP_ORG`   | `dev`                                  | You want signed-up accounts in your own org.                                                                            |
 | `LOOM_DEFAULT_NAMESPACE` | `local`                                | Renaming the one namespace `single-user` mode serves. Ignored when auth is required.                                    |
 | `LOOM_JWT_SECRET`        | the checked-in development secret      | Always, when auth is on.                                                                                                |
-| `LOOM_PLATFORM_ADMINS`   | empty                                  | Naming the operators. It is the only path to `platform_admin`.                                                          |
+| `LOOM_PLATFORM_ADMINS`   | empty                                  | Naming the operators. With SSO, `LOOM_OIDC_PLATFORM_ADMIN_GROUP` also confers `platform_admin`.                         |
 | `LOOM_TRUSTED_CALLERS`   | empty                                  | In `gateway` mode, a subject may send `X-Loom-On-Behalf-Of` to act for an end user.                                     |
 
 - **`LOOM_JWT_SECRET`** is the root secret: it signs tokens as kid `default` (HS256)
@@ -344,6 +344,8 @@ back.
   does). `loom set-host <handle-or-email>` writes the variable into `.env` (`--append`
   extends the list); the person signs in again to pick up the role. Self-signup refuses
   a listed handle as a new name, so create the account first, then list its handle.
+  With SSO, an identity-provider group can confer the role instead
+  ([platform admins](sso.md#platform-admins)).
 
 ### Public URL and clients
 
@@ -731,7 +733,7 @@ job naming `LOOM_LLM_MODEL` itself, or a name with no provider prefix, runs on
 | `code.ask` synthesis                  | `LOOM_CODE_ASK_LLM_MODEL`               | `LOOM_LLM_MODEL`  |
 | `code.search` HyDE passage            | `LOOM_CODE_SEARCH_HYDE_MODEL`           | off               |
 | `code.search` concept expansion       | `LOOM_CODE_SEARCH_CONCEPT_EXPAND_MODEL` | off               |
-| `code.search` listwise pick           | `LOOM_CODE_SEARCH_PICK_MODEL`           | off               |
+| `code.search` pick and cause sentence | `LOOM_CODE_SEARCH_PICK_MODEL`           | off               |
 | `code.bisect_candidates` rerank       | `LOOM_CODE_BISECT_LLM_RERANK_MODEL`     | `gpt-6-luna`      |
 | File and module summary cards         | `LOOM_CODE_SUMMARY_MODEL`               | `LOOM_LLM_MODEL`  |
 | Duplicate check rerank                | `LOOM_TRACKER_DUPCHECK_RERANK_MODEL`    | `gpt-6-luna`      |

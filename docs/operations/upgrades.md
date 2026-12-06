@@ -143,10 +143,13 @@ upgrade does not make older writers participate in those fences
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes only orphan row links: rows of `entity_triple_rows` and `entity_edge_rows`
-   in each erasure's scope whose memory has no live row and no row written since the
-   erasure's census. Without `--resume` it counts them and exits 1 if any are left.
-   Data written after the erasure stays.
+   deletes two things in each erasure's scope: orphan row links (rows of
+   `entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
+   written since the erasure's census) and read receipts that landed after that census
+   ([read receipts](../architecture/read-receipts.md#erasure)). Without `--resume` it
+   counts them and exits 1 if any are left. Data written after the erasure stays. A run
+   that stops on a store error has not checked the erasures after it
+   ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
    erase `loom.learnings_supporters`
@@ -428,6 +431,19 @@ its bot. To prevent that, delete the documents tagged `source-kind:assistant_tur
 A namespace erasure the previous build runs once namespace guides exist leaves that
 namespace's guide; run the erasure again once the newer build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 24). A namespace erasure
+the previous build runs once skills exist leaves that namespace's skills; run the
+erasure again once the newer build serves alone (rule 84). A rollback to a
+build without regression suites leaves the suites stored and unserved, and a namespace
+erasure that build runs leaves the namespace's suites; run the erasure again once the
+newer build serves (rule 86). The same holds for the result sets recorded for a suite's
+cases, when the rollback is to a build without `knowledge.suites.submit_results`
+(rule 91), and for the draft cases filed for a suite, when the rollback is to a build
+without `knowledge.suites.add_draft` (rule 86). A build that does not check a required
+suite accepts proposals on its keys unchecked; nothing is turned off before the
+rollback, and the stored requirement applies again once the newer build serves
+(rule 102). A publish that build serves writes no `knowledge.suites.requirement` audit
+row: a key, a prefix or a case it removes from a required suite shows only in the
+counts of its `knowledge.suites.publish` row. A namespace erasure
 the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
 procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
@@ -440,6 +456,28 @@ fed; request again each one run without `purge` once the newer build serves, as 
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
 step 19 (rule 72).
+Before rolling back to a build without read receipts, turn `read_receipts_enabled` off
+for the deployment (`loom settings set read_receipts_enabled false`, which every replica
+applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a replica's
+environment) and run
+`TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
+(`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
+table above its `max_table_size_to_drop`, 50 GB by default), then run it again once the
+first replica of the previous build serves, for the rows written in between: that
+build's erasure has no step for the table
+([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75). Once the
+newer build serves alone again, `loom settings reset read_receipts_enabled` turns
+receipts back on.
+An erasure a build without stewardship runs leaves the namespace's rows in
+`loom.stewardship_events`, or the user as steward and actor on them: that build's
+erasure has no step for the table. Run again each erasure that completed while it
+served, once the newer build serves alone
+([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 87).
+After a rollback to a build without copy rules, the stored rules stay and nothing reads
+them. A namespace erasure the previous build runs leaves the rules stored in that
+namespace or reading from it: namespace names, conditions and the owner's subject, no
+memory value. Run the erasure again once the newer build serves
+([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 92).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

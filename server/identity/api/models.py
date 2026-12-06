@@ -9,8 +9,10 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
+from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.base import GrantRoleStr
@@ -189,10 +191,12 @@ class NamespaceRegisterInput(BaseModel):
     # Empty ⇒ namespace-level defaults apply uniformly.
     tag_registry: list[NamespaceTypeConfig] = Field(default_factory=list)
     default_conflict_policy: ConflictPolicyStr | None = None  # fresh: auto_reinforce
-    # How proposals (facts written with memory.set
-    # proposed=true) are decided. None keeps the stored policy; the default
-    # ({"mode": "manual"}) clears it. Only an owner-set `auto` lets loom accept
-    # or reject a proposal on its graded runs without a person.
+    # The owner's rule for proposals (facts written with memory.set
+    # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
+    # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
+    # one. A human administrator who is not its proposer accepts a proposal with
+    # `memory.proposal_decide`. None keeps the stored policy; the default
+    # ({"mode": "manual"}) clears it.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat this namespace's code-linked memories when their code changes:
     # `retire_removed` (the default: search leaves out a memory whose code is all gone,
@@ -201,6 +205,23 @@ class NamespaceRegisterInput(BaseModel):
     # one that no longer holds gets a suggested correction, from the code's next edit on).
     # No policy writes the memory. None keeps the stored policy.
     code_change_policy: CodeChangePolicy | None = None
+    # A mode other than `off` is refused on a person's own namespace (PERSONAL_NAMESPACE)
+    # and on a namespace whose kind is not `memory`. The mode records the choice: a pass
+    # also needs the deployment's own switch. The description opens with what `assist`
+    # sends: the API reference prints a description's first sentence and the TypeScript
+    # SDK its first 160 characters.
+    curator_mode: CuratorMode | None = Field(
+        default=None,
+        description=(
+            "`off`, `findings` or `assist`, which calls a model: "
+            f"{curator.MODEL_SCOPE}: {curator.ASSIST_SENDS}. "
+            "The mode says whether the curator's scheduled pass reads this namespace: "
+            "none does under `off` (a fresh row), a pass under `findings` reports what "
+            "`curator.status` reports and calls no model, and a pass under `assist` "
+            "also asks a model whether each pending proposal fits the namespace's guide. "
+            "None keeps the stored mode."
+        ),
+    )
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -236,6 +257,9 @@ class _NamespaceEntry(BaseModel):
     retention_days: int = 0
     warm_days: int = 0
     visibility: VisibilityStr = "private"
+    # Whether the curator's scheduled pass reads the namespace: the stored word, `off`
+    # for a row that never set one.
+    curator_mode: str = "off"
     created_at: datetime
     updated_at: datetime
 
@@ -303,11 +327,17 @@ class NamespaceGetOutput(BaseModel):
     # How close writes are settled: `auto_reinforce` (the default when unset),
     # `manual_review`, `newest_wins` or `append_only`.
     default_conflict_policy: str | None = None
-    # How proposals (`memory.set proposed=true`) are decided; the manual default when unset.
+    # The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`,
+    # `run.grade` rejects one once its failed graded runs reach `reject_after_fails`
+    # (0 = never), and no policy accepts one; the manual default when unset.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat the namespace's code-linked memories when their code changes:
     # `retire_removed` (the default), `flag` or `revise`.
     code_change_policy: CodeChangePolicy | None = None
+    # Whether the curator's scheduled pass reads the namespace: `off` for a row that
+    # never set a mode, else the stored word (`findings`, `assist`, or a mode a newer
+    # build stored, served as it is).
+    curator_mode: str | None = None
     # Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy);
     # empty when none are registered.
     tag_registry: list[dict[str, Any]] | None = None

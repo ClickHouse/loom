@@ -6,11 +6,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { type Identity, type KnowledgeHit, searchKnowledge } from "../api";
+import { type Identity, type KnowledgeHit, type SyncedFrom, searchKnowledge } from "../api";
 import { Alert } from "../components/ui/Alert";
 import { BusyButton } from "../components/ui/BusyButton";
+import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
-import { truncate } from "../lib/format";
+import { displayLink } from "../lib/displayLink";
+import { parseChTime, relativeTime, truncate } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import { citation } from "../lib/locator";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
@@ -52,6 +54,17 @@ function shortName(uri: string): string {
       .split("/")
       .pop() || uri
   );
+}
+
+/** Where an imported copy is from and how old its text is at most: its source, and
+ *  `synced_at` (an assigned source's last verified turn, an MCP worker copy's last read
+ *  that matched its text), never later than now, whatever the two clocks say. */
+function fromText(synced: SyncedFrom): string {
+  const at = parseChTime(synced.synced_at);
+  const checked = at ? relativeTime(new Date(Math.min(at.getTime(), Date.now())).toISOString()) : "";
+  return [synced.name && `from ${synced.name}`, checked ? `checked ${checked}` : "last check unknown"]
+    .filter(Boolean)
+    .join(", ");
 }
 
 /** What a search reads: this library, or every place (how many once the places are known,
@@ -204,7 +217,11 @@ export function LibraryPassages({
         <ol ref={nav} className="space-y-2" aria-label="Passages found" aria-busy={busy || undefined}>
           {hits.map((h, i) => {
             const cited = citation(h);
-            const name = shortName(h.source_uri);
+            const synced = h.synced_from;
+            // An imported copy is known by its document's title: its address is a hash.
+            const name = synced?.title || shortName(h.source_uri);
+            const from = synced ? fromText(synced) : "";
+            const link = displayLink(synced?.link);
             // A key the citation already names is not named again.
             const matched = (h.keys_matched ?? []).filter((k) => k !== h.locator?.key_path);
             const excerptId = `${PASSAGES_PANEL_ID}-excerpt-${i}`;
@@ -217,7 +234,8 @@ export function LibraryPassages({
                     data-hit-key={hitKey(h)}
                     // Named by what the row shows but the excerpt, which is its description.
                     aria-label={[
-                      `Open ${h.source_uri}`,
+                      `Open ${synced?.title || h.source_uri}`,
+                      from,
                       h.section,
                       cited,
                       matched.length ? `matched ${matched.join(", ")}` : "",
@@ -231,9 +249,10 @@ export function LibraryPassages({
                     <span className="flex flex-wrap items-center gap-2 text-sm">
                       <span className="font-medium break-all">{name}</span>
                       {/* The whole address too, so two files of one name tell apart. */}
-                      {name !== h.source_uri && (
+                      {!synced && name !== h.source_uri && (
                         <span className="min-w-0 truncate font-mono text-xs text-text-muted">{h.source_uri}</span>
                       )}
+                      {from && <span className="text-text-muted">{from}</span>}
                       {h.section && <span className="text-text-muted">{h.section}</span>}
                       {placeLabel && h.namespace && (
                         <span className="text-text-muted">in {placeLabel(h.namespace)}</span>
@@ -247,6 +266,14 @@ export function LibraryPassages({
                       {excerpt(h.content)}
                     </span>
                   </button>
+                  {/* Beside the open button, never inside it; only a link that passed the check. */}
+                  {link && (
+                    <div className="mt-1 text-xs">
+                      <ExternalLink href={link} size="sm" className="list-row-control">
+                        Current document<span className="sr-only">{`: ${name}`}</span>
+                      </ExternalLink>
+                    </div>
+                  )}
                 </ListRow>
               </li>
             );

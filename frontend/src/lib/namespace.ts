@@ -98,6 +98,7 @@ export function isMemoryNamespace(namespace: string, mine: readonly MyNamespaceE
 const MEMORY_VIEWS: ReadonlySet<View> = new Set<View>([
   "memories",
   "recall",
+  "copy-rules",
   "profile",
   "knowledge",
   "sharing",
@@ -146,6 +147,17 @@ export function isPersonalCollection(ns: string): boolean {
  *  brand-new account has before it creates or joins anything. */
 export function isPersonalNamespace(ns: string): boolean {
   return ns.startsWith("personal-");
+}
+
+/** The names single sign-on gives a person's namespace (`_SSO_NAMESPACE_RE` in
+ *  server/core/naming.py). */
+const SSO_NAMESPACE = /^u-.{1,40}-[0-9a-f]{8}(-[2-6]|-[0-9a-f]{8})?$/;
+
+/** A person's own place, by the server's rule (`is_personal_namespace` in
+ *  server/knowledge/app/sources.py): a name of a personal form, or a namespace claimed at
+ *  signup, whose registry row names the namespace itself as its owner. */
+export function isOwnPlace(ns: string, ownerEmail?: string): boolean {
+  return isPersonalNamespace(ns) || isPersonalCollection(ns) || SSO_NAMESPACE.test(ns) || ownerEmail === ns;
 }
 
 function ownNamespace(mine: readonly MyNamespaceEntry[]): string | null {

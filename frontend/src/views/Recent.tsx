@@ -49,14 +49,7 @@ import { Unavailable } from "../components/ui";
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
-import {
-  parseSearchQuery,
-  type SearchQuery,
-  namesWriter,
-  rowIdentity,
-  takePendingSearch,
-  toggleQueryToken,
-} from "../lib/memoriesSearch";
+import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -235,12 +228,13 @@ function MemoryList() {
     if (typedNow.tags.some((t) => t.toLowerCase() === memoryTagFilter.toLowerCase())) return;
     applyQuery(`${query} tag:${memoryTagFilter}`.trim());
   }, [memoryTagFilter, setMemoryTagFilter, query, typedNow, applyQuery]);
-  // A search another surface opened the page with (an assistant card's agent).
-  const navSeq = useStore((s) => s.navSeq);
+  // A search another surface opened the page with (an assistant card's agent) replaces it.
+  const pendingSearch = useStore((s) => s.pendingMemoriesSearch);
   useEffect(() => {
-    const pending = takePendingSearch();
-    if (pending !== null) applyQuery(pending);
-  }, [navSeq, applyQuery]);
+    if (pendingSearch === undefined) return;
+    useStore.setState({ pendingMemoriesSearch: undefined });
+    applyQuery(pendingSearch);
+  }, [pendingSearch, applyQuery]);
   // Typing waits for a pause.
   useEffect(() => {
     const t = setTimeout(() => setTyped((prev) => (sameFilter(prev, typedNow) ? prev : typedNow)), 250);
@@ -393,8 +387,8 @@ function MemoryList() {
     // Fold in search hits fetched from outside the preloaded window so the
     // same filters + ranking below apply to them uniformly.
     if (searchHits != null && searchExtra.size > 0) {
-      const have = new Set(all.map((e) => rowIdentity(identity.namespace, e)));
-      const extras = [...searchExtra.values()].filter((e) => !have.has(rowIdentity(identity.namespace, e)));
+      const have = new Set(all.map((e) => rowIdOf(identity.namespace, e)));
+      const extras = [...searchExtra.values()].filter((e) => !have.has(rowIdOf(identity.namespace, e)));
       if (extras.length > 0) all = [...all, ...extras];
     }
     // When "Recently deleted" is on, show only tombstoned rows; otherwise
@@ -428,7 +422,7 @@ function MemoryList() {
       // Re-order to the server's relevance ranking; drop entries outside top_k.
       // A row is ranked by its own id; a hit that names less than its writer is resolved first.
       const rank = new Map(searchHits.map((id, i) => [id, i] as const));
-      const at = (e: MemoryListEntry) => rank.get(rowIdentity(identity.namespace, e)) ?? Infinity;
+      const at = (e: MemoryListEntry) => rank.get(rowIdOf(identity.namespace, e)) ?? Infinity;
       all = all.filter((e) => at(e) !== Infinity).sort((a, b) => at(a) - at(b));
     }
     return all;
@@ -445,7 +439,7 @@ function MemoryList() {
     const asides = new Map<string, ReactNode>();
     const rank = new Map((searchHits ?? []).map((id, i) => [id, i + 1] as const));
     for (const row of searchHits ? flatList : []) {
-      const id = rowIdentity(identity.namespace, row);
+      const id = rowIdOf(identity.namespace, row);
       const hit = searchWhy.get(id);
       const at = rank.get(id);
       if (hit && at && hit.version_text && hit.version_text === row.version_text) {
@@ -466,7 +460,7 @@ function MemoryList() {
     });
   }, [entries]);
 
-  const rowById = (id: string) => flatList.find((e) => rowIdentity(identity.namespace, e) === id);
+  const rowById = (id: string) => flatList.find((e) => rowIdOf(identity.namespace, e) === id);
   // A ranked preview from another readable namespace acts in its own, under that namespace's role.
   // A listed row's tuple is exact, a namespace-wide definition's `-/-/-` included; only a
   // preview that resolved to no row (`namesWriter`'s placeholders) has no writer to act as.
@@ -589,7 +583,7 @@ function MemoryList() {
   // A checkbox names a row by its whole identity, not its key: two rows of a key are two boxes.
   // A search's chunk preview has no writer or revision to act on, so it has no box.
   const pageKeys = useMemo(
-    () => pageList.filter((e) => !e.memory_key.startsWith("chunk:")).map((e) => rowIdentity(identity.namespace, e)),
+    () => pageList.filter((e) => !e.memory_key.startsWith("chunk:")).map((e) => rowIdOf(identity.namespace, e)),
     [pageList, identity.namespace],
   );
   // Checkboxes: one row, a Shift-click range, every row on the page; Escape clears them
@@ -602,7 +596,7 @@ function MemoryList() {
   const openCard = useCallback(
     (e: MemoryListEntry) =>
       selecting
-        ? toggleSelect(rowIdentity(identity.namespace, e))
+        ? toggleSelect(rowIdOf(identity.namespace, e))
         : inspect(
             e.memory_key,
             namesWriter(e)
@@ -997,7 +991,7 @@ function MemoryList() {
             <div className={`space-y-2 ${day ? "mt-2" : ""}`}>
               {items.map((e) => {
                 const isNew = newKeys.has(e.memory_key);
-                const rowId = rowIdentity(identity.namespace, e);
+                const rowId = rowIdOf(identity.namespace, e);
                 const isSelected = selected.has(rowId);
                 const isTombstoned = !!e.tombstoned_at;
                 // The open row is the one opened, not another row of its key.

@@ -454,113 +454,18 @@ export async function countMemories(id: Identity, opts: RequestOpts = {}): Promi
   return r.total ?? 0;
 }
 
-export async function listMemories(
-  id: Identity,
-  limit: number = 200,
-  opts: {
-    include_tombstoned?: boolean;
-    include_profile?: boolean;
-    source_trace?: string;
-    offset?: number;
-    known_version?: string;
-    fields?: string[];
-    previewChars?: number;
-    prefix?: string;
-    // Only rows whose value or key holds this text, any case.
-    contains?: string;
-    // Only rows carrying every one of these tags, in any case.
-    tags?: string[];
-    // Only rows this agent wrote; every agent's rows when unset.
-    agent?: string;
-    // Only pinned rows.
-    pinnedOnly?: boolean;
-    // Only rows whose status is `conflicted`.
-    conflictedOnly?: boolean;
-  } & RequestOpts = {},
-): Promise<MemoryListResponse> {
-  // Without an agent the Memories view shows every agent's rows, so it sends `agent=*` to
-  // drop the server's per-agent filter.
-  const out = await post<MemoryListResponse>(
-    "/v1/memory.list",
-    {
-      ...id,
-      agent: opts.agent || "*",
-      limit,
-      ...(opts.offset ? { offset: opts.offset } : {}),
-      include_tombstoned: opts.include_tombstoned ?? false,
-      ...(opts.source_trace ? { source_trace: opts.source_trace } : {}),
-      // a poll sends the version it has; unchanged → no rows
-      ...(opts.known_version ? { known_version: opts.known_version } : {}),
-      // A page asks for the fields it renders and the preview length it shows; the answer
-      // carries nothing else.
-      ...(opts.fields ? { fields: opts.fields } : {}),
-      ...(opts.previewChars ? { preview_chars: opts.previewChars } : {}),
-      ...(opts.prefix ? { prefix: opts.prefix } : {}),
-      ...(opts.contains ? { contains: opts.contains } : {}),
-      ...(opts.pinnedOnly ? { pinned_only: true } : {}),
-      ...(opts.conflictedOnly ? { conflicted_only: true } : {}),
-      // Tags as typed; the server matches them in any case. Two or more must all match (a
-      // build that predates `tags_every` matches any one, and the page then requires every tag
-      // itself).
-      ...(opts.tags?.length ? { tags: opts.tags, ...(opts.tags.length > 1 ? { tags_every: true } : {}) } : {}),
-    },
-    opts.signal,
-  );
-  // Profile sections have their own /profile view — exclude from the
-  // generic Memories list by default. Pass include_profile=true to opt in.
-  if (!opts.include_profile) {
-    return {
-      ...out,
-      entries: (out.entries || []).filter((e) => e.memory_type !== "profile"),
-    };
-  }
-  return out;
-}
-
-/** Bring a row back live: undo a tombstone within the 14-day grace window, or undo a
- *  supersession (a row Loom retired on its own, or a later write replaced). Returns
- *  restored=true on success, expired=true if the delete window has closed, restored=false
- *  (no-op) if the row was already live or doesn't exist. `from_status` says what it was
- *  restored from ("tombstoned" or "superseded"; empty on a no-op). user_id / session_id
- *  complete the row's identity tuple. */
-export async function restoreMemory(
-  id: Identity,
-  key: string,
-  opts: {
-    user_id?: string;
-    session_id?: string;
-    /** Restore only a row still retired behind this memory id; otherwise restored=false. */
-    if_superseded_by?: string;
-    /** Restore only a row still retired, whatever it retired behind; never undo a delete. */
-    only_if_superseded?: boolean;
-  } = {},
-): Promise<{
-  restored: boolean;
-  memory_id?: string | null;
-  version?: number | null;
-  expired?: boolean;
-  from_status?: "tombstoned" | "superseded" | "";
-}> {
-  return post("/v1/memory.restore", {
-    ...id,
-    user_id: opts.user_id ?? "-",
-    session_id: opts.session_id ?? "-",
-    memory_key: key,
-    ...(opts.if_superseded_by ? { if_superseded_by: opts.if_superseded_by } : {}),
-    ...(opts.only_if_superseded ? { only_if_superseded: true } : {}),
-  });
-}
-
 /** Wire shape returned by /v1/memory.get. `found=false` means the row
  *  doesn't exist; gate on it before reading the other fields. */
 export interface MemoryDetail {
-  version_text?: string | null;
   found: boolean;
   memory_id?: string;
   value: unknown;
   memory_type: string | null;
   confidence: number | null;
   version: number | null;
+  /** `version` as decimal text, exact where the number is rounded: a version is a
+   *  nanosecond timestamp above 2^53. */
+  version_text?: string | null;
   pinned: boolean;
   created_at: string | null;
   updated_at?: string | null;
@@ -637,16 +542,6 @@ export interface CodeLink {
   was_symbol?: string;
 }
 
-export async function getMemory(
-  id: Identity,
-  key: string,
-  opts: { include_recall_breakdown?: boolean } & RequestOpts = {},
-): Promise<MemoryDetail> {
-  const body: Record<string, unknown> = { ...id, memory_key: key };
-  if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
-  return post<MemoryDetail>("/v1/memory.get", body, opts.signal);
-}
-
 /** One memory by its org-wide id (`memory.get_by_id`), the shape a conflict's
  *  `conflict_with` names its peer by. `found` is false when no live row carries the id
  *  or the caller cannot read its namespace. */
@@ -655,6 +550,10 @@ export interface MemoryById {
   content_sha256?: string;
   memory_id: string;
   namespace: string;
+  /** The identity that holds the row under its key; a read by key names all three. */
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
   memory_key: string;
   value: unknown;
   version: number | null;
@@ -664,104 +563,6 @@ export interface MemoryById {
   sensitivity?: string;
 }
 
-export async function setMemory(
-  id: Identity,
-  key: string,
-  value: unknown,
-  opts: {
-    tags?: string[];
-    memoryType?: MemoryListEntry["memory_type"];
-    /** Seconds until the memory expires (auto-tombstone). Omit / pass
-     *  null for "never expire". */
-    ttlSeconds?: number | null;
-    /** Force expires_at=NULL on the new row, overriding any per-tag
-     *  retention default. Used by the "Never expire" affordance on a row
-     *  that already has an inherited expiry. */
-    clearExpiry?: boolean;
-    /** Server-enforced cap on the stringified value. The write path is
-     *  write-through, so callers editing a capped row must read the
-     *  current char_limit and pass it back. 422 CHAR_LIMIT_EXCEEDED on
-     *  overflow. */
-    charLimit?: number | null;
-  } = {},
-): Promise<{ version: number; pinned: boolean }> {
-  const body: Record<string, unknown> = {
-    ...id,
-    memory_key: key,
-    value,
-    tags: opts.tags || [],
-    // Server defaults to "semantic" when omitted.
-    ...(opts.memoryType ? { memory_type: opts.memoryType } : {}),
-  };
-  // Only send ttl_seconds when explicitly set: omitting it keeps the
-  // previous expires_at on an update, or "never expire" on a fresh write.
-  if (opts.ttlSeconds != null && opts.ttlSeconds > 0) {
-    body.ttl_seconds = opts.ttlSeconds;
-  }
-  if (opts.clearExpiry) {
-    body.clear_expiry = true;
-  }
-  if (opts.charLimit != null) {
-    body.char_limit = opts.charLimit;
-  }
-  return post<{ version: number; pinned: boolean }>("/v1/memory.set", body);
-}
-
-/** The source classes a write may declare (`server.memory.domain.provenance`); the
- *  server derives the others from `source_trace`. */
-const DECLARABLE_SOURCE_CLASSES = new Set(["derived", "external", "imported"]);
-
-/** The identity of a row read with `getMemory`, for a write back to that row:
- *  memory.get may answer with another agent's or session's row, and a write under
- *  the caller's identity would land on a second row beside it. */
-export function rowIdentity(id: Identity, row: MemoryDetail): Identity & { user_id: string; session_id: string } {
-  return {
-    ...id,
-    agent: row.agent || id.agent,
-    user_id: row.user_id || "-",
-    session_id: row.session_id || "-",
-  };
-}
-
-/** Pin a row read with `getMemory`, at `rowIdentity`. memory.pin writes a whole new
- *  version as memory.set does, so the row's fields go back with it; leaving
- *  ttl_seconds out keeps the row's expiry. */
-export async function pinMemory(
-  id: Identity,
-  key: string,
-  row: MemoryDetail,
-): Promise<{ version: number; pinned: boolean }> {
-  const body: Record<string, unknown> = {
-    ...rowIdentity(id, row),
-    memory_key: key,
-    value: row.value,
-    memory_type: row.memory_type,
-    tags: row.tags,
-    entities: row.entities,
-  };
-  if (row.confidence != null) body.confidence = row.confidence;
-  if (row.sensitivity) body.sensitivity = row.sensitivity;
-  if (row.source_trace) body.source_trace = row.source_trace;
-  if (row.source_resource_id) body.source_resource_id = row.source_resource_id;
-  if (row.source_class && DECLARABLE_SOURCE_CLASSES.has(row.source_class)) {
-    body.source_class = row.source_class;
-  }
-  if (row.valid_at) body.valid_at = row.valid_at;
-  if (row.valid_to) body.valid_to = row.valid_to;
-  if (row.char_limit != null) body.char_limit = row.char_limit;
-  // A change to the value since the read answers 409 instead of being reverted.
-  if (row.content_sha256) body.if_match_sha256 = row.content_sha256;
-  return post<{ version: number; pinned: boolean }>("/v1/memory.pin", body);
-}
-
-/** `id` may name the row's user and session (`rowIdentity`); they default to '-'. */
-export async function unpinMemory(
-  id: Identity,
-  key: string,
-): Promise<{ unpinned: boolean; reason: string; memory_id: string; version: number | null }> {
-  return post("/v1/memory.unpin", { ...id, memory_key: key });
-}
-
 export interface VerifyResult {
   found: boolean;
   changed: boolean;
@@ -769,47 +570,6 @@ export interface VerifyResult {
   verified_at: string | null;
   verification: VerificationState;
   content_sha256: string;
-}
-
-/** Attest to one memory as the signed-in person, or revoke the attestation.
- *  The server derives the actor from the token (`human:<subject>`), so the
- *  UI never chooses it. Binds to the row's current content. */
-export async function verifyMemory(
-  id: Identity,
-  key: string,
-  opts: { revoke?: boolean; userId?: string; sessionId?: string } = {},
-): Promise<VerifyResult> {
-  return post<VerifyResult>("/v1/memory.verify", {
-    org: id.org,
-    namespace: id.namespace,
-    agent: id.agent,
-    user_id: opts.userId || "-",
-    session_id: opts.sessionId || "-",
-    memory_key: key,
-    revoke: !!opts.revoke,
-  });
-}
-
-/** Tombstone one memory.
- *
- *  Returns the server's answer instead of discarding it. `memory.delete` is
- *  idempotent: deleting a row that does not match the full identity tuple is a
- *  200 with `tombstoned: false`, not an error: a caller that only catches
- *  exceptions reports "Deleted" for a delete that did nothing. Check `tombstoned`. */
-export async function deleteMemory(id: Identity, key: string): Promise<{ tombstoned: boolean; version: number }> {
-  return post<{ tombstoned: boolean; version: number }>("/v1/memory.delete", {
-    ...id,
-    memory_key: key,
-  });
-}
-
-/** Tombstone only the selected writer's listed revision. */
-export async function deleteMemoryVersion(
-  id: Identity,
-  key: string,
-  version: string,
-): Promise<{ tombstoned: boolean }> {
-  return post("/v1/memory.delete_version", { ...id, memory_key: key, version });
 }
 
 /** POST /v1/memory.move: rename `fromKey` to `toKey`. The destination is written through
@@ -832,23 +592,6 @@ export interface MemoryMoveResult {
   // Dry-run preview of the destination: its type and the first 200 chars.
   memory_type: string;
   value_preview: string;
-}
-
-export async function moveMemory(
-  id: Identity,
-  fromKey: string,
-  toKey: string,
-  opts: { keepRedirect?: boolean; dryRun?: boolean; user_id?: string; session_id?: string } = {},
-): Promise<MemoryMoveResult> {
-  return post<MemoryMoveResult>("/v1/memory.move", {
-    ...id,
-    ...(opts.user_id ? { user_id: opts.user_id } : {}),
-    ...(opts.session_id ? { session_id: opts.session_id } : {}),
-    from_key: fromKey,
-    to_key: toKey,
-    keep_redirect: opts.keepRedirect ?? true,
-    dry_run: opts.dryRun ?? false,
-  });
 }
 
 // ===== Datapacks / Grants =====
@@ -915,18 +658,6 @@ export async function listPendingApprovals(
   return post<{ rows: PendingApproval[] }>("/v1/grants.pending_for_me", body, opts.signal);
 }
 
-export async function approveGrant(
-  id: Pick<Identity, "org" | "namespace">,
-  subject: string,
-  decision: "approve" | "reject" = "approve",
-  /** Approve with a different role than was asked for (a maintainer request answered as reader). Omit = as asked. */
-  role?: GrantRole,
-): Promise<{ decision: string; role: GrantRole | null }> {
-  const body: Record<string, unknown> = { org: id.org, namespace: id.namespace, subject, decision };
-  if (role) body.role = role;
-  return post("/v1/grants.approve", body);
-}
-
 // ===== Connected agents =====
 
 export interface ConnectedAgentRow {
@@ -939,6 +670,20 @@ export interface ConnectedAgentRow {
   namespaces_touched: number;
   primary_namespace: string;
   cost_usd: number;
+}
+
+/** Per-agent rollup over agent_events. Filters out sentinels server-side
+ *  so the UI only sees real clients. Empty namespace = org-wide. */
+export async function listConnectedAgents(
+  id: Pick<Identity, "org"> & { namespace?: string; window_hours?: number },
+  opts: RequestOpts = {},
+): Promise<{ rows: ConnectedAgentRow[]; window_hours: number }> {
+  const body: Record<string, unknown> = {
+    org: id.org,
+    window_hours: id.window_hours ?? 24,
+  };
+  if (id.namespace) body["namespace"] = id.namespace;
+  return post("/v1/agents.connected", body, opts.signal);
 }
 
 /** The sidebar badge's number — agents first seen inside the window that did something — as one aggregate, no rows. */
@@ -972,19 +717,6 @@ export interface ConflictRow {
   sensitivity?: string;
 }
 
-export async function listConflicts(
-  id: Pick<Identity, "org" | "namespace">,
-  opts: { limit?: number; before_version?: number } & RequestOpts = {},
-): Promise<{ rows: ConflictRow[]; next_before_version: number | null }> {
-  const body: Record<string, unknown> = {
-    org: id.org,
-    namespace: id.namespace,
-    limit: opts.limit || 50,
-  };
-  if (opts.before_version) body["before_version"] = opts.before_version;
-  return post("/v1/conflicts.list", body, opts.signal);
-}
-
 /** The namespace's Review queue counts from one read: `total` conflicted and `proposals`
  *  pending (absent from a server that does not count them). `fresh` counts now instead of
  *  answering from the replica's minute-long cache (the review queue, and the sidebar's read
@@ -1003,52 +735,6 @@ export function countReview(
 export interface ReviewCounts {
   total?: number | null;
   proposals?: number | null;
-}
-
-/** The conflicted memory keys of a namespace, for the cards' chips
- *  — the same operation with `keys_only`, one FINAL read of the key columns and no value
- *  column. */
-export async function conflictKeys(id: Pick<Identity, "org" | "namespace">, opts: RequestOpts = {}): Promise<string[]> {
-  const r = await post<{ keys?: string[] | null }>(
-    "/v1/conflicts.list",
-    { org: id.org, namespace: id.namespace, keys_only: true },
-    opts.signal,
-  );
-  return r.keys ?? [];
-}
-
-export type ResolveDecision = "revise" | "contract" | "allow";
-
-export interface AllowlistRow {
-  memory_key_a: string;
-  memory_key_b: string;
-  allowed_at: string;
-  allowed_by: string;
-  reason: string;
-}
-
-export async function resolveConflict(
-  id: Pick<Identity, "org" | "namespace">,
-  memory_id: string,
-  decision: ResolveDecision,
-  opts: { peer_id?: string; reason?: string; resolved_by?: string } = {},
-): Promise<{
-  resolved: boolean;
-  affected_memory_ids: string[];
-  /** The namespace's conflicted count after the writes; absent from a server a release
-   *  behind, null when nothing was resolved. */
-  total?: number | null;
-}> {
-  const body: Record<string, unknown> = {
-    org: id.org,
-    namespace: id.namespace,
-    memory_id,
-    decision,
-    reason: opts.reason ?? "",
-    resolved_by: opts.resolved_by ?? "",
-  };
-  if (opts.peer_id) body["peer_id"] = opts.peer_id;
-  return post("/v1/conflicts.resolve", body);
 }
 
 // ===== cost.budget_status =====
@@ -1072,6 +758,13 @@ export async function getBudgetStatus(
   opts: RequestOpts = {},
 ): Promise<BudgetStatus> {
   return post("/v1/cost.budget_status", { org: id.org, namespace: id.namespace }, opts.signal);
+}
+
+/** Org-wide 24h LLM spend rollup (all namespaces in the org). For
+ *  admin visibility into "what's this tenant burning across the
+ *  whole org" without per-namespace summation. */
+export async function getOrgBudgetStatus(id: Pick<Identity, "org">, opts: RequestOpts = {}): Promise<BudgetStatus> {
+  return post("/v1/cost.budget_status", { org: id.org }, opts.signal);
 }
 
 // ============================================================
@@ -1117,6 +810,10 @@ export interface ClaimReleaseResponse {
   namespace: string;
   previous_owner: string;
   grants_revoked: number;
+}
+
+export async function claimRelease(org: string, namespace: string, reason: string = ""): Promise<ClaimReleaseResponse> {
+  return post<ClaimReleaseResponse>("/v1/admin/claim_release", { org, namespace, reason });
 }
 
 /** Mint a JWT for a chosen namespace. Returns 404 if LOOM_SELF_SIGNUP=off. */
@@ -1197,11 +894,6 @@ export interface MemoryProvenance {
   links: MemoryProvenanceLink[]; // authored derived_from/etc. edges (memory.link)
 }
 
-// Resolve where a memory came from (source_trace + retained-transcript check).
-export async function getProvenance(id: Identity, memoryKey: string): Promise<MemoryProvenance> {
-  return post<MemoryProvenance>("/v1/memory.provenance", { ...id, memory_key: memoryKey });
-}
-
 export interface CopyToResult {
   copied: boolean;
   target_memory_id: string;
@@ -1242,6 +934,10 @@ export interface SharingSummary {
   /** Per agent × namespace. */
   agent_namespaces: SharingAgentNamespaceRow[];
   namespaces: SharingNamespaceRow[];
+}
+
+export async function getMySharingSummary(opts: RequestOpts = {}): Promise<SharingSummary> {
+  return getJson<SharingSummary>("/v1/me/sharing-summary", opts);
 }
 
 export interface TokenEntry {
@@ -1293,40 +989,6 @@ export interface TokenCreated {
   mcp_url: string;
 }
 
-export async function listTokens(): Promise<TokenEntry[]> {
-  return (await getJson<{ rows: TokenEntry[] }>("/v1/me/service_accounts")).rows;
-}
-
-export async function createToken(opts: {
-  /** Blank: the server names it `token-<day>-<hex>`. */
-  name?: string;
-  /** `*` and what is named beside it (a name before `*` is where it saves), or a list in
-   *  read priority. */
-  namespaces: TokenNamespace[];
-  ttl_days: number | null;
-  /** A list's save target, one of its memory namespaces it writes; not sent with `*`. */
-  saves_to?: string;
-}): Promise<TokenCreated> {
-  const r = await post<Partial<TokenCreated> & Pick<TokenCreated, "token" | "name" | "namespaces">>(
-    "/v1/me/service_accounts.create",
-    opts,
-  );
-  // A replica of the previous build answers a list mint without the fields it added
-  // (docs/architecture/rolling-upgrades.md, rule 35): the token is still shown.
-  return {
-    sa_subject: "",
-    org: "",
-    ns_roles: {},
-    roles: [],
-    created_at: "",
-    expires_at: null,
-    ...r,
-    reads_everything: r.reads_everything ?? r.namespaces.includes("*"),
-    saves_to: r.saves_to ?? null,
-    mcp_url: r.mcp_url ?? `${window.location.origin}/mcp`,
-  };
-}
-
 export interface BrowseEntry {
   namespace: string;
   kind?: "memory" | "code" | "tracker" | "qa" | "bench";
@@ -1353,6 +1015,8 @@ export interface GuideRevision {
   note: string;
   updated_by: string;
   updated_at: string;
+  /** Length of the revision's text; 0 for one that cleared the guide. */
+  chars: number;
 }
 
 export const GUIDE_HISTORY_LIMIT = 50;
@@ -1376,14 +1040,6 @@ export interface GuideSaveResult {
   current: NamespaceGuide | null;
 }
 
-export async function getNamespaceGuide(
-  org: string,
-  namespace: string,
-  opts: RequestOpts = {},
-): Promise<NamespaceGuide> {
-  return post<NamespaceGuide>("/v1/namespace.guide_get", { org, namespace }, opts.signal);
-}
-
 export interface JoinResponse {
   joined: boolean;
   namespace: string;
@@ -1394,31 +1050,6 @@ export interface JoinResponse {
   /** Subjects who can approve the pending request. */
   pending_admins?: string[];
   joined_at: string;
-}
-
-export async function joinNamespace(
-  org: string,
-  namespace: string,
-  opts: { role?: "viewer" | "writer" | "admin" } = {},
-): Promise<JoinResponse> {
-  const body: Record<string, unknown> = { org, namespace };
-  if (opts.role) body.role = opts.role;
-  return post<JoinResponse>("/v1/namespace.join", body);
-}
-
-/** Withdraw the caller's own pending elevation request. Keeps their
- *  base grant (typically viewer) intact; only clears pending_role. */
-export async function cancelNamespaceRequest(
-  org: string,
-  namespace: string,
-): Promise<{ cancelled: boolean; namespace: string; cleared_role: string | null; cancelled_at: string | null }> {
-  return post("/v1/namespace.cancel_request", { org, namespace });
-}
-
-/** Give up the caller's own membership of a namespace (their grant is
- *  revoked; nothing else changes). Used by the Code view's Leave. */
-export async function leaveNamespace(org: string, namespace: string): Promise<{ left: boolean; namespace: string }> {
-  return post("/v1/namespace.leave", { org, namespace });
 }
 
 export type CodeId = { org: string; namespace: string };
@@ -1509,6 +1140,11 @@ export async function getTaxonomy(
 }
 
 // The planes the shell does not call live in api/*.ts; the barrel re-exports them for every importer.
+export * from "./api/memory";
+export * from "./api/grants";
+export * from "./api/conflicts";
+export * from "./api/tokens";
+export * from "./api/namespaces";
 export * from "./api/knowledge";
 export * from "./api/conversations";
 export * from "./api/admin";
@@ -1524,4 +1160,4 @@ export * from "./api/runs";
 export * from "./api/facts";
 export * from "./api/tracker";
 export * from "./api/assistant";
-export * from "./api/memoryReads";
+export * from "./api/skills";

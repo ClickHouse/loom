@@ -121,6 +121,8 @@ class _MCPReader:
             ) as client:
                 item = await client.read(resource_id)
         except MCPSourceError as error:
+            if error.code == "forbidden":
+                raise ReadFailure("denied", upstream_access=True) from None
             raise ReadFailure(_FAILURES.get(error.code, "unsupported")) from None
         returned = (item.text, item.title, item.uri, item.mime_type, item.revision or "")
         if bearer is not None and any(bearer.token in value for value in returned):
@@ -163,8 +165,9 @@ class DirectBackend:
 
     async def enrollment(
         self, org: str, profile_digest: str, connection_id: UUID
-    ) -> ConnectionBinding:
-        """The current record's binding, once its credential suits the profile a read uses."""
+    ) -> tuple[ConnectionBinding, str | None]:
+        """The current record's binding and resource realm, once its credential suits the
+        profile a read uses."""
         record, profile = await self._resolve(org, profile_digest, connection_id)
         _bearer(record, profile)
-        return record.binding
+        return record.binding, record.resource_realm

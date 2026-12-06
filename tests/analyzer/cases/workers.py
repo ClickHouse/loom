@@ -10,6 +10,14 @@ from typing import Any
 from tests.analyzer.cases._common import NS, ORG, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH
 
+# The fragment `collection_clause` gives an org admin with one grant (pinned to the builder
+# in tests/unit/test_ops_incidents.py).
+SOURCES_SCOPE = (
+    " AND (NOT startsWith(namespace, {col_prefix:String})"
+    " OR namespace IN {col_readable:Array(String)})"
+)
+SOURCES_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": ["col-board"]}
+
 
 async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.app.traffic_class_registry import REGISTRY_CLASS_SQL
@@ -128,11 +136,19 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await status_store.latest_rows(ch=ch)
     await status_store.resume_cursor("embedding_worker", ch=ch)
-    # ops.incidents: the deployment's failing workers and the org's request failures.
+    # ops.incidents: the deployment's failing workers, the org's request failures and its
+    # failing document sources.
     from server.insights.store import ops as ops_store
+    from server.knowledge.store import sources as source_store
 
     await status_store.failing_streaks(["embedding_worker"], "deploy:web:blue", 3, 6, ch=ch)
     await ops_store.request_errors_by_class(ORG, 15, ch=ch)
+    # A platform admin's read of every collection, and an org admin's, which leaves out
+    # the collections it cannot read (`collection_clause`).
+    await source_store.failing_sources(ORG, sample=5, scope="", scope_params={}, ch=ch)
+    await source_store.failing_sources(
+        ORG, sample=5, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
+    )
     # The cost-cap verdict for a pass's namespaces in one statement.
     from server.observability import budget
 
@@ -440,6 +456,29 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue.pending(item, ch=ch)
     await queue.write(item, pending=True, ch=ch)
     await queue.write(item, pending=False, ch=ch)
+    # An assigned source's copies, by the key range its id names: one page of addresses,
+    # and how many are still live.
+    from server.knowledge.store import sources
+
+    await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
+    await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The copy age scan: every org's active assigned sources, from the start and from a
+    # cursor.
+    await sources.assigned_sources_page(("", "", ""), ch=ch)
+    await sources.assigned_sources_page(("AB" * 32, NS, "decks"), ch=ch)
+    # The copies behind a page of search hits, by their addresses.
+    await sources.uploaded_copies(ORG, [(NS, f"source-doc:{item.source_id}:" + "a" * 64)], ch=ch)
+
+
+async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.store import source_requests as markers
+
+    # The scan of every org's pending markers, from the start and from a cursor.
+    await markers.page(("", "", ""), ch=ch)
+    await markers.page((ORG, NS, "decks"), ch=ch)
+    await markers.read(ORG, NS, "decks", ch=ch)
+    await markers.write(ORG, NS, "decks", pending=True, ch=ch)
+    await markers.write(ORG, NS, "decks", pending=False, ch=ch)
 
 
 def _refusal_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -517,6 +556,12 @@ def cases() -> list[Case]:
             "workers.source_retirements",
             "server.knowledge.store.source_retirements",
             _source_retirements,
+            {},
+        ),
+        Case(
+            "workers.source_requests",
+            "server.knowledge.store.source_requests",
+            _source_requests,
             {},
         ),
         Case(
