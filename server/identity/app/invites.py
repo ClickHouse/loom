@@ -217,8 +217,8 @@ async def _maker_admin(org: str, namespace: str, maker: str) -> bool:
 async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInviteOutput:
     if not await _maker_stands(input.org, input.namespace, maker, int(time.time())):
         raise ValidationError(
-            f"an invitation link stands on its maker's admin grant on {input.org}/"
-            f"{input.namespace}, and {maker!r} holds none there with an active account: an "
+            f"an invitation link stands on its maker's grants on {input.org}/{input.namespace}, "
+            f"and those of {maker!r} do not make them admin there with an active account: an "
             "admin there through a grant invites them"
         )
     secret = domain.new_secret()

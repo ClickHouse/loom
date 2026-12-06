@@ -666,7 +666,7 @@ async def test_an_admin_only_a_token_makes_makes_no_link(world: World) -> None:
     """A platform admin or an operator's token holds no grant a later read could tell
     from a revoked one."""
     world.maker_roles = {}
-    with pytest.raises(ValidationError, match="'admin-ann' holds none there"):
+    with pytest.raises(ValidationError, match="those of 'admin-ann' do not make them admin"):
         await invite("robin@example.com")
     assert world.invites == {} and world.mail_asked == []
 

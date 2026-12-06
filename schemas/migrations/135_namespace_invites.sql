@@ -1,8 +1,8 @@
 -- Invitations to a namespace, for a person no account signs in as yet.
 --
 -- grants.invite writes one row per invitation: the role it gives, the email it was made
--- for and who made it, whose admin grant grants.accept_invite reads again: an invitation
--- never outlasts its maker's admin. The link it hands out carries a random secret; the row
+-- for and who made it, whose grants grants.accept_invite reads again: an invitation never
+-- outlasts its maker's admin. The link it hands out carries a random secret; the row
 -- is keyed by the secret's SHA-256 (`invite_id`), so a row read out of storage admits nobody.
 -- grants.accept_invite writes the row again with `state = 'accepted'` and who accepted
 -- it, and, when the grant then fails, as it was (naming no accepter if it was closed
