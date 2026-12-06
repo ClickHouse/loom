@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -87,9 +88,14 @@ def env(monkeypatch):
     return state
 
 
-async def sync():
+async def sync(application=None):
     return await app.sync(
-        object(), org="team", owner_uuid=OWNER, repo="widgets/repo", allowed_repos={"widgets/repo"}
+        object(),
+        org="team",
+        owner_uuid=OWNER,
+        repo="widgets/repo",
+        allowed_repos={"widgets/repo"},
+        application=application,
     )
 
 
@@ -422,6 +428,70 @@ async def test_failed_old_credential_cannot_hide_rotated_configuration(env, monk
     with pytest.raises(app.provider.FeedProviderError):
         await sync()
     assert env.row["available"] == 1 and env.row["token_enc"] == "rotated-secret"
+
+
+APPLICATION = app.provider.Application("app-7", 42, "unused-key")
+# What another turn writes over the public, available row while a scan is refused.
+REPLACED = dict(token_enc="rotated-secret", cursors='{"items": "2025-01-02T00:00:00+00:00"}')
+
+
+def _seen(private):
+    return dict(id=7, full_name="widgets/repo", private=private)
+
+
+def _failure(status):
+    return app.provider.FeedProviderError(f"GitHub feed http_{status}")
+
+
+def _refuse_first_scan(env, monkeypatch, *, observations, mints):
+    """Script an application-key run's observations and mints. Its first scan answers
+    401 while another turn replaces the stored row."""
+
+    async def refuse(*args, **kwargs):
+        env.row.update(REPLACED, revision=uuid.uuid4())
+        raise app.provider.FeedTokenRefused("GitHub feed http_401")
+
+    monkeypatch.setattr(app.provider, "pages", refuse)
+    monkeypatch.setattr(app.provider, "metadata", AsyncMock(side_effect=observations))
+    minting = replace(app._PROVIDERS["github"], mint=AsyncMock(side_effect=mints))
+    monkeypatch.setitem(app._PROVIDERS, "github", minting)
+
+
+@pytest.mark.asyncio
+async def test_refused_token_private_observation_hides_replaced_row_when_the_mint_fails(
+    env, monkeypatch
+):
+    """Fails when a 401 drops the refused token's observation: after a failed mint, the
+    replaced row would stay available for a repository this run read as private."""
+    _refuse_first_scan(
+        env, monkeypatch, observations=[_seen(True)], mints=["token-1", _failure(403)]
+    )
+    with pytest.raises(app.provider.FeedProviderError, match="http_403"):
+        await sync(APPLICATION)
+    assert env.row["available"] == 0 and env.row["visible_until"] == app.domain.EPOCH
+    # The hide is the one write: credentials, cursors and content rows stay the other turn's.
+    assert REPLACED.items() <= env.row.items() and len(env.writes) == 1 and not env.records
+
+    # The next published stream makes the row available again.
+    monkeypatch.setattr(app.provider, "metadata", AsyncMock(return_value=_seen(False)))
+    monkeypatch.setattr(app.provider, "pages", AsyncMock(return_value=app.provider.Batch([], True)))
+    await sync()
+    assert env.row["available"] == 1
+
+
+@pytest.mark.asyncio
+async def test_refused_token_private_observation_hides_replaced_row_when_the_second_observation_fails(
+    env, monkeypatch
+):
+    """Fails when a 401 drops the refused token's observation: after a second observation
+    that fails, the replaced row would stay available for a repository read as private."""
+    _refuse_first_scan(
+        env, monkeypatch, observations=[_seen(True), _failure(503)], mints=["token-1", "token-2"]
+    )
+    with pytest.raises(app.provider.FeedProviderError, match="http_503"):
+        await sync(APPLICATION)
+    assert env.row["available"] == 0 and env.row["visible_until"] == app.domain.EPOCH
+    assert REPLACED.items() <= env.row.items() and len(env.writes) == 1 and not env.records
 
 
 @pytest.mark.asyncio
