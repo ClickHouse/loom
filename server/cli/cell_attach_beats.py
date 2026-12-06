@@ -10,10 +10,11 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
   out, as the caller's `stopped_unset` says;
 - then the keys a current build reports (`serves`, `marked`, `router`): a cell row
   without them refuses, even while booting;
-- then booting: a live instance with no cell row yet, no tenancy mode yet (or, once the
-  mode is committed, a mode other than `enforced`), `marked` null, or `router` null where
-  `serves` is true, is waited on; `marked` false, or `router` false
+- then booting: a live instance with no cell row yet, no tenancy mode yet, `marked` null,
+  or `router` null where `serves` is true, is waited on; `marked` false, or `router` false
   where `serves` is true, refuses, naming the process and the router's cause;
+- once the mode is committed, a live process that still reports another mode is waited on
+  too: it serves from that read until its next refresh and beat;
 - and the fingerprint: each live process's matches `loom.cell_self`'s current or next.
 """
 
@@ -94,12 +95,14 @@ def _decoded(text: str) -> dict[str, Any] | None:
 
 @dataclass
 class Verdict:
-    """What one read found: the refusals, the processes waited on (booting, or a stopped
+    """What one read found: the refusals, the processes waited on (booting, still reporting
+    a mode other than the committed `enforced` with the mode they report, or a stopped
     process with `LOOM_CELL` unset aging out), the live processes judged, their `keys_fp`
     values, and whether one reports SCIM on."""
 
     refusals: list[Refusal] = field(default_factory=list)
     booting: list[str] = field(default_factory=list)
+    reading: dict[str, str] = field(default_factory=dict)
     aging: list[str] = field(default_factory=list)
     live: int = 0
     keys_fps: set[str] = field(default_factory=set)
@@ -116,8 +119,8 @@ def judge(
 ) -> Verdict:
     """The verdict on `beats` for the cell `name`, whose processes run `accepted` (its
     `loom.cell_self` current and next). With `enforced` (the mode is committed), a live
-    process that still reports another mode is waited on, as booting: it serves from that
-    read until its next refresh (`LOOM_TENANCY_MODE_CACHE_S`) and beat."""
+    process that still reports another mode is waited on: it serves from that read until
+    its next refresh (`LOOM_TENANCY_MODE_CACHE_S`) and beat."""
     values = [v for v in accepted if v is not None]
     out = Verdict()
     for b in beats:
@@ -157,13 +160,11 @@ def judge(
             why = value.get("router_why") or "no cause reported"
             out.refusals.append(Refusal(who, f"cannot read its router: {why}"))
             continue
-        if (
-            value["marked"] is None
-            or (serves and value["router"] is None)
-            or not b.mode
-            or (enforced and b.mode != "enforced")
-        ):
+        if value["marked"] is None or (serves and value["router"] is None) or not b.mode:
             out.booting.append(b.instance_id)
+            continue
+        if enforced and b.mode != "enforced":
+            out.reading[b.instance_id] = b.mode
             continue
         fields = value.get("fields")
         if not isinstance(fields, dict) or not any(cell.matches(fields, v) for v in values):
@@ -231,7 +232,7 @@ async def _settle(
         verdict = judge_beats(await read())
         if verdict.refusals:
             raise Refused(verdict.refusals)
-        if not verdict.booting and not verdict.aging:
+        if not verdict.booting and not verdict.reading and not verdict.aging:
             if refusals := final_refusals(verdict):
                 raise Refused(refusals)
             return verdict
@@ -246,6 +247,14 @@ async def _settle(
                 continue
         raise Refused(
             [Refusal(f"process {i}", "still booting at the end of --wait") for i in verdict.booting]
+            + [
+                Refusal(
+                    f"process {i}",
+                    f"still reports mode {mode!r}, not 'enforced', at the end of --wait: "
+                    "check its log for a failed mode read",
+                )
+                for i, mode in verdict.reading.items()
+            ]
             + [
                 Refusal(f"process {i}", "stopped with LOOM_CELL unset, not aged out within --wait")
                 for i in verdict.aging

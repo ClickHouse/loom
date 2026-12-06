@@ -508,7 +508,10 @@ class Run:
     async def final_checks(self, watch: beats.Watch) -> None:
         from server.core import instances
 
-        floor = apg.Wait(max(self.wait.left(), instances.boot_allowance_s()))
+        # A process that read `recording` just before the commit reports `enforced` within
+        # one mode refresh and one beat.
+        reread_s = settings.tenancy_mode_cache_s + settings.instance_heartbeat_seconds
+        floor = apg.Wait(max(self.wait.left(), instances.boot_allowance_s(), reread_s))
 
         async def _read() -> list[beats.Beat]:
             found = await watch.read_once()
@@ -518,7 +521,7 @@ class Run:
             return [b for b in found if not (b.cell is None and b.instance_id in watch.cell_ids)]
 
         # Every live process reads `enforced` before attach returns: one still serving from
-        # its `recording` read refuses cell administration and reports `recording`.
+        # its cached `recording` read refuses cell administration.
         verdict = await beats.settle(
             _read,
             self.judge_beats("refuse", enforced=True),

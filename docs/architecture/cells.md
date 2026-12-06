@@ -1434,9 +1434,10 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   than `X`: the trigger functions are `VOLATILE`, and the message's xid is assigned after
   the mode commit.
 - **The heartbeats** again: a process with `LOOM_CELL` unset or another cell, without the
-  keys, unmarked, or with no router where it serves, refuses at once. No process depends on
-  its cached mode (a request records a new org through `tenancy._RECORD`, which reads the
-  mode `FOR SHARE`), so neither a cache lifetime nor a request deadline is waited out.
+  keys, unmarked, or with no router where it serves, refuses at once. No write depends on a
+  process's cached mode (a request records a new org through `tenancy._RECORD`, which reads
+  the mode `FOR SHARE`), so the mode commit waits out neither a cache lifetime nor a request
+  deadline. Cell administration answers from the cached mode; the final checks wait for it.
 - **Step 4**: wait, within `--wait`, while any backend of the cell's database but the
   polling one has an xid older than `X`, or any but an autovacuum a snapshot older than `X`
   (compared through `age()`, exactly `< X` and wraparound-safe); past `--wait` attach
@@ -1448,14 +1449,15 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   ClickHouse), and the queue and drain tables and the tables a view reads before the others
   (`cell_scan.MOVE_SOURCES`); the tenancy rows; the placements, in `attach/place` batches;
   the writer, trigger, Postgres and standby checks again; and the final checks, under a
-  floor of their own (the larger of
-  what `--wait` left and `instances.boot_allowance_s()`): the heartbeats, read through the
-  rescan every half of the time the leader keeps a stopped row (`instances.PRUNE_AFTER_S`),
-  refusing any process that ran with `LOOM_CELL` unset during it, and waiting on a live
-  process that still reports a mode other than `enforced` (it serves from its last read
-  until its next refresh, `LOOM_TENANCY_MODE_CACHE_S`, and beat), `loom.cell_self` equal to
-  the directory's fingerprints, one `keys_fp` equal to the one `begin` wrote, the mode
-  `enforced`; then `attach/serving`.
+  floor of their own (the largest of what `--wait` left, `instances.boot_allowance_s()`,
+  and one mode refresh plus one beat): the heartbeats, read through the rescan every half
+  of the time the leader keeps a stopped row (`instances.PRUNE_AFTER_S`), refusing any
+  process that ran with `LOOM_CELL` unset during it; every live process reporting
+  `enforced`, since a process serves cell administration from its cached mode until its
+  next refresh (`LOOM_TENANCY_MODE_CACHE_S`), and one still reporting another mode at the
+  end of the floor refuses; `loom.cell_self` equal to the directory's fingerprints; one
+  `keys_fp` equal to the one `begin` wrote; the cell's mode `enforced`; then
+  `attach/serving`.
 
 `--wait` (default 10 minutes) is the wall time the bounded waits share, each lock try
 included and never longer than what is left, but for a floor of 100 ms: every try runs once

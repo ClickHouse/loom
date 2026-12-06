@@ -29,8 +29,9 @@ Every item below is a precondition attach checks, or one it cannot check and rel
    a change gates every process against `loom.cell_self`.
 5. `LOOM_SERVES_TRAFFIC=false` is set only on pods no load balancer routes to: attach
    exempts them from the router check.
-6. The cell's processes and the attach CLI share one `LOOM_INSTANCE_HEARTBEAT_SECONDS`:
-   attach judges which processes are live by its own value.
+6. The cell's processes and the attach CLI share one `LOOM_INSTANCE_HEARTBEAT_SECONDS`
+   and one `LOOM_TENANCY_MODE_CACHE_S`: attach judges which processes are live, and how
+   long one takes to read `enforced`, by its own values.
 7. `LOOM_PG_DSN` points straight at Postgres, with no pooler of any mode, for the servers
    and for attach: attach refuses a session that moves between backends or loses the
    tenancy marker, and refuses a server whose heartbeat reports `marked` false.
@@ -94,10 +95,13 @@ Postgres role besides attach's own that may make an org held with `--pg-allow-ro
 list is audited by the router. `--wait` (default 600 s) is the wall time the waits share;
 every lock try runs at least once, with a lock wait of at least 100 ms, so `--wait 0` runs
 one try of each wait with no retry. The final heartbeat checks get at least two heartbeats
-plus the router timeout, with one extension for a process first seen booting; this floor
-is not charged to `--wait`. They wait until every live process of the cell reports
-`enforced`, so attach returns only once the cell's processes serve from that read. `--scan-budget` (default 7200 s) bounds each full scan, and
-step 2 must take at most half of it, since step 4 reads the same tables again.
+plus the router timeout, and at least one `LOOM_TENANCY_MODE_CACHE_S` plus one heartbeat,
+with one extension for a process first seen booting; this floor is not charged to
+`--wait`. They wait until every live process of the cell reports `enforced`: a process
+answers cell administration from its cached mode. One still reporting `recording` at the
+end of the floor refuses, naming the process; the cell stays `enforced` and `attaching`,
+and a rerun resumes. `--scan-budget` (default 7200 s) bounds each full scan, and step 2
+must take at most half of it, since step 4 reads the same tables again.
 Each Postgres mode or trigger try reserves cleanup time inside its client deadline.
 
 With SCIM on, `--scan-budget` also bounds each complete provisioning census. It checks

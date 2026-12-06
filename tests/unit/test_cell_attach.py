@@ -141,8 +141,27 @@ def test_once_the_mode_is_committed_a_process_still_reading_recording_is_waited_
     found = [_beat("a", mode="recording"), _beat("b", mode="enforced")]
     before = beats.judge(found, "first", (CURRENT, NEXT), "refuse")
     after = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=True)
-    assert (before.refusals, before.booting, before.live) == ([], [], 2)
-    assert (after.refusals, after.booting, after.live) == ([], ["a"], 1)
+    assert (before.refusals, before.reading, before.live) == ([], {}, 2)
+    assert (after.refusals, after.reading, after.live) == ([], {"a": "recording"}, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_process_that_never_reads_enforced_is_refused_by_its_mode(clock: _Clock) -> None:
+    async def read() -> list[beats.Beat]:
+        return [_beat("a", mode="recording")]
+
+    with pytest.raises(Refused) as e:
+        await beats.settle(
+            read,
+            lambda f: beats.judge(f, "first", (CURRENT, NEXT), "refuse", enforced=True),
+            apg.Wait(3, clock),
+            extend_s=10,
+        )
+    assert [str(r) for r in e.value.refusals] == [
+        "process a: still reports mode 'recording', not 'enforced', at the end of --wait: "
+        "check its log for a failed mode read"
+    ]
+    assert clock.now == 3  # only a booting process extends the wait
 
 
 def test_a_fingerprint_on_neither_current_nor_next_refuses() -> None:
@@ -1041,7 +1060,23 @@ async def test_the_final_checks_wait_for_every_live_process_to_read_enforced(
 
     monkeypatch.setattr(beats, "settle", settle)
     await run.final_checks(beats.Watch(None, "", "first"))
-    assert [(v.booting, v.live) for v in judged] == [(["a"], 1)]
+    assert [(v.reading, v.live) for v in judged] == [({"a": "recording"}, 1)]
+
+
+@pytest.mark.asyncio
+async def test_the_checks_before_the_commit_accept_a_process_reading_recording(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only the commit makes a process read `enforced`: waiting for it here would spend --wait.
+    run = cell_attach.Run(None, _args(), None, lambda _t: None)  # type: ignore[arg-type]
+    run.own_fp = (CURRENT, NEXT)
+
+    async def read(*_a: Any, **_kw: Any) -> list[beats.Beat]:
+        return [_beat("a", mode="recording")]
+
+    monkeypatch.setattr(beats, "read_beats", read)
+    assert await run.ready_for_commit() == []
+    assert (await run.check_beats("refuse")).live == 1
 
 
 @pytest.mark.asyncio
