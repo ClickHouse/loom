@@ -75,7 +75,12 @@ class ConversationImportInput(ConversationAppendInput):
     @classmethod
     def _ts_in_ch_range(cls, value: datetime | None) -> datetime | None:
         if value is not None:
-            norm = value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+            try:
+                norm = (
+                    value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+                )
+            except OverflowError as e:
+                raise ValueError("ts must be 1900-01-01 or later and within UTC range") from e
             if norm.year < 1900:
                 raise ValueError("ts must be 1900-01-01 or later")
         return value

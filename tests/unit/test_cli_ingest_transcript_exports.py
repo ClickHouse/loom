@@ -1115,17 +1115,22 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     # Pre-1900 timestamps are rejected at validation instead of hitting ClickHouse DateTime64 range errors.
     from pydantic import ValidationError
 
-    with pytest.raises(ValidationError, match="1900"):
-        ConversationImportInput(
-            org="dev",
-            namespace="x",
-            agent="ingest-cli",
-            thread_id="thr-old",
-            msg_id="m-old",
-            role="user",
-            content="ancient",
-            ts=datetime(1899, 12, 31, tzinfo=UTC),
-        )
+    for bad_ts in (
+        datetime(1899, 12, 31, tzinfo=UTC),
+        "0001-01-01T00:00:00+01:00",
+        "9999-12-31T23:59:59-01:00",
+    ):
+        with pytest.raises(ValidationError, match="1900"):
+            ConversationImportInput(
+                org="dev",
+                namespace="x",
+                agent="ingest-cli",
+                thread_id="thr-old",
+                msg_id="m-old",
+                role="user",
+                content="ancient",
+                ts=bad_ts,  # type: ignore[arg-type]
+            )
 
 
 def test_read_export_zip_handles_utf8_bom_and_pre_1900_timestamps(tmp_path: Path) -> None:
@@ -1133,14 +1138,20 @@ def test_read_export_zip_handles_utf8_bom_and_pre_1900_timestamps(tmp_path: Path
         {
             "uuid": "conv-bom",
             "name": "BOM test",
-            "created_at": "1850-01-01T00:00:00Z",
+            "created_at": "0001-01-01T00:00:00+01:00",
             "chat_messages": [
                 {
                     "uuid": "m1",
                     "sender": "human",
                     "text": "hello",
                     "created_at": "1899-12-31T23:59:59Z",
-                }
+                },
+                {
+                    "uuid": "m2",
+                    "sender": "assistant",
+                    "text": "hi",
+                    "created_at": "9999-12-31T23:59:59-01:00",
+                },
             ],
         }
     ]
@@ -1151,7 +1162,7 @@ def test_read_export_zip_handles_utf8_bom_and_pre_1900_timestamps(tmp_path: Path
     assert fmt == "claude"
     assert len(convs) == 1
     assert convs[0].created_at is None
-    assert convs[0].turns[0].ts is None
+    assert [t.ts for t in convs[0].turns] == [None, None]
 
 
 def test_damaged_zip_member_reports_invalid_export_error(

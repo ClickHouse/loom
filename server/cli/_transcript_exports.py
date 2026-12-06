@@ -99,9 +99,9 @@ def _parse_iso_ts(raw: Any) -> datetime | None:
         s = s[:-1] + "+00:00"
     try:
         dt = datetime.fromisoformat(s)
-    except ValueError:
+        dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except (OverflowError, ValueError):
         return None
-    dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
     return dt if dt.year >= 1900 else None
 
 
@@ -385,7 +385,7 @@ def parse_date_bound(raw: str, *, end_of_day: bool = False) -> datetime:
     s = raw.strip()
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         dt = datetime.fromisoformat(s).replace(tzinfo=UTC)
-        return dt + timedelta(days=1) - timedelta(microseconds=1) if end_of_day else dt
+        return dt.replace(hour=23, minute=59, second=59, microsecond=999999) if end_of_day else dt
     parsed = _parse_iso_ts(s)
     if parsed is None:
         raise ValueError(f"invalid date {raw!r}; expected YYYY-MM-DD or ISO-8601")
