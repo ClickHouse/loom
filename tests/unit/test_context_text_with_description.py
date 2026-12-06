@@ -28,5 +28,10 @@ def test_an_existing_description_is_replaced_not_stacked() -> None:
     assert got == _text("New.")
 
 
+def test_an_empty_description_removes_the_description_line() -> None:
+    assert with_description(_text("Old."), scope="DB::Queue::push", description="") == _text()
+    assert with_description(_text("Old."), scope="DB::Queue::push", description="   ") == _text()
+
+
 def test_a_text_without_the_content_separator_is_left_alone() -> None:
     assert with_description("no separator", scope="s", description="d") == "no separator"

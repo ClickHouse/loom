@@ -237,7 +237,8 @@ def build_context_text(
 def with_description(context_text: str, *, scope: str, description: str) -> str:
     """`context_text` with `description` set as its description line, every
     other head line (signature, calls, callers) and the content kept: what
-    `build_context_text` would have produced with that description."""
+    `build_context_text` would have produced with that description. An empty
+    description removes the line instead of leaving a blank one."""
     head, sep, content = context_text.partition("\n---\n")
     if not sep:
         return context_text
@@ -246,4 +247,6 @@ def with_description(context_text: str, *, scope: str, description: str) -> str:
     rest = lines[at:]
     if rest and not rest[0].startswith(("calls: ", "Called by: ")):
         rest = rest[1:]  # the description line already there
-    return "\n".join([*lines[:at], description.strip(), *rest]) + sep + content
+    desc = description.strip()
+    head_lines = [*lines[:at], *rest] if not desc else [*lines[:at], desc, *rest]
+    return "\n".join(head_lines) + sep + content
