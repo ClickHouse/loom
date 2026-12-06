@@ -840,6 +840,9 @@ test("a bug report asks for the server's pick, with no switch, and is sent by th
   assert.match(context(await served.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
 });
 
+// The command conventions row is asked for beside a bug report's search, on a POSIX host.
+const CONVENTIONS = process.platform === "win32" ? [] : ["/v1/memory.get"];
+
 test("a bug report waits for the pick's bound, a question for its own, and neither past it", async (t) => {
   const report = "The parser crashes on a nested record prefix that ends with a dot";
   // An answer held 900 ms: past a question's bound, inside a report's 6,000 ms.
@@ -850,7 +853,7 @@ test("a bug report waits for the pick's bound, a question for its own, and neith
   const away = await listening(t, { cached: true, stall: 8000 });
   assert.deepEqual(await away.ask({ LOOM_PROMPT_PACK_PICK_TIMEOUT_MS: "500" }, report), SILENT);
   // The command conventions row is asked for beside the search, inside the same bound.
-  assert.deepEqual(away.seen, ["/v1/code.search", "/v1/memory.get"]);
+  assert.deepEqual(away.seen, ["/v1/code.search", ...CONVENTIONS]);
   const asked = JSON.parse(away.bodies[0]);
   assert.equal(asked.rerank, "builtin:pick");
   // Less than 500 ms is left, and less the 300 ms margin that is under the server's 200 ms
@@ -868,7 +871,7 @@ test("a bug report's repository lookup has the pick's bound too, whatever the ot
   // and past the least a lookup is given. The report's lookup, status and search fit in 6,000 ms.
   const slow = await listening(t, { repos: [LISTED], stall: 800 });
   assert.match(sent(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }, report)), /src\/parser\.py:10-14 combine/);
-  assert.deepEqual(slow.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search", "/v1/memory.get"]);
+  assert.deepEqual(slow.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search", ...CONVENTIONS]);
   // A question's lookup keeps its own bound: it is given up, and no search follows.
   const plain = await listening(t, { repos: [LISTED], stall: 800 });
   assert.deepEqual(await plain.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }), SILENT);

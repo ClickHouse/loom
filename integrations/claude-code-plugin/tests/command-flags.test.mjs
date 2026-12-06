@@ -94,7 +94,7 @@ test("a run is a simple command that starts a program by its bare name, or a mod
 test("a run after a cd names the folder it changed to, and no other change of folder is followed", () => {
   assert.deepEqual(runs(`cd pkg && mypy ${FLAG} t.py; cd sub; mypy t.py`), [
     run("mypy", [FLAG, "t.py"], [FLAG], "pkg"),
-    run("mypy", ["t.py"], [], path.join("pkg", "sub")),
+    run("mypy", ["t.py"], [], "pkg/sub"),
   ]);
   assert.deepEqual(runs("mytool a; cd /tmp/scratch && mytool b; cd .. && mytool c"), [
     run("mytool", ["a"]),
@@ -690,7 +690,10 @@ test("a full row gives a new pair the place of the pair one session converged on
 });
 
 test("the feature page lists the keywords, the programs and the flag words the reader refuses", () => {
-  const page = fs.readFileSync(new URL("../../../docs/features/integrations/claude-code.md", import.meta.url), "utf8");
+  // A Windows clone can hold the page with CRLF line ends.
+  const page = fs
+    .readFileSync(new URL("../../../docs/features/integrations/claude-code.md", import.meta.url), "utf8")
+    .replaceAll("\r\n", "\n");
   const from = page.indexOf("\n### Command conventions\n");
   const section = page.slice(from, page.indexOf("\n### ", from + 1));
   /** The words in backquotes of the list item that starts with `lead`, in the page's order. */

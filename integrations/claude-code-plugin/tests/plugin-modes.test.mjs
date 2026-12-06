@@ -75,9 +75,6 @@ test("every hook script names its plane, and HOOKS.md lists the same planes for 
 // turns them off.
 const CODE = ["code.impact", "code.index_status", "code.outline", "code.repos", "code.test_gate"];
 const POINTERS = ["code.search"];
-// Beside the pointers of a bug report, a session that has memory reads the
-// repository's command conventions row.
-const CONVENTIONS = ["memory.get"];
 const LEDGER = ["cost.record_turns", "run.begin", "run.complete"];
 const MEMORY = [
   "collection.list",
@@ -97,7 +94,7 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   const [both, unset, memory, code] = await Promise.all(
     ["both", undefined, "memory", "code"].map((mode) => runSession({ mode })),
   );
-  assert.deepEqual(both.ops, [...CODE, ...POINTERS, ...CONVENTIONS, ...LEDGER, ...MEMORY].sort());
+  assert.deepEqual(both.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
   assert.deepEqual(unset.ops, both.ops, "the default is both");
   // Index only: nothing of the session is captured, and nothing is handed to the server to extract.
   assert.deepEqual(code.ops, [...CODE, ...POINTERS, ...LEDGER].sort());
@@ -205,7 +202,7 @@ test("in an indexed checkout the prompt's text goes to the code index unless the
     runSession({ pointers: "off" }),
     runSession({ mode: "code", pointers: "false" }),
   ]);
-  assert.deepEqual(on.ops, [...CODE, ...POINTERS, ...CONVENTIONS, ...LEDGER, ...MEMORY].sort());
+  assert.deepEqual(on.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
   assert.deepEqual(code.ops, [...CODE, ...POINTERS, ...LEDGER].sort());
   // Memory mode sends no code request, whatever the option says.
   assert.deepEqual(memory.ops, [...LEDGER, ...MEMORY].sort());
@@ -306,7 +303,7 @@ test("at the default a session sends no prompt text to an index that is not its 
   }
   // `on` searches whatever index the lookup matched to the checkout.
   for (const s of [hostOn, forkOn]) {
-    assert.deepEqual(s.ops, [...CODE, ...POINTERS, ...CONVENTIONS, ...LEDGER, ...MEMORY].sort());
+    assert.deepEqual(s.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
     assert.deepEqual(
       withPromptText(s).map((r) => r.op),
       ["code.search"],

@@ -290,7 +290,8 @@ export function runs(command) {
     if (["cd", "pushd", "popd"].includes(all[0])) {
       // The folder of what follows is known only after a `cd` to one plain path.
       if (all[0] !== "cd" || !read || all.length !== 2 || !PLAIN_PATH.test(all[1])) break;
-      dir = path.isAbsolute(all[1]) ? all[1] : path.join(dir, all[1]);
+      // The call's paths are a POSIX shell's, whatever the host.
+      dir = path.posix.isAbsolute(all[1]) ? all[1] : path.posix.join(dir, all[1]);
       continue;
     }
     const run = read ? runOf(all) : null;
