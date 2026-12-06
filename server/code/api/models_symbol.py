@@ -376,9 +376,10 @@ class CodeSymbolOutput(BaseModel):
     # at_head, changed_since_at}]} for each name the head reads elsewhere: its file
     # renamed, its line moved, or (`changed_since_at`) its line rewritten since, which
     # lands it in what replaced it, or removed, which lands it on the line kept before the
-    # removal. `at_head` is '' when the head no longer holds the file, whose name is
-    # answered not found; past 2,000 changed files on a side of the range a file renamed
-    # and edited reads so too (git's rename-detection bound). Off the wire otherwise.
+    # removal. `at_head` is '' when the head no longer holds the file as a regular file,
+    # whose name is answered not found; in a range with more added and removed files than
+    # git's rename limit pairs, a file renamed and edited reads so too. Off the wire
+    # otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None

@@ -24,6 +24,8 @@ from server.code.domain.lines_since import Hunk, hunks, placed
 from server.core.errors import ValidationError
 
 _OP = "code.edit_context"
+# deleted, or no longer a regular file (a symlink or a submodule now): nothing to read
+_GONE = ("D", "T")
 # The hunks of one file's diff read to place its lines; a cut list cannot place them.
 # not a setting: a bound on one git read, not a tunable
 _FILE_HUNKS = 100_000
@@ -42,8 +44,8 @@ def _path_of(name: str) -> tuple[str, str, int] | None:
 async def names_at_head(
     at: at_commit.AtCommit, names: list[str]
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """(each of `names` as the head reads it, a `path:symbol` of a renamed file anchored
-    as `./path:symbol`, '' for a name of a file the head no longer holds, which resolves
+    """(each of `names` as the head reads it, every `path:symbol` anchored as
+    `./path:symbol`, '' for a name of a file the head no longer holds, which resolves
     nothing; a row {name, at_head, changed_since_at} for each one that differs at the
     head). A name's path is the file's repository path: one the commit does not hold at
     that path is refused."""
@@ -72,29 +74,30 @@ async def names_at_head(
             dict.fromkeys(
                 path
                 for path, _, line in spelled.values()
-                if line and path in since and since[path][0] != "D"
+                if line and path in since and since[path][0] not in _GONE
             )
         )
         # a refused or failed file cancels the other files' diffs, which kill their git;
-        # the request answers a refusal before a retry, so one input gets one answer
+        # a refusal already raised is answered before a retry raised beside it
         try:
             async with asyncio.TaskGroup() as group:
                 reads = [group.create_task(_hunks(at, path, since[path][1])) for path in lined]
         except ExceptionGroup as e:
             refused = [x for x in e.exceptions if isinstance(x, ValidationError)]
             first = (refused or e.exceptions)[0]
-            raise first from first.__cause__
+            raise first from first.__cause__  # its own cause (git's error), not the group
     hunks_by_path = {path: read.result() for path, read in zip(lined, reads, strict=True)}
     out: list[str] = []
     moved: list[dict[str, Any]] = []
     for name in names:
         parts = spelled.get(name)
         if parts is None or parts[0] not in since:
-            out.append(name)
+            # with at_commit a name gives the full path: a symbol's is looked up anchored
+            out.append(f"./{parts[0]}:{parts[1]}" if parts and parts[1] else name)
             continue
         path, local, line = parts
         status, head_path = since[path]
-        if status == "D":
+        if status in _GONE:
             out.append("")
             moved.append({"name": name, "at_head": "", "changed_since_at": True})
             continue
@@ -103,8 +106,8 @@ async def names_at_head(
         if line:
             line, changed = placed(hunks_by_path[path], line)
         at_head = f"{head_path}:{local or line}"
-        # a renamed file's symbol anchored: the head path is the file's own, not a suffix
-        out.append(f"./{at_head}" if local and head_path != path else at_head)
+        # a symbol anchored: the head path is the file's own, not a suffix to place
+        out.append(f"./{at_head}" if local else at_head)
         if at_head != spelled_at or changed:
             moved.append({"name": name, "at_head": at_head, "changed_since_at": changed})
     return out, moved

@@ -462,3 +462,25 @@ def test_a_failed_file_diff_stops_the_others_and_a_refusal_wins(mirror, monkeypa
     monkeypatch.setattr(gitrepo, "file_hunk_headers", cut_or_failed)
     with pytest.raises(ValidationError, match="too large to place"):
         asyncio.run(lines_at.names_at_head(_at(mirror), names))
+
+
+def test_a_file_that_became_a_symlink_reads_as_gone_and_symbols_are_anchored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A type change leaves no regular file at the path to diff; an unchanged file's
+    `path:symbol` is looked up at its path too."""
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "kept.cc").write_text("k\n")
+    (wt / "real.cc").write_text("r\n")
+    (wt / "link.cc").write_text("l\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "one")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "link.cc").unlink()
+    (wt / "link.cc").symlink_to("real.cc")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "two")
+    at = at_commit.AtCommit(sha=old, head=_git(wt, "rev-parse", "HEAD"), git_dir=str(wt / ".git"))
+    out, moved = asyncio.run(lines_at.names_at_head(at, ["link.cc:1", "kept.cc:k"]))
+    assert out == ["", "./kept.cc:k"]
+    assert moved == [{"name": "link.cc:1", "at_head": "", "changed_since_at": True}]
