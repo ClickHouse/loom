@@ -6560,7 +6560,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The definition's body and its examples and lessons, then its owning type and test
     # links side by side; each enrichment read stops at `code_enrich_timeout_s` (0.5 s).
     # Measured in process on a large C++ repository, two runs of 77 single `path:line`
-    # names: p50 391-443 ms, p99 1,105-1,196 ms.
+    # names: p50 391-443 ms, p99 1,105-1,196 ms. Calls located by `clues`, the
+    # `declaration_batch` shape included, take this budget unmeasured.
     "code.edit_context": 1200,
     # symbol resolve + two loom reads gathered + items + up to three
     # bounded tracker reads (300 ms each, two gathered)
