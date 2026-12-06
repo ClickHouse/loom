@@ -401,7 +401,8 @@ Then:
   namespace's own code. It samples up to `LOOM_CODE_CALIBRATE_PROBES` (200) documented
   functions across the namespace's languages and directories. Each probe embeds the first
   paragraph of the function's doc comment as the query against the function without that
-  comment, and against a function in another language or another directory two levels
+  comment (a function whose doc shares a line with code, or whose body repeats the doc's
+  text, is not drawn), and against a function in another language or another directory two levels
   deep (another file when every function shares one language and directory). A
   namespace that yields fewer than 20 probes with both a usable query and a distractor
   is calibrated on `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image)
