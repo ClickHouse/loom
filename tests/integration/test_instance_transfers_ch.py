@@ -1,0 +1,216 @@
+"""Instance transfers over the API against a real ClickHouse, the handlers and the worker
+in this process: a platform admin's export is stored in parts and downloads byte for byte,
+uploads as another transfer named by its manifest's orgs, and imports into a new org under
+a map, a plan first. An erasure of the org drops every stored bundle that carries it."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+import yaml
+
+from server.auth import machines
+from server.cli import instance_jobs
+from server.core.ch import get_client
+from server.core.errors import NotFoundError, PreconditionFailedError
+from server.erasure.store.steps_ledgers import drop_instance_transfers
+from server.identity.api.models_instance import (
+    BundleGetPartInput,
+    BundlePutPartInput,
+    InstanceExportInput,
+    InstanceImportInput,
+    Transfer,
+    TransferGetInput,
+)
+from server.identity.app import instance_transfers as h
+from server.identity.store import instance_transfers as store
+from server.operations.base import Role
+from server.settings import settings
+from tests.integration._resources import unique_org
+from tests.unit.principals import acting_as, principal
+
+# A server on this ClickHouse recorded the deployment id an export names as its source.
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("ch_target_required", "control_plane_url"),
+]
+
+ADMIN = principal(
+    Role.PLATFORM_ADMIN, org="ops", namespaces=(), subject="root@example.com", service_account=False
+)
+HASH = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA"
+
+
+@pytest.fixture(autouse=True)
+async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    # The handlers serve a platform admin on an auth-on server, once every replica runs the
+    # migration: no replica heartbeats into this ClickHouse.
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        return migration <= h.TRANSFERS_MIGRATION
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    client = get_client()
+    await client.connect()
+    with acting_as(ADMIN):
+        yield client
+    await client.disconnect()
+
+
+async def _account(ch: Any, org: str, name: str, active: bool = True) -> dict[str, Any]:
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    row = {
+        "org": org,
+        "namespace": name,
+        "owner_email": name,
+        "contact_email": f"{name}@{org}.test",
+        "password_hash": HASH,
+        "description": "the source's account",
+        "tags": ["team"],
+        "active": active,
+        "visibility": "private",
+        "created_at": now,
+        "updated_at": now,
+    }
+    await ch.insert("loom.namespaces", [row])
+    return row
+
+
+async def _settled(tid: str) -> Transfer:
+    """Run worker passes, as no request's caller, until the transfer is no longer open."""
+    for _ in range(10):
+        t = await h.handle_get(TransferGetInput(transfer_id=tid))
+        if t.status not in ("queued", "running"):
+            return t
+        with acting_as(None):
+            await instance_jobs.run_pass()
+    raise AssertionError(f"transfer {tid} still {t.status}: {t.error}")
+
+
+async def _download(tid: str) -> bytes:
+    first = await h.handle_get_part(BundleGetPartInput(transfer_id=tid, seq=0))
+    rest = [
+        await h.handle_get_part(BundleGetPartInput(transfer_id=tid, seq=s))
+        for s in range(1, first.parts)
+    ]
+    return b"".join(base64.b64decode(p.data_b64) for p in (first, *rest))
+
+
+async def _upload(data: bytes, part: int) -> str:
+    tid = ""
+    for seq, start in enumerate(range(0, len(data), part)):
+        last = start + part >= len(data)
+        t = await h.handle_put_part(
+            BundlePutPartInput(
+                transfer_id=tid,
+                seq=seq,
+                data_b64=base64.b64encode(data[start : start + part]).decode(),
+                last=last,
+                sha256=hashlib.sha256(data).hexdigest() if last else "",
+            )
+        )
+        tid = t.id
+    return tid
+
+
+async def _erase(ch: Any, org: str) -> None:
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    row = {"id": str(uuid.uuid4()), "org": org, "scope_type": "org", "scope_value": org}
+    row |= {"requester": "test", "status": "queued", "failure_reason": "", "version": 1}
+    await ch.insert(
+        "loom.erasure_requests", [row | {"requested_at": now, "last_checkpoint_at": now}]
+    )
+
+
+async def test_an_org_exports_downloads_uploads_and_imports_through_the_ledger(ch: Any) -> None:
+    src, dst = unique_org("xsrc"), unique_org("xdst")
+    alice = await _account(ch, src, "alice")
+
+    queued = await h.handle_export(InstanceExportInput(orgs=[src]))
+    exported = await _settled(queued.id)
+    assert exported.status == "ready", exported.error
+    assert exported.requested_by == "human:root@example.com"
+    assert exported.result["namespaces"] == {src: ["alice"]}
+    tar = await _download(exported.id)
+    assert (len(tar), hashlib.sha256(tar).hexdigest()) == (exported.size, exported.sha256)
+    assert await store.held_parts(exported.id) == list(range(exported.parts))
+    # A source is another deployment: its accounts do not sign in to this one.
+    await _account(ch, src, "alice", active=False)
+
+    # Three parts for a bundle a few kB long: each stored and read back in its order.
+    uploaded = await _settled(await _upload(tar, len(tar) // 3 + 1))
+    assert uploaded.kind == "upload" and uploaded.status == "ready", uploaded.error
+    assert (uploaded.parts, uploaded.orgs, uploaded.sha256) == (3, [src], exported.sha256)
+    assert await _download(uploaded.id) == tar
+
+    mapping = yaml.safe_dump({"orgs": {src: dst}})
+    planned = await _settled(
+        (await h.handle_import(InstanceImportInput(bundle_id=uploaded.id, map_yaml=mapping))).id
+    )
+    assert planned.status == "done", planned.result
+    assert (
+        await ch.query_all(
+            "SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String}",
+            params={"org": dst},
+        )
+        == []
+    )
+
+    applied = await _settled(
+        (
+            await h.handle_import(
+                InstanceImportInput(
+                    bundle_id=uploaded.id,
+                    map_yaml=mapping,
+                    apply=True,
+                    expect_plan=planned.result["digest"],
+                )
+            )
+        ).id
+    )
+    assert applied.status == "done", applied.error
+    landed = await ch.query_all(
+        "SELECT * FROM loom.namespaces FINAL WHERE org = {org:String}", params={"org": dst}
+    )
+    assert len(landed) == 1
+    # The import's own stamp on the row it writes, so the row outlives an older copy.
+    assert landed[0]["updated_at"] >= alice["updated_at"]
+    assert {k: landed[0][k] for k in alice} == alice | {
+        "org": dst,
+        "updated_at": landed[0]["updated_at"],
+    }
+
+
+async def test_an_erasure_of_the_org_drops_every_bundle_that_carries_it(ch: Any) -> None:
+    src = unique_org("xera")
+    await _account(ch, src, "alice")
+    exported = await _settled((await h.handle_export(InstanceExportInput(orgs=[src]))).id)
+    assert exported.status == "ready", exported.error
+    uploaded = await _settled(await _upload(await _download(exported.id), 1 << 20))
+    assert uploaded.status == "ready", uploaded.error
+
+    # A request served after the erasure is queued finds the export's bytes gone.
+    await _erase(ch, src)
+    with pytest.raises(PreconditionFailedError):
+        await h.handle_get_part(BundleGetPartInput(transfer_id=exported.id, seq=0))
+    assert await store.held_parts(exported.id) == []
+    assert (await h.handle_get(TransferGetInput(transfer_id=exported.id))).status == "failed"
+
+    # The saga's step drops the upload too, with its ledger row.
+    await drop_instance_transfers(src, src, ch=ch)
+    assert await store.held_parts(uploaded.id) == []
+    with pytest.raises(NotFoundError):
+        await h.handle_get(TransferGetInput(transfer_id=uploaded.id))
+    assert (
+        await ch.query_all(
+            "SELECT transfer_id FROM loom.instance_transfer_orgs WHERE org = {org:String}",
+            params={"org": src},
+        )
+        == []
+    )

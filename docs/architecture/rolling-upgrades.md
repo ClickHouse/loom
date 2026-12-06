@@ -1741,6 +1741,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_curator_draft_candidate.py` checks the gate and that its constant
      names the migration file; the mixed-version gate does not check this rule.
 
+105. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
+     `instance_transfer_orgs`, migration `140_instance_transfers.sql`): N-1's erasure
+     saga has no step for a stored bundle. So while any live replica, in every
+     deployment sharing the database, has a schema version below 140, or no heartbeat
+     has been read, `instance.export` and `instance.bundle.put_part` answer 503, as
+     knowledge reports do under rule 101; N-1 serves no `instance.*` op and runs no
+     transfer worker, so a transfer queued before a rollback waits for N. A bundle an
+     erasure of its orgs was requested for since its transfer began is dropped before N
+     serves or imports any part of it, whichever build ran the erasure; before a
+     rollback, delete the stored bundles (`instance.transfer.delete`). The
+     `loom instance` commands are N's and need no server.
+     `tests/unit/test_instance_transfers.py` checks the refusal; the mixed-version gate
+     does not.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

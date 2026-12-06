@@ -22,6 +22,7 @@ from server.cli.instance_bundle import SECTIONS, BundleWriter, TransferRefused, 
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
+    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -52,6 +53,7 @@ class _Store:
         self.parts: dict[tuple[str, int], bytes] = {}
         self.orgs: set[tuple[str, str]] = set()
         self.erased: list[str] = []
+        self.fleet = h.TRANSFERS_MIGRATION  # the lowest schema a live replica runs
 
     async def write(self, row: dict[str, Any]) -> None:
         assert set(row) == set(store.COLUMNS)
@@ -125,9 +127,14 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     async def take(name: str, **_: Any) -> _Lease:
         return _Lease()
 
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        return fake.fleet >= migration
+
+    from server.auth import machines
     from server.core import leases
 
     monkeypatch.setattr(leases, "take", take)
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
     with acting_as(ADMIN):
         yield fake
 
@@ -466,3 +473,21 @@ async def test_the_sdk_uploads_waits_for_and_downloads_a_bundle_whole(
         await client.download(up["id"], io.BytesIO())
     with pytest.raises(ValueError, match="empty"):
         await client.upload(io.BytesIO())
+
+
+def test_the_rollout_gate_waits_for_the_migration_that_adds_the_tables() -> None:
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    assert (migrations / f"{h.TRANSFERS_MIGRATION:03d}_instance_transfers.sql").exists()
+
+
+async def test_no_bundle_is_stored_while_a_replica_predates_the_erasure_step(
+    ledger: _Store,
+) -> None:
+    """An older replica's erasure saga has no step for the transfer tables."""
+    ledger.fleet = h.TRANSFERS_MIGRATION - 1
+    one = base64.b64encode(b"x").decode()
+    with pytest.raises(OverloadedError, match="rollout"):
+        await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    with pytest.raises(OverloadedError, match="rollout"):
+        await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
+    assert ledger.rows == {} and ledger.parts == {}

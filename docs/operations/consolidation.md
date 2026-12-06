@@ -3,7 +3,9 @@
 `loom instance export` writes one deployment's orgs into a bundle, and `loom instance
 import` lands the bundle in another deployment that may already serve other teams, by a
 plan the operator reviews first. Run both with the CLI where each deployment's servers
-run, with their settings. To move a whole deployment onto new hosts, see
+run, with their settings, or ask the servers to run them
+([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). To
+move a whole deployment onto new hosts, see
 [moving a deployment](backup-and-recovery.md#moving-a-deployment) instead.
 
 ## What moves
@@ -23,7 +25,8 @@ run, with their settings. To move a whole deployment onto new hosts, see
 A namespace's settings move except those naming the source's services or rows:
 `rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox` and `released_aliases` are
 cleared for the target's owners to set again. Imported memories and documents carry
-`source_class=imported` and the importing command (`process:cli:instance`) as `actor`. A
+`source_class=imported` and the importing command (`process:cli:instance`), or the
+platform admin who asked the server for the import, as `actor`. A
 document lands with its text and original, and its `ingested_at` is the import's time;
 the source's record of how it extracted them (`format`, `parser`, `coverage`,
 `artifact_sha256` and its ingestion) stays behind. `memory.bulk_set` embeds a merged
@@ -90,6 +93,46 @@ search once the embedding worker's next full pass embeds them
    and a source retiring its documents takes them with it. A recording source lists only
    its last weeks of meetings, so its transcripts move with the bundle instead: they
    never change once written, and the source leaves each address it finds held as it is.
+
+## From the dashboard, the API or the SDK
+
+A platform admin's own token runs the same export and import on the servers, on a
+deployment with auth on: **Deployment → Instance transfers** in the dashboard, the
+`instance.*` operations, or the Python SDK's `agent.instance`. Each request is a
+transfer the `instance_transfers` worker runs, one at a time, as the admin who asked for
+it:
+
+1. **Export** (`instance.export` with `orgs` and, optionally, `namespaces`): the worker
+   writes the bundle and stores its tar in the deployment's ClickHouse, in 4 MiB parts,
+   for `LOOM_INSTANCE_BUNDLE_RETENTION_HOURS` (72 by default). The transfer is `ready`
+   once it is stored; download it with `instance.bundle.get_part`, part by part.
+2. **Upload** the tar on the target (`instance.bundle.put_part`, from part 0; the last
+   part may name the tar's SHA-256). The worker unpacks it, checks every file against the
+   manifest, and the upload is `ready`.
+3. **Plan** (`instance.import` with the stored bundle's id and the map file's YAML): the
+   transfer ends `done` with the plan's lines and digest in its `result`, and writes
+   nothing; a plan with problems ends `failed` with them.
+4. **Apply** with `apply: true` and `expect_plan` set to the digest reviewed. The
+   receipt lands in the transfer's `result`.
+
+```python
+admin = loom.Agent(org="ops", api_key=PLATFORM_ADMIN_TOKEN, base_url=SOURCE)
+t = await admin.client.instance.export({"orgs": ["acme"]})
+t = await admin.instance.wait(t["id"])
+await admin.instance.download(t["id"], "acme.tar")
+```
+
+The tar holds the bundle directory's files: `tar -cf acme.tar -C ./acme-bundle .` makes
+one from a bundle the CLI wrote, and `mkdir acme-bundle && tar -xf acme.tar -C
+acme-bundle` gives the CLI a bundle downloaded from a server. A run needs room for the
+bundle twice, as files and as its tar, in the worker host's temporary directory
+(`TMPDIR`). A refusal (an erasure not yet finished, a plan that changed) fails the
+transfer with what settles it; any other error runs it again, at most three times, and a
+run cut off by `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as one. Any erasure in an
+org drops every stored bundle that carries it, and a bundle an erasure of its orgs was
+requested for since its transfer began is dropped before any part of it is served or
+imported. `instance.export`, `instance.import` and `instance.transfer.delete` each write an
+audit row; the map file stays out of it.
 
 ## The map
 

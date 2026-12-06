@@ -10,12 +10,14 @@ import binascii
 import json
 from typing import Any
 
-from server.auth import tenancy
+from server.auth import machines, tenancy
 from server.auth.authz import is_own_platform_admin
 from server.auth.context import current_auth
+from server.core import ch
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
+    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -38,6 +40,9 @@ from server.settings import settings
 
 # The kinds of transfer that store a bundle.
 _BUNDLES = ("export", "upload")
+# The migration that adds the transfer tables; an older replica's erasure saga has no step
+# for them, so no bundle is stored while one serves in any deployment kind.
+TRANSFERS_MIGRATION = 140  # tests/unit/test_instance_transfers.py ties it to the file
 
 
 def _admin() -> str:
@@ -89,8 +94,17 @@ async def refuse_erased(row: dict[str, Any]) -> None:
     raise PreconditionFailedError(f"transfer {row['id']}: {error}; export it again")
 
 
+async def _require_rollout() -> None:
+    if not await machines.fleet_at(ch.get_client(), TRANSFERS_MIGRATION):
+        raise OverloadedError(
+            "not every replica serves instance transfers yet; retry once the rollout is done",
+            retry_after_s=30,
+        )
+
+
 async def handle_export(inp: InstanceExportInput) -> Transfer:
     actor = _admin()
+    await _require_rollout()
     if missing := [o for o in inp.orgs if not await tenancy.is_held(o)]:
         raise ValidationError(f"this cell does not hold {', '.join(missing)}")
     return await _new(
@@ -148,6 +162,7 @@ async def handle_delete(inp: TransferDeleteInput) -> Transfer:
 
 async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
     actor = _admin()
+    await _require_rollout()
     try:
         data = base64.b64decode(inp.data_b64, validate=True)
     except binascii.Error as e:
