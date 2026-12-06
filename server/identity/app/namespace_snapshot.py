@@ -29,7 +29,7 @@ from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import require_capture_resolver_support, writer_actor
 from server.observability import audit
 
 
@@ -204,6 +204,8 @@ async def _restore_payload(
     memories, erased = await memory_snapshot.without_erased(
         input.org, input.target_namespace, memories
     )
+    if any(memory.capture_origin for memory in memories):
+        await require_capture_resolver_support()
     rows = memory_snapshot.checked_rows(
         memory_snapshot.restore_rows(
             memories,

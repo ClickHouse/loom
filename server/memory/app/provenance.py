@@ -38,16 +38,13 @@ def capture_origin() -> str:
     return origin if origin in {"claude-code", "codex"} else ""
 
 
-async def capture_origin_for_write() -> str:
-    """Refuse captured writes until each live replica's resolver reports support."""
+async def require_capture_resolver_support() -> None:
+    """Refuse captured memory writes until every live resolver reports support."""
     from server.core import instances
     from server.core.ch import get_client
     from server.core.errors import BackendUnavailableError
     from server.settings import settings
 
-    origin = capture_origin()
-    if not origin:
-        return ""
     if settings.deployment:
         try:
             live = await instances.read_live(get_client())
@@ -67,6 +64,13 @@ async def capture_origin_for_write() -> str:
                 "captured memory writes are paused while an unsupported resolver is live; retry",
                 retry_after_s=5,
             )
+
+
+async def capture_origin_for_write() -> str:
+    """Return signed provenance only when each live replica's resolver reports support."""
+    origin = capture_origin()
+    if origin:
+        await require_capture_resolver_support()
     return origin
 
 
