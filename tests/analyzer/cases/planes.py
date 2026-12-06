@@ -1108,6 +1108,28 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
 
 
+async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The version read every invitation write takes (`grants.invite`, an accept, a cancel)
+    and the maker read a user erasure's grant step takes; the handlers read the rest."""
+    from datetime import UTC, datetime
+
+    from server.identity.domain.invites import Invite
+    from server.identity.store import invites as invites_repo
+
+    made = Invite(
+        org=ORG,
+        namespace=NS,
+        invite_id="0" * 64,
+        email="a@example.com",
+        role="writer",
+        created_by="user:1",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        expires_at=1_800_000_000,
+    )
+    await invites_repo.put(made, ch=ch)
+    await invites_repo.made_by(ORG, "user:1", ch=ch)
+
+
 async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The evidence ladder `mentor.brief` reads at each brief."""
     from server.insights.app import mentor_rules
@@ -1456,6 +1478,15 @@ def cases() -> list[Case]:
     )
     out.append(Case("profiles", "server.memory.store.profile_sources", _profiles, {}))
     out.append(Case("grants_repo", "server.identity.store.grants", _grants_repo, {}))
+    out.append(
+        Case(
+            "invites_repo",
+            "server.identity.store.invites",
+            _invites_repo,
+            {},
+            rows=lambda sql, _p: [{"v": 1}] if "max(version)" in sql else [],
+        )
+    )
     out.append(
         Case("namespace_in_use", "server.identity.store.namespace_census", _namespace_in_use, {})
     )
