@@ -322,6 +322,8 @@ test("a call that holds a shape the reader does not know is not read at all", ()
   ]) {
     assert.deepEqual(runs(`mytool a; ${rest}\nmytool z`), [], rest);
   }
+  // A backslash that ends the call ends a line too, in a comment as well.
+  assert.deepEqual(runs("mytool --pretty x # C:\\"), []);
 });
 
 test("a refused program is never a run", () => {
@@ -850,6 +852,15 @@ test("the state is the start's line and the lines of the session's calls, folded
   for (const part of [JSON.stringify(lines[2]), '{"runs":[["my']) {
     assert.deepEqual(stateOf(text(start, lines[0]) + part), stateOf(text(start, lines[0])), part);
   }
+  // A run its own call closed is lost where the line of a command whose hook ran at the same time starts the
+  // program: its line holds what the start's state took of it, the names alone.
+  const [first, own] = ["mytool x", "mytool --pretty x; ls mytool"].map((command) =>
+    entry(runs(command), names(command)),
+  );
+  const alone = { runs: [], names: folded(start, own).named };
+  assert.deepEqual(folded(start, own).programs, {});
+  assert.equal(stateOf(text(start, first, alone)).programs.mytool.length, 1);
+  assert.equal(stateOf(text(start, first, own)).programs.mytool.length, 2);
   // A text whose first line is not the start's is no state: a call added its line after the state was removed.
   for (const none of ["", text(lines[0]), text(lines[0], start)]) assert.deepEqual(stateOf(none), {}, none);
   // Nor is one with a line that is no call's.

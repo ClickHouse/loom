@@ -11,7 +11,9 @@
 // (hooks/loom-record.mjs) notes the runs of each shell command in that state
 // (`noteRuns`), from the prompt that read the repository's row on. A command
 // adds one line to the state and rewrites none, so commands whose hooks run at
-// the same time are all noted, in the order their lines were written.
+// the same time are all noted, in the order their lines were written, but for
+// a run its own call closed where another's line starts the program first
+// (`noteRuns`).
 // hooks/loom-prompt-pack.mjs reads that one memory row by its key beside a bug
 // report's search and prints a line for at most two of its pairs under the
 // pointers (`flagsLine`). At the session's end hooks/loom-session-memory.mjs
@@ -355,7 +357,7 @@ function runOf(all) {
  *  run after a `cd` names the folder it changed to as `dir`, as the call
  *  wrote it: a POSIX shell's path, whatever the host. */
 export function runs(command) {
-  const text = /\\\n/.test(command) ? null : withoutBodies(String(command || ""));
+  const text = /\\(?:\n|$)/.test(command) ? null : withoutBodies(String(command || ""));
   const commands = text === null ? null : simpleCommands(withoutComments(text.replace(NO_FILE_REDIRECT, " ")));
   const found = [];
   for (const { words, read, cwd } of commands || []) {
@@ -531,10 +533,10 @@ const close = (sessionId) => removeFile(runsPath(sessionId));
  * rewrites none, so two commands whose hooks run at the same time are both
  * noted. The line holds what the state its hook read takes of the command
  * (`taken`), and a command it takes nothing of adds none. A later state
- * takes no name that an earlier one refused, and no run but one: a run that
- * the call's own second name of its program closed, which a state that
- * another command's line started would take. That run is lost where the two
- * hooks ran at the same time.
+ * takes no name that an earlier one refused, and no run but those the call
+ * itself closed, by a second name of its program or by a program that took
+ * the last place: a state that another command's line started would take
+ * them. Those runs are lost where the two hooks ran at the same time.
  */
 export function noteRuns(sessionId, command, cwd) {
   try {

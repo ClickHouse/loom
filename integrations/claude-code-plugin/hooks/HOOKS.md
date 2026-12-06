@@ -1883,15 +1883,19 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     writes the first. Each shell command that changes the state adds one
     line after the others and rewrites none (`noteRuns`). So two shell
     commands whose hooks run at the same time are both noted, in the order
-    their lines were written. One run can be lost there: a run whose call
-    names its program a second time (`mytool --pretty x; ls mytool`) is left
-    out of its line where the hook read a state with no run of that program,
-    and stays out when the other command's line starts the program. A
-    command that changes nothing adds no line. The state is read as the
-    first line with every later one folded in (`stateOf`). A last line with
-    no line end is being written, and is not read. A file whose first line
-    is not the start's is no state: a hook that read the state before
-    another removed it adds its line to a new file.
+    their lines were written. Runs can be lost there: a run that its own
+    call closed is left out of its line where the hook read a state with no
+    run of that program, and stays out when the other command's line starts
+    the program. A call closes its run where it names the program once more
+    than it runs it (`mytool --pretty x; ls mytool`), or where a program
+    before it took the last place the state keeps. The session then counts
+    fewer runs of that program than it made: it can miss a convention, or
+    count one where a lost run carried the flag. A command that changes
+    nothing adds no line. The state is read as the first line with every
+    later one folded in (`stateOf`). A last line with no line end is being
+    written, and is not read. A file whose first line is not the start's is
+    no state: a hook that read the state before another removed it adds its
+    line to a new file.
   - **The row.** At SessionEnd `loom-session-memory` hands one
     `memory.set` to the flusher with the turns' hand-off, whether or not
     the turns are sent (`flagsPost`). The key is
