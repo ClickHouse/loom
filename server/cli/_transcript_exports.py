@@ -24,14 +24,16 @@ _TOKEN_SHAPES_RE = re.compile(
 )
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?a:\b)([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
-    r"""|access[_-]?key|private[_-]?key)(?a:\b)["']?[\s\ufeff]*[=:][\s\ufeff]*)"""
-    r"""("(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|[^\s\ufeff"'\\,;}]+)""",
+    r"""|access[_-]?key|private[_-]?key)(?a:\b)["']?(?:[^\S\r\n]|\ufeff)*[=:](?:[^\S\r\n]|\ufeff)*)"""
+    r"""("(?:\\[^\r\n]|[^"\\\r\n])*(?:"|(?=\r|\n|$))"""
+    r"""|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|(?=\r|\n|$))|[^\s\ufeff"'\\,;}]+)""",
     re.IGNORECASE,
 )
 _JWT_RE = re.compile(r"\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}", re.ASCII)
-_BEARER_RE = re.compile(r"(?a:\b)(Bearer)[\s\ufeff]+[^\s\ufeff\"'\\]+", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(?a:\b)(Bearer)(?:[^\S\r\n]|\ufeff)+[^\s\ufeff\"'\\]+", re.IGNORECASE)
 _BASIC_AUTH_RE = re.compile(
-    r"((?a:\b)Authorization[\"']?[\s\ufeff]*[:=][\s\ufeff]*[\"']?Basic)[\s\ufeff]+[^\s\ufeff\"'\\]+",
+    r"((?a:\b)Authorization[\"']?(?:[^\S\r\n]|\ufeff)*[:=](?:[^\S\r\n]|\ufeff)*[\"']?Basic)"
+    r"(?:[^\S\r\n]|\ufeff)+[^\s\ufeff\"'\\]+",
     re.I,
 )
 _URL_CREDENTIALS_RE = re.compile(

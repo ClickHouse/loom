@@ -625,6 +625,8 @@ async def _save_message(input: ConversationSaveMessageInput) -> ConversationSave
             user_id=user_id,
             embedding_model=get_embedder().model_name,
         )
+    if emb.key_other_agent > 0:
+        _raise_embedding_key_conflict(key.thread_id, key.msg_id)
     if emb.foreign or emb.key_foreign:
         return _save_refused(input, "owner_mismatch")
 

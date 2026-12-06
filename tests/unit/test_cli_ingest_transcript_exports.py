@@ -1407,6 +1407,16 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
     assert "abc" not in s8
     assert "tok_1234567890" not in s8
 
+    s9 = redact_secrets('password="unclosed\nnormal text\nmore text')
+    assert "unclosed" not in s9
+    assert "normal text\nmore text" in s9
+
+    s10 = redact_secrets("API_KEY=\nPUBLIC_URL=https://example.com")
+    assert "PUBLIC_URL=https://example.com" in s10
+
+    s11 = redact_secrets("Bearer\nsafe-line")
+    assert "safe-line" in s11
+
 
 def test_max_timestamp_followed_by_undated_reply_in_zip_and_large_tree_perf(
     tmp_path: Path,
@@ -1586,4 +1596,19 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     save_out = await h.handle_conversation_save_message(save_req)
     assert save_out.indexed is False
     assert save_out.reason == "owner_mismatch"
+    assert conv_writes == []
+
+    # _save_message also refuses with 409 EMBEDDING_KEY_CONFLICT when another agent
+    # already occupies the shared replacement key (even for the same user_id).
+    from fastapi import HTTPException
+
+    async def other_agent_emb(*_a: Any, **_kw: Any) -> StoredEmbedding:
+        return StoredEmbedding(
+            current=0, unsaved=0, foreign=0, key_current=1, key_foreign=0, key_other_agent=1
+        )
+
+    monkeypatch.setattr(conversation_repo, "embedding_state", other_agent_emb)
+    with pytest.raises(HTTPException) as save_exc:
+        await h.handle_conversation_save_message(save_req.model_copy(update={"user_id": "alice"}))
+    assert save_exc.value.status_code == 409
     assert conv_writes == []
