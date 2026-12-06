@@ -1,6 +1,6 @@
 """Semantic conflict detection on memory.set.
 
-Five scenarios pinned at the SDK level — exercises the full HTTP path
+Six scenarios pinned at the SDK level — exercises the full HTTP path
 through transport, auth, RBAC, embedding, conflict detection, and the
 conflicts.list / conflicts.resolve wire ops:
 
@@ -14,6 +14,8 @@ conflicts.list / conflicts.resolve wire ops:
      pinned peer is rejected with 409 PINNED_CONFLICT.
   5. Resolve via revise: the chosen memory wins, peers tombstoned,
      conflicts.list returns empty.
+  6. Resolve via allow: both rows return to active and the key pair is
+     allowlisted once; a resolve that decides nothing allowlists no pair.
 
 Each conflict-triggering write first waits until the prior write's embedding
 is searchable (`_wait_for_embedding`), because conflict detection reads the
@@ -277,6 +279,57 @@ async def test_resolve_revise_tombstones_peers(
         # No remaining conflicts
         post = await a.conflicts.list()
         assert len(post["rows"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_resolve_allow_allowlists_the_pair_of_an_accepted_settlement_only(
+    control_plane_url,
+    mint_test_token,
+) -> None:
+    """resolve(memory_id, decision='allow') returns both rows to active and records
+    the key pair once, with who allowed it and why. An allow that decides nothing, on
+    a row that is not flagged or on the pair once it is settled, records no pair."""
+    from loom import Agent
+
+    ns = f"allow-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        # Loosen per-namespace threshold; see top test for rationale.
+        await a.namespaces.register(
+            owner_email="itest@loom",
+            conflict_threshold=0.60,
+        )
+        plain = await a.memory.set("on_call", "The on-call shift starts on Monday")
+        await a.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
+        await _wait_for_embedding(a, "2-space indentation", "style")
+        flagged = await a.memory.set(
+            "style_v2",
+            "Always use 2-space indentation throughout the project",
+            memory_type="semantic",
+        )
+        assert len((await a.conflicts.list())["rows"]) == 2
+
+        nothing = await a.conflicts.resolve(plain["memory_id"], "allow", reason="not flagged")
+        assert (nothing["resolved"], nothing["affected_memory_ids"]) == (False, [])
+        assert await a.conflicts.allowlist_list() == []
+
+        settled = await a.conflicts.resolve(
+            flagged["memory_id"], "allow", reason="both rules stand", resolved_by="itest"
+        )
+        assert settled["resolved"] is True and len(settled["affected_memory_ids"]) == 2
+        assert (await a.conflicts.list())["rows"] == []
+        for key in ("style", "style_v2"):
+            assert (await a.memory.get(key))["status"] == "active"
+        pairs = await a.conflicts.allowlist_list()
+        assert [
+            (p["memory_key_a"], p["memory_key_b"], p["allowed_by"], p["reason"]) for p in pairs
+        ] == [("style", "style_v2", "itest", "both rules stand")]
+
+        again = await a.conflicts.resolve(flagged["memory_id"], "allow", reason="twice")
+        assert (again["resolved"], again["affected_memory_ids"]) == (False, [])
+        assert await a.conflicts.allowlist_list() == pairs
 
 
 @pytest.mark.asyncio
