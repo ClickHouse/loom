@@ -117,3 +117,54 @@ def declared_name(text: str, *, in_class: bool) -> str:
     if not in_class and (not words or rest.lstrip().startswith(_LITERAL_START)):
         return ""
     return name
+
+
+# A parameter's trailing name, after its type: `rows` in `const Rows & rows`. A word
+# that can end a type (`unsigned int`) is no name.
+_PARAMETER_NAME = re.compile(r"(?P<type>.*(?:[*&]|[\w>\]]\s))\s*(?P<name>[A-Za-z_]\w*)$")
+# A comment, which a parameter's name may be written as (`size_t /* alignment */`).
+_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+_TYPE_WORDS = frozenset(
+    "int char short long double float bool void unsigned signed auto const volatile".split()
+)
+
+
+def parameter_types(text: str) -> tuple[str, ...] | None:
+    """The parameter types of the list that starts at `text`'s first `(`, None when the
+    text closes no list: each parameter without its default, its trailing name and its
+    comments, with the spaces beside punctuation dropped
+    (`(const Rows & rows, int n = 4) const;` and `(const Rows &, int)` both give
+    `("const Rows&", "int")`). It tells overloads apart: the same name with other types
+    is another function. A parameter spelled two ways (`unsigned` and `unsigned int`)
+    reads as two types."""
+    text = _COMMENT.sub(" ", _STRING.sub('""', text))
+    start = text.find("(")
+    if start < 0:
+        return None
+    params: list[str] = []
+    depth, current, default = 0, "", False
+    for c in text[start + 1 :]:
+        if c in "(<[{":
+            depth += 1
+        elif c in ")>]}":
+            if depth == 0 and c == ")":
+                params.append(current)
+                break
+            depth -= 1
+        if depth == 0 and c == ",":
+            params.append(current)
+            current, default = "", False
+        elif depth == 0 and c == "=":
+            default = True
+        elif not default:
+            current += c
+    else:
+        return None
+    types: list[str] = []
+    for p in params:
+        p = p.strip()
+        m = _PARAMETER_NAME.match(p)
+        if m is not None and m["name"] not in _TYPE_WORDS:
+            p = m["type"]
+        types.append(re.sub(r"\s*([^\w\s])\s*", r"\1", " ".join(p.split())))
+    return () if types in ([""], ["void"]) else tuple(types)

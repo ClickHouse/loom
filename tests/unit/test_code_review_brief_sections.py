@@ -1212,6 +1212,7 @@ def _fn(
     tier: str = "treesitter",
     kind: str = "function",
     tier_ids: list[str] | None = None,
+    signature: str = "()",
 ) -> dict[str, Any]:
     """One definition as `functions_for_paths` serves it: where both tiers hold it, the
     compiler row with the parser's extent, and `tier_ids` when the two ids differ."""
@@ -1223,6 +1224,7 @@ def _fn(
         "end_line": end,
         "tier": tier,
         "kind": kind,
+        "signature": signature,
         **({"tier_ids": tier_ids} if tier_ids else {}),
     }
 
@@ -1738,7 +1740,7 @@ class _ShiftRepo(_WiringRepo):
         return [
             _fn("c-shift", _SHIFT, "DB::Shift", 11, 30, "scip", "class"),
             _fn("s-g", _SHIFT, "DB::Shift::g", 12, 16),
-            _fn("s-k", _SHIFT, "DB::Shift::k", 21, 24),
+            _fn("s-k", _SHIFT, "DB::Shift::k", 21, 24, signature="(int step)"),
             _fn("s-t", _SHIFT_TEST, "test_shift.test::test_k", 1, 3),
             _fn("p-main", _CONF, "pkg.conf.main", 5, 9),
             _fn("r-main", _RUN, "main", 5, 9),

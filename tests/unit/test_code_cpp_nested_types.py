@@ -88,3 +88,15 @@ def test_a_method_under_elifdef_gets_a_row() -> None:
     source = b"class Cell\n{\n#ifdef A\n    void a() {}\n#elifdef B\n    void b() {}\n#endif\n};\n"
     rows = {s.qualified_name for s in parse_cpp("cell.h", source).symbols}
     assert rows == {"Cell", "Cell::a", "Cell::b"}
+
+
+def test_a_friend_defined_in_a_class_body_is_a_function_of_the_namespace() -> None:
+    """A hidden friend has a row in the namespace around its class, not in the class:
+    it is no member, and its body lines are its own."""
+    source = (
+        b"namespace ui\n{\nclass W\n{\n    friend bool operator==(const W & a, const W & b)"
+        b" { return true; }\n    template <class T> friend void touch(T & t) {}\n"
+        b"    friend class X;\n    void f() {}\n};\n}\n"
+    )
+    rows = {(s.qualified_name, s.start_line) for s in parse_cpp("w.h", source).symbols}
+    assert rows == {("ui::W", 3), ("ui::operator==", 5), ("ui::touch", 6), ("ui::W::f", 8)}

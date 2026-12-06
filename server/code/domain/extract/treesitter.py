@@ -302,7 +302,9 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
 
     pf.includes = _INCLUDE_RE.findall(source.decode("utf-8", "replace"))
 
-    def walk_class(child: Any, scope: tuple[str, ...], outer: Any = None) -> None:
+    def walk_class(
+        child: Any, scope: tuple[str, ...], namespace: tuple[str, ...], outer: Any = None
+    ) -> None:
         # `outer`: the declaration a class defined in it is the type of, whose doc comment
         # is the class's
         t = child.type
@@ -344,9 +346,11 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
                         base = re.sub(r"<.*", "", base).strip()
                         if base:
                             pf.inherits.append((qname, base))
-            walk(body, scope + (cls_name,))
+            walk(body, scope + (cls_name,), namespace)
 
-    def walk(node: Any, scope: tuple[str, ...]) -> None:
+    def walk(node: Any, scope: tuple[str, ...], namespace: tuple[str, ...]) -> None:
+        # `namespace`: the innermost namespace around `scope`, which a friend defined in a
+        # class body is a function of
         for child in node.named_children:
             t = child.type
             if t == "namespace_definition":
@@ -354,7 +358,13 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
                 ns = node_text(name_node, source) if name_node is not None else ""
                 body = child.child_by_field_name("body")
                 if body is not None:
-                    walk(body, scope + tuple(ns.split("::")) if ns else scope)
+                    inner = scope + tuple(ns.split("::")) if ns else scope
+                    walk(body, inner, inner)
+                continue
+            if t == "friend_declaration":
+                # a friend defined in the class body (`friend bool operator==(...) { }`)
+                # is a function of the namespace, not a member: its lines are no class's
+                walk(child, namespace, namespace)
                 continue
             if t in {"field_declaration", "declaration", "type_definition"}:
                 # A class or struct defined in a member, a variable declaration or a
@@ -366,10 +376,10 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
                     and type_node.type in _CLASS_SPECIFIERS
                     and type_node.child_by_field_name("body") is not None
                 ):
-                    walk_class(type_node, scope, child)
+                    walk_class(type_node, scope, namespace, child)
                     continue
             if t in _CLASS_SPECIFIERS:
-                walk_class(child, scope)
+                walk_class(child, scope, namespace)
                 continue
             if t == "enum_specifier":
                 name_node = child.child_by_field_name("name")
@@ -455,16 +465,16 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
                             )
                 continue
             if t == "template_declaration":
-                walk(child, scope)
+                walk(child, scope, namespace)
                 continue
             if t in {
                 "linkage_specification", "declaration_list",
                 "preproc_ifdef", "preproc_if", "preproc_else", "preproc_elif",
                 "preproc_elifdef",
             }:
-                walk(child, scope)
+                walk(child, scope, namespace)
                 continue
         return
 
-    walk(tree.root_node, ())
+    walk(tree.root_node, (), ())
     return pf

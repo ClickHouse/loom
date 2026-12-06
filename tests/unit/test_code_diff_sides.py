@@ -81,6 +81,7 @@ def _rows(path: str, source: str) -> list[dict[str, Any]]:
             "path": path,
             "qualified_name": s.qualified_name,
             "name": s.name,
+            "signature": s.signature,
             "start_line": s.start_line,
             "end_line": s.end_line,
             "kind": s.kind,
@@ -1003,6 +1004,90 @@ def test_a_prototype_is_placed_on_the_function_of_its_class_outside_tests(
     assert (unmapped, placed) == (None, ["ui::Widget", "ui::Widget::resize"])
 
 
+def test_a_prototype_is_placed_only_on_the_overload_of_its_parameter_types(
+    tmp_path: Path,
+) -> None:
+    """A prototype is placed on the definition of its name whose parameter types are its
+    own, or those of the prototype its run replaces (a changed signature): another
+    overload's claim says nothing of it. One whose types match no definition the diff's
+    files hold stays a change, in a class body and at file scope."""
+    path = "src/ui/widget.h"
+    before = WIDGET_H.replace(
+        "    void resize(int w);\n",
+        "    void resize(int w);\n    void resize(const Size & s)\n    {\n    }\n",
+    )
+    header = _rows(path, before)
+    assert "ui::Widget::resize" in {r["qualified_name"] for r in header}
+    for sub, (after, rows, want) in enumerate(
+        (
+            # a default changed on the overload the header does not define
+            (
+                before.replace("int w)", "int w = 1)"),
+                [*header, *_rows("src/ui/widget.cpp", WIDGET_CPP)],
+                None,
+            ),
+            (
+                before.replace("int w)", "int w = 1)"),
+                header,
+                [(10, 10, "removed"), (10, 10, "added")],
+            ),
+            # an overload added beside the defined one
+            (
+                before.replace(
+                    "    void resize(int w);\n",
+                    "    void resize(int w);\n    void resize(long w);\n",
+                ),
+                [*header, *_rows("src/ui/widget.cpp", WIDGET_CPP)],
+                [(11, 11, "added")],
+            ),
+            (
+                before.replace("x);\n", "x);\nint area(const Widget & x, int k);\n"),
+                [*header, *_rows("src/ui/widget.cpp", WIDGET_CPP)],
+                [(20, 20, "added")],
+            ),
+        )
+    ):
+        (tmp_path / str(sub)).mkdir()
+        unmapped, _ = _place_header(tmp_path / str(sub), path, before, after, rows)
+        assert unmapped == want, sub
+
+
+def test_a_compiler_row_is_matched_by_the_parser_signature_of_its_definition(
+    tmp_path: Path,
+) -> None:
+    """The compiler tier names an overload by a hash (`(scip:...)`): a prototype is
+    matched with the parser tier's parameter list of the same definition, by the parser
+    row's id the collapsed row keeps in `tier_ids`, and with none known stays a change."""
+    path = "src/ui/widget.h"
+    after = WIDGET_H.replace("int w);", "int w = 1);")
+    *_, diff = _commits(tmp_path, path, WIDGET_H, after)
+    _, _, changes = _parse_unified_diff_full(diff)
+    rows = _widget_rows()
+    for r in rows:
+        if r["qualified_name"] == "ui::Widget::resize":
+            r["tier_ids"] = ["c-resize", r["symbol_id"]]
+            parser = {r["symbol_id"]: r["signature"]}
+            r.update(symbol_id="c-resize", signature="(scip:ab12)", tier="scip")
+    for signatures, placed in ((parser, ["ui::Widget", "ui::Widget::resize"]), ({}, [])):
+        got = place_lines(rows, changes, new_side={path: []}, signatures=signatures)
+        assert sorted(r["qualified_name"] for r in got.rows) == placed
+
+
+def test_a_hidden_friend_body_is_the_friend_function_not_the_class(tmp_path: Path) -> None:
+    """A friend defined in a class body is a function of the namespace with a row of its
+    own: a line of its body is in that function, never a member of the class."""
+    path = "src/ui/widget.h"
+    before = WIDGET_H.replace(
+        "private:\n",
+        "    friend bool operator==(const Widget & a, const Widget & b)\n    {\n"
+        "        int n = a.w;\n        return n == b.w;\n    }\n\nprivate:\n",
+    )
+    assert "ui::operator==" in {r["qualified_name"] for r in _rows(path, before)}
+    after = before.replace("int n = a.w;", "int n = b.w;")
+    rows = [*_rows(path, before), *_rows("src/ui/widget.cpp", WIDGET_CPP)]
+    assert _place_header(tmp_path, path, before, after, rows) == (None, [])
+
+
 def test_a_file_scope_prototype_is_not_placed_on_a_method(tmp_path: Path) -> None:
     """A free prototype whose only definition of its name in the diff's files is a method
     declares that method no more than any other: it stays a change, whether the diff's
@@ -1058,6 +1143,7 @@ def test_a_prototype_an_open_pr_adds_is_placed_on_the_function_it_adds(tmp_path:
         "symbol_id": "o-clear",
         "path": "src/ui/widget.cpp",
         "qualified_name": "ui::Widget::clear",
+        "signature": "()",
         "kind": "function",
         "start_line": 30,
         "end_line": 32,
@@ -1216,6 +1302,7 @@ def test_placing_many_prototypes_costs_time_linear_in_them() -> None:
                 "symbol_id": f"f{i}",
                 "path": "src/a.cpp",
                 "qualified_name": f"A::f{i}",
+                "signature": "()",
                 "kind": "function",
                 "start_line": i + 1,
                 "end_line": i + 1,
@@ -1304,3 +1391,23 @@ def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path)
         seeds, gate, unmapped = touched_by_diff(rows, changes, new_side={path: []})
         names = ([r["qualified_name"] for r in seeds], [r["qualified_name"] for r in gate])
         assert (*names, unmapped) == want, case
+
+
+@pytest.mark.parametrize(
+    ("text", "types"),
+    [
+        ("    bool empty(const Rows & rows) const;", ("const Rows&",)),
+        ("(const Rows &rows, int n = f(1, 2))", ("const Rows&", "int")),
+        ("(void * buf, size_t size, size_t /* alignment */ = 0)", ("void*", "size_t", "size_t")),
+        ('(const char * s = "a,b", unsigned int)', ("const char*", "unsigned int")),
+        ("(std::map<int, std::string> m = {})", ("std::map<int,std::string>",)),
+        ("(void)", ()),
+        ("    void resize(int w,", None),
+    ],
+)
+def test_parameter_types_drop_names_defaults_and_comments(
+    text: str, types: tuple[str, ...] | None
+) -> None:
+    from server.code.domain.index.cpp_members import parameter_types
+
+    assert parameter_types(text) == types

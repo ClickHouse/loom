@@ -14,7 +14,12 @@ from typing import Any, Literal, NamedTuple
 from server.code.domain.extract.registration import is_registration_caller
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index import coverage_runs as cr
-from server.code.domain.index.cpp_members import declared_name, member_line, names_call
+from server.code.domain.index.cpp_members import (
+    declared_name,
+    member_line,
+    names_call,
+    parameter_types,
+)
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.index.verdicts import is_graphed_path
 
@@ -721,6 +726,7 @@ def touched_by_diff(
     new_side: NewSide | None = None,
     added: list[dict[str, Any]] | None = None,
     placing: bool = True,
+    signatures: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     """(the definitions a diff touches, which seed code.impact's walk and are the subjects
     of its claims; the ones code.test_gate reads, every class a changed line of a body
@@ -730,11 +736,17 @@ def touched_by_diff(
     prototype placed on it (`place_lines`); a class that holds only lines that stay
     changes in no definition is the test gate's alone. A `struct` row is read by
     `place_lines` alone, and so are the functions an open PR adds (`added`). With
-    `placing` off (the rows of the diff's files were not all read) no line is placed."""
+    `placing` off (the rows of the diff's files were not all read) no line is placed.
+    `signatures` are `place_lines`'."""
     rows = [r for r in definitions if str(r.get("kind")) != "struct"]
     gate, _, _ = _touched_rows_for_diff(rows, changes, new_side=new_side)
     placement = place_lines(
-        definitions, changes, new_side=new_side, added_functions=added, placing=placing
+        definitions,
+        changes,
+        new_side=new_side,
+        added_functions=added,
+        placing=placing,
+        signatures=signatures,
     )
     placed = {(str(r["path"]), str(r["symbol_id"])) for r in placement.rows}
     seeds = [
@@ -772,6 +784,9 @@ class _SideText(NamedTuple):
     unseen: frozenset[int]
     # by the first line of each run, the context line above the run
     above: dict[int, str]
+    # by each added line, the prototypes its run replaces by the name they declare
+    # (`_prototypes`)
+    replaces: dict[int, dict[str, list[str]]]
 
 
 class _Loose(NamedTuple):
@@ -790,6 +805,7 @@ def place_lines(
     new_side: NewSide | None = None,
     added_functions: list[dict[str, Any]] | None = None,
     placing: bool = True,
+    signatures: dict[str, str] | None = None,
 ) -> Placement:
     """Per source file, the changed lines that are not inert (`inert_lines`) and sit in no
     function, each placed on its own side: a line the diff removes or replaces against
@@ -822,7 +838,10 @@ def place_lines(
     A C++ `struct` row in `definitions` is read only here, as a scope no claim is read
     for: a line its body holds, at file scope or in a class, is placed on nothing. The
     functions an open PR adds (`added_functions`, its overlay's) are what a prototype the
-    PR adds with them declares: one is placed on them as on a definition the index holds."""
+    PR adds with them declares: one is placed on them as on a definition the index holds.
+    A prototype is placed by its parameter types, read off a row's `signature`, or off
+    the parser tier's of the same definition (`signatures`, by the parser row's id in the
+    row's `tier_ids`): a compiler-tier row's signature names no parameter."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
@@ -831,6 +850,7 @@ def place_lines(
     functions = _Functions(
         [*(r for rs in by_path.values() for r in rs), *(added_functions or [])],
         [r for rs in structs.values() for r in rs],
+        signatures or {},
     )
     out: dict[str, list[tuple[int, int, Side]]] = {}
     placed: dict[str, dict[str, Any]] = {}
@@ -878,6 +898,13 @@ def place_lines(
         # does one of a side nobody read
         around = spans.around([b for h in by_lines for b in h.blocks if b.added])
         run_of = {b.new + k: b.new for h in by_lines for b in h.blocks for k in range(len(b.added))}
+        replaces = {
+            b.new + k: by_name
+            for h in hunks
+            for b in h.blocks
+            for by_name in [_prototypes(b.removed)]
+            for k in range(len(b.added))
+        }
         for hunk in by_lines:
             loose += [
                 _Loose(m, around[run_of[m[0]]], True)
@@ -889,8 +916,8 @@ def place_lines(
             loose = _outside_structs(loose, structs[p], hunks, by_lines, run_of)
         # an `inserted` line (a hunk sent without its lines) is never placeable
         context = {
-            "removed": _SideText(text, cont_old, unseen_old, above_old),
-            "added": _SideText(added, cont_new, unseen_new, above_new),
+            "removed": _SideText(text, cont_old, unseen_old, above_old, {}),
+            "added": _SideText(added, cont_new, unseen_new, above_new, replaces),
         }
         for item in loose:
             first, last, side = item.lines
@@ -953,7 +980,7 @@ def _place_member(
     one at file scope (`holder` None) by `_place_at_file_scope`; a shell script has no
     class and no prototype, so its lines are placed on nothing."""
     lang = lang_for_path(path)
-    lines, continued, unseen, above = side
+    lines, continued, unseen, above, replaces = side
     t = lines.get(n)
     if t is None or n in continued or n in unseen or lang not in ("cpp", "python"):
         return []
@@ -965,11 +992,12 @@ def _place_member(
         return _place_python(t, prev, cls)
     if not _ends_declaration(prev):
         return []
+    replaced = replaces.get(n, {})
     if cls is not None:
-        return _place_in_class(t, cls, functions)
+        return _place_in_class(t, cls, functions, replaced)
     if holder is not None:
         return []
-    return _place_at_file_scope(t, path, functions)
+    return _place_at_file_scope(t, path, functions, replaced)
 
 
 def _place_python(text: str, prev: str, cls: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -979,12 +1007,14 @@ def _place_python(text: str, prev: str, cls: dict[str, Any] | None) -> list[dict
     return [cls] if cls is not None and _python_member_line(text, prev) else []
 
 
-def _place_in_class(text: str, cls: dict[str, Any], functions: _Functions) -> list[dict[str, Any]]:
+def _place_in_class(
+    text: str, cls: dict[str, Any], functions: _Functions, replaced: dict[str, list[str]]
+) -> list[dict[str, Any]]:
     """A C++ member line of a class body (`cpp_members.member_line`) is placed on the
     class, and a prototype there also on the function it declares
     (`cpp_members.declared_name`): the definitions of the diff's files whose qualified
-    name is the class's and the prototype's. A prototype of a function they do not hold
-    stays a change."""
+    name is the class's and the prototype's, of its parameter types (`_signatures`). A
+    prototype of a function they do not hold stays a change."""
     owner = _parts(str(cls["qualified_name"]))
     if not member_line(text, owner=owner[-1]):
         return []
@@ -995,18 +1025,25 @@ def _place_in_class(text: str, cls: dict[str, Any], functions: _Functions) -> li
         return [] if names_call(text) else [cls]
     # a prototype changes what calls of its function do (a default, a parameter): the
     # class's claim decides it only with the function's
-    declared = functions.method_rows([*owner, name])
+    declared = [
+        r
+        for types in _signatures(text, name, replaced, in_class=True)
+        for r in functions.method_rows([*owner, name], types)
+    ]
     return [cls, *declared] if declared and not functions.nested(owner, name) else []
 
 
-def _place_at_file_scope(text: str, path: str, functions: _Functions) -> list[dict[str, Any]]:
+def _place_at_file_scope(
+    text: str, path: str, functions: _Functions, replaced: dict[str, list[str]]
+) -> list[dict[str, Any]]:
     """A C++ prototype at file scope is placed on the free function of its name
     (`_Functions.free_rows`) in the diff's files that sits in the same file or one of the
     same stem (`widget.h` and `widget.cpp`), or that is a registration function
     (`is_registration_caller`, often declared beside the call that runs it), when they
     share one qualified name: a prototype outside a class declares no method. A test
     file's definitions are never one: a test does not define what the code under test
-    declares. Any other file-scope line stays a change."""
+    declares. It is placed on the definitions of its parameter types (`_signatures`).
+    Any other file-scope line stays a change."""
     if not member_line(text):
         return []
     name = declared_name(text, in_class=False)
@@ -1014,7 +1051,38 @@ def _place_at_file_scope(text: str, path: str, functions: _Functions) -> list[di
         return []
     stem = _stem(path)
     registration = is_registration_caller(name)
-    return functions.free_rows(name, lambda p: registration or _same_unit(p, path, stem))
+    return [
+        r
+        for types in _signatures(text, name, replaced, in_class=False)
+        for r in functions.free_rows(
+            name, types, lambda p: registration or _same_unit(p, path, stem)
+        )
+    ]
+
+
+def _prototypes(lines: tuple[str, ...]) -> dict[str, list[str]]:
+    """The lines of `lines` that read as prototypes (`cpp_members.declared_name`), by the
+    name each declares."""
+    out: dict[str, list[str]] = {}
+    for line in lines:
+        name = declared_name(line, in_class=True)
+        if name:
+            out.setdefault(name, []).append(line)
+    return out
+
+
+def _signatures(
+    text: str, name: str, replaced: dict[str, list[str]], *, in_class: bool
+) -> set[tuple[str, ...]]:
+    """The parameter types of the function a prototype of `name` declares: its own
+    (`cpp_members.parameter_types`), and those of each prototype of `name` its run
+    replaces (`replaced`), as a changed signature does. The index holds the old side's
+    definitions, so `resize(int w, int h);` replacing `resize(int w);` declares the
+    `resize(int)` the index holds, while a prototype whose types match no definition
+    the diff's files hold declares another overload, which no claim about this one
+    decides."""
+    own = [text, *(r for r in replaced.get(name, []) if declared_name(r, in_class=in_class))]
+    return {t for t in map(parameter_types, own) if t is not None}
 
 
 # A Python attribute (`retries = 3`, `name: str`, `limit: int = 4`), whose name is no
@@ -1084,8 +1152,14 @@ class _Functions:
     header declares a function of one), by the last part of their qualified name, built
     once for a diff: a prototype is placed on one of them."""
 
-    def __init__(self, definitions: list[dict[str, Any]], scopes: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        definitions: list[dict[str, Any]],
+        scopes: list[dict[str, Any]],
+        signatures: dict[str, str],
+    ) -> None:
         self.by_name: dict[str, list[dict[str, Any]]] = {}
+        self.signatures = signatures
         # the classes and structs a function may be a method of
         self.classes = {
             str(r["qualified_name"])
@@ -1129,18 +1203,38 @@ class _Functions:
             for q in (_parts(str(r["qualified_name"])) for r in self.by_name.get(name, []))
         )
 
-    def method_rows(self, parts: list[str]) -> list[dict[str, Any]]:
-        """The rows whose qualified name is `parts`: a method of one class, its overloads
-        one subject of a claim."""
+    def method_rows(self, parts: list[str], types: tuple[str, ...]) -> list[dict[str, Any]]:
+        """The rows whose qualified name is `parts` and whose parameter types are `types`
+        (`cpp_members.parameter_types`): the method a prototype declares, not another
+        overload of its name, whose claim says nothing of this one."""
         rows = self.by_name.get(parts[-1], [])
-        return [r for r in rows if _parts(str(r["qualified_name"])) == parts]
+        return [
+            r for r in rows if _parts(str(r["qualified_name"])) == parts and self.types(r) == types
+        ]
 
-    def free_rows(self, name: str, path_ok: Callable[[str], bool]) -> list[dict[str, Any]]:
+    def free_rows(
+        self, name: str, types: tuple[str, ...], path_ok: Callable[[str], bool]
+    ) -> list[dict[str, Any]]:
         """The free functions (`_free`) named `name` in files `path_ok` accepts, when they
-        share one qualified name (overloads are one subject of a claim), else none."""
+        share one qualified name, of parameter types `types`, else none."""
         named = self.by_name.get(name, [])
         rows = [r for r in named if self._free(r) and path_ok(str(r["path"]))]
-        return rows if len({str(r["qualified_name"]) for r in rows}) == 1 else []
+        if len({str(r["qualified_name"]) for r in rows}) != 1:
+            return []
+        return [r for r in rows if self.types(r) == types]
+
+    def types(self, row: dict[str, Any]) -> tuple[str, ...] | None:
+        """A function row's parameter types (`cpp_members.parameter_types`), read off the
+        parser tier's signature of it (`signatures`, by the ids in its `tier_ids`), or off
+        its own when no parser row is known: a parameter list."""
+        parsed = {
+            parameter_types(self.signatures[i])
+            for i in row.get("tier_ids") or []
+            if i in self.signatures
+        }
+        if parsed:
+            return parsed.pop() if len(parsed) == 1 else None
+        return parameter_types(str(row.get("signature") or ""))
 
 
 def _same_unit(p: str, path: str, stem: str) -> bool:

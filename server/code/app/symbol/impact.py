@@ -73,6 +73,7 @@ from server.code.domain.index.verdicts import (
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
 from server.code.store.index import CodeRepo
+from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.errors import NotFoundError, caller_text
 from server.observability import degradations
 from server.settings import settings
@@ -227,15 +228,26 @@ async def _diff_seeds(
     # its lines in the class around it
     read = set(seed_paths)
     within = all(p in read for p in changes)
-    (new_side, unread, failed), structs, current = await asyncio.gather(
+    (new_side, unread, failed), parsed, current = await asyncio.gather(
         _new_side(repo, org, ns, changes, definitions, overlay, new_side_sha),
-        _struct_rows(repo, org, ns, changes if within else {}),
+        _parser_rows(repo, org, ns, changes if within else {}),
         _symbol_stage_converged(repo, org, ns),
     )
     added_rows = _overlay_added_rows(overlay)
-    complete = within and current and len(definitions) < _ROWS_LIMIT and len(structs) < _ROWS_LIMIT
+    complete = within and current and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
+    structs = [r for r in parsed if str(r.get("kind")) == "struct"]
+    signatures = {
+        str(r["symbol_id"]): str(r.get("signature") or "")
+        for r in parsed
+        if str(r.get("kind")) in FUNCTION_KINDS
+    }
     touched_rows, gate_touched, unmapped = touched_by_diff(
-        [*definitions, *structs], changes, new_side=new_side, added=added_rows, placing=complete
+        [*definitions, *structs],
+        changes,
+        new_side=new_side,
+        added=added_rows,
+        placing=complete,
+        signatures=signatures,
     )
     causes = [CAUSE_NEW_SIDE_UNREAD] if unread else []
     if failed:
@@ -264,17 +276,26 @@ async def _diff_seeds(
     return seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, causes
 
 
-async def _struct_rows(
+async def _parser_rows(
     repo: CodeRepo, org: str, ns: str, changes: dict[str, list[Any]]
 ) -> list[dict[str, Any]]:
-    """The struct rows of the diff's C++ files. A struct is no definition impact reads,
-    but a line of its body declares in it, not in the class or the file around it:
-    `place_lines` reads these rows for that alone."""
+    """The parser tier's struct and function rows of the diff's C++ files, which
+    `place_lines` reads alone. A struct is no definition impact reads, but a line of its
+    body declares in it, not in the class or the file around it; a function's parser row
+    holds its parameter list, which a prototype is matched by, where the compiler tier's
+    signature names an overload by a hash."""
     cpp = [p for p in changes if lang_for_path(p) == "cpp"]
     if not cpp:
         return []
-    with code_span("impact.struct_rows", seeds=len(cpp)) as sp:
-        rows = await repo.functions_for_paths(org, ns, cpp, limit=_ROWS_LIMIT, kinds=("struct",))
+    with code_span("impact.parser_rows", seeds=len(cpp)) as sp:
+        rows = await repo.functions_for_paths(
+            org,
+            ns,
+            cpp,
+            limit=_ROWS_LIMIT,
+            kinds=("struct", *FUNCTION_KINDS),
+            source_only=True,
+        )
         span_attrs(sp, results=len(rows))
     return list(rows)
 
