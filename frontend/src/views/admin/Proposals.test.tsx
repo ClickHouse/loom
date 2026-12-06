@@ -826,23 +826,43 @@ describe("ProposalsPanel", () => {
     );
   });
 
-  it("a key two proposals hold opens with neither decision available", async () => {
-    const other = { ...P, memory_id: "m2", agent: "cursor" };
-    const lone = { ...P, memory_id: "m3", memory_key: "standup_time" };
-    await show([P, other, lone]);
-    expect(screen.getAllByRole("button", { name: "deploy_window" })).toHaveLength(2);
+  it("a shared key is decided from its row", async () => {
+    // Fails when the review of a key two proposals hold offers no decision, or sends
+    // anything but the hash read for the row it opened.
+    const other = { ...P, memory_id: "m2", agent: "nightly-agent", content_sha256: "d".repeat(64) };
+    await show([P, other]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [P], total: 1 });
+    await userEvent.click(screen.getAllByRole("button", { name: "deploy_window" })[1]);
+    const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
+    await within(dialog).findByText("The complete proposal text");
+    expect(api.getMemoryById).toHaveBeenCalledWith("acme", "m2");
+    for (const name of ["Reject", "Accept reviewed fact"])
+      expect(screen.getByRole("button", { name })).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window"],
+        "reject",
+        { deploy_window: other.content_sha256 },
+        "",
+      ),
+    );
+    // The key's other proposal is still listed, and is accepted under its own hash.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "deploy_window" })).not.toHaveAttribute("aria-disabled"),
+    );
     await open();
-    // A decision names only the key, so neither of the two can take one; each says why.
-    for (const name of ["Reject", "Accept reviewed fact"]) {
-      const decision = screen.getByRole("button", { name });
-      expect(decision).toHaveAttribute("aria-disabled", "true");
-      expect(decision).toHaveAccessibleDescription(/More than one proposal holds this key/);
-      await userEvent.click(decision);
-    }
-    expect(api.decideProposals).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await open("standup_time");
-    expect(screen.getByRole("button", { name: "Reject" })).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenLastCalledWith(
+        SCOPE,
+        ["deploy_window"],
+        "accept",
+        { deploy_window: P.content_sha256 },
+        "",
+      ),
+    );
   });
 
   it("opening a proposal writes its key to the address and closing drops it", async () => {
@@ -909,7 +929,8 @@ describe("ProposalsPanel", () => {
     expect(screen.getByRole("table", { name: "Proposals" }).closest("[tabindex='-1']")).toHaveFocus();
   });
 
-  it("a key several proposals hold says how many and opens no dialog", async () => {
+  it("a link to a shared key shows the notice", async () => {
+    // Fails when a link that names a key, and no row of it, opens one of the key's proposals.
     const other = { ...P, memory_id: "m2", agent: "cursor" };
     showLinked("deploy_window", [P, other], { proposals: [P, other], total: 2 });
     await notice("2 pending proposals hold this key, so this link opens none of them.");
@@ -1007,6 +1028,12 @@ const THIRD: MemoryProposal = {
   value_preview: "Roll back before asking",
 };
 
+/** Another pending proposal under the key of `P`, with its own listed hash. */
+const TWIN: MemoryProposal = { ...P, memory_id: "m4", agent: "nightly-agent", content_sha256: "d".repeat(64) };
+
+/** The checkboxes of the rows under the key of `P`, in the list's order. */
+const siblings = () => screen.getAllByRole("checkbox", { name: "Select deploy_window" });
+
 /** Ticks the checkbox of each key. */
 async function pick(...keys: string[]) {
   for (const key of keys) await userEvent.click(screen.getByRole("checkbox", { name: `Select ${key}` }));
@@ -1079,21 +1106,87 @@ describe("a batch of proposals", () => {
     expect(api.getMemoryById).not.toHaveBeenCalled();
   });
 
-  it("a shared-key row and a sensitive row take no checkbox, and each says why", async () => {
+  it("a sensitive row takes no checkbox and says why", async () => {
     // Fails when a row the batch cannot name by its listed hash can be selected.
-    const twin = { ...P, memory_id: "m4", agent: "cursor" };
     const high = { ...P, memory_id: "m5", memory_key: "door_code", value_preview: "", sensitivity: "high" as const };
-    await show([P, twin, high, SECOND]);
-    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
-    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeInTheDocument();
-    const row = (name: string, nth = 0) => screen.getAllByRole("button", { name })[nth].closest("tr") as HTMLElement;
+    await show([P, high, SECOND]);
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    const row = (name: string) => screen.getByRole("button", { name }).closest("tr") as HTMLElement;
+    expect(within(row("door_code")).queryByRole("checkbox")).toBeNull();
     expect(within(row("door_code")).getByText("Sensitive proposals are decided one at a time.")).toBeInTheDocument();
-    for (const nth of [0, 1])
-      expect(within(row("deploy_window", nth)).getByText(/More than one proposal holds this key/)).toBeInTheDocument();
-    expect(within(row("standup_time")).queryByText(/one at a time|More than one proposal/)).toBeNull();
-    // Select all takes the one row that can be in a batch.
-    await pick("standup_time");
-    expect(screen.getByRole("checkbox", { name: "Select all 1 on this page" })).toBeChecked();
+    expect(within(row("standup_time")).queryByText(/one at a time/)).toBeNull();
+    // Select all takes the rows that can be in a batch.
+    await pick("deploy_window", "standup_time");
+    expect(screen.getByRole("checkbox", { name: "Select all 2 on this page" })).toBeChecked();
+  });
+
+  it("the sibling of a selected row cannot be selected", async () => {
+    // Fails when two rows of one key enter one batch: by a tick, by Space on the row's key
+    // or by Select all.
+    const why = "Another proposal of this key is selected; decide them one batch at a time.";
+    await show([P, TWIN, SECOND]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [P, TWIN, SECOND], total: 3 });
+    expect(siblings()).toHaveLength(2);
+    for (const box of siblings()) expect(box).toBeEnabled();
+    expect(screen.queryByText(why)).toBeNull();
+    await userEvent.click(siblings()[1]);
+    expect(siblings()[1]).toBeChecked();
+    // The row above holds the same key: its checkbox says why it takes no tick.
+    expect(siblings()[0]).toBeDisabled();
+    expect(siblings()[0]).toHaveAccessibleDescription(why);
+    const first = screen.getAllByRole("button", { name: "deploy_window" })[0];
+    expect(within(first.closest("tr") as HTMLElement).getByText(why)).toBeInTheDocument();
+    await userEvent.click(siblings()[0]);
+    first.focus();
+    await userEvent.keyboard(" ");
+    expect(siblings()[0]).not.toBeChecked();
+    // Select all takes one row of each key, and keeps the row already selected.
+    const all = screen.getByRole("checkbox", { name: "Select all 2 on this page" });
+    await userEvent.click(all);
+    expect(all).toBeChecked();
+    expect(siblings()[0]).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeChecked();
+    // The plan holds one row of the key, under that row's listed hash.
+    const dialog = await plan("Reject");
+    expect(within(dialog).getAllByText("deploy_window")).toHaveLength(1);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 2 proposals" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window", "standup_time"],
+        "reject",
+        { deploy_window: TWIN.content_sha256, standup_time: SECOND.content_sha256 },
+        "",
+      ),
+    );
+  });
+
+  it("a Shift-click over the sibling of a selected row leaves it out", async () => {
+    // Fails when a range takes both rows of a key.
+    await show([P, TWIN, SECOND]);
+    await userEvent.click(siblings()[0]);
+    const user = userEvent.setup();
+    await user.keyboard("{Shift>}");
+    await user.click(screen.getByRole("checkbox", { name: "Select standup_time" }));
+    await user.keyboard("{/Shift}");
+    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeChecked();
+    expect(siblings()[0]).toBeChecked();
+    expect(siblings()[1]).not.toBeChecked();
+    expect(siblings()[1]).toBeDisabled();
+    expect(screen.getAllByText("2 selected").length).toBeGreaterThan(0);
+  });
+
+  it("unticking a row gives its sibling's checkbox back", async () => {
+    // Fails when a row stays unavailable after the selected row of its key is unticked.
+    await show([P, TWIN]);
+    await userEvent.click(siblings()[0]);
+    expect(siblings()[1]).toBeDisabled();
+    await userEvent.click(siblings()[0]);
+    expect(siblings()[1]).toBeEnabled();
+    expect(siblings()[1]).toHaveAccessibleDescription("");
+    await userEvent.click(siblings()[1]);
+    expect(siblings()[1]).toBeChecked();
+    expect(siblings()[0]).toBeDisabled();
   });
 
   it("the reject plan lists each preview, starts on Cancel and sends the listed hashes", async () => {

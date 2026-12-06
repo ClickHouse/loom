@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -49,10 +49,10 @@ const HEADERS = [
 // For a caller who can decide: the rows lead with their checkbox.
 const SELECT_HEADERS = [{ label: <span className="sr-only">Select</span>, width: "40px" }, ...HEADERS];
 
-const SHARED_KEY =
-  "More than one proposal holds this key; a decision names only the key, so it cannot choose between them.";
 // The list serves neither the text nor the hash of a sensitive row.
 const SENSITIVE_ALONE = "Sensitive proposals are decided one at a time.";
+// A decision takes one pending row per key and call.
+const SIBLING_SELECTED = "Another proposal of this key is selected; decide them one batch at a time.";
 
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
@@ -99,13 +99,6 @@ async function readProposal(scope: Scope, proposal: MemoryProposal): Promise<Rea
   } catch {
     return { error: "Could not read the full proposal. Close and try again." };
   }
-}
-
-/** Why a row is decided from its own review and takes no checkbox; null where it takes one.
- *  `perKey` counts the listed proposals of each key. */
-function aloneReason(proposal: MemoryProposal, perKey: Map<string, number>): string | null {
-  if (proposal.sensitivity === "high") return SENSITIVE_ALONE;
-  return (perKey.get(proposal.memory_key) ?? 0) > 1 ? SHARED_KEY : null;
 }
 
 /** "1 proposal", "37 proposals". */
@@ -299,15 +292,6 @@ export function ProposalsPanel() {
     setReload((n) => n + 1);
   };
   const held = busy || reading;
-  // memory.proposal_decide names a proposal by key and decides the newest row of it, so a
-  // key more than one proposal holds cannot be decided for one of them.
-  const perKey = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const p of rows ?? []) counts.set(p.memory_key, (counts.get(p.memory_key) ?? 0) + 1);
-    return counts;
-  }, [rows]);
-  const shared = review !== null && (perKey.get(review.proposal.memory_key) ?? 0) > 1 ? SHARED_KEY : null;
-  const rejectReason = decideReason ?? shared;
   // A required suite whose results, read for the text under review, are not satisfied:
   // the server refuses that accept. Before the read answers, and when it fails, Accept
   // stays available and the server decides.
@@ -316,20 +300,39 @@ export function ProposalsPanel() {
   const unread = !review?.row || !!review.error;
 
   // A batch names each row by the hash served with it, so it takes the rows the caller can
-  // decide whose text and hash the list serves, one per key. Checkboxes show on the same
-  // condition; the server authorizes the call whatever the page offers.
+  // decide whose text and hash the list serves. Checkboxes show on the same condition; the
+  // server authorizes the call whatever the page offers.
   const canDecide = decideReason === null;
-  const batchable = useMemo(
-    () => (canDecide ? (rows ?? []).filter((p) => aloneReason(p, perKey) === null).map((p) => p.memory_id) : []),
-    [rows, perKey, canDecide],
+  // The key of each row a batch can take, by the row's id.
+  const batchKeys = useMemo(
+    () =>
+      new Map(
+        (canDecide ? (rows ?? []) : []).filter((p) => p.sensitivity !== "high").map((p) => [p.memory_id, p.memory_key]),
+      ),
+    [rows, canDecide],
   );
-  const inBatch = useMemo(() => new Set(batchable), [batchable]);
+  const batchable = useMemo(() => [...batchKeys.keys()], [batchKeys]);
+  const keyOf = useCallback((id: string) => batchKeys.get(id) ?? id, [batchKeys]);
   const [batch, setBatch] = useState<Batch | null>(null);
   // Counts the plans opened: each starts with no reason typed, no text read and no result.
   const [batchNo, setBatchNo] = useState(0);
+  // A decision takes one pending row per key and call, so a batch holds one row per key.
   // Escape clears the selection only while no dialog is over the list.
-  const selection = useRowSelection(batchable, { enabled: review === null && batch === null });
+  const selection = useRowSelection(batchable, { enabled: review === null && batch === null, groupOf: keyOf });
   const selected = selection.selected;
+  // Why a row takes no tick, by its id: a sensitive row has no checkbox, and a row's
+  // checkbox is unavailable while another row of its key is selected. The words stand
+  // under the row's key, where the checkbox is described by them.
+  const untickable = useMemo(() => {
+    const taken = new Set([...selected].map(keyOf));
+    const why = new Map<string, string>();
+    for (const p of canDecide ? (rows ?? []) : []) {
+      if (p.sensitivity === "high") why.set(p.memory_id, SENSITIVE_ALONE);
+      else if (!selected.has(p.memory_id) && taken.has(p.memory_key)) why.set(p.memory_id, SIBLING_SELECTED);
+    }
+    return why;
+  }, [rows, canDecide, selected, keyOf]);
+  const whyId = useId();
   // The bar stays over the skeleton, the rows and a failed read; an empty answer takes it away.
   const barShown = !!error || rows?.length !== 0;
   // What last took the focus inside the panel: once it is off the page, it left with the focus.
@@ -420,7 +423,7 @@ export function ProposalsPanel() {
             label="Reason for rejecting"
             value={reason}
             onChange={setReason}
-            disabled={busy || rejectReason !== null}
+            disabled={busy || decideReason !== null}
             maxLength={REASON_MAX}
             rows={2}
             aria-describedby={reasonHint}
@@ -433,12 +436,12 @@ export function ProposalsPanel() {
           <Button type="secondary" htmlType="button" disabled={busy} onClick={closeReview}>
             Cancel
           </Button>
-          <Unavailable reason={rejectReason}>
+          <Unavailable reason={decideReason}>
             <Button type="danger" htmlType="button" disabled={busy || unread} onClick={() => void decide("reject")}>
               Reject
             </Button>
           </Unavailable>
-          <Unavailable reason={acceptReason ?? shared ?? checksReason}>
+          <Unavailable reason={acceptReason ?? checksReason}>
             <Button htmlType="button" disabled={busy || unread} onClick={() => void decide("accept")}>
               Accept reviewed fact
             </Button>
@@ -500,7 +503,11 @@ export function ProposalsPanel() {
                 ? {
                     count: selected.size,
                     onClear: selection.clear,
-                    all: { total: batchable.length, checked: selection.allSelected, onToggle: selection.toggleAll },
+                    all: {
+                      total: new Set(batchKeys.values()).size,
+                      checked: selection.allSelected,
+                      onToggle: selection.toggleAll,
+                    },
                     actions: [
                       { label: "Reject…", icon: "cross", danger: true, onClick: () => openBatch("reject") },
                       {
@@ -546,12 +553,14 @@ export function ProposalsPanel() {
                       ? [
                           {
                             // The checkbox is a 44 px target under a touch pointer (styles.css).
-                            className: inBatch.has(p.memory_id) ? "row-check-cell" : undefined,
+                            className: batchKeys.has(p.memory_id) ? "row-check-cell" : undefined,
                             // Never a tab stop: Space on the row's key reaches it.
-                            label: inBatch.has(p.memory_id) ? (
+                            label: batchKeys.has(p.memory_id) ? (
                               <Checkbox
                                 checked={selected.has(p.memory_id)}
+                                disabled={untickable.has(p.memory_id)}
                                 aria-label={`Select ${p.memory_key}`}
+                                aria-describedby={untickable.has(p.memory_id) ? `${whyId}-${p.memory_id}` : undefined}
                                 onClick={(e) => selection.toggle(p.memory_id, e.shiftKey)}
                               />
                             ) : null,
@@ -580,8 +589,10 @@ export function ProposalsPanel() {
                             <div className="text-sm line-clamp-2">{p.value_preview}</div>
                           )}
                           {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
-                          {canDecide && !inBatch.has(p.memory_id) && (
-                            <div className="mt-1 text-xs text-text-muted">{aloneReason(p, perKey)}</div>
+                          {untickable.has(p.memory_id) && (
+                            <div id={`${whyId}-${p.memory_id}`} className="mt-1 text-xs text-text-muted">
+                              {untickable.get(p.memory_id)}
+                            </div>
                           )}
                           <ProposalOpinion opinion={opinions.get(p.memory_id)} />
                         </div>

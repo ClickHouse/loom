@@ -1818,8 +1818,7 @@ behind does not check:
   without `code`, from N-1, is shown by its `reason`.
 - Build N-1 compares no hash on a rejection, accepts one without it, and rejects the
   newest row of the key, whichever pending proposal the reviewer read. While both builds
-  serve, decide a key that several pending proposals hold only once every server is on N;
-  the dashboard offers no decision for a key that several of the proposals it lists hold.
+  serve, decide a key that several pending proposals hold only once every server is on N.
   A page listed oldest first (`order="oldest"`, the dashboard's **Oldest first**) can hold
   a key's older proposal while the key's newest lies past the page, and nothing on that
   page shows the key is shared. While both builds serve, reject from the newest order.
