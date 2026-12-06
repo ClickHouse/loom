@@ -197,9 +197,9 @@ DEFAULT_ORG_LIMITS: dict[str, Limit] = {
     op_class: Limit(capacity=lim.capacity * 3, rate=lim.rate * 3)
     for op_class, lim in DEFAULT_LIMITS.items()
 }
-# One org is a fleet of worker subjects, each on a namespace bucket of its own: its
-# buckets are sized by the fleet, not by three namespaces. 40 polls a second serve 24,000 workers
-# that each poll every ten minutes.
+# One org is a fleet of worker subjects spread over many namespace buckets: its buckets
+# are sized by the fleet, not by three namespaces. 40 polls a second serve 24,000
+# workers that each poll every ten minutes.
 DEFAULT_ORG_LIMITS["source.worker.poll"] = Limit(capacity=200, rate=40)
 DEFAULT_ORG_LIMITS["source.worker.write"] = Limit(capacity=200, rate=20)
 
