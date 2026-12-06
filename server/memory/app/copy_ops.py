@@ -22,7 +22,7 @@ from server.memory.api.models_lifecycle import (
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import lock
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
-from server.memory.domain.delete_marks import COPY_RULE_TRACE, copied_trace
+from server.memory.domain.delete_marks import copied_trace, copy_rule_of
 from server.memory.store.rows import next_version, version_over
 
 if TYPE_CHECKING:
@@ -197,7 +197,7 @@ async def copy_one(
             "memory_type": src.memory_type,
             "rationale": "",
             "proposed": True,
-            "copy_rule": origin.removeprefix(COPY_RULE_TRACE),
+            "copy_rule": copy_rule_of(origin),
         },
         request_id=memory_id,
     )
