@@ -1176,8 +1176,10 @@ document's format. A chunk of an [ingested file](#ingesting-files) also carries 
 a sheet and its rows), so a caller opens the passage in the source.
 
 **Imported copies.** A hit of a document the worker of an
-[assigned source](#a-source-assigned-to-a-worker-subject) uploaded also carries
-`synced_from`; every other hit carries `null`:
+[assigned source](#a-source-assigned-to-a-worker-subject) uploaded, or of the private
+copy an MCP worker source's turn keeps for its owner
+([stored copies](../architecture/mcp-source-worker-boundary.md#stored-copies-and-refresh)),
+also carries `synced_from`; every other hit carries `null`:
 
 | Field         | Meaning                                                                                                                                |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1188,6 +1190,10 @@ a sheet and its rows), so a caller opens the passage in the source.
 | `synced_at`   | When the source's worker last completed a turn without an error; `""` when no turn has.                                                |
 | `uploaded_by` | The worker subject that uploaded the copy.                                                                                             |
 
+For an MCP worker copy, `document_id` is the selected resource's id, `synced_at` is when
+a turn last confirmed the owner's access to that resource, and `uploaded_by` is `""`: the
+owner's worker account reads the copy, and no worker subject uploads it.
+
 The copy is a snapshot: `synced_at` is the last time the source's connection was
 verified, so every copy of the source is at most that old, and `ingested_at` is when
 this copy was written. To read the document as it is now, open `link` or pass
@@ -1196,8 +1202,10 @@ its last verified turn until they are retired. Only a document the sync wrote ge
 object: a member's own document that carries the same metadata keys has `null`, and no
 other writer's re-save changes the keys the sync recorded (`SOURCE_METADATA_LOCKED`). The
 object costs one read of the documents at the page's imported hits whose address is a
-copy's (`source-doc:<source id>:…`) and one read of the sources' sync state per
-namespace, and nothing when the page holds no such hit; when that state cannot be read,
+copy's (`source-doc:<source id>:…`, or for an MCP worker copy its mirror row at
+`mcp-resource:<digest>#<source id>`) and one read of the sources' sync state per
+namespace (an MCP worker source's is under the mirror and the source's id), and nothing
+when the page holds no such hit; when that state cannot be read,
 `synced_at` is `""` and the response's `degraded` lists `knowledge: synced_at_unread`.
 
 `loom_search` prints one line under such a hit in its knowledge section,

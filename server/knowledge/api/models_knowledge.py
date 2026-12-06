@@ -199,6 +199,8 @@ class _SearchHit(BaseModel):
     synced_from: _SyncedFrom | None = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
+    # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
+    _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 class KnowledgeSearchInput(BaseModel):

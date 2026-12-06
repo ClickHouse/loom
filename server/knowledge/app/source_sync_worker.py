@@ -3,13 +3,14 @@ namespace's mirror by the sync worker.
 
 Each turn reads the copy's state under the mirror: per selected resource, when its copy was
 last written and when the owner's access to it was last confirmed. A resource with no copy,
-or a `selected_refresh` one whose interval has passed, is read through the worker as the
+a `selected_refresh` one whose interval has passed, or one whose copy was written without
+the metadata a search hit names it by (`_DESCRIBED`), is read through the worker as the
 owner and written with an access list naming the owner alone; an unchanged digest writes
-nothing. Every other copy older than half of `knowledge_source_acl_stale_seconds` has its
-access checked (a digest, no content). Resources without a copy go first, then the stored
-copies by oldest confirmation, up to `knowledge_source_worker_copy_concurrency` requests in
-flight at once. Only copies spend the pass's document bound, each reserving its place before
-it is sent.
+nothing unless that metadata is missing. Every other copy older than half of
+`knowledge_source_acl_stale_seconds` has its access checked (a digest, no content).
+Resources without a copy go first, then the stored copies by oldest confirmation, up to
+`knowledge_source_worker_copy_concurrency` requests in flight at once. Only copies spend the
+pass's document bound, each reserving its place before it is sent.
 
 A denial the worker reports as the upstream's (its 403 with reason `upstream_access`)
 retires that resource's copy, once the registration and the owner's authority are read
@@ -56,6 +57,7 @@ from server.knowledge.app.mcp_worker_authority import (
     ReaderStanding,
     RequestedResource,
 )
+from server.knowledge.app.mcp_worker_live import display_link
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory
 from server.knowledge.app.mcp_worker_read import (
     WorkerAccess,
@@ -66,6 +68,7 @@ from server.knowledge.app.mcp_worker_runtime import current_directory, current_r
 from server.knowledge.domain import access_list
 from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_digest, resource_uri
 from server.knowledge.domain.mcp_worker_source import (
+    WORKER_COPIES,
     WorkerSourceRefused,
     decode_worker_source,
     worker_copied,
@@ -85,8 +88,12 @@ from server.workers.status import set_worker_identity
 
 # The mirror sync state keys: per resource digest, the copy's digest and times (or, with no
 # copy, when to try again); and the confirmation time the last recorded listing carries.
-_COPIES = "worker_copies"
+_COPIES = WORKER_COPIES
 _LISTED = "worker_listed_at"
+# Set on a resource's entry once its copy's metadata carries the `source_*` keys a search
+# hit's `synced_from` reads. A copy stored without them is read and written once more,
+# whatever its mode and digest, so a snapshot's copy gains them too.
+_DESCRIBED = "described"
 
 
 async def registered(src: KnowledgeSource) -> KnowledgeSource | None:
@@ -196,6 +203,8 @@ class _Copy:
         if not self.stored:
             retry = _at(self.entry.get("retry_at"))
             return retry is None or now >= retry
+        if not self.entry.get(_DESCRIBED):
+            return True
         copied = _at(self.entry.get("copied_at"))
         return interval is not None and (
             copied is None or now - copied >= timedelta(seconds=interval)
@@ -304,7 +313,11 @@ class _Turn:
 
     async def _write(self, copy: _Copy, reading: WorkerReading) -> None:
         src, document = self.src, reading.document
-        if copy.stored and copy.entry.get("sha") == reading.content_sha256:
+        if (
+            copy.stored
+            and copy.entry.get("sha") == reading.content_sha256
+            and copy.entry.get(_DESCRIBED)
+        ):
             return  # the stored text is the worker's: nothing to write or embed again
         await require_current(src)
         item = {
@@ -319,15 +332,24 @@ class _Turn:
                 copy.uri,
                 document.text,
                 ingested_format="worker",
+                # What a search hit's `synced_from` names the copy by: the selected
+                # resource's id and the link the worker gave, when a reader may be shown
+                # it. No `source_worker_subject`: the owner's worker account reads the
+                # copy and no worker subject uploads it, so the hit names no uploader.
                 extra_metadata={
                     "content_sha256": reading.content_sha256,
                     "mime_type": document.mime_type,
+                    "source_document_id": copy.item.id,
+                    "source_link": display_link(document.source_link) or "",
                 },
                 permissions=access_list.AccessList(owner=src.owner_subject),
             )
         except ValidationError as e:
-            # The store refuses this text: an older copy stays, its access confirmed.
+            # The store refuses this text: an older copy stays, its access confirmed, and
+            # is not read again for its metadata alone.
             self.result.unconverted_for(f"write_refused:{e.to_detail().get('code') or 'invalid'}")
+            if copy.stored:
+                copy.entry[_DESCRIBED] = True
             return
         if not written:
             self.result.skipped += 1
@@ -337,6 +359,7 @@ class _Turn:
             copy.entry.clear()
         copy.stored = True
         copy.entry["sha"] = reading.content_sha256
+        copy.entry[_DESCRIBED] = True
 
     def _retry_later(self, copy: _Copy, asked: datetime, *, resource_word: bool) -> None:
         """A resource without a copy waits before it is read again, so the next turn reaches

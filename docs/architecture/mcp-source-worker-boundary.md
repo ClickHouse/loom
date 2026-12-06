@@ -516,7 +516,10 @@ source in its collection's mirror (`source_sync_worker`), inside the same privat
 as a connected source's turn. A copy is a document at the resource's address
 (`mcp_identity.resource_uri`), written by the sync actor with the source's `source-id`
 tag and a permission list naming the owner alone; its metadata carries the worker's
-`content_sha256` and revision.
+`content_sha256` and revision, the selected resource's id as `source_document_id` and, as
+`source_link`, the document's link when `display_link` accepts it (`""` otherwise), which
+a search hit's `synced_from` reads. No worker subject uploads the copy, so its metadata
+names none and the hit's `uploaded_by` is `""`.
 
 A turn reads the collection's current approval of the registration's mode and the
 owner's worker account at the registered generation first; one that no longer matches
@@ -525,8 +528,11 @@ account, no revocation since the registration, and a writer grant in the collect
 Each worker request resolves that authority again as a live read does (`CurrentRead`
 with the `stored` purpose), with the owner as requester: before a copy request and after
 its reply, and for an access check also just before it is sent. A resource with no copy,
-or a selected-refresh one whose interval has passed, is read through the worker's live
-path; a reply with the stored digest writes nothing. A process runs up to
+a selected-refresh one whose interval has passed, or one whose copy's sync state does not
+record that it carries `source_document_id` and `source_link`, is read through the
+worker's live path; a reply with the stored digest writes nothing unless those keys are
+missing, so a copy written without them, a snapshot's included, gains them on one
+further read. A process runs up to
 `knowledge_source_worker_turn_concurrency` worker sources' turns at once (default 1, one
 after another), and a turn sends up to `knowledge_source_worker_copy_concurrency` copies
 and checks at once (default 1, one at a time), in one channel share per worker of the two

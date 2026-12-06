@@ -35,7 +35,13 @@ from server.knowledge.app.mcp_worker_read import (
     WorkerReadRefused,
 )
 from server.knowledge.domain.access_list import AccessList
-from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_digest, resource_uri
+from server.knowledge.domain.mcp_identity import (
+    ResourceIdentity,
+    is_resource_uri,
+    resource_address,
+    resource_digest,
+    resource_uri,
+)
 from server.knowledge.domain.mcp_worker_source import (
     ReaderConnection,
     WorkerSourceConfig,
@@ -129,6 +135,8 @@ class _Worker:
         self.refusals: dict[str, str] = {}
         # Whether a `denied` carries the worker's upstream-denial reason (by default it does).
         self.upstream: dict[str, bool] = {}
+        # The link each resource's document names at the host (by default none).
+        self.links: dict[str, str] = {}
         self.calls: list[tuple[str, str]] = []
 
     async def _answer(self, op: str, scope: Any, require_current: Any) -> str:
@@ -148,7 +156,7 @@ class _Worker:
             title=f"title {scope.resource_id}",
             text=text,
             revision="r1",
-            source_link=None,
+            source_link=self.links.get(scope.resource_id),
             mime_type="text/plain",
         )
         return WorkerReading(
@@ -265,6 +273,7 @@ def _detail(verified: datetime, *, copied: datetime | None = None, listed: str =
             "sha": _sha(f"text of {i}"),
             "copied_at": (copied or verified).isoformat(),
             "verified_at": verified.isoformat(),
+            source_sync_worker._DESCRIBED: True,
         }
         for i in _IDS
     }
@@ -297,6 +306,101 @@ async def test_a_first_turn_copies_every_resource_for_the_owner_alone(world) -> 
     assert result.kind_state[source_sync_worker._LISTED] == listed.isoformat()
     copies = result.kind_state[source_sync_worker._COPIES]
     assert set(copies) == {resource_digest(i) for i in _IDS}
+
+
+@pytest.mark.asyncio
+async def test_a_copy_records_the_resource_id_and_a_link_a_reader_may_be_shown(world) -> None:
+    """Fails when a copy's metadata lacks the keys a search hit's `synced_from` reads, when
+    a link `display_link` refuses is stored, or when the copy names an uploader: no
+    worker subject uploads it."""
+    world.worker.links = {
+        "doc:one": "https://pages.example.com/one",
+        "doc:two": "javascript:alert(1)",
+    }
+    result, _ = await world.turn()
+    metadata = {w["uri"]: w["extra_metadata"] for w in world.written}
+    assert metadata[_uri("doc:one")] == {
+        "content_sha256": _sha("text of doc:one"),
+        "mime_type": "text/plain",
+        "source_document_id": "doc:one",
+        "source_link": "https://pages.example.com/one",
+    }
+    assert metadata[_uri("doc:two")]["source_document_id"] == "doc:two"
+    assert metadata[_uri("doc:two")]["source_link"] == ""
+    assert all("source_worker_subject" not in m for m in metadata.values())
+    entries = result.kind_state[source_sync_worker._COPIES]
+    assert all(e[source_sync_worker._DESCRIBED] is True for e in entries.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["snapshot", "selected_refresh"])
+async def test_a_copy_stored_without_its_source_keys_is_written_once_more(world, mode) -> None:
+    """Fails when an unchanged copy written without the `source_*` keys never gains them
+    (a snapshot's copy is never due again, and an unchanged digest writes nothing), or
+    when it is read again once it has them."""
+    if mode == "selected_refresh":
+        world.src = _source(mode=mode, interval_seconds=600)
+    world.stored = {_uri(i) for i in _IDS}
+    recent = datetime.now(UTC) - timedelta(seconds=60)
+    detail = _detail(recent, listed=recent.isoformat())
+    for entry in detail[source_sync_worker._COPIES].values():
+        del entry[source_sync_worker._DESCRIBED]
+    result, run = await world.turn(detail)
+    assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
+    assert [w["uri"] for w in world.written] == [_uri("doc:one"), _uri("doc:two")]
+    assert world.written[0]["extra_metadata"]["source_document_id"] == "doc:one"
+    assert (result.status, result.changed, run.left) == ("ok", 2, 38)
+
+    world.worker.calls.clear()
+    world.written.clear()
+    again = {
+        source_sync_worker._COPIES: result.kind_state[source_sync_worker._COPIES],
+        source_sync_worker._LISTED: result.kind_state[source_sync_worker._LISTED],
+    }
+    await world.turn(again)
+    assert not world.worker.calls and not world.written
+
+
+@pytest.mark.asyncio
+async def test_a_refused_rewrite_for_the_keys_alone_is_not_read_again(world, monkeypatch) -> None:
+    """Fails when a stored copy whose rewrite the store refuses is read again on every
+    turn only to gain its metadata: the older copy stays as it was."""
+    world.stored = {_uri("doc:one")}
+    world.src = _source(ids=("doc:one",))
+    recent = datetime.now(UTC) - timedelta(seconds=60)
+    entry = {"sha": _sha("text of doc:one"), "verified_at": recent.isoformat()}
+
+    async def refuse(*_a: Any, **_k: Any) -> bool:
+        raise ValidationError("too large", code="TOO_LARGE")
+
+    monkeypatch.setattr(source_sync_worker.sync, "write_document", refuse)
+    detail = {source_sync_worker._COPIES: {resource_digest("doc:one"): entry}}
+    result, _ = await world.turn(detail)
+    assert world.worker.calls == [("copy", "doc:one")]
+    entries = result.kind_state[source_sync_worker._COPIES]
+    assert entries[resource_digest("doc:one")][source_sync_worker._DESCRIBED] is True
+
+
+def test_a_copy_address_is_recognised_only_in_the_form_resource_uri_writes() -> None:
+    """Fails when an address `resource_uri` writes is not recognised with its source and
+    resource, or when another address passes: a native mirror copy, an assigned
+    source's copy, a truncated digest, or a source id that is not a canonical UUID."""
+    uri = _uri("doc:one")
+    digest = resource_digest("doc:one")
+    assert resource_address(uri) == (str(_SOURCE), digest)
+    assert is_resource_uri(uri)
+    for other in (
+        f"https://drive.example.com/file#{_SOURCE}",
+        f"source-doc:{_SOURCE}:{digest}",
+        f"mcp-resource:{digest}",
+        f"mcp-resource:{digest[:-1]}#{_SOURCE}",
+        f"mcp-resource:{digest.upper()}#{_SOURCE}",
+        f"mcp-resource:{digest}#00000000-0000-0000-0000-00000000000A",
+        f"mcp-resource:{digest}#not-a-uuid",
+        f"x-mcp-resource:{digest}#{_SOURCE}",
+        "",
+    ):
+        assert not is_resource_uri(other), other
 
 
 @pytest.mark.asyncio
@@ -846,7 +950,11 @@ async def test_every_selected_copy_counts_past_a_page_of_documents(world) -> Non
     recent = datetime.now(UTC) - timedelta(seconds=60)
     old = datetime.now(UTC) - timedelta(seconds=2000)
     entries = {
-        resource_digest(i): {"sha": _sha(f"text of {i}"), "verified_at": recent.isoformat()}
+        resource_digest(i): {
+            "sha": _sha(f"text of {i}"),
+            "verified_at": recent.isoformat(),
+            source_sync_worker._DESCRIBED: True,
+        }
         for i in _MANY
     }
     # The oldest confirmation is the last resource's, past any page of 200.
@@ -1231,6 +1339,7 @@ def _stored(world: _World, ages: dict[str, int]) -> dict:
             "sha": _sha(f"text of {i}"),
             "copied_at": (now - timedelta(seconds=age)).isoformat(),
             "verified_at": (now - timedelta(seconds=age)).isoformat(),
+            source_sync_worker._DESCRIBED: True,
         }
         for i, age in ages.items()
     }
