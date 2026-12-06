@@ -64,9 +64,12 @@ async def run_pass() -> int:
     # A run cut off (a crash, the pass's deadline) after a delete or an erasure ended its
     # transfer leaves what it stored since: nothing else reaches it.
     for left in await store.leftovers(_SCAN):
-        if left["status"] == "deleted":
-            await store.drop_older_versions(left["id"])
-        await store.drop_parts(left["id"])
+        try:
+            if left["status"] == "deleted":
+                await store.drop_older_versions(left["id"])
+            await store.drop_parts(left["id"])
+        except Exception:  # one leftover must not stop the queue: the next pass retries it
+            log.exception("instance transfer %s keeps its leftovers for now", left["id"])
     for row in await store.open_transfers(_SCAN, _idle_before()):
         lease = await leases.take(lease_name(row["id"]), ttl_s=_LEASE_S)
         if lease is None:
@@ -128,7 +131,10 @@ async def _end(row: dict[str, Any], changes: dict[str, Any]) -> None:
     `instance.transfer.delete` or an erasure), keeps no bundle and gets no outcome."""
     current = await store.get(row["id"])
     if current is not None and current["status"] != "deleted":
-        await store.write(store.next_row(current, **changes))
+        written = store.next_row(current, **changes)
+        await store.write(written)
+        if changes.get("map_yaml") == "":  # an outcome that keeps no map, nor its versions
+            await store.drop_older_versions(row["id"], written["version"])
         # An erasure takes no claim: one that ended the transfer since the read finds this
         # version when it drops the older ones, or this read finds its deleted one.
         current = await store.get(row["id"])

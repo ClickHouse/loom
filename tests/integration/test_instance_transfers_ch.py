@@ -229,6 +229,14 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
     assert planned.result["plan"]  # refused or not, it names the source's account
     assert {r["org"] for r in await _named(ch, planned.id)} == {src, dst}
 
+    # An import an erasure in its target org reached before the worker named that org
+    # ends unapplied, and no version of its row keeps the map.
+    late = (await h.handle_import(InstanceImportInput(bundle_id=uploaded.id, map_yaml=mapping))).id
+    await _erase(ch, dst)
+    ended = await _settled(late)
+    assert (ended.status, ended.map_yaml, ended.result) == ("failed", "", {}), ended.error
+    assert len((await _versions(ch, [late]))[late]) == 1
+
     # A request served after the erasure is queued finds the export's bytes gone.
     await _erase(ch, src)
     with pytest.raises(PreconditionFailedError):
@@ -254,12 +262,20 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
     assert deleted is not None
     await store.put_part(uploaded.id, 0, b"late", deleted["expires_at"])
     await ch.insert("loom.instance_transfers", [{**deleted, "version": 7, "status": "done"}])
-    assert await store.held_parts(uploaded.id) == [0]
-    assert {"id": uploaded.id, "status": "deleted"} in await store.leftovers(200)
+    # An older version alone, written by a run cut off between its outcome and its re-read.
+    stale = await store.get(planned.id)
+    assert stale is not None and await store.held_parts(planned.id) == []
+    await ch.insert("loom.instance_transfers", [{**stale, "version": 7, "status": "done"}])
+    left = await store.leftovers(200)
+    assert {"id": uploaded.id, "status": "deleted"} in left
+    assert {"id": planned.id, "status": "deleted"} in left
     with acting_as(None):
         await instance_jobs.run_pass()
     assert await store.held_parts(uploaded.id) == []
-    assert await _versions(ch, [uploaded.id]) == {uploaded.id: [2**64 - 1]}
+    assert await _versions(ch, [uploaded.id, planned.id]) == {
+        uploaded.id: [2**64 - 1],
+        planned.id: [2**64 - 1],
+    }
     assert (
         await ch.query_all(
             "SELECT transfer_id FROM loom.instance_transfer_orgs WHERE org = {org:String}",

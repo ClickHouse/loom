@@ -106,7 +106,7 @@ class _Store:
     async def drop_parts(self, transfer_id: str) -> None:
         self.parts = {k: v for k, v in self.parts.items() if k[0] != transfer_id}
 
-    async def drop_older_versions(self, transfer_id: str) -> None:
+    async def drop_older_versions(self, transfer_id: str, below: int = 0) -> None:
         self.pruned.add(transfer_id)
 
     async def leftovers(self, limit: int) -> list[dict[str, Any]]:
@@ -462,6 +462,30 @@ async def test_a_delete_retried_after_a_failed_drop_drops_what_is_left(
     assert ledger.parts == {} and tid in ledger.pruned
 
 
+async def test_a_leftover_whose_drop_fails_does_not_stop_the_queue(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli import instance_export
+
+    async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
+        return _bundle(out, orgs)
+
+    dropped = ledger.drop_parts
+
+    async def drop_parts(tid: str) -> None:
+        if tid == "left":
+            raise ConnectionError("the delete timed out waiting for its replicas")
+        await dropped(tid)
+
+    monkeypatch.setattr(instance_export, "export", export)
+    monkeypatch.setattr(store, "drop_parts", drop_parts)
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    ledger.rows["left"] = {**ledger.rows[t.id], "id": "left", "status": "deleted"}
+    ledger.parts[("left", 0)] = b"x"
+    assert await _pass() == 1
+    assert ledger.rows[t.id]["status"] == "ready" and ("left", 0) in ledger.parts
+
+
 async def test_an_upload_that_stops_taking_parts_is_failed_and_dropped(ledger: _Store) -> None:
     one = base64.b64encode(b"x").decode()
     t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
@@ -555,6 +579,7 @@ async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
     )
     assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
     assert "requested since the import was queued (e1)" in row["error"]
+    assert row["id"] in ledger.pruned  # nor an older version holding the map
 
 
 async def test_a_transfer_that_keeps_stopping_fails_after_three_runs(

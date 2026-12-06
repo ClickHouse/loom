@@ -1748,9 +1748,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      a schema version below 140, or no heartbeat has been read, `instance.export`,
      `instance.import` and an upload's first part answer 503, as knowledge reports do
      under rule 101, and N's worker runs no transfer: it waits, with no run counted, and
-     one under way (an import until it starts applying its plan), or cut off, goes back
-     to the queue. N-1 serves no `instance.*` op and runs no transfer worker, so a
-     transfer queued before a rollback waits for N. A bundle an erasure of its orgs was
+     one under way, or cut off, goes back to the queue, up to the point it records its
+     orgs (an export storing its bundle, an upload naming its orgs, an import naming the
+     plan's). N-1 serves no `instance.*` op and runs no transfer worker, so a transfer
+     queued before a rollback waits for N. A bundle an erasure of its orgs was
      requested for since its transfer began is dropped before N serves or imports any
      part of it, whichever build ran the erasure; before a rollback, delete every
      transfer (`instance.transfer.delete`). The `loom instance` commands are N's and need

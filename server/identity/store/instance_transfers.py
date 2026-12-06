@@ -238,13 +238,16 @@ async def drop_parts(transfer_id: str, *, ch: _CHClient | None = None) -> None:
     )
 
 
-async def drop_older_versions(transfer_id: str, *, ch: _CHClient | None = None) -> None:
-    """Delete every version of a deleted transfer but the deleted one: an older one holds
-    the map and the result until a merge would collapse them."""
+async def drop_older_versions(
+    transfer_id: str, below: int = _DELETED_VERSION, *, ch: _CHClient | None = None
+) -> None:
+    """Delete every version of the transfer below `below`, by default every one but a
+    deleted one: an older version holds the map and the result until a merge would
+    collapse them."""
     ch = ch or _default_client()
     await ch.execute(
-        f"DELETE FROM {LEDGER} WHERE id = {{id:String}} AND version < {{deleted:UInt64}}",
-        params={"id": transfer_id, "deleted": _DELETED_VERSION},
+        f"DELETE FROM {LEDGER} WHERE id = {{id:String}} AND version < {{below:UInt64}}",
+        params={"id": transfer_id, "below": below},
     )
 
 
