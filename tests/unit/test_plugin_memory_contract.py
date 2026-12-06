@@ -1,24 +1,26 @@
-"""The test cost hooks send requests, and read a reply, that the memory wire models serve."""
+"""The test cost and command conventions hooks send requests, and read a reply, that the
+memory wire models serve."""
 
 import json
 from fnmatch import fnmatchcase
 from pathlib import Path
+
+import pytest
 
 from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput, MemorySetInput
 from server.memory.domain.namespace_shapes import HOOK_READ_KEYS
 from server.memory.domain.provenance import source_class_for
 from server.operations import read_projection
 
-_WIRE = (
-    Path(__file__).resolve().parents[2]
-    / "integrations/claude-code-plugin/tests/fixtures/test-cost-wire.json"
-)
+_FIXTURES = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/tests/fixtures"
+_WIRE = _FIXTURES / "test-cost-wire.json"
 
 
-def test_test_cost_requests_and_reply_match_the_memory_wire_models():
+@pytest.mark.parametrize("name", ["test-cost-wire.json", "command-flags-wire.json"])
+def test_a_row_hooks_requests_and_reply_match_the_memory_wire_models(name: str) -> None:
     """The plugin's tests hold the hooks to the fixture. A field the server renames fails
     here: the hook would get a refusal or an empty field, print no line and store nothing."""
-    wire = json.loads(_WIRE.read_text())
+    wire = json.loads((_FIXTURES / name).read_text())
     get, put = wire["requests"]["memory.get"], wire["requests"]["memory.set"]
     reply = wire["responses"]["memory.get"]
 
