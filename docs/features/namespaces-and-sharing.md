@@ -347,7 +347,10 @@ copies and never deletes one.
 
 Every copy a rule proposed carries the origin `copy_rule:<rule_id>@<revision>` in
 `source_trace`, which only the server writes: a request whose `source_trace` starts with
-`copy_rule:` is refused. To remove the copies one revision made, an administrator deletes
+`copy_rule:` is refused. A copy keeps the origin until a member writes at its key:
+`memory.set` stores its caller's trace in its place, and `memory.update` drops it when it
+stores other text. Such a copy, and a row restored from a snapshot, are the destination's
+own and carry no origin. To remove the copies one revision made, an administrator deletes
 by that origin. The call previews by default and deletes with `dry_run:=false`:
 
 ```console
