@@ -337,7 +337,8 @@ class StoredEmbedding(BaseModel):
     key_current: int = 0
     key_foreign: int = 0
     # Another agent's live row under this key that holds a different turn. Two
-    # agents that logged the identical turn share one row, which is no conflict.
+    # agents that logged the identical turn share one row, which is no conflict;
+    # the row matches at either excerpt length, as the peer reconcile does.
     key_other_agent: int = 0
 
 
@@ -370,7 +371,9 @@ async def embedding_state(
                            AND user_id NOT IN ('-', '', {uid:String})) AS key_foreign,
                    countIf(agent != {agent:String} AND tombstoned_at IS NULL
                            AND embedding_model = {model:String}
-                           AND content_excerpt != {excerpt:String}) AS key_other_agent,
+                           AND content_excerpt NOT IN ({excerpt:String},
+                               substringUTF8({excerpt:String}, 1, {short:UInt32})))
+                           AS key_other_agent,
                    maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts
             FROM loom.conversation_embeddings FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
@@ -385,6 +388,8 @@ async def embedding_state(
                 "uid": user_id,
                 "model": embedding_model,
                 "excerpt": excerpt,
+                # A row an earlier build wrote holds the shorter cut.
+                "short": _SHORT_EXCERPT_CHARS,
             },
         )
     if not row:

@@ -81,7 +81,12 @@ def _has_closing_unescaped_quote(val: str, q: str) -> bool:
 
 def _multiline_quote_close(s: str, newline_pos: int, q: str) -> int | None:
     """If an unclosed quoted secret continues onto the immediately following non-blank
-    line and closes cleanly with `q` before a delimiter/EOL, return the end index."""
+    line and closes cleanly with `q` before a delimiter/EOL, return the end index.
+
+    Only that one line is taken: a value over three or more lines keeps its later
+    lines, so an unclosed quote never swallows the rest of a turn. A `'` that follows
+    whitespace on that line reads as a prose apostrophe (`the dogs' bowls`), not a
+    close."""
     i = newline_pos
     if i < len(s) and s[i] == "\r":
         i += 1
@@ -101,8 +106,10 @@ def _multiline_quote_close(s: str, newline_pos: int, q: str) -> int | None:
             idx += 2
             continue
         if ch == q:
+            if q == "'" and any(c.isspace() for c in line[:idx]):
+                return None
             after = line[idx + 1 : idx + 2]
-            if after and after not in (" ", "\t", ",", ";", "}", "]", ")"):
+            if after and after not in (" ", "\t", ",", ";", ".", ":", ">", "}", "]", ")"):
                 return None
             return line_start + idx + 1
         idx += 1
@@ -131,9 +138,10 @@ def _redact_secret_assignments(s: str) -> str:
 
 
 def redact_secrets(text: str, token: str | None = None) -> str:
-    """Port of the JS plugins' `redactSecrets`: private keys, common provider
-    tokens, secret assignments, JWTs, bearer/basic auth, URL credentials, and
-    the caller's own token."""
+    """Redact what the JS plugins' `redactSecrets` does: private keys, common
+    provider tokens, secret assignments, JWTs, bearer/basic auth, URL credentials,
+    and the caller's own token. Unlike the JS version, a quoted assignment honours
+    backslash escapes and spans at most one continuation line."""
     s = str(text or "")
     if token and len(token) >= 8:
         s = s.replace(token, "[redacted]")

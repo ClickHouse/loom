@@ -1433,6 +1433,14 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
     s15 = redact_secrets("password='unclosed\ndon't swallow this line")
     assert "unclosed" not in s15
     assert "don't swallow this line" in s15
+    # A plural possessive on the next line is prose, not the closing quote.
+    s16 = redact_secrets("password='unclosed\nthe dogs' bowls are full")
+    assert "unclosed" not in s16
+    assert "the dogs' bowls are full" in s16
+    # A value closed before sentence punctuation is redacted through its close.
+    s17 = redact_secrets('Set password="abc\ndef". Then restart.')
+    assert "abc" not in s17 and "def" not in s17
+    assert "Then restart." in s17
 
 
 def test_max_timestamp_followed_by_undated_reply_in_zip_and_large_tree_perf(
