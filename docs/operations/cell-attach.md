@@ -108,9 +108,9 @@ owners against SCIM from its cached mode, which it rereads within one
 `LOOM_TENANCY_MODE_CACHE_S` of the mode commit while its reads land, and keeps for up to
 `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` while they fail. A process still reporting
 `recording` at the end of the floor refuses, and the cell stays `enforced` and
-`attaching`. Check that process's log for `cell state: read failed`, its Postgres
-connection and its `LOOM_TENANCY_MODE_CACHE_S`, then rerun attach: it resumes from the
-durable read of the mode.
+`attaching`. Check that process's log for `cell state: read failed` or
+`cell heartbeat failed`, its Postgres connection and its `LOOM_TENANCY_MODE_CACHE_S`, then
+rerun attach: it resumes from the durable read of the mode.
 
 With SCIM on, `--scan-budget` also bounds each complete provisioning census. It checks
 active accounts and their contacts, current refresh families with their stored verified

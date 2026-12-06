@@ -208,8 +208,8 @@ async def test_a_process_that_never_reads_enforced_is_refused_by_its_mode(clock:
         )
     assert [str(r) for r in e.value.refusals] == [
         "process a: still reports cell state 'recording' at the end of the final checks: "
-        "check its log for 'cell state: read failed', that its LOOM_PG_DSN is this cell's "
-        "Postgres and that its LOOM_TENANCY_MODE_CACHE_S is attach's"
+        "check its log for 'cell state: read failed' or 'cell heartbeat failed', that its "
+        "LOOM_PG_DSN is this cell's Postgres and that its LOOM_TENANCY_MODE_CACHE_S is attach's"
     ]
     assert clock.now == 3  # only a booting process extends the wait
 
@@ -287,8 +287,8 @@ async def test_settle_names_its_deadline_in_a_booting_refusal(clock: _Clock) -> 
     assert [str(r) for r in e.value.refusals] == [
         "process a: still booting at the end of the final checks",
         "process b: still reports cell state 'open', a read from before prepare, at the end "
-        "of the final checks: check its log for 'cell state: read failed' and that its "
-        "LOOM_PG_DSN is this cell's Postgres",
+        "of the final checks: check its log for 'cell state: read failed' or 'cell heartbeat "
+        "failed' and that its LOOM_PG_DSN is this cell's Postgres",
     ]
 
 
@@ -341,8 +341,8 @@ async def test_wait_is_wall_time_lock_tries_included_and_no_scan(clock: _Clock) 
     async def nothing() -> None:
         pass
 
-    async def ready() -> list[str]:
-        return []
+    async def ready() -> dict[str, str]:
+        return {}
 
     wait = apg.Wait(4, clock)
     clock.now += 100  # a scan before the wait
@@ -808,8 +808,8 @@ async def test_the_mode_commit_retries_a_busy_lock_without_ending_other_backends
     async def confirm() -> None:
         confirmed.append(True)
 
-    async def ready() -> list[str]:
-        return []
+    async def ready() -> dict[str, str]:
+        return {}
 
     logged: list[str] = []
     await apg.commit_enforced(
@@ -892,8 +892,8 @@ async def test_the_mode_try_bounds_a_commit_that_never_answers(
     async def confirm() -> None:
         pass
 
-    async def ready() -> list[str]:
-        return []
+    async def ready() -> dict[str, str]:
+        return {}
 
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(
@@ -1001,8 +1001,8 @@ async def test_an_interrupt_waiting_for_the_mode_lock_leaves_recording(clock: _C
     async def confirm() -> None:
         pass
 
-    async def ready() -> list[str]:
-        return []
+    async def ready() -> dict[str, str]:
+        return {}
 
     with pytest.raises(cell_control.ForwardFatal) as fatal:
         await apg.commit_enforced(
@@ -1458,10 +1458,10 @@ async def test_a_mode_commit_refused_without_a_landed_try_says_recording(
     async def call(_self: Any, _path: str, _body: Any = None) -> dict[str, Any]:
         return {"cell": "first"}
 
-    async def ready(_self: Any) -> list[str]:
+    async def ready(_self: Any) -> dict[str, str]:
         if refused_before_any_try:
             raise Refused([Refusal("process p1", "runs with LOOM_CELL unset")])
-        return []
+        return {}
 
     async def confirm(_self: Any) -> None:
         pass

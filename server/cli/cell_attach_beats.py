@@ -98,23 +98,22 @@ def _decoded(text: str) -> dict[str, Any] | None:
 BOOTING = "still booting at the end of {until}"
 STALE_OPEN = (
     "still reports cell state 'open', a read from before prepare, at the end of {until}: "
-    "check its log for 'cell state: read failed' and that its LOOM_PG_DSN is this cell's "
-    "Postgres"
+    "check its log for 'cell state: read failed' or 'cell heartbeat failed' and that its "
+    "LOOM_PG_DSN is this cell's Postgres"
 )
 
 
 @dataclass
 class Verdict:
-    """What one read found: the refusals; the processes waited on (`booting`, each with
-    its refusal at the deadline, a template on `until`; `recording`, still reporting
-    `recording` after the commit; and `aging`, a stopped process that ran with
-    `LOOM_CELL` unset or another cell, or stopped before reporting it, each with what it
-    did); the live processes judged, their `keys_fp` values, and whether one reports SCIM
-    on."""
+    """What one read found: its refusals, the processes waited on, and the live ones."""
 
     refusals: list[Refusal] = field(default_factory=list)
+    # Id to its refusal at the deadline, a template on `until`.
     booting: dict[str, str] = field(default_factory=dict)
+    # Still reporting `recording` after the commit.
     recording: list[str] = field(default_factory=list)
+    # A stopped process with `LOOM_CELL` unset or another cell, or stopped before
+    # reporting it: id to what it did.
     aging: dict[str, str] = field(default_factory=dict)
     live: int = 0
     keys_fps: set[str] = field(default_factory=set)
@@ -286,8 +285,9 @@ async def _settle(
                 Refusal(
                     f"process {i}",
                     f"still reports cell state 'recording' at the end of {until}: check its "
-                    "log for 'cell state: read failed', that its LOOM_PG_DSN is this cell's "
-                    "Postgres and that its LOOM_TENANCY_MODE_CACHE_S is attach's",
+                    "log for 'cell state: read failed' or 'cell heartbeat failed', that its "
+                    "LOOM_PG_DSN is this cell's Postgres and that its "
+                    "LOOM_TENANCY_MODE_CACHE_S is attach's",
                 )
                 for i in verdict.recording
             ]
