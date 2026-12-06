@@ -411,21 +411,28 @@ def test_of_two_parser_rows_of_one_span_holding_a_line_the_later_one_holds_it() 
     assert _owner_for_test(rows, 30) is None
 
 
-async def test_a_parse_at_another_revision_than_the_compiler_tiers_places_no_line(intel) -> None:
+async def test_a_parse_at_another_revision_places_lines_only_where_the_tiers_agree(intel) -> None:
     """A test file the parser tier holds at another revision than the compiler tier keeps
-    the compiler tier's attribution: its lines may fall in other definitions there."""
+    the compiler tier's attribution when a definition both tiers name starts elsewhere in
+    the parse (an edit since the compiler ran moved its lines), and is re-placed when every
+    shared definition starts inside its parser span."""
     repo = _TeardownRepo()
     path = "src/tests/gtest_moved.cpp"
     repo.callers = {"sA": [_at(_edge("d1", "sA", "Moved_x_Test::~Moved_x_Test", path), 4)]}
     repo.parser = [
-        {**_parser("p1", "Moved::TearDown", path, 2, 6, "function"), "extent_commit": "c2"}
+        {**_parser("p1", "Moved::TearDown", path, 2, 6, "function"), "extent_commit": "c2"},
+        {**_parser("p2", "Moved::reset", path, 10, 14, "function"), "extent_commit": "c2"},
     ]
-    repo.compiled = [
-        {**_sym("d1", "Moved_x_Test::~Moved_x_Test", path, 4, 4), "extent_commit": "c1"}
-    ]
+    dtor = {**_sym("d1", "Moved_x_Test::~Moved_x_Test", path, 4, 4), "extent_commit": "c1"}
+    shifted = {**_sym("c2", "DB::Moved::reset", path, 7, 7), "extent_commit": "c1"}
+    repo.compiled = [dtor, shifted]
     [row] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
     assert row["must_run"] is True
     assert row["evidence"].startswith("Moved_x_Test::~Moved_x_Test ")
-    repo.compiled = [{**repo.compiled[0], "extent_commit": "c2"}]
+    repo.compiled = [dtor, {**shifted, "start_line": 10, "end_line": 10}]
     [same] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
     assert same["must_run"] is False
+    # a file no shared definition anchors keeps the compiler tier's attribution
+    repo.compiled = [dtor]
+    [alone] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
+    assert alone["must_run"] is True

@@ -811,7 +811,10 @@ teardown holds every such use, the innermost test or teardown holding a use deci
 function nested in a teardown or in a parser `test` definition, as a C++ test macro's body
 is, is that one's). A use inside a definition that is no teardown (the test body) is that
 definition's, and the row's `evidence` names it; a use no parser-tier row holds keeps the
-compiler tier's attribution, and the test stays a test.
+compiler tier's attribution, and the test stays a test. So does every use in a file the
+parser tier holds at another revision than the compiler tier, unless every definition both
+tiers name starts inside its parser span there and one at least does: an edit since the
+compiler ran can move the lines.
 
 A review brief names the first five `must_run` tests of this list, one per test, in its
 `tests` section's `run_first` row, and counts the `must_run` and the other test files it
