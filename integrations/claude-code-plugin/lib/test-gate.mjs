@@ -1310,9 +1310,11 @@ const ENDED = /^!{3,} .*(?:stopping after \d+ failures|Interrupted: ).* !{3,}$/;
 // Only spaces and tabs are read between a separator and `cd`: a line's end is
 // a separator itself, and a run of blank lines is then read once. Nor is a
 // line's end read between `cd` and its folder: a `cd` with no folder goes to
-// the home folder, and is a move with no directory.
+// the home folder, and is a move with no directory. A `cd` straight before a
+// separator is that move where it starts a command: the word at the end of
+// an argument is none (`ls /media/cd; pytest <file>`).
 const CD = /(?:^|[;&|(\n])[ \t]*cd[ \t]+([^\s;&|)]+)/g;
-const MOVE = /\b(?:cd|pushd|popd)(?=[\s;&|)]|$)/g;
+const MOVE = /\b(?:cd|pushd|popd)\s|(?:^|[;&|(\n])[ \t]*cd(?=[;&|)])/g;
 const unquoted = (word) => word.replace(/^["']|["']$/g, "");
 // pytest flags known to take no value. The word after any other flag written
 // without `=` may be its value (`--cov src`, `--rootdir sub`), not a path
