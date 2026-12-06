@@ -705,6 +705,11 @@ def test_a_heal_goes_on_after_the_last_path_it_healed() -> None:
     assert batches == [(["src/b.cpp", "src/c.cpp"], frozenset({"chunk"}))]
     last = repo.stamp_writes()[-1][2]
     assert (last["through"], last["languages"]) == ("src/c.cpp", ["cpp"])
+    # a pass the budget cuts before its first round keeps the path it had
+    repo.state["extractor_stamp"]["detail"] = json.dumps(last)
+    with patch("server.code.app.index.ingest_pass._rechunk_batch", return_value=(0, 0)):
+        _run(repo, stamp="s2", per_pass=2)
+    assert repo.stamp_writes()[-1][2]["through"] == "src/c.cpp"
 
 
 def test_an_edge_move_heals_chunk_edge_and_guard_and_a_parse_move_heals_everything() -> None:

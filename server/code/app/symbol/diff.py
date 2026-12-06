@@ -854,9 +854,9 @@ def place_lines(
     A prototype is placed by its parameter types, read off a row's `signature`, or off
     the parser tier's of the same definition (`signatures`, by the parser row's id in the
     row's `tier_ids`): a compiler-tier row's signature names no parameter. With `placing`
-    off no member line or prototype is placed; no line of a file in `held` is placed, and while any
-    file is held no prototype is placed: a held file may lack a row the running parser
-    writes, which would keep the prototype unplaced."""
+    off no member line or prototype is placed; no line of a file in `held` is placed, and
+    while any file is held no prototype is placed: a held file may lack a row the running
+    parser writes, which would keep the prototype unplaced."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
@@ -1205,11 +1205,12 @@ class _Functions:
     ) -> None:
         self.by_name: dict[str, list[dict[str, Any]]] = {}
         self.signatures = signatures
-        # the classes and structs a function may be a method of
+        # the classes and structs a function may be a method of, outside tests as the
+        # functions are: a test's scopes say nothing of the code under test
         self.classes = {
             str(r["qualified_name"])
             for r in [*definitions, *scopes]
-            if str(r.get("kind")) in ("class", "struct")
+            if str(r.get("kind")) in ("class", "struct") and not is_test_path(str(r["path"]))
         }
         # the scopes the index shows to be namespaces: one that holds a class or a struct
         # and is none itself, nor sits in one. A scope nothing shows either way may be a

@@ -1105,6 +1105,37 @@ def test_no_line_is_placed_on_the_rows_of_a_held_file(tmp_path: Path) -> None:
         assert bool(got.unmapped) == bool(held), held
 
 
+def test_a_test_files_class_shows_no_namespace(tmp_path: Path) -> None:
+    """A file-scope prototype is placed on a free function only; a scope is known to be a
+    namespace from the classes outside tests, as a test's functions are never read: a
+    test's nested class `a::Outer::Inner` does not make `a::Outer::f` free."""
+    path = "src/x.h"
+    before = "#pragma once\n\nvoid f(int v);\n"
+    after = before.replace("int v);", "int v = 0);")
+    *_, diff = _commits(tmp_path, path, before, after)
+    _, _, changes = _parse_unified_diff_full(diff)
+    f = {
+        "symbol_id": "sf",
+        "path": "src/x.cpp",
+        "qualified_name": "a::Outer::f",
+        "name": "f",
+        "signature": "(int v)",
+        "start_line": 1,
+        "end_line": 3,
+        "kind": "method",
+        "tier": "treesitter",
+    }
+
+    def inner(at: str) -> dict[str, Any]:
+        q = "a::Outer::Inner"
+        return {**f, "symbol_id": "si", "path": at, "qualified_name": q, "kind": "class"}
+
+    placed = place_lines([f, inner("src/y.cpp")], changes, new_side={path: []})
+    assert [r["qualified_name"] for r in placed.rows] == ["a::Outer::f"]
+    got = place_lines([f, inner("tests/x_test.cpp")], changes, new_side={path: []})
+    assert got.rows == [] and got.unmapped
+
+
 def test_no_prototype_is_placed_while_a_file_is_held(tmp_path: Path) -> None:
     """A held file may lack a row the running parser writes, or hold one that makes a
     name ambiguous: a registration prototype names a function any file may define, so it

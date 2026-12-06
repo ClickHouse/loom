@@ -584,9 +584,6 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     # a held file whose lines are all in functions holds nothing back
     assert await causes(member + inside, through="src/W.h", **cpp) == []
     assert await causes(member + inside, through="src/V.h", **cpp) == pending
-    # a line placed on nothing names the hold of a file the request only reads too, whose
-    # rows a prototype may be placed on, or that has no rows yet and may get one, but not
-    # of one outside the indexed prefixes
     loose = "diff --git a/src/W.h b/src/W.h\n--- a/src/W.h\n+++ b/src/W.h\n"
     loose += "@@ -40,1 +40,1 @@\n-int area(int x);\n+int area(int x = 0);\n"
 
@@ -597,6 +594,12 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     kept += "@@ -1,1 +1,1 @@\n-int z;\n+int z = 1;\n"
     assert await causes(loose + gone, through="src/W.h", **cpp) == ["unmapped_changes"]
     assert await causes(loose + kept, through="src/W.h", **cpp) == pending
+    # a stored brief lists paths, not what the diff did: a listed file it deletes waits
+    impact._SYMBOL_STAGE_CACHE.clear()
+    heal = {"target": extractor_stamp(), "stages": ["symbol"], "through": "src/W.h", **cpp}
+    repo = _ClassRepo(stamp="an older parser", detail=json.dumps(heal))
+    assert await impact.placement_held(repo, "o", "n", ["src/Z.cpp"])
+    assert not await impact.placement_held(repo, "o", "n", ["src/W.h"])
 
     async def named(files: list[str]) -> list[str]:
         impact._SYMBOL_STAGE_CACHE.clear()
@@ -605,6 +608,9 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
         out = await _impact(impact, repo, diff=loose, files=files, new_side_sha="c" * 40)
         return [c for c in out.causes if c in ("unmapped_changes", "placement_pending")]
 
+    # a line placed on nothing names the hold of a file the request only reads too, whose
+    # rows a prototype may be placed on, or that has no rows yet and may get one, but not
+    # of one outside the indexed prefixes
     monkeypatch.setattr(impact, "_indexed_prefixes", lambda org, ns: ("src/",))
     assert await named(["src/W.h"]) == ["unmapped_changes"]
     assert await named(["src/W.h", "src/g0.cpp"]) == pending

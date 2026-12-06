@@ -37,6 +37,7 @@ from server.code.app.index import pr_overlay as po
 from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
+from server.code.app.symbol.impact import STAGE_READ_TTL_S, placement_held
 from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.epistemic import CAUSE_PLACEMENT_PENDING
@@ -322,17 +323,10 @@ PLACEMENT_PENDING = "placement pending"
 _HELD_BUILD = f"code.impact:{CAUSE_PLACEMENT_PENDING}"
 
 
-def _stage_read_ttl() -> float:
-    """How long a stage read is kept, read at each `put` (impact imports this module)."""
-    from server.code.app.symbol.impact import STAGE_READ_TTL_S
-
-    return STAGE_READ_TTL_S
-
-
 # Stored briefs, by PR, merge commit and payload version, whose last build reported
 # `placement_pending`: served stale, unbuilt, on this replica for as long as a stage read
 # is kept (`impact.STAGE_READ_TTL_S`)
-_HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], bool] = TtlCache(_stage_read_ttl)
+_HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], bool] = TtlCache(STAGE_READ_TTL_S)
 
 
 async def _rebuild(
@@ -349,7 +343,6 @@ async def _rebuild(
     open PR's head or the merge commit), and store it in its place, at most once per row
     and version; docs/features/code-index/history-and-prs.md says when the stored one is
     served instead."""
-    from server.code.app.symbol.impact import placement_held
     from server.code.domain.index.repos import repo_for_namespace
 
     pr_number = int(stale.get("pr_number") or 0)
