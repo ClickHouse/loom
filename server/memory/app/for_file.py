@@ -780,13 +780,13 @@ async def _linked(
         trunks = [t for ns in input.extra_namespaces if (t := trunk_namespace(input.org, ns))]
         scope_tag = [t for t in input.tags if t.startswith("repo:")][:1]
         trunks = trunks or [t for t in [namespace_for_tags(input.org, scope_tag)] if t]
-        seen = await readable_namespaces(input.org, set(trunks)) if trunks else set()
-        if not seen:
+        if not trunks:
             return {}
         links = await code_links.for_paths(
-            input.org, sorted(seen), [path], namespaces=nss, states=list(code_change.STATE_RANK)
+            input.org, trunks, [path], namespaces=nss, states=list(code_change.STATE_RANK)
         )
         links = await current_links(input.org, links)
+        seen = await readable_namespaces(input.org, {a["code_namespace"] for a in links})
     except Exception as e:  # noqa: BLE001 — the links are additive; the files match stands
         degradations.partial("memory.for_file", "code_links_dropped", e)
         log.debug("memory.for_file: code links skipped: %s", e)
