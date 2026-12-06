@@ -41,9 +41,10 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertInput,
     KnowledgeUpsertOutput,
     _KnowledgeBulkDeleteResult,
+    _KnowledgeBulkEntry,
     _KnowledgeBulkEntryResult,
 )
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, source_fields
 from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
@@ -97,6 +98,19 @@ def authorship_of(*, agent: str, session_id: str, source_class: str | None) -> d
 
 
 _AUTHOR_COLUMNS = ("agent", "user_id", "session_id", "actor", "source_class")
+
+
+def folded_metadata(
+    body: KnowledgeAddInput | _KnowledgeBulkEntry | KnowledgeIngestInput,
+) -> dict[str, Any]:
+    """The `metadata` a write stores: `body`'s, with its `source_link` and
+    `source_modified_at` under their keys (`source_fields.fold`). Every later step of a
+    write reads them there: the lock on a sync's `source_*` keys, the document row and
+    each chunk row. A write that names neither keeps the metadata it gave, so it clears
+    a link an earlier write stored."""
+    return source_fields.fold(
+        body.metadata, source_link=body.source_link, source_modified_at=body.source_modified_at
+    )
 
 
 def _fresh_sha(input: KnowledgeAddInput) -> str:
@@ -382,6 +396,7 @@ async def handle_knowledge_upsert(
     """
     from server.knowledge.store import chunks as knowledge_repo
 
+    input = input.model_copy(update={"metadata": folded_metadata(input)})
     stamp = authorship(input)
     if author:
         stamp["actor"] = SYNC_WORKER_ACTOR
@@ -609,6 +624,7 @@ async def _prepare_document_add_rows(
 async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     from server.observability.otel import traced
 
+    input = input.model_copy(update={"metadata": folded_metadata(input)})
     author = authorship(input)
 
     embedder = get_embedder()
@@ -961,6 +977,8 @@ async def handle_knowledge_bulk_add(
     """One CH insert for documents, one for all chunks (across all entries).
     Chunking + embedding still per-doc per the configured policy."""
     author = authorship(input)
+    folded = [e.model_copy(update={"metadata": folded_metadata(e)}) for e in input.entries]
+    input = input.model_copy(update={"entries": folded})
 
     # One row per source per commit (`pg_documents.commit` refuses a repeat): refused
     # here, before anything is written.

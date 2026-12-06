@@ -131,7 +131,7 @@ from server.knowledge.app import extractors, private_sync, writes
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
-from server.knowledge.domain import access_list, convert, transcripts
+from server.knowledge.domain import access_list, convert, source_fields, transcripts
 from server.knowledge.domain.mcp_worker_source import worker_copied
 from server.knowledge.domain.sources import (
     GDRIVE_MIME_TYPES,
@@ -1598,9 +1598,12 @@ async def write_document(
     `source:<name>`, in a mirror `source-id:<id>` and, on a repository's trunk code
     namespace, its `repo:<id>`, class `imported`, with the source's kind and name, the
     item's id and revision and the conversion in its metadata, and the permission
-    list its turn read (`unread` outside a mirror). False, writing nothing, when
-    another writer took the address while the item was fetched: the check before the
-    fetch is seconds old by now."""
+    list its turn read (`unread` outside a mirror). The item's link at the store
+    (`webViewLink`) and its change time (`modifiedTime`) are the document's source link
+    and source date when a write would store them (`source_fields`); an item whose link
+    or revision is not one is written without. False, writing nothing, when another
+    writer took the address while the item was fetched: the check before the fetch is
+    seconds old by now."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
@@ -1631,6 +1634,8 @@ async def write_document(
         description=convert.description_of(content),
         tags=tags,
         metadata=metadata,
+        source_link=source_fields.stored_link(str(f.get("webViewLink") or "")),
+        source_modified_at=source_fields.stored_date(str(f.get("modifiedTime") or "")),
         original_bytes_b64=base64.b64encode(original).decode() if original else None,
         original_filename=str(f.get("name") or "") if original else "",
         blob_content_type=str(f.get("mimeType") or "") if original else "",

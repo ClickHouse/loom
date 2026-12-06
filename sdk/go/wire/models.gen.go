@@ -5368,6 +5368,8 @@ type KnowledgeAddInput struct {
 	Description      *string                     `json:"description,omitempty"`
 	Tags             *[]string                   `json:"tags,omitempty"`
 	Metadata         *map[string]json.RawMessage `json:"metadata,omitempty"`
+	SourceLink       Optional[string]            `json:"source_link,omitempty"`
+	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
 	OriginalBytesB64 Optional[string]            `json:"original_bytes_b64,omitempty"`
 	OriginalFilename *string                     `json:"original_filename,omitempty"`
 	BlobContentType  *string                     `json:"blob_content_type,omitempty"`
@@ -5436,12 +5438,14 @@ type KnowledgeBulkDeleteResult struct {
 
 // KnowledgeBulkEntry is a model used by Loom operations.
 type KnowledgeBulkEntry struct {
-	Content     string                      `json:"content"`
-	SourceURI   string                      `json:"source_uri"`
-	Title       *string                     `json:"title,omitempty"`
-	Description *string                     `json:"description,omitempty"`
-	Tags        *[]string                   `json:"tags,omitempty"`
-	Metadata    *map[string]json.RawMessage `json:"metadata,omitempty"`
+	Content          string                      `json:"content"`
+	SourceURI        string                      `json:"source_uri"`
+	Title            *string                     `json:"title,omitempty"`
+	Description      *string                     `json:"description,omitempty"`
+	Tags             *[]string                   `json:"tags,omitempty"`
+	Metadata         *map[string]json.RawMessage `json:"metadata,omitempty"`
+	SourceLink       Optional[string]            `json:"source_link,omitempty"`
+	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
 }
 
 // KnowledgeBulkEntryResult is a model used by Loom operations.
@@ -5712,6 +5716,8 @@ type KnowledgeIngestInput struct {
 	Description      *string                     `json:"description,omitempty"`
 	Tags             *[]string                   `json:"tags,omitempty"`
 	Metadata         *map[string]json.RawMessage `json:"metadata,omitempty"`
+	SourceLink       Optional[string]            `json:"source_link,omitempty"`
+	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
 	ExpectedRevision Optional[int64]             `json:"expected_revision,omitempty"`
 	AllowPartial     *bool                       `json:"allow_partial,omitempty"`
 	Options          *KnowledgeIngestOptions     `json:"options,omitempty"`
@@ -7001,6 +7007,8 @@ type KnowledgeUpsertInput struct {
 	Description      *string                     `json:"description,omitempty"`
 	Tags             *[]string                   `json:"tags,omitempty"`
 	Metadata         *map[string]json.RawMessage `json:"metadata,omitempty"`
+	SourceLink       Optional[string]            `json:"source_link,omitempty"`
+	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
 	OriginalBytesB64 Optional[string]            `json:"original_bytes_b64,omitempty"`
 	OriginalFilename *string                     `json:"original_filename,omitempty"`
 	BlobContentType  *string                     `json:"blob_content_type,omitempty"`
