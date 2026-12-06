@@ -303,17 +303,17 @@ stores its first 200 changed paths as rows; its `rows_total`, verdict and causes
 every changed path. The `rationale` section is never stored, so a read that does not
 serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled` with
 `rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs `rationale` in
-`sections` (or `sections` empty) on the standard or full tier. A brief one of whose
-reads raised is served and not stored, and the next read builds it again (the test home
-and the tests to run first are advice: a read of one that raised or was refused decides no
-verdict, though one that raised still keeps the brief unstored); so is an open PR's brief built without its diff,
-or from an overlay that was off (`overlay:error` when git could not read its diff), left
-a changed file unreached when its parse time was spent or its parse could not run here,
-or parsed another head. A parse of a file that raised or ran past its limits does the
-same on every build of that file, at an open PR's head and at a merged PR's parent
-alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
-the file, and an open PR's `overlay_note` counts it. A build that replaces a brief of an
-older version is tried once (below).
+`sections` (or `sections` empty) on the standard or full tier. A brief one of whose reads
+raised is served and not stored, and the next read builds it again (the test home and the
+tests to run first are advice: a read of one that raised or was refused decides no verdict,
+though one that raised still keeps the brief unstored); so is an open PR's brief built
+without its diff, or from an overlay that was off (`overlay:error` when git could not read
+its diff), left a changed file unreached when its parse time was spent or its parse could
+not run here, or parsed another head. A parse of a file that raised or ran past its limits
+does the same on every build of that file, at an open PR's head and at a merged PR's parent
+alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for the
+file, and an open PR's `overlay_note` counts it. A build that replaces a brief of an older
+version is tried once (below).
 
 A change to what a brief stores or how its verdict reads it raises the payload version
 (`v` in the payload). A stored brief of the current version is served as it was built.
