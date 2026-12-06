@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -516,41 +516,56 @@ def filter_sessions(
     return ordered, sum(1 for f in matched if f.is_active(current))
 
 
-def build_extraction_messages(
-    session: LocalSession,
-    redact_fn: Callable[[str, int], str] | None = None,
-    *,
-    after_msg_id: str = "",
+# One `memory.set_from_messages` window, as the plugins send a session's turns: at
+# most this many user and assistant turns, each cut to `_MSG_CHARS`, and at most
+# `_WINDOW_CHARS` characters in all.
+_WINDOW_TURNS = 200
+_MSG_CHARS = 6000
+_WINDOW_CHARS = 120_000
+_MIN_TEXT_BYTES = 40
+
+
+def extraction_windows(turns: Sequence[ExportTurn]) -> list[list[ExportTurn]]:
+    """`turns` cut, in order, into runs whose user and assistant turns fit one
+    extraction window. Tool turns ride in the run they fall in; every turn is in
+    exactly one run, so a run's last turn can mark where its window ends."""
+    windows: list[list[ExportTurn]] = []
+    current: list[ExportTurn] = []
+    said = chars = 0
+    for t in turns:
+        size = min(len(t.content), _MSG_CHARS) if t.role in ("user", "assistant") else 0
+        if size and current and (said == _WINDOW_TURNS or chars + size > _WINDOW_CHARS):
+            windows.append(current)
+            current, said, chars = [], 0, 0
+        current.append(t)
+        if size:
+            said += 1
+            chars += size
+    if current:
+        windows.append(current)
+    return windows
+
+
+def window_messages(
+    window: Sequence[ExportTurn], redact_fn: Callable[[str, int], str] | None = None
 ) -> list[dict[str, str]]:
-    """Bounded `memory.set_from_messages` messages, as the plugins' `sessionMemoryBody`
-    builds, of the whole session or of the turns after `after_msg_id`."""
-    turns = list(session.turns)
-    ids = [t.msg_id for t in turns]
-    if after_msg_id in ids:
-        turns = turns[ids.index(after_msg_id) + 1 :]
-    said = [t for t in turns if t.role in ("user", "assistant")][-200:]
-    if len(said) < 2:
+    """The window's `memory.set_from_messages` messages, or [] when it is too
+    little to extract: under two turns, no user turn, or under 40 bytes of text
+    without image lines, as the plugins' `sessionMemoryBody` judges it."""
+    said = [t for t in window if t.role in ("user", "assistant")]
+    if len(said) < 2 or not any(t.role == "user" for t in said):
         return []
-    # The plugins' `textBytes`: what was said, before any cut, without image lines.
     said_bytes = sum(
         len("\n".join(ln for ln in t.content.split("\n") if not _IMAGE_LINE_RE.match(ln)).encode())
         for t in said
     )
-    if said_bytes < 40:
+    if said_bytes < _MIN_TEXT_BYTES:
         return []
     msgs: list[dict[str, str]] = []
     for t in said:
-        text = redact_fn(t.content, 6000) if redact_fn is not None else t.content[:6000]
+        text = redact_fn(t.content, _MSG_CHARS) if redact_fn else t.content[:_MSG_CHARS]
         entry: dict[str, str] = {"role": t.role, "content": text}
         if t.ts is not None:
             entry["timestamp"] = t.ts.isoformat()
         msgs.append(entry)
-    total_chars = sum(len(m["content"]) for m in msgs)
-    start = 0
-    while total_chars > 120_000 and len(msgs) - start > 2:
-        total_chars -= len(msgs[start]["content"])
-        start += 1
-    msgs = msgs[start:]
-    if len(msgs) < 2 or not any(m["role"] == "user" for m in msgs):
-        return []
     return msgs

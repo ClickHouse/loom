@@ -264,12 +264,17 @@ names the matched projects and asks before sending (`--yes` skips the question).
 - A session whose thread already holds turns under another agent, as one the plugin
   logged does, is skipped: the plugin extracted it at its end.
 - A file written in the last five minutes is skipped as a session that may still run.
-- Each imported session is handed to `memory.set_from_messages(defer=true)` once,
-  unless `memory.extraction_status` shows a batch for it under any agent; its facts
-  carry `import:local-session` and `project:<folder name>` tags. The session's last
-  turn is written only after that call succeeds, so a rerun after a failure queues it,
-  a rerun of a finished session queues nothing, and turns a session gained after its
-  import are queued on the next run.
+- The turns are handed to `memory.set_from_messages(defer=true)` in windows the size
+  the plugins send (up to 200 turns and 120,000 characters); the facts carry
+  `import:local-session` and `project:<folder name>` tags. A window's last turn is
+  written, marked in its metadata, only after the window is queued, and a rerun
+  resumes after the newest marked turn: a window whose queueing failed is queued
+  again, a finished session queues nothing, and turns a session gained after its
+  import are queued in new windows. A window queued whose last write then failed is
+  queued again too.
+- A session with a batch under another agent in `memory.extraction_status` (the
+  plugin queues one even while recording is off; the queue keeps 30 days) is
+  imported without extraction.
 - Each session goes into its own thread, the id the plugins log it under, so
   `--thread-id` is refused with `--project`.
 

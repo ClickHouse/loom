@@ -17,12 +17,13 @@ import pytest
 from server.cli import main as cli_main
 from server.cli._local_sessions import (
     SessionFile,
-    build_extraction_messages,
+    extraction_windows,
     filter_sessions,
     find_local_sessions,
     format_discovery_table,
     load_session,
     summarize_projects,
+    window_messages,
 )
 
 # Session files the tests write are dated well before "now", so none reads as a
@@ -332,6 +333,7 @@ class _FakeServer:
         self.extracts: list[dict[str, Any]] = []
         self.status_requests: list[dict[str, Any]] = []
         self.stored: dict[str, list[str]] = {}  # agent -> msg_ids stored, oldest first
+        self.metadata: dict[str, dict[str, Any]] = {}  # msg_id -> its metadata
         self.queued: list[dict[str, Any]] = []
         self.import_reason = ""  # "deleted" or "logging_disabled" refuses every turn
         self.fail_extract = False
@@ -351,8 +353,11 @@ class _FakeServer:
                 else self.stored.get(agent, [])
             )
             out: dict[str, Any] = {"found": bool(ids), "msg_count": len(ids)}
-            if body.get("include_messages") and ids:
-                out["messages"] = [{"msg_id": ids[-1]}]
+            if body.get("include_messages"):
+                newest = list(reversed(ids))[: body["limit"]]
+                out["messages"] = [
+                    {"msg_id": i, "metadata": self.metadata.get(i, {})} for i in newest
+                ]
             return _resp(out)
         if op == "conversation.import":
             self.imports.append(body)
@@ -364,6 +369,7 @@ class _FakeServer:
             if body["msg_id"] in mine:
                 return _resp({"stored": True, "reason": "duplicate"})
             mine.append(body["msg_id"])
+            self.metadata[body["msg_id"]] = body.get("metadata", {})
             return _resp({"stored": True, "reason": ""})
         if op == "memory.extraction_status":
             self.status_requests.append(body)
@@ -506,9 +512,10 @@ def test_turns_a_session_gained_after_its_import_are_extracted(
     assert len(server.extracts) == 2
 
 
-def test_a_failed_last_write_after_queueing_extracts_nothing_more(
+def test_a_window_whose_last_write_failed_is_queued_again(
     tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The narrow case the window mark cannot tell apart from a failed POST."""
     _claude_fixture(tmp_path)
     server.fail_import_of = "a-1"
     assert _run(monkeypatch, "--yes") == 6
@@ -516,8 +523,81 @@ def test_a_failed_last_write_after_queueing_extracts_nothing_more(
 
     server.fail_import_of = ""
     assert _run(monkeypatch, "--yes") == 0
-    assert len(server.extracts) == 1
-    assert server.stored == {"ingest-cli": ["u-2", "a-1"]}
+    assert len(server.extracts) == 2
+    assert server.metadata["a-1"] == {"import_window_end": True}
+
+
+def _long_session(base: Path, turns: int) -> Path:
+    path = base / ".claude" / "projects" / "-tmp-my-app" / "sess-long.jsonl"
+    start = datetime(2026, 10, 1, tzinfo=UTC)
+    _write_jsonl(
+        path,
+        [
+            {
+                "type": "user" if i % 2 == 0 else "assistant",
+                "sessionId": "sess-long",
+                "cwd": "/tmp/my-app",
+                "uuid": f"t{i:03d}",
+                "timestamp": (start + timedelta(seconds=i)).isoformat(),
+                "message": {"content": f"turn {i} of the long session about caching"},
+            }
+            for i in range(turns)
+        ],
+    )
+    return path
+
+
+def test_a_long_session_is_extracted_in_windows(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _long_session(tmp_path, 450)
+    server.fail_extract = False
+    calls = {"n": 0}
+    real = server.urlopen
+
+    def fail_second_window(req: Any, timeout: float = 15) -> Any:
+        if req.full_url.endswith("/memory.set_from_messages"):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
+        return real(req, timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_second_window)
+    assert _run(monkeypatch, "--yes") == 6
+    assert [len(e["messages"]) for e in server.extracts] == [200]
+
+    # The rerun resumes at the window whose queueing failed.
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    assert _run(monkeypatch, "--yes") == 0
+    sent = [m["content"] for e in server.extracts for m in e["messages"]]
+    assert [len(e["messages"]) for e in server.extracts] == [200, 200, 50]
+    assert sent == [f"turn {i} of the long session about caching" for i in range(450)]
+    assert server.stored["ingest-cli"] == [f"t{i:03d}" for i in range(450)]
+
+
+def test_a_grown_session_the_plugin_extracts_is_not_extracted(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With recording off the plugin logs no turns but queues every window of the
+    session, the turns it gained later included."""
+    path = _claude_fixture(tmp_path)
+    server.queued = [{"agent": "claude-code", "session_id": "sess-claude-1", "status": "done"}]
+    assert _run(monkeypatch, "--yes") == 0
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows += [
+        {
+            "type": kind,
+            "sessionId": "sess-claude-1",
+            "uuid": f"later-{i}",
+            "timestamp": f"2026-10-03T09:00:0{i}Z",
+            "message": {"content": f"a later {kind} turn about rotation"},
+        }
+        for i, kind in enumerate(("user", "assistant"))
+    ]
+    _write_jsonl(path, rows)
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.extracts == []
+    assert server.stored["ingest-cli"] == ["u-2", "a-1", "later-0", "later-1"]
 
 
 def test_thread_id_is_refused_with_project(
@@ -537,7 +617,7 @@ def test_a_rerun_after_a_failed_extraction_queues_it(
     _claude_fixture(tmp_path)
     server.fail_extract = True
     assert _run(monkeypatch, "--yes") == 6
-    assert server.stored == {"ingest-cli": ["u-2"]}  # the last turn waits
+    assert server.stored == {"ingest-cli": ["u-2"]}  # the window's last turn waits
 
     server.fail_extract = False
     assert _run(monkeypatch, "--yes") == 0
@@ -630,7 +710,7 @@ def test_dry_run_needs_no_namespace_or_server(
     )
     assert cli_main() == 0
     out = capsys.readouterr().out
-    assert "would ingest 2 turns across 1 session(s) (up to 1 to extraction)" in out
+    assert "would ingest 2 turns across 1 session(s) (up to 1 extraction call(s))" in out
 
 
 def test_security_and_edge_case_hardening(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -667,7 +747,8 @@ def test_security_and_edge_case_hardening(tmp_path: Path, monkeypatch: pytest.Mo
     [f] = _find(tmp_path)
     sess = load_session(f)
     assert sess is not None
-    assert sum(len(m["content"]) for m in build_extraction_messages(sess)) <= 120_000
+    for window in extraction_windows(sess.turns):
+        assert sum(len(m["content"]) for m in window_messages(window)) <= 120_000
 
     # An empty --project, and --project with --file, are refused.
     monkeypatch.setenv("HOME", str(tmp_path))

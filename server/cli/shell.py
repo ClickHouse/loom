@@ -8,7 +8,7 @@ import argparse
 import hashlib
 import sys
 import urllib.error
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -24,7 +24,7 @@ from server.cli._client import (
 from server.cli._paths import write_private
 
 if TYPE_CHECKING:
-    from server.cli._local_sessions import LocalSession, SessionFile
+    from server.cli._local_sessions import SessionFile
     from server.cli._transcript_exports import ExportTurn
 
 
@@ -403,6 +403,7 @@ def _import_turns(
     thread_id: str,
     token: str,
     tally: _ImportTally,
+    metadata: dict[str, Any] | None = None,
 ) -> int:
     """POST each turn to `conversation.import` with its own `ts`, redacted first.
 
@@ -423,6 +424,8 @@ def _import_turns(
             "content": redact_head(turn.content, token=token),
             "source_class": "imported",
         }
+        if metadata:
+            body["metadata"] = metadata
         if turn.ts is not None:
             body["ts"] = turn.ts.isoformat()
         code, resp = _post_conversation_turn(
@@ -465,8 +468,8 @@ def _confirm_local_import(files: list[SessionFile], extract_count: int, yes: boo
     for source, project in projects:
         print(f"  {source:<11}  {sanitize_display_title(project)}")
     print(
-        f"Up to {extract_count} of them go to memory extraction (calls the model); "
-        "a session already captured or already queued is skipped."
+        f"Up to {extract_count} memory extraction call(s) (each calls the model); "
+        "a session already captured or already extracted is skipped."
     )
     if yes:
         return 0
@@ -509,9 +512,15 @@ def _post_op(
     return (6 if status else 7), {}
 
 
+# The metadata key on the turn that closes an extraction window of a local import.
+# The turn is written only once its window is queued, so this agent's newest marked
+# turn is where the next run resumes.
+_WINDOW_END = "import_window_end"
+
+
 def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, int, int, str]:
     """`(exit code, turns under every agent, turns under this agent, the msg_id of
-    this agent's newest stored turn or '')`."""
+    this agent's newest turn that closed an extraction window, or '')`."""
     code, every = _post_op(
         run,
         "conversation.get",
@@ -528,20 +537,28 @@ def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, int, int, str]:
             "thread_id": thread_id,
             "include_messages": True,
             "order": "desc",
-            "limit": 1,
+            "limit": 1000,
         },
         f"reading thread {thread_id}",
     )
     raw = own.get("messages")
-    newest: list[Any] = raw if isinstance(raw, list) else []
-    first = newest[0] if newest and isinstance(newest[0], dict) else {}
-    newest_id = str(first.get("msg_id") or "")
-    return code, int(every.get("msg_count") or 0), int(own.get("msg_count") or 0), newest_id
+    messages: list[Any] = raw if isinstance(raw, list) else []
+    marked = next(
+        (
+            str(m.get("msg_id") or "")
+            for m in messages
+            if isinstance(m, dict)
+            and isinstance(m.get("metadata"), dict)
+            and m["metadata"].get(_WINDOW_END)
+        ),
+        "",
+    )
+    return code, int(every.get("msg_count") or 0), int(own.get("msg_count") or 0), marked
 
 
-def _extraction_queued(run: _LocalRun, session_id: str) -> tuple[int, bool]:
-    """Whether any agent's batch for `session_id` is queued or done (a failed one is
-    not). The queue keeps a batch for 30 days, so this guards the recent ones only."""
+def _extracted_by_another_agent(run: _LocalRun, session_id: str) -> tuple[int, bool]:
+    """Whether another agent, such as the plugin with recording off, has a batch
+    for `session_id` queued or done. The queue keeps a batch for 30 days."""
     code, resp = _post_op(
         run,
         "memory.extraction_status",
@@ -556,29 +573,32 @@ def _extraction_queued(run: _LocalRun, session_id: str) -> tuple[int, bool]:
     )
     raw = resp.get("batches")
     batches: list[Any] = raw if isinstance(raw, list) else []
-    return code, any(isinstance(b, dict) and b.get("status") != "failed" for b in batches)
+    return code, any(
+        isinstance(b, dict)
+        and b.get("status") != "failed"
+        and b.get("agent") != run.identity["agent"]
+        for b in batches
+    )
 
 
 def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
-    """Import one session's turns and queue their extraction once.
+    """Import one session's turns and queue each extraction window once.
 
-    The session's last turn is written only after its extraction is queued, so a
-    stored last turn records that the session was handled, and a rerun of a
-    finished session queues nothing. With no batch for the session in the queue
-    (none yet, or the POST failed), the whole session is queued; with one, only
-    the turns after those an earlier run stored, as when the session went on
-    after it was imported. A last-turn write that fails after the queueing leaves
-    the queue's batch, kept 30 days, as the only record.
+    The turns go in windows the size the plugins send. A window's last turn is
+    written, marked, only after the window is queued, so a rerun resumes after the
+    newest marked turn: a window whose queueing failed is queued again, a finished
+    session queues nothing, and turns the session gained after its import are
+    queued in new windows. A window queued whose last write then failed is queued
+    again on the rerun.
     """
-    from server.cli._local_sessions import load_session
+    from server.cli._local_sessions import extraction_windows, load_session, window_messages
     from server.cli._transcript_exports import redact_head
 
     sess = load_session(file)
     if sess is None:
         return 0
     thread_id = file.session_id
-    *head, last = sess.turns
-    code, every, own, newest_id = _thread_state(run, thread_id)
+    code, every, own, marked = _thread_state(run, thread_id)
     if code != 0:
         return code
     if every > own:
@@ -586,8 +606,15 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
         # it at its end: a second copy would only pay for the same facts again.
         run.captured += 1
         return 0
+    ids = [t.msg_id for t in sess.turns]
+    pending = sess.turns[ids.index(marked) + 1 :] if marked in ids else sess.turns
+    if not pending:
+        return 0
+    code, elsewhere = _extracted_by_another_agent(run, thread_id)
+    if code != 0:
+        return code
 
-    def write(turns: list[ExportTurn]) -> int:
+    def write(turns: Sequence[ExportTurn], metadata: dict[str, Any] | None = None) -> int:
         return _import_turns(
             turns,
             base=run.base,
@@ -596,53 +623,38 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
             thread_id=thread_id,
             token=run.token,
             tally=run.tally,
+            metadata=metadata,
         )
 
-    before = (run.tally.written, run.tally.duplicates)
-    code = write(head)
-    if code != 0 or run.tally.logging_disabled:
-        return code
-    new_head = run.tally.written - before[0]
-    # Some of the session is stored: not every turn was past retention.
-    live = new_head > 0 or run.tally.duplicates > before[1] or own > 0
-    if live and newest_id != last.msg_id:
-        code = _queue_extraction(
-            run,
-            sess,
-            redact=lambda s, m: redact_head(s, m, token=run.token),
-            stored_until=newest_id if own > 0 else "",
-        )
-        if code != 0:
-            return code  # the last turn stays unwritten, so a rerun queues it
-    code = write([last])
-    if run.tally.written > before[0]:
+    written_before = run.tally.written
+    for window in extraction_windows(pending):
+        *head, last = window
+        before = (run.tally.written, run.tally.duplicates)
+        code = write(head)
+        if code != 0 or run.tally.logging_disabled:
+            return code
+        # Some of the window is stored: not every turn was past retention.
+        live = run.tally.written > before[0] or run.tally.duplicates > before[1]
+        msgs = window_messages(window, lambda s, m: redact_head(s, m, token=run.token))
+        if msgs and live and not elsewhere:
+            code = _queue_window(run, file, msgs)
+            if code != 0:
+                return code  # the window's last turn stays unwritten: a rerun queues it
+        code = write([last], {_WINDOW_END: True})
+        if code != 0 or run.tally.logging_disabled:
+            return code
+    if run.tally.written > written_before:
         run.sessions_written += 1
-    return code
+    return 0
 
 
-def _queue_extraction(
-    run: _LocalRun, sess: LocalSession, *, redact: Callable[[str, int], str], stored_until: str
-) -> int:
-    """Queue the session's extraction, or, when the queue holds a batch for it
-    already, that of the turns after `stored_until` (the newest an earlier run stored)."""
-    from server.cli._local_sessions import build_extraction_messages
-
-    thread_id = sess.file.session_id
-    code, queued = _extraction_queued(run, thread_id)
-    if code != 0:
-        return code
-    if queued and not stored_until:
-        return 0  # queued by the plugin, or by an import whose last write failed
-    msgs = build_extraction_messages(sess, redact, after_msg_id=stored_until if queued else "")
-    if not msgs:
-        return 0
-    file = sess.file
+def _queue_window(run: _LocalRun, file: SessionFile, msgs: list[dict[str, str]]) -> int:
     code, _ = _post_op(
         run,
         "memory.set_from_messages",
         {
             **run.identity,
-            "session_id": thread_id,
+            "session_id": file.session_id,
             "messages": msgs,
             "extra_tags": [
                 f"source:{file.source}",
@@ -652,7 +664,7 @@ def _queue_extraction(
             "observation_date": file.ended_at.strftime("%Y-%m-%d") if file.ended_at else "",
             "defer": True,
         },
-        f"queueing extraction of {thread_id}",
+        f"queueing extraction of {file.session_id}",
     )
     if code == 0:
         run.extracted += 1
@@ -662,10 +674,11 @@ def _queue_extraction(
 def _ingest_local_sessions(args: argparse.Namespace, token: str) -> int:
     """Import the local Claude Code / Codex sessions of the `--project` projects."""
     from server.cli._local_sessions import (
-        build_extraction_messages,
+        extraction_windows,
         filter_sessions,
         find_local_sessions,
         load_session,
+        window_messages,
     )
     from server.cli._transcript_exports import sanitize_display_title
 
@@ -704,12 +717,12 @@ def _ingest_local_sessions(args: argparse.Namespace, token: str) -> int:
     for f in selected:
         sess = load_session(f)
         turn_counts[f.path] = len(sess.turns) if sess else 0
-        if sess is not None and build_extraction_messages(sess):
-            extract_count += 1
+        if sess is not None:
+            extract_count += sum(1 for w in extraction_windows(sess.turns) if window_messages(w))
     if args.dry_run:
         print(
             f"would ingest {sum(turn_counts.values())} turns across {len(selected)} session(s) "
-            f"(up to {extract_count} to extraction)"
+            f"(up to {extract_count} extraction call(s))"
         )
         for f in selected:
             print(
