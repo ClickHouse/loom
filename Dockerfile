@@ -105,8 +105,8 @@ ENV PATH=/usr/local/node/bin:$PATH
 # fixed CVE the release scan refuses, so a pinned npm replaces it: this one bundles no
 # cross-spawn. The server still runs `npm ci` (the TypeScript tier). A new NPM_VERSION
 # needs the sha256 of its registry tarball too. Scorecard flags any `npm install`, even
-# of a checked tarball, so it is unpacked into lib/node_modules/npm, where the Node
-# tarball's bin/npm and bin/npx link; it bundles its own dependencies.
+# of a checked tarball, so the step unpacks the tarball, which bundles npm's
+# dependencies, into lib/node_modules/npm, where Node's bin/npm and bin/npx point.
 ARG NPM_VERSION=11.21.3
 ARG NPM_SHA256=ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514
 RUN curl -fsSL --connect-timeout 20 --retry 5 --retry-all-errors --retry-delay 3 "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" -o /tmp/npm.tgz \
