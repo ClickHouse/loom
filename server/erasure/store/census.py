@@ -943,8 +943,6 @@ async def worker_source_residue(
 ) -> int:
     """An owner's worker rows in every namespace, counted raw with sequential
     consistency, so a namespace the erasure's listing missed still counts."""
-    from server.core.ch import sequential_reads
-
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM loom.knowledge_sources WHERE {worker_owner_rows(before)}",
@@ -1180,7 +1178,7 @@ async def _owned_on_first_page(bucket: str, org: str, namespace: str) -> int:
 async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
     """Offline restore purges all account and connected-source history in this deployment;
     worker rows are counted too, so the census cannot pass while worker history exists."""
-    from server.core.ch import sequential_reads, set_query_tag
+    from server.core.ch import set_query_tag
 
     set_query_tag("erasure.connected_accounts.restore")
     client = ch or _default_client()
