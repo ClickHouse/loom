@@ -376,19 +376,22 @@ async def test_saving_a_turn_another_agent_also_logged_indexes_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shared_prefix", [0, 240, 2048], ids=["distinct", "240", "2048"])
 async def test_saving_a_turn_whose_key_another_agent_indexes_differently_conflicts(
-    agent,
+    agent, shared_prefix: int
 ) -> None:
     """A msg_id is unique per agent only. When a peer's different turn holds the
     shared embedding row, saving this agent's turn refuses with 409 rather than
-    replace the peer's vector."""
+    replace the peer's vector, also when the two turns share the first 240 or
+    2,048 characters, the cuts an embedding row's excerpt holds."""
     from loom.errors import LoomError
 
     tid = f"thr-{uuid.uuid4().hex[:6]}"
     mid = uuid.uuid4().hex
     nonce = uuid.uuid4().hex[:10]
-    mine = f"tapir mine {nonce}"
-    await _log_under_two_agents(agent, tid, mid, mine, f"tapir peer {nonce}")
+    head = (f"tapir {nonce} " + "shared opening words " * 120)[:shared_prefix]
+    mine = f"{head}tapir mine {nonce}"
+    await _log_under_two_agents(agent, tid, mid, mine, f"{head}tapir peer {nonce}")
 
     with pytest.raises(LoomError) as e:
         await agent.call(

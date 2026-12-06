@@ -1445,6 +1445,13 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
     s18 = redact_secrets("password: 'abc\n  def'\nnext: ok")
     assert "abc" not in s18 and "def" not in s18
     assert "next: ok" in s18
+    # Prose on the next line that ends in an unrelated quote is not the value's close.
+    for q in ('"', "'"):
+        s19 = redact_secrets(f"password={q}<your password>\nThen it printed done{q}")
+        assert "<your password>" not in s19
+        assert f"Then it printed done{q}" in s19
+        s20 = redact_secrets(f'token={q}unclosed\nthe tool said "ok"{q}')
+        assert f'the tool said "ok"{q}' in s20
 
 
 def test_max_timestamp_followed_by_undated_reply_in_zip_and_large_tree_perf(

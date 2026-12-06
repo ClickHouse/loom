@@ -336,12 +336,10 @@ class StoredEmbedding(BaseModel):
     # whose ORDER BY (org, namespace, embedding_model, thread_id, msg_id) omits agent.
     key_current: int = 0
     key_foreign: int = 0
-    # Another agent's live row under this key that holds a different turn. Two
-    # agents that logged the identical turn share one row, which is no conflict;
-    # the row matches at either excerpt length, as the peer reconcile does. A peer's
-    # different turn that is exactly this turn's first 240 characters under the
-    # same msg_id reads as the same turn too: msg_ids are client-chosen, and that
-    # collision is accepted rather than refusing every pre-upgrade shared turn.
+    # Another agent's live row under this key whose agent holds no live copy of this
+    # exact turn (role and whole content) in loom.conversations. Two agents that
+    # logged the identical turn share one row, which is no conflict; the row's
+    # excerpt never decides it, since different turns can share any prefix.
     key_other_agent: int = 0
 
 
@@ -354,11 +352,13 @@ async def embedding_state(
     *,
     user_id: str,
     embedding_model: str,
-    excerpt: str,
+    role: str,
+    content: str,
     ch: _CHClient | None = None,
 ) -> StoredEmbedding:
     """Whether the message has an embedding row under `embedding_model`, and how
-    many of its live rows still lack the saved flag or the owner."""
+    many of its live rows still lack the saved flag or the owner. `role` and
+    `content` are the turn this agent holds under the key."""
     ch = ch or _default_client()
     with own_write_reads():
         row = await ch.query_one(
@@ -374,8 +374,12 @@ async def embedding_state(
                            AND user_id NOT IN ('-', '', {uid:String})) AS key_foreign,
                    countIf(agent != {agent:String} AND tombstoned_at IS NULL
                            AND embedding_model = {model:String}
-                           AND content_excerpt NOT IN ({excerpt:String},
-                               substringUTF8({excerpt:String}, 1, {short:UInt32})))
+                           AND agent NOT IN (
+                               SELECT agent FROM loom.conversations
+                               WHERE org = {org:String} AND namespace = {ns:String}
+                                 AND thread_id = {tid:String} AND msg_id = {mid:String}
+                                 AND tombstoned_at IS NULL AND role = {role:String}
+                                 AND lower(hex(SHA256(content))) = {sha:String}))
                            AS key_other_agent,
                    maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts
             FROM loom.conversation_embeddings FINAL
@@ -390,9 +394,9 @@ async def embedding_state(
                 "mid": msg_id,
                 "uid": user_id,
                 "model": embedding_model,
-                "excerpt": excerpt,
-                # A row an earlier build wrote holds the shorter cut.
-                "short": _SHORT_EXCERPT_CHARS,
+                "role": role,
+                # A digest keeps a long turn out of the query parameters.
+                "sha": hashlib.sha256(content.encode()).hexdigest(),
             },
         )
     if not row:
