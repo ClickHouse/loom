@@ -1,0 +1,99 @@
+"""`at_commit` on code.edit_context: the `path:line` and `path:symbol` names a caller read
+at an older commit, such as a merged pull request's merge commit, as names at the indexed
+head.
+
+A file renamed since is read at its new path. A line moves by the lines the changes above
+it added and removed; a line the head rewrote or removed lands in what replaced it and is
+flagged `changed_since_at`. One `git diff --name-status` of the range places the files, and
+one `-U0` diff of each named file that changed places its lines. A file the head no longer
+holds keeps its name, which then resolves nothing; a file the commit does not hold is
+refused (422)."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from server.code.app import at_commit
+from server.code.app.index import gitrepo
+from server.code.app.spans import code_span
+from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
+from server.code.domain.lines_since import Hunk, hunks, placed
+from server.core.errors import ValidationError
+
+# One file's diff read to place its lines; a cut diff cannot place them.
+# not a setting: a bound on one git read, not a tunable
+_FILE_DIFF_BYTES = 16 * 1024 * 1024
+
+
+def _path_of(name: str) -> tuple[str, str, int] | None:
+    """(path, the symbol, the line) of a `path:symbol` (line 0) or a `path:line` (symbol
+    '')."""
+    loc = _parse_location(name)
+    if loc:
+        return loc[0], "", loc[1]
+    file_symbol = _parse_file_symbol(name)
+    return (*file_symbol, 0) if file_symbol else None
+
+
+async def names_at_head(
+    at: at_commit.AtCommit, names: list[str], *, op: str
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """(each of `names` as the head reads it, a row {name, at_head, changed_since_at} for
+    each one that differs at the head; `at_head` is '' for a file the head no longer
+    holds)."""
+    spelled = {name: parts for name in names if (parts := _path_of(name))}
+    if not at.past or not spelled:
+        return list(names), []
+    with code_span(f"{op.removeprefix('code.')}.at_lines", seeds=len(spelled)):
+        try:
+            records = await gitrepo.name_status_renamed(at.git_dir, at.sha, at.head)
+        except gitrepo.GitError as e:
+            raise at_commit.retry(op, f"git did not diff {at.sha[:12]}..{at.head[:12]}") from e
+        since = {old: (status, new) for status, old, new in records}
+        for path, _, _ in spelled.values():
+            if since.get(path, ("",))[0] == "A":
+                raise ValidationError(f"{op}: at_commit {at.sha[:12]} does not hold {path}")
+        lined = list(
+            dict.fromkeys(
+                path
+                for path, _, line in spelled.values()
+                if line and since.get(path, ("D",))[0] != "D"
+            )
+        )
+        diffs = await asyncio.gather(*(_hunks(at, path, since[path][1], op) for path in lined))
+    blocks = dict(zip(lined, diffs, strict=True))
+    out, moved = [], []
+    for name in names:
+        parts = spelled.get(name)
+        if parts is None or parts[0] not in since:
+            out.append(name)
+            continue
+        path, local, line = parts
+        status, head_path = since[path]
+        if status == "D":
+            out.append(name)
+            moved.append({"name": name, "at_head": "", "changed_since_at": True})
+            continue
+        changed = False
+        if line:
+            line, changed = placed(blocks[path], line)
+        at_head = f"{head_path}:{local or line}"
+        out.append(at_head)
+        if at_head != name or changed:
+            moved.append({"name": name, "at_head": at_head, "changed_since_at": changed})
+    return out, moved
+
+
+async def _hunks(at: at_commit.AtCommit, path: str, head_path: str, op: str) -> list[Hunk]:
+    try:
+        text, cut = await gitrepo.file_diff(
+            at.git_dir, at.sha, path, at.head, head_path, max_bytes=_FILE_DIFF_BYTES
+        )
+    except gitrepo.GitError as e:
+        raise at_commit.retry(op, f"git did not diff {path} since {at.sha[:12]}") from e
+    if cut:
+        raise ValidationError(
+            f"{op}: the change to {path} since {at.sha[:12]} is too large to place"
+        )
+    return hunks(text)

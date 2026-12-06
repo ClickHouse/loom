@@ -1285,6 +1285,7 @@ type CodeEditContextInput struct {
 	Clues                *[]string `json:"clues,omitempty"`
 	Names                *[]string `json:"names,omitempty"`
 	IncludeRelatedSource *bool     `json:"include_related_source,omitempty"`
+	AtCommit             *string   `json:"at_commit,omitempty"`
 }
 
 // CodeEditContextOutput is the response from code.edit_context.
@@ -2529,6 +2530,7 @@ type CodeSymbolOutput struct {
 	Presence        *[]map[string]json.RawMessage            `json:"presence,omitempty"`
 	Summary         *map[string][]string                     `json:"summary,omitempty"`
 	EditTargets     *[]CodeEditContextTarget                 `json:"edit_targets,omitempty"`
+	AtCommit        *map[string]json.RawMessage              `json:"at_commit,omitempty"`
 	ReadSources     Optional[[]CodeEditReadSource]           `json:"read_sources,omitempty"`
 }
 

@@ -995,9 +995,17 @@ _RENAME_LIMIT = 2000
 
 async def diff_paths_renamed(git_dir: str, base_sha: str, head_sha: str) -> dict[str, str]:
     """old path -> path at `head_sha` for every path the range changed: itself when
-    added or modified, the new path when renamed (`-M`), '' when deleted. Past
-    `_RENAME_LIMIT` files on a side git looks for exact renames only, so a range that
-    moves a whole tree stays bounded."""
+    added or modified, the new path when renamed (`-M`), '' when deleted."""
+    records = await name_status_renamed(git_dir, base_sha, head_sha)
+    return {old: "" if status == "D" else new for status, old, new in records}
+
+
+async def name_status_renamed(
+    git_dir: str, base_sha: str, head_sha: str
+) -> list[tuple[str, str, str]]:
+    """(status letter, old path, new path) of every path the range changed, renames
+    found (`-M`). Past `_RENAME_LIMIT` files on a side git looks for exact renames only,
+    so a range that moves a whole tree stays bounded."""
     out = await _git(
         git_dir,
         "diff",
@@ -1009,7 +1017,28 @@ async def diff_paths_renamed(git_dir: str, base_sha: str, head_sha: str) -> dict
         _rev(base_sha),
         _rev(head_sha),
     )
-    return {old: "" if status == "D" else new for status, old, new in name_status_z(out)}
+    return name_status_z(out)
+
+
+async def file_diff(
+    git_dir: str, base_sha: str, path: str, head_sha: str, head_path: str, *, max_bytes: int
+) -> tuple[str, bool]:
+    """(the `-U0` diff of `path` at `base_sha` against `head_path` at `head_sha`,
+    whether it was cut at `max_bytes`): one file's change between two commits, renamed or
+    not, without a diff driver or text conversion."""
+    return await run_bounded(
+        git_dir,
+        "diff",
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--end-of-options",
+        f"{_rev(base_sha)}:{path}",
+        f"{_rev(head_sha)}:{head_path}",
+        max_bytes=max_bytes,
+        check=True,
+    )
 
 
 async def edits_of(

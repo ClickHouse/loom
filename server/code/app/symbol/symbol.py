@@ -688,10 +688,33 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
     if input.names:
         if input.name or input.clues:
             raise ValidationError("code.edit_context names cannot be combined with name or clues")
-        return await _batched_edit_context(input)
-    if not input.name and not input.clues:
+    elif not input.name and not input.clues:
         raise ValidationError("code.edit_context requires a name or literal clues")
-    return await _single_edit_context(input)
+    if input.at_commit:
+        return await _edit_context_at_commit(input)
+    return await (_batched_edit_context(input) if input.names else _single_edit_context(input))
+
+
+async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutput:
+    """The answer for names read at `at_commit`: each name as the head reads it
+    (`lines_at`), the targets under the caller's own names."""
+    from server.code.app import at_commit
+    from server.code.app.symbol.lines_at import names_at_head
+
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    op = "code.edit_context"
+    at = await at_commit.resolve(CodeRepo(), org, ns, input.at_commit, op=op)
+    asked = input.names or [input.name]
+    at_head, moved = await names_at_head(at, asked, op=op) if at else (asked, [])
+    if input.names:
+        out = await _batched_edit_context(input.model_copy(update={"names": at_head}))
+        for target, name in zip(out.edit_targets, asked, strict=True):
+            target.name = name
+    else:
+        out = await _single_edit_context(input.model_copy(update={"name": at_head[0]}))
+    if at and moved:
+        out.at_commit = {"sha": at.sha, "head": at.head, "names": moved}
+    return out
 
 
 async def _single_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
@@ -716,7 +739,9 @@ async def _edit_context_for_target(
         )
     out = await handle_code_symbol(
         CodeSymbolInput(
-            **input.model_dump(exclude={"name", "clues", "names", "include_related_source"}),
+            **input.model_dump(
+                exclude={"name", "clues", "names", "include_related_source", "at_commit"}
+            ),
             name=target.name,
             include_history=False,
             lead=False,

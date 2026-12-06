@@ -238,6 +238,15 @@ none of the definition's leads. `test_link_state` is `executed` or
 `linked` when a call chain links a test to it and `unlinked` when none does.
 `unlinked` is not proof that no test runs it.
 
+`at_commit` reads the `path:line` and `path:symbol` names of `code.edit_context`
+at an older commit, such as a merged PR's merge commit, and answers them at the
+indexed head. A file renamed since is read at its new path, and a line moves by
+the lines the changes above it added and removed. A line the head rewrote or
+removed lands in what replaced it. The response's `at_commit` block lists each
+name the head reads elsewhere, with `at_head` and `changed_since_at`; `at_head`
+is empty for a file the head no longer holds. A commit that does not hold a
+named file is refused.
+
 A batch of `names` can place a bare name that several files define. The files
 that place it hold the definitions of the batch's other names that spell a path
 (`path:symbol` or `path:line`) or have one definition. A name that resolves to

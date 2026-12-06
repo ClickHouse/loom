@@ -61,6 +61,18 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
         default=True,
         description="Set false after reading extra bodies.",
     )
+    # A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at,
+    # such as a merged PR's merge commit: each is answered at the indexed head, its file
+    # through renames and its line through the changes since (`at_commit` on the output).
+    # '' is the indexed head. A commit the mirror cannot place inside the indexed head,
+    # or one that does not hold a named file, is refused (422); a mirror not ready yet
+    # answers 503.
+    at_commit: str = Field(
+        default="",
+        max_length=40,
+        pattern=r"^([0-9a-fA-F]{4,40})?$",
+        json_schema_extra=MCP_HIDDEN,
+    )
 
 
 # ============================================================
@@ -265,6 +277,8 @@ class CodeSymbolOutput(BaseModel):
             data.pop("edit_targets", None)
         if not data.get("read_sources"):
             data.pop("read_sources", None)
+        if not data.get("at_commit"):
+            data.pop("at_commit", None)
         return _lead_first(data)
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
@@ -357,6 +371,12 @@ class CodeSymbolOutput(BaseModel):
     summary: dict[str, list[str]] = Field(default_factory=dict)
     # Per-requested-name resolution for batched edit context only. Definitions are shared.
     edit_targets: list[CodeEditContextTarget] = Field(default_factory=list)
+    # code.edit_context with `at_commit` below the head: {sha, head, names: [{name,
+    # at_head, changed_since_at}]} for each name the head reads elsewhere: its file
+    # renamed, its line moved, or (`changed_since_at`) its line rewritten or removed
+    # since, which lands it in what replaced it. `at_head` is '' when the head no longer
+    # holds the file. Off the wire otherwise.
+    at_commit: dict[str, Any] = Field(default_factory=dict)
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
 
