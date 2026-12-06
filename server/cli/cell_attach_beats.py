@@ -13,9 +13,10 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
 - then booting: a live instance with no cell row yet, no tenancy mode yet, `marked` null,
   or `router` null where `serves` is true, is waited on; `marked` false, or `router` false
   where `serves` is true, refuses, naming the process and the router's cause;
-- in the final checks, once the mode is committed, a live process that still reports
-  another mode is waited on too: it serves from that read until its next refresh and beat;
-- and the fingerprint: each live process's matches `loom.cell_self`'s current or next.
+- then the fingerprint: each live process's matches `loom.cell_self`'s current or next;
+- and, in the final checks, the mode: a live process still reporting `recording` after the
+  commit is waited on (it serves from that read until its next refresh and beat), and one
+  reporting any state but `recording` or `enforced` refuses.
 """
 
 from __future__ import annotations
@@ -96,13 +97,13 @@ def _decoded(text: str) -> dict[str, Any] | None:
 @dataclass
 class Verdict:
     """What one read found: the refusals; the processes waited on (`booting`; `reading`,
-    each live process that still reports a mode other than the committed `enforced`, with
-    that mode; and `aging`, a stopped process with `LOOM_CELL` unset); the live processes
-    judged, their `keys_fp` values, and whether one reports SCIM on."""
+    still reporting `recording` after the commit; and `aging`, a stopped process with
+    `LOOM_CELL` unset); the live processes judged, their `keys_fp` values, and whether one
+    reports SCIM on."""
 
     refusals: list[Refusal] = field(default_factory=list)
     booting: list[str] = field(default_factory=list)
-    reading: dict[str, str] = field(default_factory=dict)
+    reading: list[str] = field(default_factory=list)
     aging: list[str] = field(default_factory=list)
     live: int = 0
     keys_fps: set[str] = field(default_factory=set)
@@ -119,7 +120,7 @@ def judge(
 ) -> Verdict:
     """The verdict on `beats` for the cell `name`, whose processes run `accepted` (its
     `loom.cell_self` current and next). With `enforced` (the mode is committed), a live
-    process that still reports another mode is waited on: it serves from that read until
+    process that still reports `recording` is waited on: it serves from that read until
     its next refresh (`LOOM_TENANCY_MODE_CACHE_S`) and beat."""
     values = [v for v in accepted if v is not None]
     out = Verdict()
@@ -163,13 +164,22 @@ def judge(
         if value["marked"] is None or (serves and value["router"] is None) or not b.mode:
             out.booting.append(b.instance_id)
             continue
-        if enforced and b.mode != "enforced":
-            out.reading[b.instance_id] = b.mode
-            continue
         fields = value.get("fields")
         if not isinstance(fields, dict) or not any(cell.matches(fields, v) for v in values):
             out.refusals.append(
                 Refusal(who, "runs neither loom.cell_self's current nor its next configuration")
+            )
+            continue
+        if enforced and b.mode == "recording":
+            out.reading.append(b.instance_id)
+            continue
+        if enforced and b.mode != "enforced":
+            out.refusals.append(
+                Refusal(
+                    who,
+                    f"reports cell state {b.mode!r} after the mode commit: check that its "
+                    "LOOM_PG_DSN is this cell's Postgres",
+                )
             )
             continue
         out.live += 1
@@ -212,12 +222,14 @@ async def settle(
     wait: Wait,
     *,
     extend_s: float = 0.0,
+    until: str = "--wait",
 ) -> Verdict:
     """Read and judge until nothing is waited on: Refused at the first refusal, and once
-    `wait` runs out naming what was waited on. With `extend_s`, the deadline is extended
-    once, to `extend_s` past the first sight of the last process first seen booting."""
+    `wait` runs out naming what was waited on and `until`, the wait's name. With
+    `extend_s`, the deadline is extended once, to `extend_s` past the first sight of the
+    last process first seen booting."""
     with wait.counting():
-        return await _settle(read, judge_beats, wait, extend_s)
+        return await _settle(read, judge_beats, wait, extend_s, until)
 
 
 async def _settle(
@@ -225,6 +237,7 @@ async def _settle(
     judge_beats: Callable[[list[Beat]], Verdict],
     wait: Wait,
     extend_s: float,
+    until: str,
 ) -> Verdict:
     first_seen: dict[str, float] = {}
     extended = False
@@ -246,17 +259,22 @@ async def _settle(
             if await wait.pause():
                 continue
         raise Refused(
-            [Refusal(f"process {i}", "still booting at the end of --wait") for i in verdict.booting]
+            [
+                Refusal(f"process {i}", f"still booting at the end of {until}")
+                for i in verdict.booting
+            ]
             + [
                 Refusal(
                     f"process {i}",
-                    f"still reports mode {mode!r}, not 'enforced', at the end of the final "
-                    "checks: check its log for 'cell state: read failed'",
+                    f"still reports mode 'recording' at the end of {until}: check its log for "
+                    "'cell state: read failed'",
                 )
-                for i, mode in verdict.reading.items()
+                for i in verdict.reading
             ]
             + [
-                Refusal(f"process {i}", "stopped with LOOM_CELL unset, not aged out within --wait")
+                Refusal(
+                    f"process {i}", f"stopped with LOOM_CELL unset, not aged out within {until}"
+                )
                 for i in verdict.aging
             ]
         )

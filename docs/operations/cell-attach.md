@@ -94,8 +94,9 @@ user directory, object and replica that may write the configured databases with 
 Postgres role besides attach's own that may make an org held with `--pg-allow-role`; each
 list is audited by the router. `--wait` (default 600 s) is the wall time the waits share;
 every lock try runs at least once, with a lock wait of at least 100 ms, so `--wait 0` runs
-one try of each wait with no retry. `--scan-budget` (default 7200 s) bounds each full
-scan, and step 2 must take at most half of it, since step 4 reads the same tables again.
+one try of each wait with no retry. Each Postgres mode or trigger try reserves cleanup
+time inside its client deadline. `--scan-budget` (default 7200 s) bounds each full scan,
+and step 2 must take at most half of it, since step 4 reads the same tables again.
 
 The final heartbeat checks get at least two heartbeats plus the router timeout, and at
 least one `LOOM_TENANCY_MODE_CACHE_S` plus one heartbeat, with one extension for a process
@@ -105,7 +106,6 @@ check read each process's cached mode. A process still reporting `recording` at 
 of the floor refuses, and the cell stays `enforced` and `attaching`. Check that process's
 log for `cell state: read failed` and its Postgres connection, then rerun attach: it
 resumes from the durable read of the mode.
-Each Postgres mode or trigger try reserves cleanup time inside its client deadline.
 
 With SCIM on, `--scan-budget` also bounds each complete provisioning census. It checks
 active accounts and their contacts, current refresh families with their stored verified

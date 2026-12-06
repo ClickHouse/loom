@@ -1455,11 +1455,10 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   and one mode refresh plus one beat): the heartbeats, read through the rescan every half
   of the time the leader keeps a stopped row (`instances.PRUNE_AFTER_S`), refusing any
   process that ran with `LOOM_CELL` unset during it; every live process reporting
-  `enforced` after its next mode refresh (`LOOM_TENANCY_MODE_CACHE_S`), one still reporting
-  another mode at the end of the floor refusing; `loom.cell_self` equal to the directory's
-  fingerprints; one
-  `keys_fp` equal to the one `begin` wrote; the cell's mode `enforced`; then
-  `attach/serving`.
+  `enforced` after its next mode refresh (`LOOM_TENANCY_MODE_CACHE_S`), where one still
+  reporting `recording` at the end of the floor, or any other state at once, refuses;
+  `loom.cell_self` equal to the directory's fingerprints; one `keys_fp` equal to the one
+  `begin` wrote; the cell's mode `enforced`; then `attach/serving`.
 
 `--wait` (default 10 minutes) is the wall time the bounded waits share, each lock try
 included and never longer than what is left, but for a floor of 100 ms: every try runs once

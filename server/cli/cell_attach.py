@@ -528,6 +528,7 @@ class Run:
             self.judge_beats("refuse", enforced=True),
             floor,
             extend_s=instances.boot_allowance_s(),
+            until="the final checks",
         )
         await self.scim_precondition()
         if verdict.keys_fps != {self.begun_keys_fp}:
