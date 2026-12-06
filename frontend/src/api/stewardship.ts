@@ -134,3 +134,28 @@ export async function reviewStewardship(
 ): Promise<{ item: StewardshipItem }> {
   return post("/v1/stewardship.review", { ...address(id, target), result, if_match_sha256: sha });
 }
+
+/** What names the write a reviewer read, for a report on it. A memory: its version as the
+ *  decimal text `memory.get` served, which a number would round, and its `content_sha256`.
+ *  A document: the `doc_id` and revision `knowledge.get` served. The `doc_id` names the
+ *  write, which a hash does not: two copies at one address can hold the same text. */
+export type ReviewedWrite =
+  | { kind: "memory"; version?: string; sha256: string }
+  | { kind: "document"; docId: string; revision: number };
+
+/** POST /v1/knowledge.reports.submit (writer): report the content a reviewer read as
+ *  incorrect, in their words. A memory is the shared row a review reads. A target that
+ *  holds another write now answers 409 and files nothing; the same words from the same
+ *  reporter about the same target answer with the report already filed. */
+export async function reportCorrection(
+  id: Scope,
+  target: ItemTarget,
+  read: ReviewedWrite,
+  problem: string,
+): Promise<{ report_id: string }> {
+  const named =
+    read.kind === "document"
+      ? { target_doc_id: read.docId, target_version: read.revision }
+      : { user_id: "-", session_id: "-", target_version: read.version, target_sha256: read.sha256 };
+  return post("/v1/knowledge.reports.submit", { ...address(id, target), kind: "incorrect", ...named, problem });
+}

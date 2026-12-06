@@ -9,6 +9,7 @@ import {
   assignStewardship,
   getStewardship,
   listStewardship,
+  reportCorrection,
   reviewStewardship,
   type StewardshipItem,
   type StewardshipList,
@@ -25,6 +26,7 @@ vi.mock("../../api/stewardship", () => ({
   listStewardship: vi.fn(),
   getStewardship: vi.fn(),
   assignStewardship: vi.fn(),
+  reportCorrection: vi.fn(),
   reviewStewardship: vi.fn(),
 }));
 vi.mock("../../api", async (importOriginal) => ({
@@ -122,7 +124,15 @@ async function review() {
 
 beforeEach(() => {
   resetNamespaceRoleCache();
-  for (const mock of [listStewardship, getStewardship, assignStewardship, reviewStewardship, getMemory, getKnowledge])
+  for (const mock of [
+    listStewardship,
+    getStewardship,
+    assignStewardship,
+    reportCorrection,
+    reviewStewardship,
+    getMemory,
+    getKnowledge,
+  ])
     vi.mocked(mock).mockReset();
   vi.mocked(confirmAction).mockClear();
   vi.mocked(listStewardship).mockResolvedValue(LIST);
@@ -279,6 +289,96 @@ describe("the review of a document", () => {
     expect(within(box).getByRole("alert")).toHaveTextContent("This content changed while you were reading.");
     expect(within(box).getByRole("radio", { name: "Needs evidence" })).not.toBeChecked();
     expect(reviewStewardship).toHaveBeenCalledTimes(1);
+  });
+
+  const PROBLEM = "Refunds are paid within 14 days.";
+  /** The document's review dialog with a correction chosen and its problem written: the
+   *  dialog, the choice and the Record review button. */
+  const requestCorrection = async () => {
+    seed("writer");
+    const box = await review();
+    const correction = await within(box).findByRole("radio", { name: "Needs a correction" });
+    await userEvent.click(correction);
+    const record = within(box).getByRole("button", { name: "Record review" });
+    // A report says what is wrong: nothing is sent without the words.
+    expect(record).toBeDisabled();
+    await userEvent.click(within(box).getByRole("textbox", { name: "What needs correcting (required)" }));
+    await userEvent.paste(PROBLEM);
+    return { box, correction, record };
+  };
+
+  // Fails when the report carries another doc_id or revision than the read on screen
+  // served, or a hash, which names no copy, or when the review is recorded without the
+  // report or before it.
+  it("a correction request files a report on the doc_id and revision read", async () => {
+    vi.mocked(getKnowledge).mockResolvedValueOnce(served({ doc_id: "d-read", revision: 3 }));
+    // What a later read serves: the same text, written again under a new doc_id.
+    vi.mocked(getKnowledge).mockResolvedValue(served({ doc_id: "d-now", revision: 4 }));
+    const order: string[] = [];
+    vi.mocked(reportCorrection).mockImplementation(async () => {
+      order.push("report");
+      return { report_id: "r-1" };
+    });
+    vi.mocked(reviewStewardship).mockImplementation(async () => {
+      order.push("review");
+      return { item: item({ state: "correction_requested" }) };
+    });
+    const { correction, record } = await requestCorrection();
+    expect(correction).toHaveAccessibleDescription(
+      "Records that this content needs a correction. What you write below is filed as a report on this content for the namespace's admins.",
+    );
+    await userEvent.click(record);
+    await waitFor(() => expect(reviewStewardship).toHaveBeenCalledWith(SCOPE, TARGET, "correction_requested", HASH));
+    expect(vi.mocked(reportCorrection).mock.calls).toEqual([
+      [SCOPE, TARGET, { kind: "document", docId: "d-read", revision: 3 }, PROBLEM],
+    ]);
+    expect(order).toEqual(["report", "review"]);
+    expect(getKnowledge).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  // Fails when a document written since the read still gets a review, or its refused
+  // report leaves the text that was read on screen.
+  it("a document written since the read refuses the report and records no review", async () => {
+    vi.mocked(getKnowledge).mockResolvedValueOnce(served({ doc_id: "d-read", revision: 3 }));
+    vi.mocked(getKnowledge).mockResolvedValue(
+      served({
+        content: "A refund is paid within 14 days.",
+        doc_id: "d-now",
+        revision: 4,
+        content_sha256: "d".repeat(64),
+      }),
+    );
+    vi.mocked(reportCorrection).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "document 'handbook/refunds.md' is not the version you read; read it again",
+      }),
+    );
+    const { box, record } = await requestCorrection();
+    await userEvent.click(record);
+    expect(await within(box).findByText(/A refund is paid within 14 days\./)).toBeVisible();
+    expect(within(box).getByRole("alert")).toHaveTextContent("This content changed while you were reading.");
+    expect(reviewStewardship).not.toHaveBeenCalled();
+  });
+
+  // Fails when a document's correction request shows a memory's earlier sentence, or none,
+  // before a server that serves no reports.
+  it("keeps a document's earlier wording when the server lacks reports", async () => {
+    vi.mocked(getKnowledge).mockResolvedValue(served({ doc_id: "d-read", revision: 3 }));
+    vi.mocked(reportCorrection).mockRejectedValueOnce(new ApiError({ status: 404, message: "Not Found" }));
+    const { correction, record } = await requestCorrection();
+    await userEvent.click(record);
+    await waitFor(() =>
+      expect(correction).toHaveAccessibleDescription(
+        "Records that this content needs a correction. A review holds no text: replace the document's content if you know the fix, or tell a writer of this namespace.",
+      ),
+    );
+    expect(reviewStewardship).not.toHaveBeenCalled();
+    await userEvent.click(record);
+    await waitFor(() => expect(reviewStewardship).toHaveBeenCalledWith(SCOPE, TARGET, "correction_requested", HASH));
+    expect(reportCorrection).toHaveBeenCalledTimes(1);
   });
 
   it("a deleted document says so and offers no review", async () => {
