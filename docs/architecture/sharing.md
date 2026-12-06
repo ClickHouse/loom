@@ -497,6 +497,8 @@ One text serves agents and people, so there is no second copy to drift.
   the grant.
 - **The invitation's secret in the query string.** It would reach access logs and Referer
   headers.
+- **A list of email domains the server may mail.** It fits a company with one domain, not
+  an org whose members sign in under several; the org's accounts already say who is in it.
 - **Binding acceptance to the invited address.** A password account has no verified email
   to compare, so only the link can prove the address was reached.
 - **Cancelling a maker's invitations when their grant is revoked.** A best-effort cascade
