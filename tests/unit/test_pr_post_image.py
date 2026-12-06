@@ -234,13 +234,15 @@ def test_an_over_cap_file_with_no_placed_lines_adds_no_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A file over the cap beside a small source change whose new side no brief places: a
-    lockfile, a test, a source file the PR only deletes lines from, or one sent without a
-    hunk. It leaves the note empty and the brief free to settle."""
+    lockfile, a test, a file in a language the call graph is not built for, a source file
+    the PR only deletes lines from, or one sent without a hunk. It leaves the note empty
+    and the brief free to settle."""
     text = "".join(f'name = "pkg{i}"\n' for i in range(200))
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(text) - 1)
     for big, hunk in (
         ("uv.lock", "@@ -1,0 +2 @@\n+x\n"),
         ("tests/data/test_big_case.py", "@@ -1,0 +2 @@\n+x\n"),
+        ("web/src/app.ts", "@@ -1,0 +2 @@\n+export function f() {}\n"),
         (BIG, "@@ -5,2 +4,0 @@\n-x\n-y\n"),
         (BIG, "@@ -2,4 +2,3 @@\n a\n-x\n b\n c\n"),  # deletion only, with context
         (BIG, ""),

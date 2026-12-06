@@ -893,7 +893,7 @@ def _note_left_out(
     from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
 
     parts = []
-    # the unparsed files whose added lines a brief places (`impact._new_side`)
+    # the files whose added lines a brief places (`impact._new_side`)
     placed = new_side_paths(_parse_unified_diff_full(ov.diff)[2]) if over_cap else []
     oversized = len(over_cap.intersection(placed))
     if oversized:
