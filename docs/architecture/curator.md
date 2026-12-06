@@ -613,14 +613,14 @@ A `memory.bulk_set` entry sets `grounding` and `evidence` on the row it writes, 
 
 A refusal of the write leaves the draft pending and records no decision:
 
-| The write is refused by                                                                                 | The review answers                                 |
-| ------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| A row now under the key                                                                                 | 409 `PRECONDITION_FAILED`                          |
-| A row under the key that is locked `read_only` and holds another text                                   | 423 `LOCKED`                                       |
-| A blacklisted value                                                                                     | 422 `BLACKLISTED`                                  |
-| A conflict with a pinned fact                                                                           | 409 `PINNED_CONFLICT`                              |
-| A text that is, or contains, a value deleted from a namespace-wide row (`user_id` `-`) of the namespace | 422 `VALIDATION_FAILED` with `reason: "forgotten"` |
-| A text that a row of the namespace already states                                                       | 409 `PRECONDITION_FAILED`                          |
+| The write is refused by                                                                                                                                 | The review answers                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| A row now under the key                                                                                                                                 | 409 `PRECONDITION_FAILED`                          |
+| A row under the key that is locked `read_only` and holds another text                                                                                   | 423 `LOCKED`                                       |
+| A blacklisted value                                                                                                                                     | 422 `BLACKLISTED`                                  |
+| A conflict with a pinned fact                                                                                                                           | 409 `PINNED_CONFLICT`                              |
+| A text that is, or contains, a value deleted from a namespace-wide row (`user_id` `-`) of the namespace, or a value an erasure of the namespace removed | 422 `VALIDATION_FAILED` with `reason: "forgotten"` |
+| A text that a row of the namespace already states                                                                                                       | 409 `PRECONDITION_FAILED`                          |
 
 Deleting an accepted fact makes its text a deleted value ([refusal](../features/memory/conflicts-and-refusal.md#refusal-the-blacklist)), so a later draft that restates it is refused: reject that draft.
 
