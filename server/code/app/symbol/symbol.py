@@ -894,9 +894,10 @@ async def _named_edit_targets(
                 *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in named)
             ),
         )
-    by_name = {name: at_lines[loc] for name, loc in lines.items()}
-    by_name.update(zip(named, found, strict=True))
-    resolved = {name: by_name[name] for name in names}
+    named_rows = dict(zip(named, found, strict=True))
+    resolved = {
+        name: at_lines[lines[name]] if name in lines else named_rows[name] for name in names
+    }
     # `path:line` and `path:symbol` name their file; every other name is bare.
     spelled = {name for name in names if name in lines or _parse_file_symbol(name)}
     near = _batch_near_paths(resolved, spelled)
@@ -1058,12 +1059,14 @@ def _shared_read_key(target: EditTarget) -> str:
     """What a target's read depends on besides the batch: its rows, every field of them
     (how a name reached a row, `resolved_by`, and the ids a walk seeds included), the
     revision and source matches that verify them, how they were placed and the other
-    candidates. A name that resolved nothing keeps its own read, since its candidates come
-    from the name."""
+    candidates, and whether the name is a `path:line`, which reads nested definitions as
+    the line's context, not as alternatives. A name that resolved nothing keeps its own
+    read, since its candidates come from the name."""
     if not target.rows:
         return f"name:{target.name}"
     return repr(
         (
+            _parse_location(target.name) is not None,
             [sorted(row.items()) for row in target.rows],
             target.revision,
             target.matches,
