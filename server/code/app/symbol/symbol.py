@@ -239,9 +239,12 @@ class _SymbolLegs:
             else None
         )
         # the compact block: asked for; one declaration only; an explicit `uses`
-        # (the full list) wins
+        # (the full list) wins. An overload row's lent compiler ids are every
+        # overload's of its file, so its callers would be theirs too.
         want_brief = input.uses_brief and not input.uses
-        self.brief_declined = want_brief and not _uses_brief.single_declaration(head)
+        self.brief_declined = want_brief and (
+            not _uses_brief.single_declaration(head) or any(r.get("overload_ids") for r in head)
+        )
         self.brief = (
             asyncio.ensure_future(
                 _uses_brief.uses_brief(
@@ -638,6 +641,30 @@ def _apply_enrichment(units: list[Any], enrichment: dict[str, Any]) -> None:
         return
     for field, value in enrichment.items():
         setattr(units[0], field, value)
+
+
+def _alternatives(input: CodeSymbolInput, units: list[Any]) -> set[tuple[str, str]]:
+    """The distinct definitions the answer leaves the caller to choose between. A
+    `path:line` answers the definition at the line, served with the ones around it: a
+    definition whose span holds another one of another name in the same file, such as the
+    function around a lambda or an inner function, is that one's context, not an
+    alternative to it. Overloads of one name stay alternatives, and a name's matches are
+    all alternatives."""
+    if input.symbol_id or _parse_location(input.name) is None:
+        return {(u.symbol, u.signature) for u in units}
+
+    def encloses(outer: Any, inner: Any) -> bool:
+        return (
+            outer.path == inner.path
+            and outer.symbol != inner.symbol
+            and outer.start_line <= inner.start_line
+            and inner.end_line <= outer.end_line
+            and (outer.start_line, outer.end_line) != (inner.start_line, inner.end_line)
+        )
+
+    return {
+        (u.symbol, u.signature) for u in units if not any(encloses(u, other) for other in units)
+    }
 
 
 def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any], int, int]:
@@ -1163,7 +1190,7 @@ async def handle_code_symbol(
     if documented_in:
         tokens += estimate_json_tokens(documented_in)
     tokens += block_tokens
-    ambiguous = not matched_members and len({(u.symbol, u.signature) for u in budgeted}) > 1
+    ambiguous = not matched_members and len(_alternatives(input, budgeted)) > 1
     read_sources = (
         await read_sources_for_definitions(org, ns, budgeted, set(range(len(budgeted))))
         if standalone_edit and include_related_source and not ambiguous

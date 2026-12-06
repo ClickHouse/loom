@@ -130,9 +130,9 @@ def test_the_batch_places_a_bare_name_and_lists_the_other_definitions(unique_pat
     ("spelled", "served"),
     [
         ("pkg/a/x.py:close_reader", ["close", "get-x"]),
-        # A line also resolves to the declaration another file holds: the spelled file
-        # places `get`, not the directory of that declaration.
-        ("pkg/a/x.py:32", ["close", "close-declared", "get-x"]),
+        # A line resolves to the definition holding it, not to the declaration another
+        # file holds: the spelled file places `get`, not the declaration's directory.
+        ("pkg/a/x.py:32", ["close", "get-x"]),
     ],
 )
 def test_a_spelled_path_places_a_bare_name(spelled, served):
@@ -358,3 +358,18 @@ def test_a_batch_of_single_definition_names_carries_no_picked_by_and_no_candidat
         },
     ]
     assert repo.lookups.count("missing") == 1, "a name that resolves nothing is not read twice"
+
+
+def test_a_line_inside_a_lambda_resolves_with_its_enclosing_function():
+    """The enclosing function is the lambda's context: the target resolves, so its related
+    reads run, and the single-name answer is not ambiguous."""
+    run = {**_row("run", "jobs.publish::publish", "jobs/publish.py"), "end_line": 40}
+    inner = {**_row("cb", "jobs.publish::publish::$lambda", "jobs/publish.py"), "start_line": 20}
+    inner["end_line"] = 25
+    repo = _Repo([run, inner])
+    out = _edit(repo, names=["jobs/publish.py:22", "jobs/publish.py:30"])
+    lambda_line = _target(out, "jobs/publish.py:22")
+    assert lambda_line.status == "resolved"
+    assert [out.definitions[i].unit_id for i in lambda_line.definition_indices] == ["cb", "run"]
+    assert _target(out, "jobs/publish.py:30").status == "resolved"
+    assert _edit(repo, name="jobs/publish.py:22").ambiguous is False
