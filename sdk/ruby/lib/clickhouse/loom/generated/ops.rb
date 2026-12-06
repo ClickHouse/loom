@@ -802,7 +802,7 @@ module ClickHouse
         end
 
         # `code.test_gate` (viewer, read-only, experimental).
-        # The pre-PR question in one call: for THIS change, which tests must run, and
+        # The pre-PR question in one call: for THIS change, which tests must run, and which
         def test_gate(body = nil, request_options: nil, **fields)
           call_op("code.test_gate", body, fields, request_options)
         end
