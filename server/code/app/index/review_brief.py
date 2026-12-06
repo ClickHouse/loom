@@ -75,8 +75,8 @@ logger = logging.getLogger(__name__)
 
 # The version of the rules a brief is built and answered by. Bump it in the change that
 # alters what a build stores (a section, a row field, a cap, a cause) or what
-# `brief_verdict` answers over a stored brief: a read of a merged PR's brief stored at a
-# lower version builds it again (`server.code.app.review_brief._rebuild`).
+# `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
+# builds it again (`server.code.app.review_brief._rebuild`).
 PAYLOAD_VERSION = 3
 
 SECTION_ORDER: tuple[str, ...] = (
