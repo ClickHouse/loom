@@ -122,6 +122,8 @@ def declared_name(text: str, *, in_class: bool) -> str:
 # A parameter's trailing name, after its type: `rows` in `const Rows & rows`. A word
 # that can end a type (`unsigned int`) is no name.
 _PARAMETER_NAME = re.compile(r"(?P<type>.*(?:[*&]|[\w>\]]\s))\s*(?P<name>[A-Za-z_]\w*)$")
+# The words that qualify or introduce a type, which no type is alone.
+_QUALIFIERS = frozenset("const volatile struct class enum union typename".split())
 # A comment, which a parameter's name may be written as (`size_t /* alignment */`).
 _COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 _TYPE_WORDS = frozenset(
@@ -164,7 +166,12 @@ def parameter_types(text: str) -> tuple[str, ...] | None:
     for p in params:
         p = p.strip()
         m = _PARAMETER_NAME.match(p)
-        if m is not None and m["name"] not in _TYPE_WORDS:
+        # `const Rows` names no parameter: what is left would be no type
+        if (
+            m is not None
+            and m["name"] not in _TYPE_WORDS
+            and not _QUALIFIERS.issuperset(m["type"].replace("*", " ").replace("&", " ").split())
+        ):
             p = m["type"]
         types.append(re.sub(r"\s*([^\w\s])\s*", r"\1", " ".join(p.split())))
     return () if types in ([""], ["void"]) else tuple(types)

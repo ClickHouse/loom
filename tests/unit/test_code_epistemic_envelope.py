@@ -388,18 +388,25 @@ async def test_impact_names_a_changed_source_line_no_function_holds(
 class _ClassRepo(_Repo):
     """The index holds class `ui::W` over the first 30 lines of `src/W.h`, a free function
     `area` in `src/W.cpp`, a function over the first 10 lines of each `src/g<k>.cpp`, and
-    `filler` more rows of another file; its rows come from the symbol extraction `stamp`
-    names, the running one by default."""
+    `filler` more rows of another file, and `structs` parser-tier struct rows of another
+    header; its rows come from the symbol extraction `stamp` names, the running one by
+    default."""
 
-    def __init__(self, filler: int = 0, stamp: str = "") -> None:
+    def __init__(self, filler: int = 0, stamp: str = "", structs: int = 0) -> None:
         super().__init__()
         self.filler = filler
+        self.structs = structs
         self.stamp = stamp or stage_stamps()["symbol"]
 
     async def all_state(self, org, ns):
         return {"extractor_stamp_symbol": {"value": self.stamp}}
 
     async def functions_for_paths(self, org, ns, paths, *, limit=400, kinds=(), **_kw):
+        if "struct" in kinds:  # the parser tier's rows placement reads
+            return [
+                {**_sym(f"ui::S{k}", f"st{k}", "src/S.h", "treesitter"), "kind": "struct"}
+                for k in range(self.structs)
+            ]
         if "class" not in kinds:
             return []
         rows = [
@@ -409,7 +416,12 @@ class _ClassRepo(_Repo):
         ]
         cls = {**_sym("ui::W", "cW", "src/W.h"), "kind": "class", "start_line": 1, "end_line": 30}
         rows += [cls] if "src/W.h" in paths else []
-        area = {**_sym("area", "fA", "src/W.cpp"), "start_line": 1, "end_line": 10}
+        area = {
+            **_sym("area", "fA", "src/W.cpp"),
+            "signature": "(int x)",
+            "start_line": 1,
+            "end_line": 10,
+        }
         rows += [area] if "src/W.cpp" in paths else []
         return rows + [_sym(f"ui::f{k}", f"f{k}", "src/F.cpp") for k in range(self.filler)]
 
@@ -419,7 +431,7 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
 ) -> None:
     """A member line of a class body is placed on the class, and impact names no
     `unmapped_changes`. It reads the rows of the first 200 files a diff names, and at most
-    2,000 of them: with the read at its limit a row it lacks may hold a line, and a header
+    2,000 of them, and of the parser tier's struct and function rows: with a read at its limit a row it lacks may hold a line, and a header
     past the 200 has no rows, so a prototype of its class body would read as file scope
     and land on the free function of its name in the source read: the line stays a
     change. So it does while the rows are an older parser's, which may lack a nested type
@@ -449,9 +461,9 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
             for k in range(n)
         )
 
-    async def causes(diff: str, filler: int = 0, stamp: str = "") -> list[str]:
+    async def causes(diff: str, filler: int = 0, stamp: str = "", structs: int = 0) -> list[str]:
         impact._SYMBOL_STAGE_CACHE.clear()
-        repo = _ClassRepo(filler, stamp)
+        repo = _ClassRepo(filler, stamp, structs)
         out = await _impact(impact, repo, diff=diff, new_side_sha="c" * 40)
         return [c for c in out.causes if c == "unmapped_changes"]
 
@@ -459,6 +471,8 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     assert await causes(functions(199) + member) == []  # 200 files, all read
     assert await causes(source + functions(199) + prototype) == ["unmapped_changes"]
     assert await causes(member, filler=2000) == ["unmapped_changes"]
+    assert await causes(member, structs=1999) == []
+    assert await causes(member, structs=2000) == ["unmapped_changes"]
     assert await causes(member, stamp="an older parser") == ["unmapped_changes"]
 
 

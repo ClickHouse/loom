@@ -396,8 +396,9 @@ uncovered one answers `gaps`.
   static constant, a method prototype or a constructor, ending with `;`, with every
   bracket it opens closed on the line and none closed it did not open. Any other line
   stays a change: a brace, a class head or its base clause, an access specifier, a
-  `using` or `friend` declaration, a namespace or preprocessor line, a line of a
-  prototype or a template head spread over lines (the head they continue may be
+  `using` declaration, a `friend` declaration without a body (a friend defined in the
+  class body is a function of its own, below), a namespace or preprocessor line, a line
+  of a prototype or a template head spread over lines (the head they continue may be
   `virtual`), a macro call, a statement (`return x;`), a line holding `virtual`,
   `override` or `final` (they change which function a call through a base reaches, an
   override no claim on the class covers), a line that holds one of those words after a

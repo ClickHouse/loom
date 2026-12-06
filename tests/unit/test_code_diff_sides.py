@@ -1402,6 +1402,8 @@ def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path)
         ('(const char * s = "a,b", unsigned int)', ("const char*", "unsigned int")),
         ("(std::map<int, std::string> m = {})", ("std::map<int,std::string>",)),
         ("(void)", ()),
+        # an unnamed parameter whose type is qualified: no name to drop
+        ("(const Rows, struct Opts)", ("const Rows", "struct Opts")),
         ("    void resize(int w,", None),
     ],
 )
