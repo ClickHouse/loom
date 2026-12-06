@@ -163,7 +163,8 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
     )
     # The row, then its orgs: the map and the plan name their subjects, and an erasure of
     # one ends every transfer the org index names, or fails its census on one named after
-    # its read. The worker adds the orgs the plan lands in.
+    # its read. The worker adds the orgs the plan lands in, and ends an import an erasure
+    # in one reached before it did with no map or plan.
     await store.write(row)
     await store.index_orgs(row["id"], row["orgs"], row["expires_at"])
     return transfer(row)

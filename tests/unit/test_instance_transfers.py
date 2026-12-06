@@ -484,7 +484,8 @@ async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """An erasure in an org the bundle or the plan names, requested since the import was
-    queued, refuses the apply: the bundle may carry what it deletes."""
+    queued, ends it unapplied, with no map or plan: the bundle may carry what it deletes,
+    and the erasure may have run before the worker named the plan's orgs."""
 
     async def unerased(row: dict[str, Any]) -> None:
         return None  # the bundle's own check passes: the import's is the one under test
@@ -493,7 +494,7 @@ async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
     row = await _imported(
         ledger, monkeypatch, tmp_path, _planned([]), erase=True, apply=True, expect_plan="d1"
     )
-    assert row["status"] == "failed" and row["result"] == ""
+    assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
     assert "requested since the import was queued (e1)" in row["error"]
 
 
@@ -514,7 +515,7 @@ async def test_a_transfer_that_keeps_stopping_fails_after_three_runs(
         await _pass()
         row = ledger.rows[t.id]
         assert (row["status"], row["attempts"]) == ("running", n)
-        assert row["error"] == "ConnectionError: ClickHouse went away"
+        assert row["error"] == "ConnectionError"  # the API serves it: no driver text
     await _pass()
     assert ledger.rows[t.id]["status"] == "failed"
     assert ledger.rows[t.id]["error"] == "stopped 3 times before it ended"
@@ -689,6 +690,38 @@ async def test_no_bundle_is_stored_while_a_replica_predates_the_erasure_step(
     with pytest.raises(OverloadedError, match="rollout"):
         await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
     assert ledger.rows == {} and ledger.parts == {}
+
+
+async def test_a_rollback_during_a_run_puts_it_back_and_the_queue_moves_on(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """While a replica older than the tables serves, an export waits with no run counted,
+    and an import queued behind it runs; one that appears while the export runs puts the
+    export back in the queue with its attempt undone, where a delete can reach it."""
+    from server.cli import instance_export, instance_import
+
+    async def plan_import(ch: Any, bundle: Any, rules: Any) -> Any:
+        return _planned([])
+
+    async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
+        ledger.fleet = h.TRANSFERS_MIGRATION - 1  # a rollback, mid-run
+        return _bundle(out, orgs)
+
+    monkeypatch.setattr(instance_import, "plan_import", plan_import)
+    monkeypatch.setattr(instance_export, "export", export)
+    bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    planned = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=""))
+    ledger.fleet = h.TRANSFERS_MIGRATION - 1
+    assert await _pass() == 1  # the import, behind the export the rollout holds
+    assert ledger.rows[planned.id]["status"] == "done"
+    assert (ledger.rows[t.id]["status"], ledger.rows[t.id]["attempts"]) == ("queued", 0)
+    ledger.fleet = h.TRANSFERS_MIGRATION
+    assert await _pass() == 0  # the export ran into the rollback and went back
+    assert (ledger.rows[t.id]["status"], ledger.rows[t.id]["attempts"]) == ("queued", 0)
+    assert not any(tid == t.id for tid, _seq in ledger.parts)
+    assert (await h.handle_delete(TransferDeleteInput(transfer_id=t.id))).status == "deleted"
 
 
 async def test_the_worker_holds_a_bundle_while_a_replica_predates_the_erasure_step(

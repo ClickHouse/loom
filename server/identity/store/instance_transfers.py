@@ -112,10 +112,12 @@ async def get(transfer_id: str, *, ch: _CHClient | None = None) -> dict[str, Any
 
 
 async def recent(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The newest transfers first, deleted ones left out."""
+    """The newest transfers first, deleted ones left out, each without its map and
+    result: a list never reads them."""
     ch = ch or _default_client()
+    listed = ", ".join("'' AS " + c if c in ("map_yaml", "result") else c for c in COLUMNS)
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {', '.join(COLUMNS)} FROM {LEDGER} FINAL WHERE status != 'deleted' "
+        f"SELECT {listed} FROM {LEDGER} FINAL WHERE status != 'deleted' "
         "ORDER BY created_at DESC LIMIT {limit:UInt32}",
         params={"limit": limit},
     )
@@ -125,11 +127,12 @@ async def recent(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, A
 async def open_transfers(
     limit: int, idle_before: datetime, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """Transfers the worker has to settle, oldest first: queued ones, running ones whose run
-    may have stopped (its lease tells), and uploads that took no part since `idle_before`."""
+    """The ids of the transfers the worker has to settle, oldest first: queued ones, running
+    ones whose run may have stopped (its lease tells), and uploads that took no part since
+    `idle_before`. The worker reads each again by id once it holds its lease."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {', '.join(COLUMNS)} FROM {LEDGER} FINAL WHERE status IN ('queued', 'running') "
+        f"SELECT id FROM {LEDGER} FINAL WHERE status IN ('queued', 'running') "
         "OR (status = 'receiving' AND updated_at < {idle:DateTime64(3)}) "
         "ORDER BY created_at LIMIT {limit:UInt32}",
         params={"limit": limit, "idle": idle_before},

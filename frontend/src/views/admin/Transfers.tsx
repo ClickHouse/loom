@@ -131,7 +131,7 @@ export function Transfers() {
       title: "Delete this transfer?",
       message:
         t.kind === "import"
-          ? "Its map and plan are deleted; the list keeps a line that it was deleted."
+          ? "Its map and plan are deleted, and it leaves the list."
           : "Its stored bundle is deleted and cannot be imported.",
       confirmLabel: "Delete",
       danger: true,
@@ -420,7 +420,12 @@ function TransferDetails({
           </pre>
         )}
         <p className="text-sm text-text-muted">
-          Requested by {t.requested_by}; {t.attempts} run(s); the stored bundle expires <ListTime time={t.expires_at} />
+          Requested by {t.requested_by}; {t.attempts} run(s)
+          {t.kind !== "import" && (
+            <>
+              ; the stored bundle expires <ListTime time={t.expires_at} />
+            </>
+          )}
           .
         </p>
       </div>

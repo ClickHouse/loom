@@ -16,14 +16,13 @@ from typing import Any
 
 from server.cli.instance_bundle import Bundle, BundleError, TransferRefused, pack, unpack
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import LoomServerError
+from server.core.errors import LoomServerError, caller_text
 from server.identity.api.models_instance import BUNDLE_PART_BYTES
 from server.identity.app.instance_transfers import (
     BUNDLES,
     fleet_ready,
     lease_name,
     refuse_erased,
-    require_rollout,
     status_of,
 )
 from server.identity.store import instance_transfers as store
@@ -37,6 +36,18 @@ _LEASE_S = 120.0  # not a setting: renewed while the transfer runs
 # time) is failed rather than run again.
 _ATTEMPTS = 3  # not a setting: a bound on retries of one admin's request
 _SCAN = 20  # not a setting: open transfers are a platform admin's few
+
+
+class _Held(Exception):
+    """A replica predates the erasure step for a stored bundle: the transfer waits, with
+    no run counted, for the rollout."""
+
+
+async def _hold_for_rollout() -> None:
+    if not await fleet_ready():
+        raise _Held
+
+
 # An upload that took no part for this long was left: it is failed and its parts dropped.
 _IDLE = timedelta(hours=1)  # not a setting: far longer than any client waits between parts
 
@@ -46,7 +57,8 @@ def _idle_before() -> datetime:
 
 
 async def run_pass() -> int:
-    """Run the oldest open transfer no other process runs; how many ran (0 or 1)."""
+    """Run the oldest open transfer no other process runs and the rollout does not hold;
+    how many ran (0 or 1)."""
     from server.core import leases
 
     for row in await store.open_transfers(_SCAN, _idle_before()):
@@ -54,37 +66,45 @@ async def run_pass() -> int:
         if lease is None:
             continue
         async with lease.renewed():
-            await _run(row["id"])
-        return 1
+            ran = await _run(row["id"])
+        if ran:
+            return 1
     return 0
 
 
-async def _run(transfer_id: str) -> None:
+async def _run(transfer_id: str) -> bool:
+    """Run or end the transfer; False when it was left as it was: gone, deleted, still
+    taking parts, or held by the rollout."""
     from server.core.ch import sequential_reads
 
     with sequential_reads():  # a delete or an erasure that ended before the claim
         row = await store.get(transfer_id)
     if row is None:
-        return
+        return False
     if row["status"] == "receiving":
-        if to_naive_utc(row["updated_at"]) < _idle_before():  # no part came since the scan
-            await _end(row, {"status": "failed", "error": "the upload took no part for an hour"})
-        return
+        if to_naive_utc(row["updated_at"]) >= _idle_before():  # a part came since the scan
+            return False
+        await _end(row, {"status": "failed", "error": "the upload took no part for an hour"})
+        return True
     if row["status"] not in ("queued", "running"):
-        return  # deleted, or run by another process since the scan read it
-    if row["kind"] in BUNDLES and not await fleet_ready():
-        log.info(
-            "instance transfer %s waits for every replica to run the transfer tables", transfer_id
-        )
-        return  # no attempt counted: the rollout, not the transfer, holds it
-    if row["attempts"] >= _ATTEMPTS:
-        await _end(row, {"status": "failed", "error": f"stopped {_ATTEMPTS} times before it ended"})
-        return
-    row = store.next_row(row, status="running", attempts=row["attempts"] + 1)
-    await store.write(row)
+        return False  # deleted, or run by another process since the scan read it
+    claimed = row
     try:
+        if row["kind"] in BUNDLES:
+            await _hold_for_rollout()
+        if row["attempts"] >= _ATTEMPTS:
+            error = f"stopped {_ATTEMPTS} times before it ended"
+            await _end(row, {"status": "failed", "error": error})
+            return True
+        row = store.next_row(row, status="running", attempts=row["attempts"] + 1)
+        await store.write(row)
         with pipeline_actor(row["requested_by"]), tempfile.TemporaryDirectory() as tmp:
             changes = await _KINDS[row["kind"]](row, Path(tmp))
+    except _Held:
+        log.info("instance transfer %s waits for every replica to run its tables", transfer_id)
+        if row is not claimed:  # a rollback since the run began: undo its attempt
+            await _end(row, {"status": "queued", "attempts": claimed["attempts"]})
+        return False
     except Exception as e:  # one failing transfer must not stop the others
         # A refusal is settled only by the admin; anything else (an outage) runs again.
         if not (
@@ -92,10 +112,11 @@ async def _run(transfer_id: str) -> None:
             or (isinstance(e, LoomServerError) and e.status_code < 500)
         ):
             log.exception("instance transfer %s failed; it runs again", transfer_id)
-            await store.write(store.next_row(row, error=f"{type(e).__name__}: {e}"[:2000]))
-            return
+            await store.write(store.next_row(row, error=caller_text(e)[:2000]))
+            return True
         changes = {"status": "failed", "error": str(e)}
     await _end(row, changes)
+    return True
 
 
 async def _end(row: dict[str, Any], changes: dict[str, Any]) -> None:
@@ -148,7 +169,7 @@ async def _export(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     manifest = await export(
         get_client(), orgs=row["orgs"], namespaces=row["namespaces"] or None, out=tmp / "bundle"
     )
-    await require_rollout()  # a rollback since the run began: it runs again after the rollout
+    await _hold_for_rollout()  # a rollback since the run began: it runs after the rollout
     # The bundle is kept for its retention from when it is stored, and the orgs are named
     # first: an erasure of one, from now on, drops whatever parts are stored.
     expires = naive_utc_now() + timedelta(hours=settings.instance_bundle_retention_hours)
@@ -180,7 +201,7 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         )
     bundle, sha256 = await _fetch(row, tmp)
     orgs = sorted(bundle.manifest["orgs"])
-    await require_rollout()
+    await _hold_for_rollout()
     await store.index_orgs(row["id"], orgs, row["expires_at"])
     await refuse_erased({**row, "orgs": orgs})
     size = (tmp / "bundle.tar").stat().st_size
@@ -220,6 +241,15 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         # The plan names the target orgs' subjects too: an erasure of one ends the transfer.
         orgs = sorted({*row["orgs"], *planned.orgs})
         await store.index_orgs(row["id"], orgs, row["expires_at"])
+        # An erasure in one asked for since the import was queued may have run before the
+        # orgs were named, and the bundle may carry what it deletes: the transfer ends,
+        # keeping no map or plan.
+        if erased := await store.erased_since(orgs, row["created_at"]):
+            error = (
+                f"erasures in {', '.join(orgs)} were requested since the import was queued "
+                f"({', '.join(erased)}): import it again once they complete"
+            )
+            return {"status": "failed", "error": error, "map_yaml": "", "result": ""}
         p = planned.plan
         result: dict[str, Any] = {"plan": planned.lines, "digest": p.digest}
         if p.problems:
@@ -230,12 +260,6 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         if row["expect_plan"] != p.digest:
             error = f"expect_plan {row['expect_plan']!r} is not this plan ({p.digest}): review it"
             return {"status": "failed", "error": error, "result": json.dumps(result)}
-        # An erasure in an org asked for since: the bundle may carry what it deletes.
-        if erased := await store.erased_since(orgs, row["created_at"]):
-            raise TransferRefused(
-                f"erasures in {', '.join(orgs)} were requested since the import was queued "
-                f"({', '.join(erased)}): import it again once they complete"
-            )
         for org in planned.orgs:  # each target org held here, or placed as the cell allows
             await tenancy.ensure_held(org, None)
         try:
