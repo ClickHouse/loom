@@ -565,9 +565,9 @@ setting: `POST /v1/admin/ratelimit.set` with `{org, op_class, capacity, rate}` f
 `source.worker.write`, and for `source.worker.poll` when a `claim` or `stored` is
 refused. The limits hold for every worker of the org together, so one team's sources can
 empty the bucket the org's other sources draw from; another org draws its own. Nothing
-is raised for the expiry drain: its pace is 40 entries a sync interval
-(`knowledge_source_sync_interval_seconds`), about 31 hours for 5,000 sources at the
-defaults.
+is raised for the expiry drain: its pace is at most 40 entries a sync interval
+(`knowledge_source_sync_interval_seconds`): at least 31 hours for 5,000 sources at the
+defaults until no copy is served, and as long again to clear.
 
 The run embeds with the fake embedder, so it does not cover embedding latency or an
 embedding budget that refuses (`over_budget`). Two legs of the test run on request and
