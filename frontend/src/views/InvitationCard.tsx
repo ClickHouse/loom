@@ -23,8 +23,8 @@ export function InvitationCard() {
   const [error, setError] = useState<{ secret: string; text: string } | null>(null);
   // The server refused the link: RESOURCE_NOT_FOUND when it admits nobody now (used,
   // cancelled, expired, its namespace deleted or its maker no longer behind it),
-  // VALIDATION_FAILED when this account cannot accept it. Only Close is left; a link that
-  // admits again later is opened again.
+  // VALIDATION_FAILED when this account cannot accept it. Only Close is left, until the link
+  // is opened again: one that admits again later gets Accept back.
   const [refusedSecret, setRefusedSecret] = useState<string | null>(null);
   const [busySecret, setBusySecret] = useState<string | null>(null);
   const identity = useStore((s) => s.identity);
@@ -35,7 +35,10 @@ export function InvitationCard() {
   useEffect(() => {
     const opened = () => {
       const next = takeInviteLink();
-      if (next) setLink(next);
+      if (!next) return;
+      setLink(next);
+      setRefusedSecret(null);
+      setError(null);
     };
     window.addEventListener("hashchange", opened);
     return () => window.removeEventListener("hashchange", opened);

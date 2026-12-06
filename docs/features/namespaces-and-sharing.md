@@ -94,7 +94,7 @@ A password account's email is never verified, so a grant by email reaches such a
 account only through an invitation. The link is `/spaces#invite=…` on the dashboard,
 works once, within seven days by default (`LOOM_INVITE_TTL_SECONDS`), and gives its role
 to whoever opens it signed in, under their own login handle, as granted by the admin who
-made it, while they still stand behind it: their grant there makes them admin, their
+made it, while they still stand behind it: their grants make them admin there, their
 account is active, and neither their subject nor their tokens as old as the link are
 revoked. An admin only by token (a platform admin, or an operator's token) makes no
 link: on a password server, `grants.invite` refuses them an email no account has

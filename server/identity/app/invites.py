@@ -13,10 +13,10 @@ account holds is refused, so a typo is never kept as a grant for whoever signs u
 under it later.
 
 An invitation stands on its maker as a delegated token stands on its creator
-(`_maker_stands`): their admin grant there, read as the gate reads grants, an active
-account and no revocation of their subject or of tokens as old as the link, checked when
-the link is made and again when it is accepted. An admin only a token's claim makes cannot
-make one.
+(`_maker_stands`): grants that make them admin there, read as the gate reads them, an
+active account and no revocation of their subject or of tokens as old as the link,
+checked when the link is made and again when it is accepted. An admin only a token's
+claim makes cannot make one.
 """
 
 from __future__ import annotations
@@ -89,8 +89,8 @@ _mail_by_org = Attempts("invite.mail.org", 100, 3600)
 _mail_by_inviter = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
 _GONE = (
-    "this invitation link is used, cancelled or expired, its namespace is deleted, or its "
-    "maker's admin no longer stands behind it: ask for a new one"
+    "this invitation link admits nobody now: it is used, cancelled or expired, its "
+    "namespace is deleted, or its maker no longer stands behind it; ask for a new one"
 )
 
 

@@ -99,7 +99,11 @@ describe("InvitationCard", () => {
   });
 
   it.each([
-    [404, "RESOURCE_NOT_FOUND", "this invitation link is used, cancelled or expired: ask for a new one"],
+    [
+      404,
+      "RESOURCE_NOT_FOUND",
+      "this invitation link admits nobody now: it is used, cancelled or expired, its namespace is deleted, or its maker no longer stands behind it; ask for a new one",
+    ],
     [422, "VALIDATION_FAILED", "an invitation is accepted by a person, signed in as themselves"],
   ])("says why a refused link is refused and offers only Close (%i %s)", async (status, code, message) => {
     vi.mocked(acceptInvite).mockRejectedValue(new ApiError({ status, code, message }));
@@ -132,6 +136,28 @@ describe("InvitationCard", () => {
     });
     try {
       expect(await screen.findByRole("button", { name: "Accept invitation" })).toBeEnabled();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("offers Accept again for a refused link opened again", async () => {
+    // Refused while its maker did not stand; they may since, so it is the server's to say.
+    vi.mocked(acceptInvite).mockRejectedValueOnce(
+      new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "admits nobody now" }),
+    );
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(await screen.findByText("admits nobody now", { exact: false })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    try {
+      expect(await screen.findByRole("button", { name: "Accept invitation" })).toBeEnabled();
+      expect(screen.queryByText("admits nobody now", { exact: false })).toBeNull();
     } finally {
       history.replaceState(null, "", "/");
     }
