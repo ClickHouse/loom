@@ -203,7 +203,7 @@ def collapse_outline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse two-tier symbol rows: for each (qualified_name, symbol_id)
-    keep the scip row with the parser's extent and `tier_ids`, the id both tiers share,
+    keep the scip row with the parser's start and `tier_ids`, the id both tiers share,
     when the compiler's line sits inside the parser's span, and the parser row otherwise
     (`_shared_id_join`).
 
@@ -228,11 +228,6 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             best[key] = r
             order.append(key)
         elif str(r["tier"]) == "scip" and str(best[key]["tier"]) != "scip":
-            # The compiler row of a class or of a function it saw only as a
-            # declaration spans one line; the parser row carries the body
-            # extent. Keep the compiler identity, keep the parser extent —
-            # otherwise a grep hit inside a long class reports the class as
-            # spanning only its own declaration line.
             best[key] = _shared_id_join(r, best[key])
         elif str(r["tier"]) != "scip" and str(best[key]["tier"]) == "scip":
             best[key] = _shared_id_join(best[key], r)

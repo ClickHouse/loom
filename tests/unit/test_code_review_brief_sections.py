@@ -4041,3 +4041,6 @@ def test_a_compiler_line_above_the_body_of_one_id_leaves_the_parser_row() -> Non
     assert (kept["tier"], kept["start_line"], kept["end_line"]) == ("treesitter", 43, 73)
     touched = {"path": "app/jobs.cc", "qualified_name": "app::reset", "start_line": 43}
     assert review_brief_build._definition_row(touched, [kept]) == kept
+    # lines removed above it: the compiler's line now lies below the parser's span
+    (kept,) = _prefer_scip([fn("scip", 80, 80), fn("treesitter", 43, 73)])
+    assert (kept["tier"], kept["start_line"], kept["end_line"]) == ("treesitter", 43, 73)
