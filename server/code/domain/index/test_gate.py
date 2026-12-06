@@ -253,17 +253,18 @@ RUN_FIRST = 5
 
 
 def _stem_key(path: str) -> str:
-    """A test file's directory and its name up to the first dot (`a.sql`, `a.expected`)."""
+    """A test file's directory and its name up to the first dot (`a.sql`, `a.expected`), a
+    dotfile's whole name (`.env`)."""
     p = PurePosixPath(path)
-    return f"{p.parent}/{p.name.split('.', 1)[0]}"
+    return f"{p.parent}/{p.name.split('.', 1)[0] or p.name}"
 
 
 def _test_groups(tests: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     """The gate's rows as tests, each in the gate's order and the tests in the order of
     their first rows: rows that share a run command are one test, and a row with none joins
     the first test that holds a file of its directory and name (`_stem_key`, a case's
-    expected output beside its script), else the test of the command-less rows of that
-    name. Rows with different commands are never one test."""
+    expected output beside its script), else the test of the command-less rows of that name.
+    Rows with different commands are never one test."""
     by_run: dict[str, list[int]] = {}
     for i, r in enumerate(tests):
         if r.get("run"):
@@ -298,11 +299,11 @@ def run_first(
     """The first `limit` tests of a gate's `tests` rows (`_test_groups`), in the gate's
     order: every `must_run` row first, the strongest evidence first. A test carries its
     first row's path, `why`, `evidence` and `must_run`, and its run command; a test of
-    several files names the first `_PATHS_SHOWN` and counts them all. `left_out`
-    counts the gate's test files under no listed test, and `must_run_left_out` those of
-    them that say `must_run`; `tests_total`, `must_run_total` and `tests_unnamed` are the
-    gate's counts of the rows `tests` was cut from. A row past `tests` and a lead the gate
-    cut are counted whatever their run command, and the cut leads are a lower bound."""
+    several files names the first `_PATHS_SHOWN` and counts them all. `left_out` counts the
+    gate's test files under no listed test, and `must_run_left_out` those of them that say
+    `must_run`; `tests_total`, `must_run_total` and `tests_unnamed` are the gate's counts of
+    the rows `tests` was cut from. A row past `tests` and a lead the gate cut are counted
+    whatever their run command, and the cut leads are a lower bound."""
     listed = _test_groups(tests)[:limit]
     shown = [r for rows in listed for r in rows]
     return {

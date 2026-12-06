@@ -908,8 +908,8 @@ async def _run_first_row(
 
 
 def _deleted_paths(diff: str) -> set[str]:
-    """The paths of the files a git diff deletes: a `+++ /dev/null` side, or a `deleted
-    file mode` line for a deletion git prints with no sides (a binary or an empty file)."""
+    """The paths of the files a git diff deletes: a `+++ /dev/null` side, or a `deleted file
+    mode` line for a deletion git prints with no sides (a binary or an empty file)."""
     marked = {p for p, f in parse_unified_diff(diff).files.items() if f.status == "D"}
     return marked | set(whole_files(diff))
 

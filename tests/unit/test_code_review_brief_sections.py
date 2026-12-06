@@ -617,8 +617,8 @@ class _Calls:
                 "must_run_total": 1,
                 "tests_unnamed": 6,
                 "tests_capped": False,
-                # as the gate reads them: the files sent, then the files the diff changes
-                # on its new side (a deleted file has none)
+                # as the gate reads them: the files sent, then the files the diff changes on
+                # its new side (a deleted file has none)
                 "changed_files": list(
                     dict.fromkeys(
                         [
@@ -1087,9 +1087,8 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
 async def test_the_test_home_and_the_tests_to_run_first_decide_no_verdict(
     op: str, kind: str, cause: str
 ) -> None:
-    """The test home and the tests to run first are advice: a read of one that raised or
-    was refused leaves a settled brief settled, and one that raised keeps the brief
-    unstored."""
+    """The test home and the tests to run first are advice: a read of one that raised or was
+    refused leaves a settled brief settled, and one that raised keeps the brief unstored."""
     from server.core.errors import ValidationError
 
     async def build(fail: set[str], error: type[Exception] = RuntimeError) -> dict[str, Any]:
@@ -1134,142 +1133,133 @@ async def test_a_drifted_source_file_or_a_failed_drift_read_marks_the_run_first_
     assert "cut" not in await first(doc)
 
 
+_OPEN = dataclasses.replace(_inputs(), open=True, head_sha="a" * 40)
+_TEST_DIFF = "--- a/tests/unit/test_x.py\n+++ b/tests/unit/test_x.py\n@@ -1 +1 @@\n-a\n+b\n"
+_DELETING = "--- a/tests/unit/test_x.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
+_DELETED_ROW = {"test_path": "tests/unit/test_x.py", "why": "changed_test", "must_run": True}
+
+
+async def _run_first_of(
+    call: Any,
+    inp: rb.BriefInputs = _OPEN,
+    *,
+    paths: list[str] | None = None,
+    diff: str = _TEST_DIFF,
+    moved: bool = False,
+) -> dict[str, Any]:
+    """The `run_first` row of a tests section with no claim and no home."""
+    sec = await review_brief_build._tests_section(
+        call, inp, [], [], [], paths=paths or [], diff=diff, moved=moved
+    )
+    return dict(sec["rows"][0])
+
+
+def _answering(**extra: Any) -> Any:
+    """`_Calls` whose code.test_gate answer carries `extra`, and `ahead` the rows to put
+    ahead of its own `tests`."""
+    calls = _Calls()
+
+    async def answer(op: str, body: dict[str, Any]) -> Any:
+        out = await calls(op, body)
+        if op != "code.test_gate":
+            return out
+        ahead = extra.get("ahead", [])
+        rest = {k: v for k, v in extra.items() if k != "ahead"}
+        return {**out, "tests": [*ahead, *out["tests"]], **rest}
+
+    return answer
+
+
 @pytest.mark.asyncio
 async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() -> None:
     """A PR with no claim and no home still names its tests to run first; the row says
-    nothing of what a claim read, so the section stays `lower_bound` with no verdict. An
-    open PR's diff reaches the gate as written."""
+    nothing of what a claim read, so the section stays `lower_bound` with no verdict."""
     calls = _Calls()
-    inp = dataclasses.replace(_inputs(), open=True, head_sha="a" * 40)
-    diff = "--- a/tests/unit/test_x.py\n+++ b/tests/unit/test_x.py\n@@ -1 +1 @@\n-a\n+b\n"
     out = await review_brief_build._tests_section(
-        calls, inp, [], [], [], paths=["tests/unit/test_x.py"], diff=diff, moved=False
+        calls, _OPEN, [], [], [], paths=["tests/unit/test_x.py"], diff=_TEST_DIFF, moved=False
     )
     assert [r["kind"] for r in out["rows"]] == ["run_first"]
     assert out["epistemic"] == "lower_bound" and out["verdict"] == "no_subjects"
-    # the gate reads the diff it is handed (an open PR's as written) and all its rows
-    body = next(b for op, b in calls.calls if op == "code.test_gate")
-    assert body["diff"] == diff and body["limit"] == 200
-    opened = _Calls()
-    await review_brief_build.build_brief(
-        dataclasses.replace(_inputs(), open=True, head_sha="a" * 40),
-        call=opened,
-        repo=_Repo(),
-        tracker_rows=_tracker_served,
-        now=_fixed_now,
-    )
-    assert next(b for op, b in opened.calls if op == "code.test_gate")["diff"] == DIFF
     assert "cut" not in out["rows"][0]
-    # a changed file the gate did not read (past its file cap and outside the diff, a file
-    # the diff deletes there, or past the 200 paths it reads), a diff past its cap and a
-    # gate that cut its own walk each say the counts are of a cut read
+    # the gate reads the diff it is handed and all its rows
+    body = next(b for op, b in calls.calls if op == "code.test_gate")
+    assert body["diff"] == _TEST_DIFF and body["limit"] == 200
+
+
+@pytest.mark.asyncio
+async def test_an_open_prs_diff_reaches_the_gate_as_written() -> None:
+    """The index holds an open PR's base, the diff's old side: the gate reads the diff as
+    written, where a merged PR's is reversed."""
+    calls = _Calls()
+    await review_brief_build.build_brief(
+        _OPEN, call=calls, repo=_Repo(), tracker_rows=_tracker_served, now=_fixed_now
+    )
+    assert next(b for op, b in calls.calls if op == "code.test_gate")["diff"] == DIFF
+
+
+@pytest.mark.asyncio
+async def test_the_tests_to_run_first_say_cut_when_the_gate_read_a_cut_change() -> None:
+    """A changed file the gate did not read (past its file cap and outside the diff, a file
+    the diff deletes there, or past the 200 paths it reads), a diff past its cap, a gate
+    that cut its own walk, and a changed source file read on another revision each say the
+    list and counts are of a cut read. A gate that held more rows than it returned counts
+    them all, and a file past the cap whose hunks the diff carries is read."""
+    calls = _Calls()
     wide = [f"tests/unit/test_{i}.py" for i in range(51)]
     gone = "--- a/src/a.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
-    long_diff = diff + "+" * rb.MAX_DIFF_CHARS
     many = [f"tests/unit/test_{i}.py" for i in range(201)]
     every = "".join(f"--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-a\n+b\n" for p in many)
-    for kw in (
-        {"paths": wide, "diff": diff},
-        {"paths": many, "diff": every},
-        {"paths": [*wide[:50], "src/a.py"], "diff": diff + gone},
-        {"paths": [], "diff": long_diff},
+    for paths, diff in (
+        (wide, _TEST_DIFF),
+        (many, every),
+        ([*wide[:50], "src/a.py"], _TEST_DIFF + gone),
+        ([], _TEST_DIFF + "+" * rb.MAX_DIFF_CHARS),
     ):
-        sec = await review_brief_build._tests_section(calls, inp, [], [], [], **kw, moved=False)
-        assert sec["rows"][0]["cut"] is True
+        assert (await _run_first_of(calls, paths=paths, diff=diff))["cut"] is True
+    assert (await _run_first_of(_answering(causes=["truncated"])))["cut"] is True
+    assert (await _run_first_of(calls, moved=True))["cut"] is True
+    assert "cut" not in await _run_first_of(_answering(tests_capped=True))
+    read = await _run_first_of(calls, paths=[*wide[:50], "tests/unit/test_x.py"])
+    assert "cut" not in read
 
-    async def truncated(op: str, body: dict[str, Any]) -> Any:
-        return {**await calls(op, body), "causes": ["truncated"]}
 
-    sec = await review_brief_build._tests_section(
-        truncated, inp, [], [], [], paths=[], diff=diff, moved=False
-    )
-    assert sec["rows"][0]["cut"] is True
-    # a changed source file the index holds at another revision, or a drift read that
-    # failed, may map the diff's lines onto other definitions
-    sec = await review_brief_build._tests_section(
-        calls, inp, [], [], [], paths=[], diff=diff, moved=True
-    )
-    assert sec["rows"][0]["cut"] is True
-
-    # a gate that held more rows than it returned counts them all: no cut
-    async def capped(op: str, body: dict[str, Any]) -> Any:
-        return {**await calls(op, body), "tests_capped": True}
-
-    sec = await review_brief_build._tests_section(
-        capped, inp, [], [], [], paths=[], diff=diff, moved=False
-    )
-    assert "cut" not in sec["rows"][0]
-    # a test file the PR deletes is neither listed nor counted
-    deleting = "--- a/tests/unit/test_x.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
-
-    async def with_deleted(op: str, body: dict[str, Any]) -> Any:
-        out = await calls(op, body)
-        gone = {"test_path": "tests/unit/test_x.py", "why": "changed_test", "must_run": True}
-        return {**out, "tests": [gone, *out["tests"]], "tests_total": 6, "must_run_total": 2}
-
-    sec = await review_brief_build._tests_section(
-        with_deleted,
-        dataclasses.replace(inp, diff=deleting),
-        [],
-        [],
-        [],
-        paths=[],
-        diff=diff,
-        moved=False,
-    )
-    row = sec["rows"][0]
-    assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
-    assert row["left_out"] == 6 and row["must_run_left_out"] == 0
-    # git prints a deleted binary or empty file with no sides, only `deleted file mode`
+@pytest.mark.asyncio
+async def test_a_test_file_the_pr_deletes_is_neither_listed_nor_counted() -> None:
+    """Whether git prints the deletion with a `+++ /dev/null` side or, for a binary or an
+    empty file, with only `deleted file mode`; a gate whose rows are all deleted files
+    still counts its other tests."""
     bare = "diff --git a/tests/unit/test_x.py b/tests/unit/test_x.py\ndeleted file mode 100644\n"
-    sec = await review_brief_build._tests_section(
-        with_deleted,
-        dataclasses.replace(inp, diff=bare),
-        [],
-        [],
-        [],
-        paths=[],
-        diff=diff,
-        moved=False,
+    with_deleted = _answering(ahead=[_DELETED_ROW], tests_total=6, must_run_total=2)
+    for deletion in (_DELETING, bare):
+        row = await _run_first_of(with_deleted, dataclasses.replace(_OPEN, diff=deletion))
+        assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
+        assert row["left_out"] == 6 and row["must_run_left_out"] == 0
+    only_deleted = _answering(
+        tests=[_DELETED_ROW], tests_total=4, must_run_total=2, tests_unnamed=0
     )
-    row = sec["rows"][0]
-    assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
-    assert row["left_out"] == 6 and row["must_run_left_out"] == 0
-
-    # rows that are all deleted files still leave the gate's other tests counted
-    async def only_deleted(op: str, body: dict[str, Any]) -> Any:
-        out = await calls(op, body)
-        gone = {"test_path": "tests/unit/test_x.py", "why": "changed_test", "must_run": True}
-        extra = {"tests_total": 4, "must_run_total": 2, "tests_unnamed": 0}
-        return {**out, "tests": [gone], **extra}
-
-    sec = await review_brief_build._tests_section(
-        only_deleted,
-        dataclasses.replace(inp, diff=deleting),
-        [],
-        [],
-        [],
-        paths=[],
-        diff=diff,
-        moved=False,
-    )
-    row = sec["rows"][0]
+    row = await _run_first_of(only_deleted, dataclasses.replace(_OPEN, diff=_DELETING))
     assert row["tests"] == [] and row["left_out"] == 3 and row["must_run_left_out"] == 1
 
-    # a gate that names no test but counts the leads it cut gives a row of the count
-    async def unnamed_only(op: str, body: dict[str, Any]) -> Any:
-        out = await calls(op, body)
-        return {**out, "tests": [], "tests_total": 0, "must_run_total": 0, "tests_unnamed": 7}
 
+@pytest.mark.asyncio
+async def test_a_gate_that_names_no_test_but_counts_cut_leads_gives_a_row_of_the_count() -> None:
+    row = await _run_first_of(
+        _answering(tests=[], tests_total=0, must_run_total=0, tests_unnamed=7)
+    )
+    assert row["tests"] == [] and row["left_out"] == 7
+
+
+@pytest.mark.asyncio
+async def test_a_token_budget_trims_the_tests_to_run_first_last() -> None:
+    """`apply_budget` drops a section's rows from its end, so the first row goes last."""
+    calls = _Calls()
     sec = await review_brief_build._tests_section(
-        unnamed_only, inp, [], [], [], paths=[], diff=diff, moved=False
+        calls, _OPEN, ["DB::f", "DB::g"], [], [], paths=[], diff=_TEST_DIFF, moved=False
     )
-    assert sec["rows"][0]["tests"] == [] and sec["rows"][0]["left_out"] == 7
-    # a file past the cap whose hunks the diff carries is read
-    covered = await review_brief_build._tests_section(
-        calls, inp, [], [], [], paths=[*wide[:50], "tests/unit/test_x.py"], diff=diff, moved=False
-    )
-    assert "cut" not in covered["rows"][0]
+    assert sec["rows"][0]["kind"] == "run_first" and len(sec["rows"]) > 1
+    first = rb.estimate_tokens(sec["rows"][:1])
+    trimmed, _ = rb.apply_budget({"tests": sec}, ["tests"], first)
+    assert [r["kind"] for r in trimmed["tests"]["rows"]] == ["run_first"]
 
 
 @pytest.mark.asyncio

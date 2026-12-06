@@ -307,6 +307,12 @@ def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
         _gate_row("web/a.spec.ts", "coverage", True),
     ]
     assert len(tg.run_first(pair, tests_total=2, must_run_total=2, tests_unnamed=0)["tests"]) == 2
+    # dotfiles of one directory share no name: each is its own test
+    dots = [
+        {"test_path": "fixtures/.env", "why": "changed_test", "must_run": True, "run": ""},
+        {"test_path": "fixtures/.npmrc", "why": "changed_test", "must_run": True, "run": ""},
+    ]
+    assert len(tg.run_first(dots, tests_total=2, must_run_total=2, tests_unnamed=0)["tests"]) == 2
 
 
 def test_a_one_hop_row_whose_test_uses_no_touched_definition_is_a_lead() -> None:

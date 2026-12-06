@@ -414,24 +414,28 @@ tests `code.test_gate` lists for the PR's diff, in its order, so every test that
 `must_run` comes before a lead and the strongest evidence comes first. Files that share a
 run command are one test, and a file with no run command joins the first test that holds a
 file of its directory and name up to the first dot (a case's expected output beside its
-script); files with different run commands are never one test. A test of several files names
-its first five in `test_paths` and counts them in `test_paths_total`. Each test carries its
-run command and the gate's `why`, `evidence` and `must_run` for its first file. The brief
-reads the gate's first 200 rows. `left_out` counts the test files the gate holds under none
-of the five, and `must_run_left_out` how many of them say `must_run`. A file past those 200
-rows and a lead the gate cut are counted whatever their run command, and the gate's count of
-cut leads is a lower bound. The row says `cut: true` when the gate did not read the whole
-change, or read it on another revision: a changed file is missing from the gate's
-`changed_files` (one it was not sent, past the first 50, whose hunks the diff it reads does
-not carry, or one past the 200 changed paths it reads), the diff is longer than 200,000
-characters, the gate's causes say `truncated` (its call-graph walk or coverage read was
-cut), or a changed source file is drifted (the index holds it at another revision than the
-diff's old side, so its lines may map onto other definitions) or the drift read failed. Its
-list and counts are then of what it read. A test file the PR deletes is no test to run: its
-row is neither listed nor counted. The row is advice no verdict rests on: a read of the gate
-that raised keeps the brief unstored, and a refused read, or a gate that lists and counts no
-test, leaves the row out. A gate that names no test, or only deleted ones, but counts other
-tests or the leads it cut gives a row with no tests and their count in `left_out`.
+script; a dotfile's whole name); files with different run commands are never one test. A
+test of several files names its first five in `test_paths` and counts them in
+`test_paths_total`. Each test carries its run command (`run`, with `run_unknown: true` when
+the gate knows none) and the gate's `why`, `evidence` and `must_run` for its first file. The
+brief reads the gate's first 200 rows. `left_out` counts the test files the gate holds under
+none of the five, and `must_run_left_out` how many of them say `must_run`. A file past those
+200 rows and a lead the gate cut are counted whatever their run command, and the gate's
+count of cut leads is a lower bound. The row says `cut: true` when the gate did not read the
+whole change, or read a changed source file on another revision: a changed file is missing
+from the gate's `changed_files` (one it was not sent, past the first 50, whose hunks the
+diff it reads does not carry, or one past the 200 changed paths it reads), the diff is
+longer than 200,000 characters, the gate's causes say `truncated` (its call-graph walk or
+coverage read was cut), or a changed source file is drifted (the index holds it at another
+revision than the diff's old side, so its lines may map onto other definitions) or the drift
+read failed. Its list and counts are then of what it read. The gate reads test links at the
+revision the index holds, as the claim rows do, so the brief of a merged PR built after the
+index moved past it can name a test added since. A test file the PR deletes is no test to
+run: its row is neither listed nor counted. The row is advice no verdict rests on: a read of
+the gate that raised keeps the brief unstored, and a refused read, or a gate that lists and
+counts no test, leaves the row out. A gate that names no test, or only deleted ones, but
+counts other tests or the leads it cut gives a row with no tests and their count in
+`left_out`.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier
