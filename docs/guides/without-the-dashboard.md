@@ -227,14 +227,18 @@ $ loom call inbox.policy_set --namespace ops inbox=review-reminders poster='*' k
 
 The job's token names the inbox's namespace first, with `writer`: a call that names no
 namespace is made under it, and a writer there may post to the inbox and list its tasks.
-Each namespace the job reminds follows, with `viewer`:
+Each namespace the job reminds follows, with `viewer`. The token
+[expires](tokens-and-grants.md#delegated-tokens) after 90 days unless `--ttl-days` says
+otherwise (`0` for never), and a job whose token expired posts nothing:
 
 ```console
 $ loom token create --name review-reminder --namespace-role ops=writer --namespace-role support=viewer
 ```
 
 The job runs this script with the inbox as its one argument, the token in `LOOM_API_KEY`
-and the server's address in `LOOM_BASE_URL`:
+and the server's address in `LOOM_BASE_URL`. The script reminds the namespaces the token
+names: it leaves out the rows `namespace.list_mine` marks `inherited`, which are grants of
+the token's maker:
 
 ```bash
 #!/usr/bin/env bash
@@ -244,7 +248,8 @@ inbox=$1
 week=$(date -u +%G-W%V)
 open=$(loom call task.list inbox="$inbox" kinds:='["stewardship_reminder"]' \
   statuses:='["triage","todo","in_progress","blocked","deferred"]' limit:=500)
-namespaces=$(loom call namespace.list_mine | jq -r '.rows[] | select(.status == "active") | .namespace')
+namespaces=$(loom call namespace.list_mine |
+  jq -r '.rows[] | select(.status == "active" and (.inherited | not)) | .namespace')
 for ns in $namespaces; do
   url="${LOOM_BASE_URL%/}/admin/review_queue?namespace=$ns&tab=stewardship"
   brief=$(loom call stewardship.list --namespace "$ns" limit:=1 |
@@ -259,13 +264,16 @@ done
 - **Counts only.** `counts.by_state` of `stewardship.list` counts every item of the
   namespace by `state`, whatever `limit` says, and no answer of the op carries a memory's
   content. The task holds the two counts and the address of the namespace's Stewardship
-  tab: no memory key, no content, no steward and no reviewer.
+  tab: no memory key, no content, no steward and no reviewer. An item's `state` is the
+  first rule that holds, and `never_reviewed`, `out_of_date`, `correction_requested` and
+  `needs_evidence` come before `overdue` and `due`: an item in one of those states is in
+  neither count at any age and raises no reminder.
 - **One open reminder a namespace.** A task's `namespace` is its inbox's, not the one the
   reminder is about, so the script reads the inbox's open tasks of the kind and skips a
   namespace when one of them holds its tab's address.
 - **One a week.** A create that repeats an `idempotency_key` of the same poster answers
-  the first task with `created: false`, so a reminder closed during an ISO week is not
-  posted again before the next week.
+  the first task with `created: false`, so a reminder closed in the ISO week it was posted
+  in is not posted again before the next week.
 
 A writer on the inbox's namespace closes a reminder on the dashboard's **Tasks** page, or
 with `task.wont_do`, once the reviews are recorded.
