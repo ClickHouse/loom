@@ -3,10 +3,11 @@ at an older commit, such as a merged pull request's merge commit, as names at th
 head.
 
 A file renamed since is read at its new path. A line moves by the lines the changes above
-it added and removed; a line the head rewrote or removed lands in what replaced it and is
-flagged `changed_since_at`. One `git diff --name-status` of the range places the files, and
-one `-U0` diff of each named file that changed places its lines. A file the head no longer
-holds keeps its name, which then resolves nothing; a file the commit does not hold is
+it added and removed. A line the head rewrote lands in what replaced it, and one it
+removed on the line kept before the removal; both are flagged `changed_since_at`. One
+`git diff --name-status` of the range places the files, and one `-U0` diff of each named
+file that changed places its lines. A file the head no longer holds keeps its name, which
+then resolves nothing; a file the commit does not hold (one batch read at the commit) is
 refused (422)."""
 
 from __future__ import annotations
@@ -51,9 +52,14 @@ async def names_at_head(
         except gitrepo.GitError as e:
             raise at_commit.retry(op, f"git did not diff {at.sha[:12]}..{at.head[:12]}") from e
         since = {old: (status, new) for status, old, new in records}
-        for path, _, _ in spelled.values():
-            if since.get(path, ("",))[0] == "A":
-                raise ValidationError(f"{op}: at_commit {at.sha[:12]} does not hold {path}")
+        paths = {path for path, _, _ in spelled.values()}
+        try:
+            held = await gitrepo.blob_paths_at(at.git_dir, at.sha, paths)
+        except gitrepo.GitError as e:
+            raise at_commit.retry(op, f"git did not read the files at {at.sha[:12]}") from e
+        if paths - held:
+            missing = sorted(paths - held)[0]
+            raise ValidationError(f"{op}: at_commit {at.sha[:12]} does not hold {missing}")
         lined = list(
             dict.fromkeys(
                 path

@@ -65,8 +65,8 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
     # such as a merged PR's merge commit: each is answered at the indexed head, its file
     # through renames and its line through the changes since (`at_commit` on the output).
     # '' is the indexed head. A commit the mirror cannot place inside the indexed head,
-    # or one that does not hold a named file, is refused (422); a mirror not ready yet
-    # answers 503.
+    # or one that does not hold a named file, is refused (422), and so is `at_commit`
+    # with `clues`; a mirror not ready yet answers 503.
     at_commit: str = Field(
         default="",
         max_length=40,
@@ -373,9 +373,10 @@ class CodeSymbolOutput(BaseModel):
     edit_targets: list[CodeEditContextTarget] = Field(default_factory=list)
     # code.edit_context with `at_commit` below the head: {sha, head, names: [{name,
     # at_head, changed_since_at}]} for each name the head reads elsewhere: its file
-    # renamed, its line moved, or (`changed_since_at`) its line rewritten or removed
-    # since, which lands it in what replaced it. `at_head` is '' when the head no longer
-    # holds the file. Off the wire otherwise.
+    # renamed, its line moved, or (`changed_since_at`) its line rewritten since, which
+    # lands it in what replaced it, or removed, which lands it on the line kept before the
+    # removal. `at_head` is '' when the head no longer holds the file. Off the wire
+    # otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None

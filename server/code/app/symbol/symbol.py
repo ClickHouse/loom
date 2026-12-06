@@ -703,16 +703,22 @@ async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutp
 
     org, ns = resolve_code_identity(input.org, input.namespace)
     op = "code.edit_context"
+    if input.clues:
+        raise ValidationError(
+            "code.edit_context at_commit reads `names` or a `path:line` / `path:symbol` "
+            "name; clues are text of the indexed head"
+        )
     at = await at_commit.resolve(CodeRepo(), org, ns, input.at_commit, op=op)
+    assert at is not None  # resolve answers None only for an empty at_commit
     asked = input.names or [input.name]
-    at_head, moved = await names_at_head(at, asked, op=op) if at else (asked, [])
+    at_head, moved = await names_at_head(at, asked, op=op)
     if input.names:
         out = await _batched_edit_context(input.model_copy(update={"names": at_head}))
         for target, name in zip(out.edit_targets, asked, strict=True):
             target.name = name
     else:
         out = await _single_edit_context(input.model_copy(update={"name": at_head[0]}))
-    if at and moved:
+    if moved:
         out.at_commit = {"sha": at.sha, "head": at.head, "names": moved}
     return out
 

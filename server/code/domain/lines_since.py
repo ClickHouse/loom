@@ -34,9 +34,10 @@ def placed(blocks: list[Hunk], line: int) -> Placed:
     """Where `line` of the older file is in the later one. A line no hunk touches moves by
     the lines the hunks above it add and remove. A line a hunk rewrites lands on the line
     of the hunk's new side at the same offset, or on its last line; a line a hunk removes
-    lands on the line after the removal."""
+    lands on the line kept before the removal (line 1 for a removal at the top), which
+    the later file holds also when the removal was at its end."""
     shift = 0
-    for h in sorted(blocks):
+    for h in blocks:  # git lists a file's hunks in order
         if h.old_len == 0:  # lines added after old line `old_start`
             if line > h.old_start:
                 shift += h.new_len
@@ -45,7 +46,7 @@ def placed(blocks: list[Hunk], line: int) -> Placed:
             break
         if line < h.old_start + h.old_len:
             if h.new_len == 0:  # removed: the header names the new line before the cut
-                return Placed(h.new_start + 1, True)
+                return Placed(max(h.new_start, 1), True)
             return Placed(h.new_start + min(line - h.old_start, h.new_len - 1), True)
         shift += h.new_len - h.old_len
     return Placed(line + shift, False)

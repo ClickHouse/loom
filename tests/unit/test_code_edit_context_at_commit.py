@@ -119,9 +119,39 @@ def test_at_the_head_the_names_are_unchanged(mirror) -> None:
     assert asyncio.run(lines_at.names_at_head(at, names, op="code.edit_context")) == (names, [])
 
 
-def test_a_file_the_commit_does_not_hold_is_refused(mirror) -> None:
-    with pytest.raises(ValidationError, match="does not hold later.cc"):
-        asyncio.run(lines_at.names_at_head(_at(mirror), ["later.cc:1"], op="code.edit_context"))
+@pytest.mark.parametrize(
+    "name",
+    [
+        "later.cc:1",  # added since
+        "lib/new.cc:10",  # the renamed file's head path
+        "nowhere.cc:1",  # at neither commit
+    ],
+)
+def test_a_file_the_commit_does_not_hold_is_refused(mirror, name) -> None:
+    path = name.split(":")[0]
+    with pytest.raises(ValidationError, match=f"does not hold {path}"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), [name], op="code.edit_context"))
+
+
+def test_a_git_read_that_fails_is_a_retry(mirror, monkeypatch) -> None:
+    from server.code.app.index import gitrepo
+    from server.core.errors import BackendUnavailableError
+
+    async def fails(*_a: Any, **_kw: Any) -> Any:
+        raise gitrepo.GitError("timed out")
+
+    monkeypatch.setattr(gitrepo, "file_diff", fails)
+    with pytest.raises(BackendUnavailableError, match="did not diff app/jobs.cc"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"], op="code.edit_context"))
+    monkeypatch.setattr(gitrepo, "name_status_renamed", fails)
+    with pytest.raises(BackendUnavailableError, match="did not diff"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"], op="code.edit_context"))
+
+
+def test_a_diff_cut_at_its_bound_is_refused(mirror, monkeypatch) -> None:
+    monkeypatch.setattr(lines_at, "_FILE_DIFF_BYTES", 10)
+    with pytest.raises(ValidationError, match="too large to place"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"], op="code.edit_context"))
 
 
 class _State:
@@ -185,5 +215,91 @@ def test_a_line_is_placed_by_the_hunks_above_and_around_it() -> None:
     assert placed(blocks, 1) == Placed(1, False)  # above every hunk
     assert placed(blocks, 3) == Placed(5, False)  # below the two lines added
     assert placed(blocks, 5) == Placed(7, True)  # rewritten
-    assert placed(blocks, 9) == Placed(10, True)  # removed: the line after the cut
+    assert placed(blocks, 9) == Placed(9, True)  # removed: the line kept before the cut
     assert placed(blocks, 12) == Placed(12, False)  # +2 and -2 above it
+    # a hunk that shrinks: a line past its new side lands on the new side's last line
+    assert placed(hunks("@@ -4,3 +4 @@\n"), 6) == Placed(4, True)
+    # a removal at the top lands on line 1, one at the end on the last line kept
+    assert placed(hunks("@@ -1,2 +0,0 @@\n"), 1) == Placed(1, True)
+    assert placed(hunks("@@ -9,2 +8,0 @@\n"), 10) == Placed(8, True)
+
+
+def test_every_line_no_hunk_touches_lands_on_its_own_text(tmp_path) -> None:
+    """Random edits of a file, each diffed by git: a line placed unchanged holds the same
+    text in the later file, and a line placed as changed is a line the later file has."""
+    import random
+
+    from server.code.domain.lines_since import hunks, placed
+
+    rng = random.Random(7)
+    for case in range(200):
+        before = [f"l{i}" for i in range(rng.randint(0, 30))]
+        after = list(before)
+        for _ in range(rng.randint(0, 5)):
+            at = rng.randint(0, len(after))
+            roll = rng.random()
+            if roll < 0.4:
+                after[at:at] = [f"n{case}.{rng.random()}" for _ in range(rng.randint(1, 3))]
+            elif roll < 0.7:
+                del after[at : at + rng.randint(1, 3)]
+            elif after:
+                after[at : at + 1] = [f"r{rng.random()}"]
+        (tmp_path / "a").write_text("".join(f"{x}\n" for x in before))
+        (tmp_path / "b").write_text("".join(f"{x}\n" for x in after))
+        diff = subprocess.run(
+            ["git", "diff", "--no-index", "-U0", "a", "b"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        ).stdout
+        blocks = hunks(diff)
+        for line, text in enumerate(before, 1):
+            to, changed = placed(blocks, line)
+            if not changed:
+                assert after[to - 1] == text, (case, line)
+            elif after:
+                assert 1 <= to <= len(after), (case, line)
+
+
+def test_the_op_refuses_at_commit_with_clues_and_passes_none_to_its_symbol_read(
+    monkeypatch,
+) -> None:
+    from server.code.app.symbol.edit_target import EditTarget
+
+    monkeypatch.setattr(handler, "require_code_intel", lambda: None)
+    with pytest.raises(ValidationError, match="clues are text of the indexed head"):
+        asyncio.run(
+            handler.handle_code_edit_context(
+                CodeEditContextInput(
+                    org="o", namespace="n", name="app/jobs.cc", clues=["x()"], at_commit="abcd"
+                )
+            )
+        )
+    seen: list[Any] = []
+
+    async def symbol(query: Any, **_kw: Any) -> CodeSymbolOutput:
+        seen.append(query)
+        return CodeSymbolOutput(definitions=[])
+
+    monkeypatch.setattr(handler, "handle_code_symbol", symbol)
+    query = CodeEditContextInput(org="o", namespace="n", name="app/jobs.cc:3", at_commit="abcd")
+    asyncio.run(handler._edit_context_for_target(query, EditTarget(name="app/jobs.cc:5")))
+    assert seen[0].at_commit == "" and seen[0].name == "app/jobs.cc:5"
+
+
+def test_the_op_reads_names_at_the_commit(mirror, monkeypatch) -> None:
+    asked: list[list[str]] = []
+
+    async def batched(input: CodeEditContextInput, **_kw: Any) -> CodeSymbolOutput:
+        asked.append(list(input.names))
+        targets = [CodeEditContextTarget(name=n, status="not_found") for n in input.names]
+        return CodeSymbolOutput(definitions=[], edit_targets=targets)
+
+    monkeypatch.setattr(handler, "require_code_intel", lambda: None)
+    monkeypatch.setattr(handler, "_batched_edit_context", batched)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    query = CodeEditContextInput(
+        org="o", namespace="n", names=["app/jobs.cc:3"], at_commit=mirror["old"]
+    )
+    out = asyncio.run(handler.handle_code_edit_context(query))
+    assert asked == [["app/jobs.cc:5"]] and out.edit_targets[0].name == "app/jobs.cc:3"
