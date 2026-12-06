@@ -90,7 +90,7 @@ def test_each_name_is_read_at_the_head(mirror) -> None:
         "steady.cc:1",  # the same at both
         "Thing::run",  # a name without a file
     ]
-    at_head, moved = asyncio.run(lines_at.names_at_head(_at(mirror), names, op="code.edit_context"))
+    at_head, moved = asyncio.run(lines_at.names_at_head(_at(mirror), names))
     assert at_head == [
         "app/jobs.cc:5",
         "app/jobs.cc:7",
@@ -116,7 +116,7 @@ def test_each_name_is_read_at_the_head(mirror) -> None:
 def test_at_the_head_the_names_are_unchanged(mirror) -> None:
     at = at_commit.AtCommit(sha=mirror["head"], head=mirror["head"], git_dir="")
     names = ["app/jobs.cc:3"]
-    assert asyncio.run(lines_at.names_at_head(at, names, op="code.edit_context")) == (names, [])
+    assert asyncio.run(lines_at.names_at_head(at, names)) == (names, [])
 
 
 @pytest.mark.parametrize(
@@ -130,7 +130,7 @@ def test_at_the_head_the_names_are_unchanged(mirror) -> None:
 def test_a_file_the_commit_does_not_hold_is_refused(mirror, name) -> None:
     path = name.split(":")[0]
     with pytest.raises(ValidationError, match=f"holds no file at {path}; with at_commit"):
-        asyncio.run(lines_at.names_at_head(_at(mirror), [name], op="code.edit_context"))
+        asyncio.run(lines_at.names_at_head(_at(mirror), [name]))
 
 
 def test_a_git_read_that_fails_is_a_retry(mirror, monkeypatch) -> None:
@@ -140,22 +140,20 @@ def test_a_git_read_that_fails_is_a_retry(mirror, monkeypatch) -> None:
     async def fails(*_a: Any, **_kw: Any) -> Any:
         raise gitrepo.GitError("timed out")
 
-    monkeypatch.setattr(gitrepo, "file_diff", fails)
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", fails)
     with pytest.raises(BackendUnavailableError, match="did not diff app/jobs.cc"):
-        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"], op="code.edit_context"))
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
     monkeypatch.setattr(gitrepo, "name_status_renamed", fails)
     with pytest.raises(BackendUnavailableError, match="did not diff"):
-        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"], op="code.edit_context"))
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
     monkeypatch.setattr(gitrepo, "blob_paths_at", fails)
     with pytest.raises(BackendUnavailableError, match="did not read the files"):
-        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"], op="code.edit_context"))
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
 
 
 def test_a_name_spelled_with_a_leading_dot_slash_that_did_not_move_is_not_listed(mirror) -> None:
     at_head, moved = asyncio.run(
-        lines_at.names_at_head(
-            _at(mirror), ["./steady.cc:1", "./app/jobs.cc:3"], op="code.edit_context"
-        )
+        lines_at.names_at_head(_at(mirror), ["./steady.cc:1", "./app/jobs.cc:3"])
     )
     assert at_head == ["./steady.cc:1", "app/jobs.cc:5"]
     assert [row["name"] for row in moved] == ["./app/jobs.cc:3"]
@@ -169,13 +167,13 @@ def test_a_refused_name_runs_no_diff_of_the_range(mirror, monkeypatch) -> None:
 
     monkeypatch.setattr(gitrepo, "name_status_renamed", diffed)
     with pytest.raises(ValidationError, match="holds no file at later.cc"):
-        asyncio.run(lines_at.names_at_head(_at(mirror), ["later.cc:1"], op="code.edit_context"))
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["later.cc:1"]))
 
 
 def test_a_diff_cut_at_its_bound_is_refused(mirror, monkeypatch) -> None:
-    monkeypatch.setattr(lines_at, "_FILE_DIFF_BYTES", 10)
+    monkeypatch.setattr(lines_at, "_FILE_HUNKS", 1)
     with pytest.raises(ValidationError, match="too large to place"):
-        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"], op="code.edit_context"))
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
 
 
 class _State:
@@ -271,7 +269,7 @@ def test_every_line_no_hunk_touches_lands_on_its_own_text(tmp_path) -> None:
         (tmp_path / "a").write_text("".join(f"{x}\n" for x in before))
         (tmp_path / "b").write_text("".join(f"{x}\n" for x in after))
         diff = subprocess.run(
-            ["git", "diff", "--no-index", "-U0", "a", "b"],
+            ["git", "diff", "--no-index", "--no-color", "--no-ext-diff", "-U0", "a", "b"],
             cwd=tmp_path,
             capture_output=True,
             text=True,
@@ -357,3 +355,37 @@ def test_a_deleted_files_names_resolve_nothing(mirror, monkeypatch) -> None:
     one = query.model_copy(update={"names": [], "name": "gone.cc:f"})
     out = asyncio.run(handler._edit_context_at_commit(one))
     assert out.definitions == [] and out.at_commit["names"][0]["at_head"] == ""
+
+
+def test_only_the_hunk_headers_of_a_long_changed_line_are_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A changed line longer than one read of git's output, and one that starts with `@@`,
+    leave the headers whole and add none."""
+    from server.code.app.index import gitrepo
+
+    empty = tmp_path / "gitconfig"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    wt = tmp_path / "w"
+    wt.mkdir()
+    _git(wt, "init", "-q", "-b", "main")
+    _git(wt, "config", "user.email", "t@example.invalid")
+    _git(wt, "config", "user.name", "t")
+    long = "x" * 300_000
+    (wt / "f.txt").write_text(f"a\n{long}\nb\nc\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "one")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "f.txt").write_text(f"a\n{long}y\nb\n@@ -9 +9 @@\n")
+    _git(wt, "commit", "-qam", "two")
+    head = _git(wt, "rev-parse", "HEAD")
+    git_dir = str(wt / ".git")
+    headers, cut = asyncio.run(
+        gitrepo.file_hunk_headers(git_dir, old, "f.txt", head, "f.txt", max_headers=10)
+    )
+    assert (headers, cut) == (["@@ -2 +2 @@ a", "@@ -4 +4 @@ b"], False)
+    assert asyncio.run(
+        gitrepo.file_hunk_headers(git_dir, old, "f.txt", head, "f.txt", max_headers=1)
+    ) == (["@@ -2 +2 @@ a"], True)

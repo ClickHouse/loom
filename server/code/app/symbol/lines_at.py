@@ -23,9 +23,10 @@ from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
 from server.code.domain.lines_since import Hunk, hunks, placed
 from server.core.errors import ValidationError
 
-# One file's diff read to place its lines; a cut diff cannot place them.
+_OP = "code.edit_context"
+# The hunks of one file's diff read to place its lines; a cut list cannot place them.
 # not a setting: a bound on one git read, not a tunable
-_FILE_DIFF_BYTES = 16 * 1024 * 1024
+_FILE_HUNKS = 100_000
 
 
 def _path_of(name: str) -> tuple[str, str, int] | None:
@@ -39,7 +40,7 @@ def _path_of(name: str) -> tuple[str, str, int] | None:
 
 
 async def names_at_head(
-    at: at_commit.AtCommit, names: list[str], *, op: str
+    at: at_commit.AtCommit, names: list[str]
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """(each of `names` as the head reads it, '' for a name of a file the head no longer
     holds, which resolves nothing; a row {name, at_head, changed_since_at} for each one
@@ -48,23 +49,23 @@ async def names_at_head(
     spelled = {name: parts for name in names if (parts := _path_of(name))}
     if not at.past or not spelled:
         return list(names), []
-    with code_span(f"{op.removeprefix('code.')}.at_lines", seeds=len(spelled)):
+    with code_span("edit_context.at_lines", seeds=len(spelled)):
         # the files first: a name the commit cannot hold is refused before the range's diff
         paths = {path for path, _, _ in spelled.values()}
         try:
             held = await gitrepo.blob_paths_at(at.git_dir, at.sha, paths)
         except gitrepo.GitError as e:
-            raise at_commit.retry(op, f"git did not read the files at {at.sha[:12]}") from e
+            raise at_commit.retry(_OP, f"git did not read the files at {at.sha[:12]}") from e
         if paths - held:
             missing = sorted(paths - held)[0]
             raise ValidationError(
-                f"{op}: at_commit {at.sha[:12]} holds no file at {missing}; with at_commit "
+                f"{_OP}: at_commit {at.sha[:12]} holds no file at {missing}; with at_commit "
                 "a name gives the file's full repository path"
             )
         try:
             records = await gitrepo.name_status_renamed(at.git_dir, at.sha, at.head)
         except gitrepo.GitError as e:
-            raise at_commit.retry(op, f"git did not diff {at.sha[:12]}..{at.head[:12]}") from e
+            raise at_commit.retry(_OP, f"git did not diff {at.sha[:12]}..{at.head[:12]}") from e
         since = {old: (status, new) for status, old, new in records}
         lined = list(
             dict.fromkeys(
@@ -73,8 +74,8 @@ async def names_at_head(
                 if line and path in since and since[path][0] != "D"
             )
         )
-        diffs = await asyncio.gather(*(_hunks(at, path, since[path][1], op) for path in lined))
-    blocks = dict(zip(lined, diffs, strict=True))
+        diffs = await asyncio.gather(*(_hunks(at, path, since[path][1]) for path in lined))
+    hunks_by_path = dict(zip(lined, diffs, strict=True))
     out, moved = [], []
     for name in names:
         parts = spelled.get(name)
@@ -90,7 +91,7 @@ async def names_at_head(
         changed = False
         spelled_at = f"{path}:{local or line}"  # the name as the lookup reads it
         if line:
-            line, changed = placed(blocks[path], line)
+            line, changed = placed(hunks_by_path[path], line)
         at_head = f"{head_path}:{local or line}"
         out.append(at_head)
         if at_head != spelled_at or changed:
@@ -98,15 +99,15 @@ async def names_at_head(
     return out, moved
 
 
-async def _hunks(at: at_commit.AtCommit, path: str, head_path: str, op: str) -> list[Hunk]:
+async def _hunks(at: at_commit.AtCommit, path: str, head_path: str) -> list[Hunk]:
     try:
-        text, cut = await gitrepo.file_diff(
-            at.git_dir, at.sha, path, at.head, head_path, max_bytes=_FILE_DIFF_BYTES
+        headers, cut = await gitrepo.file_hunk_headers(
+            at.git_dir, at.sha, path, at.head, head_path, max_headers=_FILE_HUNKS
         )
     except gitrepo.GitError as e:
-        raise at_commit.retry(op, f"git did not diff {path} since {at.sha[:12]}") from e
+        raise at_commit.retry(_OP, f"git did not diff {path} since {at.sha[:12]}") from e
     if cut:
         raise ValidationError(
-            f"{op}: the change to {path} since {at.sha[:12]} is too large to place"
+            f"{_OP}: the change to {path} since {at.sha[:12]} is too large to place"
         )
-    return hunks(text)
+    return hunks("\n".join(headers))
