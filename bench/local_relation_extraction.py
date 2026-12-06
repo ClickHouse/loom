@@ -80,7 +80,9 @@ relation's head after each step, and again `--settle-s` after the revision; the
 read after the delete waits as long. It reports one verdict per note and step,
 each walk node's hop, and `revise_walk_hop`, the hop at which the settled walk
 after the revision still reaches the dropped relation's tail. A write the server
-refuses with a 5xx is sent up to three times.
+refuses with a 5xx is sent up to three times. The check registers each namespace
+as a bench namespace and erases every one it registered when it ends, fails or
+is interrupted, as a Loom arm does.
 
 `--rescore FILE` recomputes, with no model and no server, what the raw output a
 run file stores decides: the quality fields of a chat arm from its replies and of
@@ -1192,7 +1194,8 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
     (`memory.update_by_id`), deletes it
     (`memory.delete`) and erases the namespace (`erasure.request`), reading the graph after
     each step. The report: the settle time, the server, and one verdict per note and step.
-    Each namespace is registered as a bench namespace; the check's last step erases it."""
+    Each namespace is registered as a bench namespace. A note's last step erases its own,
+    and every registered namespace is erased when the check ends, fails or is interrupted."""
     loom = LoomExtractArm(notes, args.loom_url, args.loom_run, args.loom_org)
     loom.load()
 
@@ -1203,47 +1206,49 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
         return loom._post(op, body, attempts=RETIRE_WRITE_ATTEMPTS)
 
     results = []
-    for note in (n for n in notes if len(n.relations) >= 2):
-        namespace, key = f"{args.loom_run}-retire-{note.id}", f"note-{note.id}"
-        written, dropped = list(note.relations), [note.relations[0]]
-        seed = note.text[note.relations[0].head.start : note.relations[0].head.end]
-        reads: dict[str, GraphRead] = {}
+    # A check that stops before a note's last step leaves that note's namespace stored.
+    with loom.erasing():
+        for note in (n for n in notes if len(n.relations) >= 2):
+            namespace, key = f"{args.loom_run}-retire-{note.id}", f"note-{note.id}"
+            written, dropped = list(note.relations), [note.relations[0]]
+            seed = note.text[note.relations[0].head.start : note.relations[0].head.end]
+            reads: dict[str, GraphRead] = {}
 
-        entities = sorted({note.text[e.start : e.end] for e in note.entities})
-        set_body = {"namespace": namespace, "memory_key": key, "value": note.text}
-        loom.register(namespace)
-        wrote = write(
-            "memory.set",
-            {**set_body, "entities": entities, "relations": stated_facts(note.text, written)},
-        )
-        reads["set"] = _read_graph(loom, namespace, seed)
-        kept = [r for r in written if r not in dropped]
-        revised = stated_facts(note.text, kept)
-        write(
-            "memory.update_by_id",
-            {
-                "memory_id": wrote["memory_id"],
-                # A fact stays open while the value repeats its words: the revision rewords.
-                "value": " ".join(f"{h} {t.replace('_', ' ')} {o}." for h, t, o in revised),
-                "relations": revised,
-            },
-        )
-        reads["revise_at_once"] = _read_graph(loom, namespace, seed)
-        time.sleep(args.settle_s)
-        reads["revise"] = _read_graph(loom, namespace, seed)
-        write("memory.delete", {"namespace": namespace, "memory_key": key})
-        time.sleep(args.settle_s)
-        reads["delete"] = _read_graph(loom, namespace, seed)
-        erased = write(
-            "erasure.request",
-            {
-                "scope_type": "namespace",
-                "scope_value": namespace,
-                "requester": "bench@example.com",
-            },
-        )
-        reads["erase"] = _read_graph(loom, namespace, seed)
-        results.append(retire_entry(note, erased.get("status"), reads))
+            entities = sorted({note.text[e.start : e.end] for e in note.entities})
+            set_body = {"namespace": namespace, "memory_key": key, "value": note.text}
+            loom.register(namespace)
+            wrote = write(
+                "memory.set",
+                {**set_body, "entities": entities, "relations": stated_facts(note.text, written)},
+            )
+            reads["set"] = _read_graph(loom, namespace, seed)
+            kept = [r for r in written if r not in dropped]
+            revised = stated_facts(note.text, kept)
+            write(
+                "memory.update_by_id",
+                {
+                    "memory_id": wrote["memory_id"],
+                    # A fact stays open while the value repeats its words: the revision rewords.
+                    "value": " ".join(f"{h} {t.replace('_', ' ')} {o}." for h, t, o in revised),
+                    "relations": revised,
+                },
+            )
+            reads["revise_at_once"] = _read_graph(loom, namespace, seed)
+            time.sleep(args.settle_s)
+            reads["revise"] = _read_graph(loom, namespace, seed)
+            write("memory.delete", {"namespace": namespace, "memory_key": key})
+            time.sleep(args.settle_s)
+            reads["delete"] = _read_graph(loom, namespace, seed)
+            erased = write(
+                "erasure.request",
+                {
+                    "scope_type": "namespace",
+                    "scope_value": namespace,
+                    "requester": "bench@example.com",
+                },
+            )
+            reads["erase"] = _read_graph(loom, namespace, seed)
+            results.append(retire_entry(note, erased.get("status"), reads))
     return {
         "settle_s": args.settle_s,
         "instrument": loom.extra["instrument"],
@@ -1587,6 +1592,13 @@ def hardware() -> dict[str, Any]:
     }
 
 
+def dataset_name(path: Path) -> str:
+    """A dataset as a run file names it: by its path in the repository when it is inside
+    it, so the file does not hold the directory the repository is checked out in."""
+    root, resolved = Path(__file__).resolve().parent.parent, path.resolve()
+    return str(resolved.relative_to(root)) if resolved.is_relative_to(root) else str(path)
+
+
 def _save(path: Path, report: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2) + "\n")
@@ -1670,7 +1682,8 @@ def main() -> int:
     results = run_arms([a.strip() for a in args.arms.split(",") if a.strip()], args)
     print(render_report(results))
     if args.out:
-        _save(args.out, {"dataset": str(args.dataset), "hardware": hardware(), "arms": results})
+        report = {"dataset": dataset_name(args.dataset), "hardware": hardware(), "arms": results}
+        _save(args.out, report)
         print(f"\n-> {args.out}")
     return 0
 

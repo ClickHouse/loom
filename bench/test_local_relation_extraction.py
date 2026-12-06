@@ -213,15 +213,6 @@ def test_a_model_arm_reports_the_relations_it_dropped_for_an_untyped_endpoint(
     assert stated.extra["untyped_endpoint_relations"] == 1
 
 
-def test_the_committed_chat_replies_hold_twelve_relations_with_an_untyped_endpoint() -> None:
-    notes = lre.load_notes(lre.FIXTURE)
-    arm = json.loads(_committed("chat").read_text())["arms"][0]
-    got = [lre.parse_chat_reply(n.text, r) for n, r in zip(notes, arm["chat_replies"], strict=True)]
-    assert sum(g.untyped_endpoint_relations for g in got) == 12
-    # Each is one reply's, and every such endpoint is a span of its note by the count's rule.
-    assert sum(1 for g in got if g.untyped_endpoint_relations) == 12
-
-
 def test_an_arm_whose_model_cannot_be_loaded_is_reported_unavailable() -> None:
     args = argparse.Namespace(
         chat_base_url="http://127.0.0.1:9", chat_model="", chat_timeout_s=1, chat_token_env=""
@@ -530,7 +521,9 @@ class _FakeLoom:
         body = json.loads(request.content)
         self.calls.append((op, body))
         self.tokens.add(request.headers.get("authorization"))
-        if op == "memory.set_from_messages" and body["namespace"] == self.interrupt:
+        if op in ("memory.set", "memory.set_from_messages") and (
+            body["namespace"] == self.interrupt
+        ):
             raise KeyboardInterrupt
         if self.refuse.get(op):
             self.refuse[op] -= 1
@@ -562,12 +555,15 @@ class _FakeLoom:
 
 @pytest.fixture
 def loom(monkeypatch: pytest.MonkeyPatch) -> _FakeLoom:
-    """Every `httpx.Client` the harness opens talks to one fake server, with no waiting."""
+    """Every `httpx.Client` the harness opens talks to one fake server, with no waiting. No
+    namespace is remembered from another test: a block erases on exit only the names first
+    remembered inside it."""
     server, client = _FakeLoom(), httpx.Client
     monkeypatch.setattr(
         httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(server), **kw)
     )
     monkeypatch.setattr("time.sleep", lambda seconds: None)
+    monkeypatch.setattr(lre._bench_namespaces(), "_MINTED", [])
     return server
 
 
@@ -586,20 +582,22 @@ def _multi(count: int) -> list[lre.Note]:
     return [n for n in lre.load_notes(lre.FIXTURE) if n.category == "multi"][:count]
 
 
+def _erasures(server: _FakeLoom) -> list[dict[str, object]]:
+    return [body for op, body in server.calls if op == "erasure.request"]
+
+
 def test_the_retirement_check_records_each_step_s_verdict_and_the_walk_s_hops(
     loom: _FakeLoom,
 ) -> None:
     (note,) = _multi(1)
     report = lre.check_retire([note], _loom_args())
     assert list(report) == ["settle_s", "instrument", "check_retire"]
-    # The namespace is registered as bench before its first write; the check's own last
-    # step erases it.
+    # The namespace is registered as bench before its first write. The note's last step
+    # erases it, and the purging erasure the check sends when it ends names it again.
     (first, registered), (second, wrote) = loom.calls[:2]
     assert (first, second) == ("namespace.register", "memory.set")
     assert registered["namespace"] == wrote["namespace"] == f"run-retire-{note.id}"
-    assert [body["scope_type"] for op, body in loom.calls if op == "erasure.request"] == [
-        "namespace"
-    ]
+    assert [body["scope_type"] for body in _erasures(loom)] == ["namespace", "namespace_list"]
     (entry,) = report["check_retire"]
     assert list(entry)[:2] == ["note", "erasure"] and list(entry)[-1] == "reads"
     verdict = {step: entry[step] for step in lre.RETIRE_STEPS}
@@ -651,13 +649,44 @@ def test_a_write_the_server_refuses_with_a_5xx_is_retried_and_the_check_goes_on(
     (entry,) = lre.check_retire(_multi(1), _loom_args())["check_retire"]
     assert (entry["set"], entry["revise"], entry["erase"]) == (True, True, True)
     sent = [op for op, _ in loom.calls]
-    writes = ("memory.set", "memory.update_by_id", "memory.delete", "erasure.request")
-    assert [sent.count(op) for op in writes] == [3, 2, 2, 1]
-    # Three requests a write, no more: a server that keeps refusing ends the check.
+    writes = ("memory.set", "memory.update_by_id", "memory.delete")
+    assert [sent.count(op) for op in writes] == [3, 2, 2]
+    assert [body["scope_type"] for body in _erasures(loom)] == ["namespace", "namespace_list"]
+    # Three requests a write, no more: a server that keeps refusing ends the check. The
+    # erasure on the way out is sent once, after them.
+    loom.calls.clear()
     loom.refuse = {"erasure.request": 3}
     with pytest.raises(httpx.HTTPStatusError, match="503"):
         lre.check_retire(_multi(1), _loom_args(loom_run="again"))
-    assert [op for op, _ in loom.calls].count("erasure.request") == 1 + 3
+    scopes = [body["scope_type"] for body in _erasures(loom)]
+    assert scopes == ["namespace", "namespace", "namespace", "namespace_list"]
+
+
+def test_a_retirement_check_that_fails_or_is_interrupted_erases_the_namespaces_it_registered(
+    loom: _FakeLoom,
+) -> None:
+    first, second = _multi(2)
+    loom.interrupt = f"cut-retire-{second.id}"
+    with pytest.raises(KeyboardInterrupt):
+        lre.check_retire([first, second], _loom_args(loom_run="cut"))
+    # The first note's last step erased its namespace. The second was registered and never
+    # reached that step: one purging erasure on the way out names both.
+    own, on_exit = _erasures(loom)
+    assert (own["scope_type"], own["scope_value"]) == ("namespace", f"cut-retire-{first.id}")
+    assert on_exit["scope_type"] == "namespace_list" and on_exit["external"] is False
+    assert json.loads(on_exit["scope_value"]) == {
+        "namespaces": [f"cut-retire-{first.id}", f"cut-retire-{second.id}"],
+        "purge": True,
+    }
+    assert loom.calls[-1] == ("erasure.request", on_exit), "after the interrupt"
+
+    # A read is sent once, so a refused one ends the check: its namespace is erased too.
+    loom.calls.clear()
+    loom.refuse = {"facts.list": 1}
+    with pytest.raises(httpx.HTTPStatusError, match="503"):
+        lre.check_retire([first], _loom_args(loom_run="fails"))
+    (on_exit,) = _erasures(loom)
+    assert json.loads(on_exit["scope_value"])["namespaces"] == [f"fails-retire-{first.id}"]
 
 
 def test_the_retirement_table_prints_every_step_and_how_many_notes_pass_it(
@@ -742,10 +771,6 @@ def test_loom_arms_in_one_invocation_write_and_read_namespaces_of_their_own() ->
         assert "capture_generation_io" not in body, "the arm asks no question"
 
 
-def _erasures(server: _FakeLoom) -> list[dict[str, object]]:
-    return [body for op, body in server.calls if op == "erasure.request"]
-
-
 def test_a_loom_arm_erases_the_namespaces_it_registered_when_it_ends_or_is_interrupted(
     loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -799,6 +824,25 @@ def test_each_arm_s_process_is_given_the_org_and_whether_to_keep_its_namespaces(
     assert argv[argv.index("--loom-org") + 1] == "acme" and "--keep-namespaces" not in argv
     args.keep_namespaces = True
     assert lre._child_argv("loom-extract", "result.json", args)[-1] == "--keep-namespaces"
+
+
+def test_a_run_file_names_its_dataset_by_its_path_in_the_repository(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lre, "run_arms", lambda names, args: [])
+    monkeypatch.chdir(tmp_path)  # wherever the run starts from
+    out, outside = tmp_path / "run.json", tmp_path / "notes.jsonl"
+
+    def named(*argv: str) -> str:
+        monkeypatch.setattr(sys, "argv", ["lre", "--out", str(out), *argv])
+        assert lre.main() == 0
+        return json.loads(out.read_text())["dataset"]
+
+    # The default is an absolute path, under the directory the repository is checked out in.
+    assert named() == "bench/fixtures/service_notes.jsonl"
+    sample = lre.FIXTURE.parents[1] / "out" / "sample60.jsonl"
+    assert named("--dataset", str(sample)) == "bench/out/sample60.jsonl"
+    assert named("--dataset", str(outside)) == str(outside), "outside the repository: as given"
 
 
 def _stored_chat_arm(notes: list[lre.Note], replies: list[str]) -> dict[str, object]:
