@@ -425,13 +425,13 @@ change, or read it on another revision: a changed file is missing from the gate'
 `changed_files` (one it was not sent, past the first 50, whose hunks the diff it reads does
 not carry, or one past the 200 changed paths it reads), the diff is longer than 200,000
 characters, the gate's causes say `truncated` (its call-graph walk or coverage read was
-cut), or a changed file is drifted (the index holds it at another revision than the diff's
-old side, so its lines map onto other definitions). Its list and counts are then of what it
-read. A test file the PR deletes is no test to run: its row is neither listed nor counted.
-The row is advice no verdict rests on: a read of the gate that raised keeps the brief
-unstored, and a refused read, or a gate that lists and counts no test, leaves the row out. A
-gate that names no test, or only deleted ones, but counts other tests or the leads it cut
-gives a row with no tests and their count in `left_out`.
+cut), or a changed source file is drifted (the index holds it at another revision than the
+diff's old side, so its lines may map onto other definitions) or the drift read failed. Its
+list and counts are then of what it read. A test file the PR deletes is no test to run: its
+row is neither listed nor counted. The row is advice no verdict rests on: a read of the gate
+that raised keeps the brief unstored, and a refused read, or a gate that lists and counts no
+test, leaves the row out. A gate that names no test, or only deleted ones, but counts other
+tests or the leads it cut gives a row with no tests and their count in `left_out`.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier

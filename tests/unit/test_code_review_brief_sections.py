@@ -1112,6 +1112,29 @@ async def test_the_test_home_and_the_tests_to_run_first_decide_no_verdict(
 
 
 @pytest.mark.asyncio
+async def test_a_drifted_source_file_or_a_failed_drift_read_marks_the_run_first_row_cut() -> None:
+    """The gate maps the diff's lines onto the rows the index holds: a changed source file
+    the index holds at another revision, or a drift read that failed, makes its list a cut
+    one; a drifted file of no source kind maps no line."""
+
+    async def first(inp: rb.BriefInputs) -> dict[str, Any]:
+        payload = await review_brief_build.build_brief(
+            inp, call=_Calls(), repo=_Repo(), tracker_rows=_tracker_served, now=_fixed_now
+        )
+        return payload["sections"]["tests"]["rows"][0]
+
+    assert "cut" not in await first(_inputs())
+    src = dataclasses.replace(_inputs(), drifted=("src/Core/Settings.cpp",))
+    assert (await first(src))["cut"] is True
+    failed = dataclasses.replace(_inputs(), drift_failed="drift:TimeoutError")
+    assert (await first(failed))["cut"] is True
+    doc = dataclasses.replace(
+        _inputs(), changed_paths=[*PATHS, "docs/x.md"], drifted=("docs/x.md",)
+    )
+    assert "cut" not in await first(doc)
+
+
+@pytest.mark.asyncio
 async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() -> None:
     """A PR with no claim and no home still names its tests to run first; the row says
     nothing of what a claim read, so the section stays `lower_bound` with no verdict. An
@@ -1120,7 +1143,7 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     inp = dataclasses.replace(_inputs(), open=True, head_sha="a" * 40)
     diff = "--- a/tests/unit/test_x.py\n+++ b/tests/unit/test_x.py\n@@ -1 +1 @@\n-a\n+b\n"
     out = await review_brief_build._tests_section(
-        calls, inp, [], [], [], paths=["tests/unit/test_x.py"], diff=diff
+        calls, inp, [], [], [], paths=["tests/unit/test_x.py"], diff=diff, moved=False
     )
     assert [r["kind"] for r in out["rows"]] == ["run_first"]
     assert out["epistemic"] == "lower_bound" and out["verdict"] == "no_subjects"
@@ -1129,9 +1152,8 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     assert body["diff"] == diff and body["limit"] == 200
     assert "cut" not in out["rows"][0]
     # a changed file the gate did not read (past its file cap and outside the diff, a file
-    # the diff deletes there, or past the 200 paths it reads), a diff past its cap, a gate
-    # that cut its own walk and one that held more rows than it returned each say the
-    # counts are of a cut read
+    # the diff deletes there, or past the 200 paths it reads), a diff past its cap and a
+    # gate that cut its own walk each say the counts are of a cut read
     wide = [f"tests/unit/test_{i}.py" for i in range(51)]
     gone = "--- a/src/a.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
     long_diff = diff + "+" * rb.MAX_DIFF_CHARS
@@ -1143,18 +1165,20 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
         {"paths": [*wide[:50], "src/a.py"], "diff": diff + gone},
         {"paths": [], "diff": long_diff},
     ):
-        sec = await review_brief_build._tests_section(calls, inp, [], [], [], **kw)
+        sec = await review_brief_build._tests_section(calls, inp, [], [], [], **kw, moved=False)
         assert sec["rows"][0]["cut"] is True
 
     async def truncated(op: str, body: dict[str, Any]) -> Any:
         return {**await calls(op, body), "causes": ["truncated"]}
 
-    sec = await review_brief_build._tests_section(truncated, inp, [], [], [], paths=[], diff=diff)
-    assert sec["rows"][0]["cut"] is True
-    # a changed file the index holds at another revision maps onto other rows
-    moved = dataclasses.replace(inp, drifted=("tests/unit/test_x.py",))
     sec = await review_brief_build._tests_section(
-        calls, moved, [], [], [], paths=["tests/unit/test_x.py"], diff=diff
+        truncated, inp, [], [], [], paths=[], diff=diff, moved=False
+    )
+    assert sec["rows"][0]["cut"] is True
+    # a changed source file the index holds at another revision, or a drift read that
+    # failed, may map the diff's lines onto other definitions
+    sec = await review_brief_build._tests_section(
+        calls, inp, [], [], [], paths=[], diff=diff, moved=True
     )
     assert sec["rows"][0]["cut"] is True
 
@@ -1162,7 +1186,9 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     async def capped(op: str, body: dict[str, Any]) -> Any:
         return {**await calls(op, body), "tests_capped": True}
 
-    sec = await review_brief_build._tests_section(capped, inp, [], [], [], paths=[], diff=diff)
+    sec = await review_brief_build._tests_section(
+        capped, inp, [], [], [], paths=[], diff=diff, moved=False
+    )
     assert "cut" not in sec["rows"][0]
     # a test file the PR deletes is neither listed nor counted
     deleting = "--- a/tests/unit/test_x.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
@@ -1173,7 +1199,14 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
         return {**out, "tests": [gone, *out["tests"]], "tests_total": 6, "must_run_total": 2}
 
     sec = await review_brief_build._tests_section(
-        with_deleted, dataclasses.replace(inp, diff=deleting), [], [], [], paths=[], diff=diff
+        with_deleted,
+        dataclasses.replace(inp, diff=deleting),
+        [],
+        [],
+        [],
+        paths=[],
+        diff=diff,
+        moved=False,
     )
     row = sec["rows"][0]
     assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
@@ -1181,7 +1214,14 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     # git prints a deleted binary or empty file with no sides, only `deleted file mode`
     bare = "diff --git a/tests/unit/test_x.py b/tests/unit/test_x.py\ndeleted file mode 100644\n"
     sec = await review_brief_build._tests_section(
-        with_deleted, dataclasses.replace(inp, diff=bare), [], [], [], paths=[], diff=diff
+        with_deleted,
+        dataclasses.replace(inp, diff=bare),
+        [],
+        [],
+        [],
+        paths=[],
+        diff=diff,
+        moved=False,
     )
     row = sec["rows"][0]
     assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
@@ -1195,7 +1235,14 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
         return {**out, "tests": [gone], **extra}
 
     sec = await review_brief_build._tests_section(
-        only_deleted, dataclasses.replace(inp, diff=deleting), [], [], [], paths=[], diff=diff
+        only_deleted,
+        dataclasses.replace(inp, diff=deleting),
+        [],
+        [],
+        [],
+        paths=[],
+        diff=diff,
+        moved=False,
     )
     row = sec["rows"][0]
     assert row["tests"] == [] and row["left_out"] == 3 and row["must_run_left_out"] == 1
@@ -1206,12 +1253,12 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
         return {**out, "tests": [], "tests_total": 0, "must_run_total": 0, "tests_unnamed": 7}
 
     sec = await review_brief_build._tests_section(
-        unnamed_only, inp, [], [], [], paths=[], diff=diff
+        unnamed_only, inp, [], [], [], paths=[], diff=diff, moved=False
     )
     assert sec["rows"][0]["tests"] == [] and sec["rows"][0]["left_out"] == 7
     # a file past the cap whose hunks the diff carries is read
     covered = await review_brief_build._tests_section(
-        calls, inp, [], [], [], paths=[*wide[:50], "tests/unit/test_x.py"], diff=diff
+        calls, inp, [], [], [], paths=[*wide[:50], "tests/unit/test_x.py"], diff=diff, moved=False
     )
     assert "cut" not in covered["rows"][0]
 

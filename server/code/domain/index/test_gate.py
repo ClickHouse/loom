@@ -253,7 +253,7 @@ RUN_FIRST = 5
 
 
 def _stem_key(path: str) -> str:
-    """A test file's directory and its name up to the first dot: `a.sql` and `a.expected`."""
+    """A test file's directory and its name up to the first dot (`a.sql`, `a.expected`)."""
     p = PurePosixPath(path)
     return f"{p.parent}/{p.name.split('.', 1)[0]}"
 

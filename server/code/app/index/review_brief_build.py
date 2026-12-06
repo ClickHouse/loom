@@ -155,8 +155,18 @@ async def build_brief(
 
     ranges = deleted_ranges(facts, src_only=is_graphed_path)
 
+    # a changed source file the index holds at another revision, or a drift read that
+    # failed: the gate may have mapped the diff's lines onto other definitions
+    moved = bool(inp.drift_failed) or any(kinds.get(p) for p in inp.drifted)
     tests_t = _tests_section(
-        call, inp, names[:MAX_COVERAGE_SYMBOLS], setting_names, stems, paths=paths, diff=diff
+        call,
+        inp,
+        names[:MAX_COVERAGE_SYMBOLS],
+        setting_names,
+        stems,
+        paths=paths,
+        diff=diff,
+        moved=moved,
     )
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
     defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
@@ -741,6 +751,7 @@ async def _tests_section(
     *,
     paths: list[str],
     diff: str,
+    moved: bool,
 ) -> dict[str, Any]:
     base = {"org": inp.org, "namespace": inp.ns}
     subjects = [("symbol", n) for n in names] + [
@@ -766,7 +777,8 @@ async def _tests_section(
             )
         )
     (results, (first, advice_failed)) = await asyncio.gather(
-        asyncio.gather(*tasks, return_exceptions=True), _run_first_row(call, inp, paths, diff)
+        asyncio.gather(*tasks, return_exceptions=True),
+        _run_first_row(call, inp, paths, diff, moved=moved),
     )
     # The tests to run first are advice no verdict rests on, first so a token budget trims
     # them last
@@ -839,15 +851,15 @@ async def _tests_section(
 
 
 async def _run_first_row(
-    call: CallOp, inp: BriefInputs, paths: list[str], diff: str
+    call: CallOp, inp: BriefInputs, paths: list[str], diff: str, *, moved: bool
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """(the `run_first` row of the tests section, the read of it that raised): the first
     tests code.test_gate lists for the PR's diff (`run_first`), None when it lists and
-    counts none. The gate reads a diff's old side as the revision the index holds, so
-    `diff` is the one code.impact reads: a merged PR's reversed, an open PR's as written. A
-    test file the PR deletes is no test to run, and its row is neither listed nor counted.
-    A read that raised only keeps the brief unstored, and a refused one leaves the row
-    out."""
+    counts none. The gate reads a diff's old side as the revision the index holds, so `diff`
+    is the one code.impact reads: a merged PR's reversed, an open PR's as written; `moved`
+    says it may have mapped a source file's lines onto rows of another revision. A test file
+    the PR deletes is no test to run, and its row is neither listed nor counted. A read that
+    raised only keeps the brief unstored, and a refused one leaves the row out."""
     if not (paths or diff):
         return None, []
     try:
@@ -884,13 +896,13 @@ async def _run_first_row(
         tests_unnamed=unnamed,
     )
     # the gate read a cut change (a changed file it did not read), cut its own walk or
-    # coverage read, or mapped a file's lines onto rows of another revision (`drifted`):
-    # the list and counts are of what it read
+    # coverage read, or may have mapped a source file's lines onto rows of another revision
+    # (`moved`): the list and counts are of what it read
     cut = (
         bool(set(paths) - set(gate.get("changed_files") or []))
         or len(diff) > MAX_DIFF_CHARS
         or CAUSE_TRUNCATED in (gate.get("causes") or [])
-        or bool(set(inp.drifted) & set(paths))
+        or moved
     )
     return {"kind": "run_first", **picked, **({"cut": True} if cut else {})}, []
 
