@@ -1,8 +1,9 @@
 """The advice on one pending proposal, and the reasons for it.
 
 The advice is what the policy's thresholds say (`ready`), with `accept` emptied by a
-blocker: a recorded conflict, a harm report, usage counters that could not be read, or a
-`high` row, whose text a listing does not serve. A rejection has one source, the policy's
+blocker: a recorded conflict, a harm report, usage counters that could not be read, a
+`high` row, whose text a listing does not serve, or required suite checks that are not
+satisfied, which `memory.proposal_decide` refuses. A rejection has one source, the policy's
 fail limit, and no blocker removes it. Every row carries at least one reason, in one fixed
 order: what decides, what blocks an acceptance, what informs.
 
@@ -28,11 +29,14 @@ REASON_TITLES: dict[str, str] = {
     "harm_reported": "A harm report is recorded",
     "usage_unread": "Usage counters unread",
     "sensitive": "Marked sensitive",
+    "checks_required": "Required checks not satisfied",
     "policy_unmet": "Evidence thresholds not met",
     "untested": "No graded run relied on it",
     "stale": f"Waiting {STALE_AFTER_DAYS} days, never used",
 }
-_BLOCKERS = frozenset({"contradicts_fact", "harm_reported", "usage_unread", "sensitive"})
+_BLOCKERS = frozenset(
+    {"contradicts_fact", "harm_reported", "usage_unread", "sensitive", "checks_required"}
+)
 
 
 class Reason(NamedTuple):
@@ -52,11 +56,13 @@ def advise(
     usage_read: bool,
     created_at: datetime | None,
     now: datetime,
+    checks_held: bool = False,
 ) -> tuple[Advice, list[Reason]]:
     """The advice and its reasons for a proposal with these served fields. `usage_read`
     is false when the usage counters could not be read: their zeros then say nothing, so
-    the row is neither advised `accept` nor called unused. `created_at` and `now` are
-    naive UTC."""
+    the row is neither advised `accept` nor called unused. `checks_held` is true when the
+    row's `checks` say the suite is required and the state is not `satisfied`.
+    `created_at` and `now` are naive UTC."""
     graded = graded_passes + graded_fails > 0
     waited = created_at is not None and now - created_at >= timedelta(days=STALE_AFTER_DAYS)
     holds = {
@@ -66,6 +72,7 @@ def advise(
         "harm_reported": harm_count > 0,
         "usage_unread": not usage_read,
         "sensitive": sensitivity == "high",
+        "checks_required": checks_held,
         "policy_unmet": graded and not ready,
         "untested": not graded,
         "stale": waited and usage_read and used_count == 0,

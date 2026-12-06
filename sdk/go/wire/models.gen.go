@@ -2464,6 +2464,7 @@ type CodeSymbolHistoryOutput struct {
 	ReviewComments     *[]map[string]json.RawMessage `json:"review_comments,omitempty"`
 	OpenIssuesNaming   *[]map[string]json.RawMessage `json:"open_issues_naming,omitempty"`
 	Summary            *map[string]json.RawMessage   `json:"summary,omitempty"`
+	RegressionPrs      *[]map[string]json.RawMessage `json:"regression_prs,omitempty"`
 	TrackerNamespace   *string                       `json:"tracker_namespace,omitempty"`
 	TrackerUnavailable *bool                         `json:"tracker_unavailable,omitempty"`
 	TraceRunID         *string                       `json:"trace_run_id,omitempty"`
@@ -6730,6 +6731,7 @@ type KnowledgeSuitesGetOutput struct {
 	WrittenBy         *string            `json:"written_by,omitempty"`
 	WrittenAt         Optional[string]   `json:"written_at,omitempty"`
 	Drafts            *[]SuiteDraft      `json:"drafts,omitempty"`
+	Required          *bool              `json:"required,omitempty"`
 }
 
 // KnowledgeSuitesListInput is the request to knowledge.suites.list.
@@ -6749,13 +6751,14 @@ type KnowledgeSuitesListOutput struct {
 
 // KnowledgeSuitesPublishInput is the request to knowledge.suites.publish.
 type KnowledgeSuitesPublishInput struct {
-	Org               string      `json:"org"`
-	Namespace         string      `json:"namespace"`
-	Suite             string      `json:"suite"`
-	ExpectedRevision  int64       `json:"expected_revision"`
-	MemoryKeys        []string    `json:"memory_keys"`
-	MemoryKeyPrefixes []string    `json:"memory_key_prefixes"`
-	Cases             []SuiteCase `json:"cases"`
+	Org               string         `json:"org"`
+	Namespace         string         `json:"namespace"`
+	Suite             string         `json:"suite"`
+	ExpectedRevision  int64          `json:"expected_revision"`
+	MemoryKeys        []string       `json:"memory_keys"`
+	MemoryKeyPrefixes []string       `json:"memory_key_prefixes"`
+	Cases             []SuiteCase    `json:"cases"`
+	Required          Optional[bool] `json:"required,omitempty"`
 }
 
 // KnowledgeSuitesPublishOutput is the response from knowledge.suites.publish.
@@ -6767,6 +6770,7 @@ type KnowledgeSuitesPublishOutput struct {
 	Written     bool               `json:"written"`
 	Conflict    *bool              `json:"conflict,omitempty"`
 	Revision    int64              `json:"revision"`
+	Required    *bool              `json:"required,omitempty"`
 }
 
 // KnowledgeSuitesResultsInput is the request to knowledge.suites.results.
@@ -6786,6 +6790,7 @@ type KnowledgeSuitesResultsOutput struct {
 	Covered       bool               `json:"covered"`
 	Suite         *string            `json:"suite,omitempty"`
 	Revision      *int64             `json:"revision,omitempty"`
+	Required      *bool              `json:"required,omitempty"`
 	State         *string            `json:"state,omitempty"`
 	Passed        *int64             `json:"passed,omitempty"`
 	Failed        *int64             `json:"failed,omitempty"`
@@ -12046,6 +12051,7 @@ type ProposalChecks struct {
 	Passed      int64  `json:"passed"`
 	Failed      int64  `json:"failed"`
 	Unavailable int64  `json:"unavailable"`
+	Required    *bool  `json:"required,omitempty"`
 }
 
 // ProposalPolicy is a model used by Loom operations.
@@ -13486,6 +13492,7 @@ type SuiteHead struct {
 	WrittenBy         string           `json:"written_by"`
 	WrittenAt         string           `json:"written_at"`
 	PendingDrafts     *int64           `json:"pending_drafts,omitempty"`
+	Required          *bool            `json:"required,omitempty"`
 }
 
 // SuiteOrigin is a model used by Loom operations.
