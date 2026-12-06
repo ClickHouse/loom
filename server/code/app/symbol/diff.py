@@ -773,10 +773,6 @@ class _SideText(NamedTuple):
     above: dict[int, str]
 
 
-# a side no line of which was read (`inserted`: lines a hunk sent without their text)
-_NO_TEXT = _SideText({}, frozenset(), frozenset(), {})
-
-
 class _Loose(NamedTuple):
     """A changed line range outside every function, the class that holds it (None at file
     scope) and whether `_place_member` may place it."""
@@ -890,6 +886,7 @@ def place_lines(
             ]
         if p in structs:
             loose = _outside_structs(loose, structs[p], hunks, by_lines, run_of)
+        # an `inserted` line (a hunk sent without its lines) is never placeable
         context = {
             "removed": _SideText(text, cont_old, unseen_old, above_old),
             "added": _SideText(added, cont_new, unseen_new, above_new),
@@ -897,7 +894,7 @@ def place_lines(
         for item in loose:
             first, last, side = item.lines
             rows = (
-                _place_member(first, item.holder, p, functions, context.get(side, _NO_TEXT))
+                _place_member(first, item.holder, p, functions, context[side])
                 if placing and item.placeable and first == last
                 else []
             )
@@ -1013,12 +1010,14 @@ _PY_ATTRIBUTE = re.compile(
     r"[A-Za-z_]\w*\s*(?::[^=]|=(?!=))"
 )
 _PY_STRING = re.compile(r"\s*[rRbBuUfF]{0,2}[\"']")
+# A class head whole on its line, which a docstring sits right below.
+_PY_CLASS_HEAD = re.compile(r"\s*class\s+\w+\s*(?:\([^()]*\))?\s*:$")
 
 
 def _python_member_line(text: str, prev: str) -> bool:
     """Whether a changed line of a Python class body, outside every method, is an
     attribute or a docstring line of the class: shaped as one (`_PY_ATTRIBUTE`, or
-    `_PY_STRING` right below a line ending with `:`, as the class's head does), with an even
+    `_PY_STRING` right below the class's head, `_PY_CLASS_HEAD`), with an even
     count of each triple quote (an odd one opens or closes a string around unchanged
     lines), that leaves no bracket open or closes one it did not open and does not end
     with `,`, below a line (`prev`) of code that does neither: a line inside a
@@ -1030,9 +1029,9 @@ def _python_member_line(text: str, prev: str) -> bool:
         return False
     p = prev.split("#", 1)[0].rstrip()
     if _PY_STRING.match(text) is not None:
-        # a docstring sits right below a line ending with `:` (the class's head, or an
-        # `if` of the class body); a string line below another is a value's or an argument's
-        return p.endswith(":") and _closed(text)
+        # a docstring sits right below the class's head; a string line below another
+        # line ending with `:` (a dict key, an `if`) is a value's or an argument's
+        return _PY_CLASS_HEAD.match(p) is not None and p.endswith(":") and _closed(text)
     if _PY_ATTRIBUTE.match(text) is None:
         return False
     return p != "" and _closed(text) and _closed(p)

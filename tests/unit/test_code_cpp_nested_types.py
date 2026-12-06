@@ -66,3 +66,19 @@ def test_a_nested_type_and_an_elif_branch_get_rows() -> None:
     }
     docs = {s.qualified_name: s.doc_comment for s in symbols}
     assert docs["ui::Pool::Options"] == "/// The options of a pool."
+
+
+def test_a_union_is_a_struct_row() -> None:
+    """A union, nested in a class or not, is a struct row with its methods: a line of its
+    body is no member of the class around it."""
+    source = (
+        b"class Cell\n{\n    union Storage\n    {\n        int i;\n"
+        b"        void set(int v) { i = v; }\n    };\n};\nunion Bits\n{\n    int a;\n};\n"
+    )
+    rows = {(s.kind, s.qualified_name) for s in parse_cpp("cell.h", source).symbols}
+    assert rows == {
+        ("class", "Cell"),
+        ("struct", "Cell::Storage"),
+        ("function", "Cell::Storage::set"),
+        ("struct", "Bits"),
+    }

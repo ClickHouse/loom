@@ -1156,6 +1156,14 @@ def test_a_line_inside_a_python_decorator_stays_unmapped(tmp_path: Path) -> None
     after = commented.replace('"before"', '"after"')
     got = _place_header(tmp_path / "c", path, commented, after, _rows(path, commented))
     assert got == ([(6, 6, "removed"), (6, 6, "added")], [])
+    # a string below a dict key's `:` is the value's, not a docstring
+    keyed = before.replace(
+        '"name",\n', 'responses={\n            200:\n                "ok"\n        },\n'
+    )
+    (tmp_path / "k").mkdir()
+    after = keyed.replace('"ok"', '"fine"')
+    got = _place_header(tmp_path / "k", path, keyed, after, _rows(path, keyed))
+    assert got == ([(7, 7, "removed"), (7, 7, "added")], [])
 
 
 def test_a_line_between_two_inline_methods_is_placed_on_their_class(tmp_path: Path) -> None:
@@ -1212,27 +1220,33 @@ def test_a_python_class_attribute_is_placed_on_the_class(tmp_path: Path) -> None
     under it is the class's) and a line that opens a string stay changes."""
     path = "src/app/conf.py"
     before = 'class Conf:\n    """Run settings."""\n    retries = 3\n\n    def run(self):\n        return 1\n'
-    for old, new, want in (
-        ("retries = 3", "retries = 5", (None, ["src.app.conf::Conf"])),
-        ("Run settings.", "Settings of a run.", (None, ["src.app.conf::Conf"])),
+    for sub, (old, new, want) in enumerate(
         (
-            "    retries = 3\n",
-            "    retries = 3\n    def stop(self): pass\n",
-            ([(4, 4, "added")], []),
-        ),
-        (
-            "    retries = 3\n",
-            "    retries = 3\n    if DEBUG:\n        retries = 9\n",
-            ([(4, 4, "added")], ["src.app.conf::Conf"]),
-        ),
-        ('"""Run settings."""', '"""Run settings.', ([(2, 2, "added")], ["src.app.conf::Conf"])),
-        # line 2 is blank, where an encoding cookie is read
-        ("class Conf:", "LIMIT = 2\n\n\nclass Conf:", ([(1, 1, "added"), (2, 2, "added")], [])),
+            ("retries = 3", "retries = 5", (None, ["src.app.conf::Conf"])),
+            ("Run settings.", "Settings of a run.", (None, ["src.app.conf::Conf"])),
+            (
+                "    retries = 3\n",
+                "    retries = 3\n    def stop(self): pass\n",
+                ([(4, 4, "added")], []),
+            ),
+            (
+                "    retries = 3\n",
+                "    retries = 3\n    if DEBUG:\n        retries = 9\n",
+                ([(4, 4, "added")], ["src.app.conf::Conf"]),
+            ),
+            (
+                '"""Run settings."""',
+                '"""Run settings.',
+                ([(2, 2, "added")], ["src.app.conf::Conf"]),
+            ),
+            # line 2 is blank, where an encoding cookie is read
+            ("class Conf:", "LIMIT = 2\n\n\nclass Conf:", ([(1, 1, "added"), (2, 2, "added")], [])),
+        )
     ):
-        (tmp_path / str(len(old) + len(new))).mkdir()
+        (tmp_path / str(sub)).mkdir()
         after = before.replace(old, new)
         rows = _rows(path, before)
-        got = _place_header(tmp_path / str(len(old) + len(new)), path, before, after, rows)
+        got = _place_header(tmp_path / str(sub), path, before, after, rows)
         assert got == want, new
 
 

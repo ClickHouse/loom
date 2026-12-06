@@ -290,6 +290,10 @@ def _doc_comment(node: Any, source: bytes) -> str:
 _INCLUDE_RE = re.compile(r'#\s*include\s*[<"]([^>"]+)[>"]')
 
 
+# The C++ specifiers that define a class type with a body of members.
+_CLASS_SPECIFIERS = frozenset({"class_specifier", "struct_specifier", "union_specifier"})
+
+
 def parse_cpp(path: str, source: bytes) -> ParsedFile:
     """Parse one C++ file: symbols with qualified names, includes, inherits."""
     parser = _cpp_parser()
@@ -312,6 +316,7 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
         if name_node is not None and body is not None:
             cls_name = node_text(name_node, source)
             qname = "::".join(scope + (cls_name,))
+            # a union is a struct row, as Thrift's is: a scope of members no claim is read for
             kind = "class" if t == "class_specifier" else "struct"
             pf.symbols.append(
                 Symbol(
@@ -357,12 +362,12 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
                 type_node = child.child_by_field_name("type")
                 if (
                     type_node is not None
-                    and type_node.type in {"class_specifier", "struct_specifier"}
+                    and type_node.type in _CLASS_SPECIFIERS
                     and type_node.child_by_field_name("body") is not None
                 ):
                     walk_class(type_node, scope, child)
                     continue
-            if t in {"class_specifier", "struct_specifier"}:
+            if t in _CLASS_SPECIFIERS:
                 walk_class(child, scope)
                 continue
             if t == "enum_specifier":

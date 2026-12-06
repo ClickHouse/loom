@@ -408,12 +408,12 @@ uncovered one answers `gaps`.
   then decides it. In Python an attribute (`retries = 3`, `name: str`) of a class body
   outside its methods is placed when it leaves no bracket open and the line above it is
   code that leaves none open either, and a string line (a docstring) when it sits right
-  below a line ending with `:`, such as the class's head. Any other line stays a change:
-  a `class` or `def` head, a decorator, a compound statement's head, a `return` line, a
-  line with an odd count of `"""` or `'''` (it opens or closes a string around lines the
-  diff leaves), a decorator's argument, which belongs to the method below it, a string
-  line below any other line (an argument's or a value's), and a line below a blank or
-  comment line, where the brackets open above are not known.
+  below the class's head, whole on its line. Any other line stays a change: a `class` or
+  `def` head, a decorator, a compound statement's head, a `return` line, a line with an
+  odd count of `"""` or `'''` (it opens or closes a string around lines the diff
+  leaves), a decorator's argument, which belongs to the method below it, a string line
+  below any other line (an argument's or a value's, below a dict key's `:` too), and a
+  line below a blank or comment line, where the brackets open above are not known.
 - A C++ prototype is placed also on the function it declares, when it is a member line
   by the rules above and the diff's files outside tests hold definitions of one
   qualified name for it: in a class body the function whose qualified name is the
@@ -445,10 +445,11 @@ uncovered one answers `gaps`.
   placed on the class that holds the method: a claim on the class then decides it. The
   parser holds a row of each named class or struct, a nested one and one defined in a
   variable declaration or a `typedef` included, and of each method under `#if`, `#elif`
-  and `#else`; an unnamed one (`struct { int a; } pair;`) has none, so its body reads as
-  the scope around it, a statement in an inline method of it too. A C++ `struct` is no
-  definition the brief claims, and `code.impact` reads its rows for placement alone: a
-  line of the body of a struct the index holds a row of stays a change.
+  and `#else`; a union is a struct row, and an unnamed class, struct or union
+  (`struct { int a; } pair;`) has none, so its body reads as the scope around it, a
+  statement in an inline method of it too. A C++ `struct` is no definition the brief
+  claims, and `code.impact` reads its rows for placement alone: a line of the body of a
+  struct the index holds a row of stays a change.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.
