@@ -349,6 +349,10 @@ def _accepter(org: str) -> str:
 async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsAcceptInviteOutput:
     subject = _accepter(input.org)
     invite_id = domain.invite_id(input.secret)
+    # Read before the claim, so a secret no invitation holds costs no lease: a row is keyed
+    # by its secret's hash, so none can appear for it meanwhile.
+    if await invites_repo.get(input.org, input.namespace, invite_id) is None:
+        raise NotFoundError(_GONE)
     spent: domain.Invite | None = None
     try:
         async with invite_change(input.org, input.namespace, invite_id):
@@ -359,9 +363,9 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
             if invite.accepted_by == subject:
                 # The accepter again, after a reply that was lost (and maybe a cancel since):
                 # the role they hold now, writing nothing.
-                if (now := await _grant_now(invite, subject)) is None:
+                if (current := await _grant_now(invite, subject)) is None:
                     raise NotFoundError(_GONE)
-                return GrantsAcceptInviteOutput(namespace=input.namespace, role=now.role)
+                return GrantsAcceptInviteOutput(namespace=input.namespace, role=current.role)
             if not invite.is_open(int(time.time())):
                 raise NotFoundError(_GONE)
             if not await namespaces_repo.is_active(input.org, input.namespace):

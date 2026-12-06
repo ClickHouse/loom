@@ -463,6 +463,21 @@ async def test_mail_stops_at_a_hundred_an_hour_per_org_however_many_inviters_sig
 
 
 @pytest.mark.asyncio
+async def test_a_secret_no_invitation_holds_takes_no_claim(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any signed-in person can send one: it must not cost a lease's write and release."""
+
+    def no_claim(*_a: Any) -> Any:
+        raise AssertionError("claimed an invitation that does not exist")
+
+    monkeypatch.setattr(mod, "invite_change", no_claim)
+    signed_in("robin")
+    with pytest.raises(NotFoundError, match="used, cancelled or expired"):
+        await accept(domain.new_secret())
+
+
+@pytest.mark.asyncio
 async def test_the_link_lets_one_person_in_once_as_granted_by_its_maker(world: World) -> None:
     secret = secret_of((await invite("robin@example.com")).link_path)
     signed_in("robin")
