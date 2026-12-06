@@ -210,10 +210,11 @@ async def store_grant(
     *,
     issuer: str | None = None,
 ) -> tuple[datetime, str]:
-    """Write the grant as `create_grant` does, and return when it was granted and the
-    subject the row is stored under, which `grants.create` does not answer. `issuer` is
-    stamped as `granted_by` in place of the caller: the maker of an invitation the caller
-    accepts."""
+    """`grants.create`'s checks and write: the code-namespace role ceiling, the principal
+    target and a group's claim, then the row under the subject's canonical spelling.
+    Returns when it was granted and the subject the row is stored under, which
+    `grants.create` does not answer. `issuer` is stamped as `granted_by` in place of the
+    caller: the maker of an invitation the caller accepts."""
     await enforce_code_ceiling(input.org, input.namespace, input.role)
     enforce_principal_target(input.namespace, input.subject)
     async with _group_held(input.org, input.subject):

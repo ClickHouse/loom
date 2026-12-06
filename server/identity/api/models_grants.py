@@ -2,18 +2,8 @@
 
 The auth path consults `loom.namespace_grants` as a fallback when a
 JWT's blanket role can't satisfy an op's `required_role`. This module
-models the wire ops for managing the grants themselves:
-
-  - `grants.create`  — issue a grant
-  - `grants.list`    — show grants in a namespace
-  - `grants.revoke`  — drop a grant
-  - `grants.approve` — approve a pending elevation request
-  - `grants.share_agent` / `grants.unshare_agent` — an agent lends its own
-    namespace to another agent of its trust, or takes it back
-
-The first four are ADMIN-role + audited — only existing admins on an org
-can elevate other principals. The agent ops are WRITER-role + audited, and
-reach only the caller's own namespace and its trust's agents.
+models the wire ops that manage the grants themselves and the invitations
+that lead to one; `ops_grants.py` declares each op and the role it needs.
 """
 
 from __future__ import annotations
