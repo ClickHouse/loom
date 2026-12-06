@@ -35,9 +35,24 @@ Four sub-commands, run in order:
            model). The summary carries `<arm>_vs_strong` for every arm and a
            `routed_bucket` block: cost and accuracy on exactly the asks the
            mid routes moved, against the strong arm on the same asks.
+           A judged replay checks the run health of every arm against strong
+           (`bench/_gate.py`) and writes `<arm>_gate`. A failed capture is a
+           broken run of both arms, an errored ask or judge call of its own
+           arm; a question with no reference is no item. A pair is withheld
+           when a question it ran has no row or an arm's broken share is
+           above --gate-failure-limit, and the summary is then the gate
+           blocks and the config alone: no table, cost or accuracy.
+           Otherwise every table leaves out the questions a pair excluded
+           (`excluded_qids`). --gate prints the statistical verdict block.
+           With --judge '' no gate runs and the cost and latency report
+           stands alone.
 
   rejudge  Re-grade an existing results file with the current judge prompt
-           (or another judge) without re-synthesizing.
+           (or another judge) without re-synthesizing. The summary is
+           validated as the replay's is, with the same --gate* flags, over
+           the questions the replay ran (`config.qids`) and on the regraded
+           verdict of each row. A file that records no questions is read by
+           the union of its arms' rows, and the output says so.
 
 `sample`, `replay` and `rejudge` construct LLM clients in-process, so they need the
 provider keys in the environment (OPENAI_API_KEY / ANTHROPIC_API_KEY) and
@@ -76,6 +91,7 @@ from bench._gate import (
     majority_label,
     measurement_fields,
     normalize_label,
+    printed_lines,
 )
 
 # ---- data shapes -----------------------------------------------------------
@@ -961,8 +977,8 @@ def _print_summary(s: dict[str, Any]) -> None:
 def validated_summary(
     results: dict[str, list[ArmResult]], frozen: list[Frozen], a: argparse.Namespace
 ) -> dict[str, Any]:
-    """The summary of a replay over `frozen`, by the state of each arm's pair
-    with strong (the three states in `bench/_gate.py`).
+    """The summary of a replay over `frozen`, the questions it ran, by the
+    state of each arm's pair with strong (the three states in `bench/_gate.py`).
 
     Not judged: judging is off, or no question has a reference. The summary of
     every row, as `summarize` gives it, and no gate. Otherwise the items of the
@@ -991,9 +1007,8 @@ def validated_summary(
     def labels(rows: list[ArmResult]) -> dict[str, list[str]]:
         return {qid: v for qid, v in _labels_of(rows).items() if qid in items}
 
-    # The verdict every arm reads against strong: the paired clustered
-    # bootstrap over MAJORITY verdicts, flip rate beside it, and
-    # pass|fail|unresolved against the measured band.
+    # Every arm against strong, over MAJORITY verdicts. Run health prints
+    # whatever the flags; `--gate` adds the statistical verdict block.
     gates = {}
     for arm in others:
         g = gate_from_args(
@@ -1006,7 +1021,7 @@ def validated_summary(
         )
         gates[f"{arm}_gate"] = g
         print(f"\n  {arm} vs strong (accuracy gate):")
-        for line in g.lines():
+        for line in printed_lines(g, a):
             print("    " + line)
     blocks = {name: g.as_dict() for name, g in gates.items()}
     if any(g.verdict == "withheld" for g in gates.values()):
@@ -1059,6 +1074,8 @@ async def cmd_replay(a: argparse.Namespace) -> int:
         "mid_routes": getattr(a, "mid_routes", "") or "",
         "frozen": a.frozen,
         "n": len(frozen),
+        # The questions this replay ran: the inventory `rejudge` validates against.
+        "qids": [fz.q.qid for fz in frozen],
         "judge_cost_usd": round(judge_cost, 4),
     }
     if "arms" in summary:
@@ -1078,23 +1095,54 @@ async def cmd_replay(a: argparse.Namespace) -> int:
     return 0
 
 
+def replayed_questions(
+    frozen: list[Frozen], results: dict[str, list[ArmResult]], qids: list[str] | None
+) -> tuple[list[Frozen], list[str]]:
+    """The frozen questions a results file's replay ran, and the ids of those
+    the frozen file lacks. `qids` is the inventory the replay saved. A file
+    with none is read by the union of its arms' rows: a question no arm holds
+    a row for is then unknown, where a saved inventory names it unfinished."""
+    if qids is None:
+        qids = list(dict.fromkeys(r.qid for rows in results.values() for r in rows))
+    by_qid = {fz.q.qid: fz for fz in frozen}
+    return [by_qid[q] for q in qids if q in by_qid], [q for q in qids if q not in by_qid]
+
+
 async def cmd_rejudge(a: argparse.Namespace) -> int:
     """Re-grade the answers in an existing results file with the current judge
     prompt (or a different judge) — no synthesis, so a judge iteration costs
-    judge calls only. Rewrites the file's summary and verdicts in place."""
+    judge calls only. Rewrites the file's summary and verdicts in place. The
+    summary is validated as the replay's is, over the questions the replay
+    ran and on the regraded verdict of each row."""
     data = json.loads(Path(a.results).read_text())
     cfg = data.get("summary", {}).get("config", {})
-    frozen = _load_frozen(a.frozen or cfg.get("frozen", ""))
+    results = {arm: [ArmResult(**r) for r in rows] for arm, rows in data["rows"].items()}
+    frozen, missing = replayed_questions(
+        _load_frozen(a.frozen or cfg.get("frozen", "")), results, cfg.get("qids")
+    )
+    if missing:
+        print(
+            f"the frozen file lacks {len(missing)} question(s) the replay ran: "
+            f"{', '.join(missing)}",
+            file=sys.stderr,
+        )
+        return 2
+    if "qids" not in cfg:
+        print(
+            "the results file records no plan: the inventory is the union of its arms' "
+            "rows, and a question with no row in any arm goes uncounted"
+        )
     by_qid = {fz.q.qid: fz for fz in frozen}
-    results: dict[str, list[ArmResult]] = {}
     judge_cost = 0.0
-    for arm, rows in data["rows"].items():
-        rs = [ArmResult(**r) for r in rows]
+    for rs in results.values():
         for r in rs:
+            # One label per question. A repeated replay saved every run's
+            # verdict of its own judge; the regraded verdict of the one saved
+            # answer replaces them.
+            r.repeat_verdicts, r.repeat_agreement = "", 1.0
             if r.verdict in ("correct", "wrong"):
                 r.verdict, r.detail = "", ""
         judge_cost += await _judge(rs, by_qid, a)
-        results[arm] = rs
     summary = validated_summary(results, frozen, a)
     summary["config"] = {
         **cfg,
@@ -1201,6 +1249,9 @@ def main(argv: list[str] | None = None) -> int:
     j.add_argument("--judge", default="gpt-4o-2024-08-06")
     j.add_argument("--concurrency", type=int, default=4)
     j.add_argument("--out", default="", help="defaults to overwriting --results")
+    # --gate* / --judge-calibration, as replay reads them. A rejudge regrades
+    # one saved answer and reads no memory: no --repeats and no --credit.
+    add_gate_arguments(j, repeats=False, credit=False)
 
     a = p.parse_args(argv)
     fn = {

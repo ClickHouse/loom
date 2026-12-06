@@ -1,7 +1,7 @@
 """bench/_gate.py — the accuracy gate every judged bench reads: majority
-labels, per-item flip rate, the paired clustered bootstrap
-over majority labels, the pass|fail|unresolved verdict, the judge TPR/FPR
-correction, and the evaluation-read defaults."""
+labels, per-item flip rate, run health and the withheld verdict, the paired
+clustered bootstrap over majority labels, the pass|fail|unresolved verdict,
+the judge TPR/FPR correction, and the evaluation-read defaults."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from bench._gate import (
     normalize_label,
     paired_gate,
     parse_calibration,
+    printed_lines,
     verdict_for,
 )
 
@@ -159,6 +160,14 @@ def test_paired_gate_votes_over_repeats_and_reports_flip_rates() -> None:
 
 
 def test_paired_gate_drops_items_whose_majority_errored() -> None:
+    a = {"q1": ["CORRECT"], "q2": ["ERROR", "ERROR"], "q3": ["WRONG"]}
+    b = {"q1": ["CORRECT"], "q2": ["CORRECT"], "q3": ["CORRECT"]}
+    g = paired_gate(a, b, failure_limit=0.5)
+    assert g.n == 2 and g.wins == 1 and g.ties == 1
+    assert g.excluded == 1 and g.health_a.reasons == {"all_repeats_errored": 1}
+
+
+def test_an_item_only_one_arm_holds_withholds_at_any_limit() -> None:
     a = {"q1": ["CORRECT"], "q2": ["ERROR", "ERROR"], "q3": ["WRONG"]}
     b = {"q1": ["CORRECT"], "q2": ["CORRECT"], "q3": ["CORRECT"], "q9": ["CORRECT"]}
     g = paired_gate(a, b, failure_limit=1.0)
@@ -296,6 +305,25 @@ def test_a_receipt_without_labels_is_broken_and_no_labels_without_a_receipt_is_u
     assert labelled.health_b == broken.health_b and labelled.n == 19
 
 
+def test_run_health_prints_whatever_the_flag_and_the_verdict_block_under_gate() -> None:
+    labels = {str(i): ["CORRECT"] for i in range(20)}
+    published = paired_gate(labels, {**labels, "1": ["WRONG"]}, broken_b={"0": "failed_ingest"})
+    quiet = printed_lines(published, argparse.Namespace(gate=False))
+    # The excluded count stands beside every report; the statistics do not.
+    assert quiet == published.health_lines() and "excluded=1" in quiet[0]
+    assert not any("VERDICT" in line or "delta" in line for line in quiet)
+    assert printed_lines(published, argparse.Namespace()) == quiet
+    assert printed_lines(published, None) == quiet
+    full = printed_lines(published, argparse.Namespace(gate=True))
+    assert full == published.lines() and full[: len(quiet)] == quiet
+    assert "VERDICT UNRESOLVED" in full[-1]
+    # A withheld pair says so with or without the flag.
+    withheld = paired_gate(labels, {})
+    for args in (argparse.Namespace(gate=False), argparse.Namespace(gate=True), None):
+        assert printed_lines(withheld, args) == withheld.lines()
+    assert "VERDICT WITHHELD" in withheld.lines()[-1]
+
+
 def test_gate_names_the_items_of_the_validated_pair() -> None:
     labels = {str(i): ["CORRECT"] for i in range(20)}
     result = paired_gate(
@@ -415,6 +443,11 @@ def test_add_gate_arguments_and_gate_from_args() -> None:
     q.add_argument("--repeats", type=int, default=1)
     add_gate_arguments(q, repeats=False)
     assert q.parse_args([]).gate_band == DEFAULT_BAND_PP
+    # a command that regrades saved answers reads no memory and asks nothing again
+    r = argparse.ArgumentParser()
+    add_gate_arguments(r, repeats=False, credit=False)
+    assert {"gate", "gate_failure_limit"} <= set(vars(r.parse_args([])))
+    assert not {"credit", "repeats"} & set(vars(r.parse_args([])))
 
 
 def test_labels_by_key_reads_repeat_cells_else_the_label() -> None:

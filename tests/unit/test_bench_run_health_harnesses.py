@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import csv
 import json
 import re
+from dataclasses import asdict
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -69,9 +73,9 @@ def _locomo_rows(labels: list[str], ingest_errors: tuple[int, ...] = ()) -> list
     ]
 
 
-def _locomo_compare(monkeypatch, capsys, a, b) -> tuple[dict, str]:
+def _locomo_compare(monkeypatch, capsys, a, b, *, gate=False) -> tuple[dict, str]:
     monkeypatch.setattr(locomo_qa, "_load_rows", lambda path: a if path == "a" else b)
-    locomo_qa.compare_command("a", "b", argparse.Namespace(gate=False))
+    locomo_qa.compare_command("a", "b", argparse.Namespace(gate=gate))
     output = capsys.readouterr().out
     return json.loads(output[output.index("\n{\n") :]), output
 
@@ -99,6 +103,102 @@ def test_locomo_compare_within_the_failure_limit_keeps_its_report(monkeypatch, c
     assert (gate["n"], gate["excluded"]) == (19, 1)
     assert gate["health_b"]["reasons"] == {"all_repeats_errored": 1}
     assert (report["paired_questions"], report["delta_pp"], report["down"]) == (19, 0.0, 0)
+
+
+def test_locomo_compare_of_files_that_hold_different_questions_is_withheld(monkeypatch, capsys):
+    a = _locomo_rows(["CORRECT"] * 20)
+    # The CSVs carry no plan: a question one file lacks is an item with no result.
+    report, printed = _locomo_compare(monkeypatch, capsys, a, a[:10])
+    assert set(report) == {"paired_by", "gate"} and report["paired_by"] == "sample_id"
+    gate = report["gate"]
+    assert gate["verdict"] == "withheld" and gate["reason"] == "an arm has unfinished items"
+    assert (gate["health_a"]["unfinished"], gate["health_b"]["unfinished"]) == (0, 10)
+    assert "VERDICT WITHHELD" in printed
+    # Files paired by question text are read the same way.
+    fresh = [{**r, "sample_id": "t"} for r in a[:10]]
+    report, _ = _locomo_compare(monkeypatch, capsys, a, fresh)
+    assert set(report) == {"paired_by", "gate"} and report["paired_by"] == "question_text"
+    assert report["gate"]["health_b"]["unfinished"] == 10
+
+
+def _locomo_result(question_index: int) -> locomo_qa.QuestionResult:
+    return locomo_qa.QuestionResult(
+        sample_id="",
+        namespace="",
+        question_index=question_index,
+        category=1,
+        category_name="multi_hop",
+        question=f"q{question_index}",
+        gold="g",
+        generated="a",
+        label="CORRECT",
+        judge_reply="",
+        abstained=False,
+        hits=3,
+        search_ms=10,
+        embedding_model="e",
+        search_mode="rrf",
+        reader="external",
+        reader_model="r",
+        judge_model="j",
+        top_keys="",
+    )
+
+
+def test_locomo_build_errors_reach_every_question_row_of_the_conversation(tmp_path, capsys):
+    def run(errors: list[str]) -> list[locomo_qa.QuestionResult]:
+        """The rows of a run over two conversations, the first built with `errors`."""
+        builds = [
+            locomo_qa.ConversationBuild(sample_id="c1", namespace="ns-1", errors=errors),
+            locomo_qa.ConversationBuild(sample_id="c2", namespace="ns-2"),
+        ]
+        first = [_locomo_result(i) for i in range(3)]
+        second = [_locomo_result(i) for i in range(2)]
+        locomo_qa.stamp_conversation(first, "c1", "ns-1", builds)
+        locomo_qa.stamp_conversation(second, "c2", "ns-2", builds)
+        return first + second
+
+    rows = run(["session_3: 503", "session_7: 503"])
+    assert [(r.sample_id, r.ingest_errors) for r in rows] == [("c1", 2)] * 3 + [("c2", 0)] * 2
+    # A reused namespace was built by an earlier run: this run holds no build of it.
+    reused = [_locomo_result(0)]
+    locomo_qa.stamp_conversation(reused, "c3", "ns-3", [])
+    assert (reused[0].sample_id, reused[0].ingest_errors) == ("c3", 0)
+
+    # The column the harness writes is the receipt --compare reads.
+    paths = []
+    for name, results in (("a", run([])), ("b", rows)):
+        paths.append(tmp_path / f"{name}.csv")
+        with paths[-1].open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(asdict(results[0])))
+            writer.writeheader()
+            writer.writerows(asdict(r) for r in results)
+    locomo_qa.compare_command(str(paths[0]), str(paths[1]), argparse.Namespace())
+    printed = capsys.readouterr().out
+    gate = json.loads(printed[printed.index("\n{\n") :])["gate"]
+    assert gate["verdict"] == "withheld"
+    assert gate["health_a"]["reasons"] == {} and gate["health_b"]["reasons"] == {"failed_ingest": 3}
+
+
+def test_longmemeval_item_that_raises_is_one_error_row_per_arm_and_per_k():
+    item = {"question_id": "q19", "question_type": "multi", "question": "?", "answer": "x"}
+    rows = longmemeval.error_rows(item, "503", judged=True, arms=["a", "b"], sweep_ks=[5, 10])
+    assert [(r.arm, r.sweep_k) for r in rows] == [("a", 5), ("a", 10), ("b", 5), ("b", 10)]
+    assert {(r.question_id, r.question_type, r.gold_answer) for r in rows} == {
+        ("q19", "multi", "x")
+    }
+    assert {(r.recalled, r.judge_label, r.judge_rationale) for r in rows} == {
+        (False, "WRONG", "item error: 503")
+    }
+    # A run with no ask arm and no sweep has one row per item; unjudged, no label.
+    (row,) = longmemeval.error_rows(item, "503", judged=False, arms=[], sweep_ks=[])
+    assert (row.arm, row.sweep_k, row.judge_label) == ("", 0, None)
+    # The rows are the receipt of the item in every arm of the comparison.
+    healthy = _lme_arm("a", ["CORRECT"] * 19) + _lme_arm("b", ["CORRECT"] * 19)
+    failed = longmemeval.error_rows(item, "503", judged=True, arms=["a", "b"], sweep_ks=[])
+    gate = longmemeval.arm_summary(healthy + failed)[1]["gate"]
+    assert (gate["n"], gate["excluded"]) == (19, 1)
+    assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"] == {"item_error": 1}
 
 
 def test_longmemeval_wrong_failure_is_not_a_regression():
@@ -339,8 +439,6 @@ async def test_capture_error_withholds_even_without_gate_flag(tmp_path, monkeypa
 
 @pytest.mark.asyncio
 async def test_rejudge_keeps_capture_failure_withheld(tmp_path, monkeypatch, capsys):
-    from dataclasses import asdict
-
     fz = route_replay.Frozen(
         route_replay.Question(qid="q", query="?", org="o", namespace="n", reference="x"),
         {"results": [], "abstain_code": "capture_error"},
@@ -479,3 +577,242 @@ def test_replay_within_the_failure_limit_keeps_its_report_over_the_rows_left(cap
     summary = route_replay.validated_summary(results, frozen, argparse.Namespace(judge="fixture"))
     assert set(summary) == {"cheap_gate", "cascade_gate"}
     assert summary["cascade_gate"]["verdict"] == "withheld"
+
+
+# Run health prints whatever the flags; `--gate` adds the statistical verdict
+# block. The gate's record is written either way.
+
+
+def test_locomo_compare_prints_the_verdict_block_only_under_gate(monkeypatch, capsys):
+    a = _locomo_rows(["CORRECT"] * 20)
+    b = _locomo_rows(["WRONG"] * 4 + ["CORRECT"] * 16)
+    quiet, printed = _locomo_compare(monkeypatch, capsys, a, b)
+    assert "run health: excluded=0" in printed
+    assert "VERDICT" not in printed and "gate: n=" not in printed
+    loud, printed = _locomo_compare(monkeypatch, capsys, a, b, gate=True)
+    assert "gate: n=20" in printed and "VERDICT FAIL" in printed
+    assert quiet == loud and (quiet["gate"]["verdict"], quiet["delta_pp"]) == ("fail", -20.0)
+
+
+def test_longmemeval_table_prints_the_verdict_block_only_under_gate():
+    rows = _lme_arm("a", ["CORRECT"] * 20) + _lme_arm("b", ["WRONG"] * 4 + ["CORRECT"] * 16)
+    quiet = longmemeval.arm_summary(rows)
+    table = "\n".join(longmemeval.arm_table(quiet))
+    assert "run health: excluded=0" in table and "VERDICT" not in table
+    loud = longmemeval.arm_summary(rows, gate_args=argparse.Namespace(gate=True))
+    assert "VERDICT FAIL" in "\n".join(longmemeval.arm_table(loud))
+    assert quiet[1]["gate"] == loud[1]["gate"] and quiet[1]["gate"]["verdict"] == "fail"
+    assert quiet[1]["delta"] == loud[1]["delta"] != ""
+
+
+def test_sweep_prints_the_verdict_block_only_under_gate(tmp_path, monkeypatch, capsys):
+    arms = [["hit"] * 20, ["hit"] * 16 + ["miss"] * 4]
+    _, quiet, printed = _sweep(tmp_path, monkeypatch, capsys, arms)
+    assert "run health: excluded=0" in printed and "VERDICT" not in printed
+    assert "MRR 0.800" in printed
+    _, loud, printed = _sweep(tmp_path, monkeypatch, capsys, arms, "--gate")
+    assert "VERDICT FAIL" in printed
+    assert quiet == loud and quiet["arms"][1]["gate"]["verdict"] == "fail"
+
+
+def test_replay_prints_the_verdict_block_only_under_gate(capsys):
+    strong = dict.fromkeys(_QIDS, "correct")
+    results = {
+        "strong": _replay_rows("strong", strong, 0.04),
+        "cheap": _replay_rows("cheap", {**strong, **dict.fromkeys(_QIDS[:4], "wrong")}, 0.01),
+    }
+    frozen = _replay_frozen(_QIDS)
+    quiet = route_replay.validated_summary(results, frozen, argparse.Namespace(judge="fixture"))
+    printed = capsys.readouterr().out
+    assert "run health: excluded=0" in printed and "VERDICT" not in printed
+    loud = route_replay.validated_summary(
+        results, frozen, argparse.Namespace(judge="fixture", gate=True)
+    )
+    assert "VERDICT FAIL" in capsys.readouterr().out
+    assert quiet == loud and quiet["cheap_gate"]["verdict"] == "fail"
+    assert quiet["cheap_vs_strong"]["accuracy_delta_pp"] == -20.0
+
+
+def _stub_synthesis(monkeypatch, verdict_of) -> None:
+    """A replay with no model: every arm answers every question it is given, and
+    the judge grades the ask of `arm` on `qid` as `verdict_of(arm, qid)`."""
+    monkeypatch.setattr(route_replay, "_install_replay_patches", lambda: None)
+
+    async def run(arm, frozen, args):
+        return [
+            route_replay.ArmResult(arm=arm, qid=fz.q.qid, answer="x", cost_usd=0.01)
+            for fz in frozen
+        ]
+
+    async def judge(rows, by_qid, args):
+        for r in rows:
+            if not r.verdict and by_qid[r.qid].q.reference:
+                r.verdict = verdict_of(r.arm, r.qid)
+        return 0.0
+
+    monkeypatch.setattr(route_replay, "_run_arm", run)
+    monkeypatch.setattr(route_replay, "_judge", judge)
+
+
+async def _replay(tmp_path, frozen, *, limit=0, repeats=1) -> Path:
+    """Replay strong and cheap over a frozen file on disk; the results file."""
+    path = tmp_path / "frozen.jsonl"
+    route_replay._write_jsonl(
+        str(path), [{"q": asdict(fz.q), "search": fz.search} for fz in frozen]
+    )
+    out = tmp_path / "out.json"
+    args = SimpleNamespace(
+        frozen=str(path),
+        limit=limit,
+        arms="strong,cheap",
+        judge="fixture",
+        strong="s",
+        cheap="c",
+        top_k=1,
+        repeats=repeats,
+        out=str(out),
+    )
+    assert await route_replay.cmd_replay(args) == 0
+    return out
+
+
+def _saved(out: Path) -> dict:
+    return json.loads(out.read_text())
+
+
+async def _rejudge(out: Path) -> dict:
+    args = SimpleNamespace(results=str(out), frozen="", judge="fixture", out="")
+    assert await route_replay.cmd_rejudge(args) == 0
+    return _saved(out)
+
+
+@pytest.mark.asyncio
+async def test_rejudge_of_a_limited_replay_publishes(tmp_path, monkeypatch, capsys):
+    _stub_synthesis(monkeypatch, lambda arm, qid: "correct")
+    # Two frozen questions, the first replayed: the second was never asked.
+    out = await _replay(tmp_path, _replay_frozen(["q0", "q1"]), limit=1)
+    capsys.readouterr()
+    summary = (await _rejudge(out))["summary"]
+    gate = summary["cheap_gate"]
+    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 1, 0)
+    assert gate["health_a"]["expected"] == gate["health_b"]["expected"] == 1
+    assert summary["arms"]["cheap"]["n"] == 1
+    assert summary["config"]["qids"] == ["q0"] and summary["config"]["rejudged"] is True
+    printed = capsys.readouterr().out
+    assert "WITHHELD" not in printed and "records no plan" not in printed
+
+
+@pytest.mark.asyncio
+async def test_rejudge_counts_no_capture_error_of_a_question_the_replay_left_out(
+    tmp_path, monkeypatch
+):
+    _stub_synthesis(monkeypatch, lambda arm, qid: "correct")
+    frozen = _replay_frozen([*_QIDS, "q20"], capture_error=("q20",))
+    summary = (await _rejudge(await _replay(tmp_path, frozen, limit=20)))["summary"]
+    gate = summary["cheap_gate"]
+    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
+    assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"] == {}
+
+
+@pytest.mark.asyncio
+async def test_rejudge_withholds_when_a_replayed_question_has_no_row(tmp_path, monkeypatch):
+    _stub_synthesis(monkeypatch, lambda arm, qid: "correct")
+    # Three frozen questions, two replayed; the file then loses q1 in both arms.
+    out = await _replay(tmp_path, _replay_frozen(["q0", "q1", "q2"]), limit=2)
+    data = json.loads(out.read_text())
+    data["rows"] = {
+        arm: [r for r in rows if r["qid"] != "q1"] for arm, rows in data["rows"].items()
+    }
+    out.write_text(json.dumps(data))
+    summary = (await _rejudge(out))["summary"]
+    gate = summary["cheap_gate"]
+    assert gate["verdict"] == "withheld" and "arms" not in summary
+    for health in (gate["health_a"], gate["health_b"]):
+        assert (health["expected"], health["unfinished"]) == (2, 1)
+
+
+@pytest.mark.asyncio
+async def test_rejudge_gates_on_the_regraded_verdict_of_each_row(tmp_path, monkeypatch):
+    # Three repeats: the first judge calls every cheap answer wrong.
+    _stub_synthesis(monkeypatch, lambda arm, qid: "correct" if arm == "strong" else "wrong")
+    out = await _replay(tmp_path, _replay_frozen(_QIDS), repeats=3)
+    saved = json.loads(out.read_text())
+    assert saved["rows"]["cheap"][0]["repeat_verdicts"] == "wrong|wrong|wrong"
+    assert saved["summary"]["cheap_gate"]["accuracy_b"] == 0.0
+    # The second judge calls the one saved answer of every row correct.
+    _stub_synthesis(monkeypatch, lambda arm, qid: "correct")
+    data = await _rejudge(out)
+    gate = data["summary"]["cheap_gate"]
+    assert (gate["accuracy_a"], gate["accuracy_b"], gate["delta_pp"]) == (1.0, 1.0, 0.0)
+    assert (gate["repeats_a"], gate["repeats_b"]) == (1, 1)
+    # The table and the gate read the same label of each row.
+    assert data["summary"]["arms"]["cheap"]["accuracy"] == 1.0
+    assert data["summary"]["arms"]["cheap"]["flip_rate"] is None
+    assert {r["repeat_verdicts"] for r in data["rows"]["cheap"]} == {""}
+
+
+@pytest.mark.asyncio
+async def test_rejudge_of_a_file_with_no_saved_inventory_reads_its_rows(
+    tmp_path, monkeypatch, capsys
+):
+    _stub_synthesis(monkeypatch, lambda arm, qid: "correct")
+    out = await _replay(tmp_path, _replay_frozen(["q0", "q1", "q2"]), limit=2)
+    data = json.loads(out.read_text())
+    del data["summary"]["config"]["qids"]
+    out.write_text(json.dumps(data))
+    capsys.readouterr()
+    summary = (await _rejudge(out))["summary"]
+    # The union of the arms' rows is the inventory: q2 was never replayed.
+    gate = summary["cheap_gate"]
+    assert (gate["verdict"], gate["n"]) == ("unresolved", 2)
+    assert gate["health_a"]["expected"] == 2
+    assert "qids" not in summary["config"]
+    assert "records no plan" in capsys.readouterr().out
+    # A question one arm holds and the other lacks is unfinished in the other.
+    data["rows"]["cheap"] = data["rows"]["cheap"][:1]
+    out.write_text(json.dumps(data))
+    gate = (await _rejudge(out))["summary"]["cheap_gate"]
+    assert gate["verdict"] == "withheld"
+    assert (gate["health_a"]["unfinished"], gate["health_b"]["unfinished"]) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_rejudge_refuses_a_frozen_file_that_lacks_a_replayed_question(
+    tmp_path, monkeypatch, capsys
+):
+    _stub_synthesis(monkeypatch, lambda arm, qid: "correct")
+    frozen = _replay_frozen(["q0", "q1"])
+    out = await _replay(tmp_path, frozen)
+    before = _saved(out)
+    other = tmp_path / "other.jsonl"
+    route_replay._write_jsonl(str(other), [{"q": asdict(frozen[0].q), "search": {}}])
+    args = SimpleNamespace(results=str(out), frozen=str(other), judge="fixture", out="")
+    # Without the question there is no reference to judge against and no capture state.
+    assert await route_replay.cmd_rejudge(args) == 2
+    assert "lacks 1 question(s) the replay ran: q1" in capsys.readouterr().err
+    assert _saved(out) == before
+
+
+def test_rejudge_takes_the_gate_flags_of_replay(tmp_path, monkeypatch, capsys):
+    # One ask of the cheap arm errored and one capture failed: 2 of 20.
+    errored = ("cheap", "q01")
+    _stub_synthesis(monkeypatch, lambda arm, qid: "error" if (arm, qid) == errored else "correct")
+    out = asyncio.run(_replay(tmp_path, _replay_frozen(_QIDS, capture_error=("q00",))))
+    command = ["rejudge", "--results", str(out), "--judge", "fixture"]
+    assert route_replay.main(command) == 0
+    gate = json.loads(out.read_text())["summary"]["cheap_gate"]
+    assert gate["verdict"] == "withheld" and gate["failure_limit"] == 0.05
+    flags = ["--gate-failure-limit", "0.1", "--gate-band", "2.5", "--gate-min-delta", "-1"]
+    capsys.readouterr()
+    assert route_replay.main(command + flags) == 0
+    gate = json.loads(out.read_text())["summary"]["cheap_gate"]
+    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("pass", 18, 2)
+    assert (gate["failure_limit"], gate["band_pp"], gate["min_delta_pp"]) == (0.1, 2.5, -1.0)
+    printed = capsys.readouterr().out
+    assert "run health: excluded=2" in printed and "VERDICT" not in printed
+    assert route_replay.main([*command, *flags, "--gate"]) == 0
+    assert "VERDICT PASS" in capsys.readouterr().out
+    # A rejudge asks the server nothing and regrades one saved answer.
+    for flags in (["--credit"], ["--repeats", "3"]):
+        with pytest.raises(SystemExit):
+            route_replay.main(command + flags)

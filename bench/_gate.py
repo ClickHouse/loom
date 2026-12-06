@@ -12,20 +12,27 @@ show the same instability (about 13.6% mean flip; 11 trials recover the
 can correct the test threshold.
 
 This module is the one place the rule lives, so `locomo_qa`, `longmemeval`,
-`membench`, `route_replay` and `relied_on_sweep` all read the same verdict:
+`membench`, `pi_llm`, `route_replay` and `relied_on_sweep` all read the same
+verdict:
 
 * `--repeats N` — each item is asked N times on the same retrieval; the item
   keeps the MAJORITY of its judged labels (tie = WRONG, the conservative
   side; judged runs outvote errors). `flip_rate` is the share of items whose
   N labels disagreed — the bench's own noise reading, printed beside the
   delta it qualifies.
-* `paired_gate` — the paired, cluster-resampled bootstrap (`bench.bootstrap`)
-  over the majority labels of two arms, and a verdict:
+* `paired_gate` — run health first, then the paired, cluster-resampled
+  bootstrap (`bench.bootstrap`) over the majority labels of two arms. Four
+  verdicts:
+    withheld    an arm has an item with no result, or its share of broken
+                runs is above `failure_limit`: a `WithheldResult`, with the
+                health counts and no accuracy, delta or bound
     pass        the 95% lower bound clears `min_delta_pp`
     fail        the 95% upper bound is below `min_delta_pp`
     unresolved  the interval straddles the threshold — inside the measured
                 null band (`|delta| < band_pp`) it is the noise floor, not a
                 null result; outside it the run is under-powered (more n).
+  An item unusable in either arm leaves both denominators, and the excluded
+  count prints with every result (`printed_lines`).
 * `JudgeCalibration` — the judge's TPR/FPR measured once on known-correct and
   known-wrong answers (`bench/judge_calibration.py`). Observed accuracy is
   `TPR·p + FPR·(1−p)`, so a paired delta is attenuated by Youden's
@@ -229,7 +236,9 @@ def parse_calibration(spec: str) -> JudgeCalibration | None:
 #   withheld    `WithheldResult`: the run-health lines and the reason. No
 #               accuracy of either arm, delta, bound, win/tie/loss count or band.
 #   published   `GateResult`: the harness's own report computed over `keys`,
-#               the items left after exclusion, beside the excluded count.
+#               the items left after exclusion, beside the run-health lines
+#               with the excluded count. `--gate` adds the statistical verdict
+#               block (`printed_lines`).
 # An item that was to be judged and whose judge call failed is a broken run of
 # its arm: the harness passes a receipt for it.
 
@@ -326,7 +335,7 @@ class GateResult:
     flip_rate_b: float | None
     band_pp: float
     min_delta_pp: float
-    verdict: str  # pass | fail | unresolved
+    verdict: str  # pass | fail | unresolved; a withheld pair is a `WithheldResult`
     reason: str
     excluded: int
     health_a: RunHealth
@@ -371,11 +380,14 @@ class GateResult:
             "health_b": self.health_b.as_dict(),
         }
 
+    def health_lines(self) -> list[str]:
+        return _health_lines(self.excluded, self.health_a, self.health_b, self.failure_limit)
+
     def lines(self) -> list[str]:
         fr_a = "-" if self.flip_rate_a is None else f"{100 * self.flip_rate_a:.1f}%"
         fr_b = "-" if self.flip_rate_b is None else f"{100 * self.flip_rate_b:.1f}%"
         out = [
-            *_health_lines(self.excluded, self.health_a, self.health_b, self.failure_limit),
+            *self.health_lines(),
             f"gate: n={self.n} clusters={self.clusters} repeats A={self.repeats_a} "
             f"B={self.repeats_b} (majority labels)",
             f"  accuracy A {100 * self.accuracy_a:.2f}  B {100 * self.accuracy_b:.2f}  "
@@ -451,8 +463,9 @@ def paired_gate(
     in that arm, with or without labels; an item with neither is unfinished.
     Unusable items leave both denominators, and the result's `keys` name the
     items that stay. Judged repeats still outvote errors. `clusters[key]` groups
-    correlated items for resampling. The default failure limit is a provisional
-    policy grounded in stored outputs; see the methodology's run-health section."""
+    correlated items for resampling. `failure_limit` is the largest share of
+    broken runs an arm may have: a policy value, 0.05 by default, that stored
+    outputs bracket and do not fix (the methodology's run-health section)."""
     if not 0 <= failure_limit <= 1:
         raise ValueError("failure_limit must be a finite share between 0 and 1")
     inventory = list(
@@ -588,16 +601,17 @@ def measurement_fields(op: str, *, credit: bool = False) -> dict[str, Any]:
 
 
 def add_gate_arguments(
-    p: argparse.ArgumentParser, *, repeats: bool = True, prefix: str = "gate"
+    p: argparse.ArgumentParser, *, repeats: bool = True, credit: bool = True, prefix: str = "gate"
 ) -> None:
     """The shared flags. `repeats=False` for a bench that already has
-    `--repeats` with its own help text."""
+    `--repeats` with its own help text, or a command that asks nothing again;
+    `credit=False` for a command that reads no memory."""
     p.add_argument(
         f"--{prefix}-failure-limit",
         type=float,
         default=DEFAULT_FAILURE_LIMIT,
-        help=f"maximum broken-item share (0–1; provisional default {DEFAULT_FAILURE_LIMIT}). "
-        "A share above the limit or unfinished items at any limit withholds the comparison",
+        help=f"maximum broken-item share of an arm (0–1; default {DEFAULT_FAILURE_LIMIT}). "
+        "A share above the limit, or an unfinished item at any limit, withholds the comparison",
     )
     if repeats:
         p.add_argument(
@@ -611,9 +625,11 @@ def add_gate_arguments(
     p.add_argument(
         f"--{prefix}",
         action="store_true",
-        help="print delta, 95%% paired clustered bootstrap CI over majority labels, per-item "
-        "flip rate and a verdict pass|fail|unresolved (unresolved = the CI straddles the "
-        "threshold; inside the null band it is the noise floor, not a null)",
+        help="print the statistical verdict block of a published comparison: delta, 95%% "
+        "paired clustered bootstrap CI over majority labels, per-item flip rate and a "
+        "verdict pass|fail|unresolved (unresolved = the CI straddles the threshold; inside "
+        "the null band it is the noise floor, not a null). Run health is checked on every "
+        "comparison, with or without this flag, and a withheld comparison has no block",
     )
     p.add_argument(
         f"--{prefix}-band",
@@ -629,13 +645,14 @@ def add_gate_arguments(
         help="pp threshold the lower bound must clear (0 = any gain; a non-inferiority gate "
         "passes -0.5 and reads pass when the arm is not worse than that)",
     )
-    p.add_argument(
-        "--credit",
-        action="store_true",
-        help="opt back in to usage crediting: send the server's defaults (memory.search "
-        "auto_touch=true, memory.ask reinforce=true) instead of the evaluation-read "
-        "fields; off = every bench read leaves the reinforcement counts alone",
-    )
+    if credit:
+        p.add_argument(
+            "--credit",
+            action="store_true",
+            help="opt back in to usage crediting: send the server's defaults (memory.search "
+            "auto_touch=true, memory.ask reinforce=true) instead of the evaluation-read "
+            "fields; off = every bench read leaves the reinforcement counts alone",
+        )
     p.add_argument(
         "--judge-calibration",
         default="",
@@ -674,6 +691,18 @@ def gate_from_args(
         broken_b=broken_b,
         failure_limit=getattr(args, f"{prefix}_failure_limit", DEFAULT_FAILURE_LIMIT),
     )
+
+
+def printed_lines(
+    result: GateResult | WithheldResult, args: argparse.Namespace | None, *, prefix: str = "gate"
+) -> list[str]:
+    """The lines a harness prints for a pair the gate read. Run health prints
+    whatever the flags, so the excluded count stands beside every report, and
+    so does the reason a pair is withheld. `--gate` adds the statistical
+    verdict block of a published pair."""
+    if isinstance(result, WithheldResult) or getattr(args, prefix, False):
+        return result.lines()
+    return result.health_lines()
 
 
 def _row_key(r: Mapping[str, Any], keys: Sequence[str]) -> Any:
@@ -719,7 +748,9 @@ __all__ = [
     "GATE_REPEATS",
     "GateResult",
     "JudgeCalibration",
+    "RunHealth",
     "SEARCH_MEASUREMENT_FIELDS",
+    "WithheldResult",
     "add_gate_arguments",
     "agreement",
     "band_from_null",
@@ -734,6 +765,7 @@ __all__ = [
     "normalize_label",
     "paired_gate",
     "parse_calibration",
+    "printed_lines",
     "split_labels",
     "verdict_for",
 ]

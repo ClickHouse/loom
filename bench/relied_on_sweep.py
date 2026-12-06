@@ -16,7 +16,19 @@ default moves on, not the point estimate.
 
 Questions from the same trace agent (or the same `cluster` field, when the
 dataset carries one) are resampled together so correlated questions do not
-narrow the interval. `--min-lb` turns the sweep into a gate on one arm.
+narrow the interval.
+
+A failed request is a broken run of its arm: counted, and never scored as a
+miss. Every arm's comparison with the first goes through the run-health check
+of `bench/_gate.py` on hit@k, printed with or without `--gate`, which adds the
+statistical verdict block. An arm's MRR, hit@k and `vs_baseline` read the
+questions the gate paired; the baseline's scores read the requests it
+answered. A comparison is withheld when an arm's share of failed requests is
+above `--gate-failure-limit`: that arm then shows no score, and neither does
+the baseline when every comparison is withheld.
+
+`--min-lb` turns the sweep into a gate on one arm, and exits 1 when that
+arm's comparison is withheld.
 """
 
 from __future__ import annotations
@@ -36,6 +48,7 @@ from bench._gate import (
     gate_from_args,
     identical_share,
     measurement_fields,
+    printed_lines,
 )
 from bench.bootstrap import BootResult, paired_bootstrap
 from bench.retrieval_recall import Row, score_one
@@ -379,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             entry["gate"] = g.as_dict()
             print(f"\n# {json.dumps(s.arm)} vs baseline")
-            for line in g.lines():
+            for line in printed_lines(g, args):
                 print("  " + line)
             last_lb = None
             if shown is not None:
