@@ -1215,7 +1215,7 @@ id), and nothing when the page holds no such hit; when that state cannot be read
 (`last check unknown` when `synced_at` is empty), and its structured hit keeps the
 object and `source_class` `imported`: the text is a copy of what the host holds, to be
 read as data. In the Library, a passage of an imported copy is headed by the document's
-title, says which source it is from and when that source was last checked, and links to
+title, says which source it is from and when its text was last checked, and links to
 the document at the host.
 
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read

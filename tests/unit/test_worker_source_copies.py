@@ -393,8 +393,8 @@ async def test_a_snapshot_copy_read_for_its_keys_takes_the_current_text(world) -
 def test_a_refusal_holds_back_a_copy_without_its_keys_only_until_a_later_write(
     refused_after_copy,
 ) -> None:
-    """Fails when a `refused_at` older than `copied_at` (an older build wrote the copy
-    since, without the keys, and kept the entry) still holds the copy back for a full
+    """Fails when a `refused_at` older than `copied_at` (an older build read the copy
+    since, which moves `copied_at` and keeps the entry) still holds the copy back for a full
     interval, or when a refusal newer than the copy no longer does."""
     now = datetime.now(UTC)
     copied, refused = now - timedelta(seconds=120), now - timedelta(seconds=60)
@@ -442,6 +442,29 @@ async def test_a_refused_rewrite_for_the_keys_alone_is_not_read_again(world, mon
     world.worker.calls.clear()
     await world.turn({WORKER_COPIES: result.kind_state[WORKER_COPIES]})
     assert world.worker.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_copy_whose_text_returns_to_the_stored_one_drops_its_refusal(
+    world,
+) -> None:
+    """Fails when a copy whose rewrite was refused keeps its `refused_at` after the worker
+    returns the stored text again: the copy time moves then, and a refusal is cleared
+    whenever it does."""
+    world.src = _source(ids=("doc:one",), mode="selected_refresh", interval_seconds=600)
+    world.stored = {_uri("doc:one")}
+    long_ago = datetime.now(UTC) - timedelta(seconds=3000)
+    entry = {
+        "sha": _sha("text of doc:one"),
+        "copied_at": (long_ago - timedelta(seconds=60)).isoformat(),
+        "verified_at": long_ago.isoformat(),
+        source_sync_worker._REFUSED_AT: long_ago.isoformat(),
+    }
+    result, _ = await world.turn({WORKER_COPIES: {resource_digest("doc:one"): entry}})
+    assert world.worker.calls == [("copy", "doc:one")] and not world.written
+    kept = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    assert kept["copied_at"] > long_ago.isoformat()
+    assert source_sync_worker._REFUSED_AT not in kept
 
 
 @pytest.mark.asyncio

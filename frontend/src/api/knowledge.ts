@@ -319,7 +319,7 @@ export async function addKnowledge(
   return post<KnowledgeAddResponse>(path, body);
 }
 
-/** Where the copy a passage reads came from, for a document a source's worker uploaded. */
+/** Where the copy a passage reads came from: an assigned source's upload or an MCP worker copy. */
 export interface SyncedFrom {
   /** The source's name in the passage's namespace. */
   name: string;
@@ -327,7 +327,10 @@ export interface SyncedFrom {
   /** The https link to the document at the host; "" for none. */
   link: string;
   document_id: string;
-  /** When the source was last checked, ISO UTC; "" when no check has completed. */
+  /**
+   * How old the copy's text is at most, ISO UTC: an assigned source's last verified turn,
+   * an MCP worker copy's last read; "" when unknown.
+   */
   synced_at: string;
   uploaded_by: string;
 }
