@@ -306,10 +306,10 @@ names `code.review_brief: stale_brief_served` with the reason. That happens when
 - an open PR's brief is found by its number on a merged read;
 - the build raised, found nothing or was not stored.
 
-In the last case `degraded` lists the build's notes, then `stale_brief_served (rebuild
-failed)`. The stored row records the version that tried and those notes, and a later
-read by a build of the same or a lower version serves it, with the same notes, without
-a build. That holds whatever the cause, a passing failure on one host (a timed-out read,
+In the last case `degraded` lists `stale_brief_served (rebuild failed)`, then the
+build's notes. The stored row records the version that tried and those notes, and a
+later read by a build that has this rule, of the same or a lower version, serves it with
+the same notes and without a build. That holds whatever the cause, a passing failure on one host (a timed-out read,
 a git call that failed) included: the cost stays at one build per stored row and
 version, and the old brief answers until a build of a higher version tries again. Only
 a row whose marker could not be written is built again by the next read.

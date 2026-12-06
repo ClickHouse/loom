@@ -785,7 +785,7 @@ async def test_a_rebuild_that_is_not_stored_is_tried_once_per_version(
     built = _diff_fails(monkeypatch)
     out, notes = await _read()
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-    assert notes == [*built, STALE]
+    assert notes == [STALE, *built]
     assert len(demo["mirror"]) == 1
     [(_table, [row])] = repo.inserted
     assert json.loads(row["payload"]) == {
@@ -802,7 +802,7 @@ async def test_a_rebuild_that_is_not_stored_is_tried_once_per_version(
     repo.stored = row
     again, notes = await _read()
     assert again.source == "precomputed" and again.sections == out.sections
-    assert notes == [*built, STALE]
+    assert notes == [STALE, *built]
     assert len(demo["mirror"]) == 1 and len(repo.inserted) == 1
 
     monkeypatch.setattr(rb, "PAYLOAD_VERSION", rb.PAYLOAD_VERSION + 1)
@@ -838,9 +838,9 @@ async def test_a_failed_rebuild_writes_nothing_over_a_newer_or_a_deleted_row(
         if served == "fresh":
             assert notes == [] and "brief:v2" not in out.verdict_causes
         elif served == "marked":
-            assert notes == ["git_mirror: x", STALE]
+            assert notes == [STALE, "git_mirror: x"]
         else:
-            assert notes == [*built, STALE]
+            assert notes == [STALE, *built]
             assert "brief:v2" in out.verdict_causes
 
 
@@ -857,7 +857,7 @@ async def test_a_rebuild_whose_ledger_read_raises_serves_the_stored_brief(
     monkeypatch.setattr(repo, "pr_merge_facts", _ledger_down)
     out, notes = await _read()
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-    assert notes == ["code.review_brief: brief_missing (TimeoutError)", STALE]
+    assert notes == [STALE, "code.review_brief: brief_missing (TimeoutError)"]
     [(_table, [row])] = repo.inserted
     assert json.loads(row["payload"])[h.REBUILT_FOR] == rb.PAYLOAD_VERSION
 
@@ -877,7 +877,7 @@ async def test_a_marker_that_cannot_be_written_serves_the_stored_brief_and_tries
     for builds in (1, 2):
         out, notes = await _read()
         assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-        assert notes == [*built, STALE]
+        assert notes == [STALE, *built]
         assert len(demo["mirror"]) == builds  # unmarked, the next read builds again
 
 
@@ -931,7 +931,7 @@ async def test_an_older_build_reads_a_newer_builds_marker_without_building(
     monkeypatch.setattr(review_brief_build, "PAYLOAD_VERSION", rb.PAYLOAD_VERSION)
     out, notes = await _read()
     assert out.source == "precomputed" and demo["mirror"] == [] and repo.inserted == []
-    assert notes == ["git_mirror: diff_unread", STALE]
+    assert notes == [STALE, "git_mirror: diff_unread"]
 
 
 DEMO_HEAD = "c3" * 20
@@ -976,7 +976,7 @@ async def test_an_open_prs_brief_of_an_older_version_is_rebuilt_at_its_head(
     monkeypatch.setattr(h, "_build_open", _unbuilt)
     out, notes = await _read(open=True)
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-    assert notes == ["code.review_brief: brief_missing", STALE]
+    assert notes == [STALE, "code.review_brief: brief_missing"]
     [(_table, [row])] = repo.inserted
     assert (row["pr_number"], row["merge_sha"]) == (42, DEMO_HEAD)
     assert row["built_at"] == repo.stored["built_at"] and repo.reads[-1] == (42, DEMO_HEAD)
@@ -1057,7 +1057,7 @@ async def test_an_open_rebuild_through_the_open_build_is_stored_under_its_head(
     monkeypatch.setattr(repo, "gh_pr_head", _item_unread, raising=False)
     out, notes = await _read(open=True)
     assert out.source == "precomputed" and out.stored is False and "brief:v2" in out.verdict_causes
-    assert notes[0].startswith("code.review_brief: pr_item_unread") and notes[-1] == STALE
+    assert notes[0] == STALE and notes[1].startswith("code.review_brief: pr_item_unread")
     [(_table, [row])] = repo.inserted
     assert json.loads(row["payload"])[h.REBUILT_FOR] == rb.PAYLOAD_VERSION
     repo.stored = row
@@ -1135,3 +1135,12 @@ def test_sdk_body_is_unchanged_unless_store_is_false() -> None:
         "sections": [],
         "store": False,
     }
+
+
+def test_a_stale_brief_names_its_cause_when_the_build_filled_the_note_cap() -> None:
+    from server.observability import degradations
+
+    built = [f"git_mirror: read_{i}" for i in range(16)]
+    with degradations.scoped():
+        h._stale_served({}, h.REBUILD_FAILED, built)
+        assert degradations.current()[0] == STALE

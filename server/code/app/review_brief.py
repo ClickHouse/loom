@@ -401,10 +401,11 @@ async def _merge_gap(git_dir: str, sha: str) -> str:
 def _stale_served(
     stale: dict[str, Any], cause: str, notes: Any = None
 ) -> tuple[dict[str, Any], Source]:
-    """The stored brief, served with why it was not rebuilt and the notes of the build that
-    tried, each listed as it was."""
-    degradations.restore(notes or [])
+    """The stored brief, served with why it was not rebuilt and then the notes of the build
+    that tried, each listed as it was. The stale note goes first: notes are capped, and a
+    build that filled the cap must not hide that the brief is stale."""
     degradations.partial("code.review_brief", "stale_brief_served", cause)
+    degradations.restore(notes or [])
     return stale, "precomputed"
 
 
