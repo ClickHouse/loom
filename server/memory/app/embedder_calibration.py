@@ -309,6 +309,13 @@ def derive_thresholds(
     )
 
 
+def _root(error: BaseException) -> BaseException:
+    """The first failure inside nested task groups."""
+    while isinstance(error, BaseExceptionGroup):
+        error = error.exceptions[0]
+    return error
+
+
 # not a setting: code.calibrate sends up to 1,000 pairs a phase through the model client
 # every search embeds its query on; 16 calls in flight a calibration leave it the rest of
 # its connections.
@@ -369,13 +376,16 @@ async def calibrate_embedder(
         # The recalibration worker's fixed pairs are the deployment's; code.calibrate
         # probes a namespace's corpus under its request's org, which wins. A document
         # the provider refuses as too long is halved, as ingest halves one before storing.
+        # The pair owns both calls: one that fails cancels and joins the other before
+        # the pair, and so the semaphore slot, is released.
         async with in_flight:
             with customer.system():
-                va, vb = await asyncio.gather(
-                    embedder.embed(a) if query else embed_shrinking(embedder, a),
-                    embed_shrinking(embedder, b),
-                )
-        return _cosine(va, vb)
+                async with asyncio.TaskGroup() as calls:
+                    va = calls.create_task(
+                        embedder.embed(a) if query else embed_shrinking(embedder, a)
+                    )
+                    vb = calls.create_task(embed_shrinking(embedder, b))
+        return _cosine(va.result(), vb.result())
 
     # Code calibration passes its positives as both positive corpora: each pair is
     # embedded once.
@@ -394,8 +404,7 @@ async def calibrate_embedder(
         question_fact_cosines = await _cosines(qf, query=True)
         distractor_cosines = await _cosines(dist, query=True)
     except Exception as e:  # noqa: BLE001 — a failed probe: the scalar gates serve
-        cause = e.exceptions[0] if isinstance(e, ExceptionGroup) else e
-        log.warning("calibration: probe failed (%s); falling back to scalar settings", cause)
+        log.warning("calibration: probe failed (%s); falling back to scalar settings", _root(e))
         return None
 
     result = derive_thresholds(
