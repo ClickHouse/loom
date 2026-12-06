@@ -431,7 +431,7 @@ export function Sidebar() {
               <NavBtn
                 key={item.id}
                 item={item}
-                active={view === item.id || (item.id === "memories" && view === "recall")}
+                active={view === item.id || (item.id === "memories" && (view === "recall" || view === "copy-rules"))}
                 collapsed={collapsed}
                 onActivate={() => (item.query ? navigate(item.id, { query: item.query }) : setView(item.id))}
               />

@@ -22,7 +22,7 @@ from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
 from server.memory.app import copy_rules
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.domain.copy_outcome import destination_outcome
-from server.memory.domain.copy_rules import MAX_CANDIDATES
+from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING, STOPPED_LISTED
 from server.memory.store.rows import MemoryRow
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -241,6 +241,10 @@ async def test_a_preview_names_every_selected_row_in_key_order(preview: Any) -> 
             "type_not_copied": 1,
             "not_served": 1,
         },
+        "dry_run": True,
+        "applied": 0,
+        "failed": 0,
+        "pending": 0,
     }
     by_key = {(r.memory_key, r.agent): r for r in out.rows}
     # A row names its source memory, and the destination's copy where one is held.
@@ -380,7 +384,9 @@ def _bulk(count: int) -> tuple[str, ...]:
 async def test_more_than_1000_matches_answer_truncated(preview: Any) -> None:
     preview.ch = LocalCH(*_bulk(MAX_CANDIDATES + 1))
     out = await run(limit=1000)
-    assert (out.truncated, out.matched, out.would_apply) == (True, 1000, 1000)
+    # A run would propose the rule's bound of them and defer the rest.
+    assert (out.truncated, out.matched, out.would_apply) == (True, 1000, MAX_PENDING)
+    assert out.reasons == {"deferred": 1000 - MAX_PENDING}
     # The first 1000 by key were evaluated: the 1001st is in no row and no count.
     assert [out.rows[0].memory_key, out.rows[-1].memory_key] == ["bulk/0000", "bulk/0999"]
     preview.ch = LocalCH(*_bulk(MAX_CANDIDATES))
@@ -462,8 +468,10 @@ def _memory(key: str, version: int = 1, **over: Any) -> MemoryRow:
 
 @pytest.fixture
 def stubbed(preview: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """The handler over reads that answer `preview.read` and `preview.held`."""
+    """The handler over reads that answer `preview.read`, `preview.held` and
+    `preview.copies`."""
     preview.read, preview.held, preview.calls = [], [], []
+    preview.copies = {"pending": 0, "stopped": 0, "stopped_rows": []}
 
     async def candidates(org: str, source: str, conditions: Any, **named: Any) -> list[Any]:
         preview.calls.append(("candidates", org, source, named["limit"], named["scope"].scope))
@@ -473,8 +481,17 @@ def stubbed(preview: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         preview.calls.append(("rows_at_keys", org, namespace, list(keys)))
         return list(preview.held)
 
+    async def copies(
+        org: str, namespace: str, rule_id: str, source: str, ids: Any, **named: Any
+    ) -> Any:
+        preview.calls.append(
+            ("copies", org, namespace, rule_id, source, list(ids), named["listed"])
+        )
+        return dict(preview.copies)
+
     monkeypatch.setattr(copy_rules.repo, "candidates", candidates)
     monkeypatch.setattr(copy_rules.memory_repo, "rows_at_keys", rows_at_keys)
+    monkeypatch.setattr(copy_rules.repo, "copies", copies)
     return preview
 
 
@@ -486,6 +503,8 @@ async def test_the_destination_is_read_once_at_the_keys_that_are_not_excluded(
     assert stubbed.calls == [
         ("candidates", ORG, SOURCE, MAX_CANDIDATES + 1, "namespace"),
         ("rows_at_keys", ORG, TEAM, ["a", "c"]),
+        # Every candidate's id, an excluded one included: its copy has not stopped matching.
+        ("copies", ORG, TEAM, "runbooks", SOURCE, [mid("a"), mid("b"), mid("c")], STOPPED_LISTED),
     ]
     assert (out.matched, out.would_apply, out.reasons) == (3, 2, {"sensitive": 1})
 
@@ -534,13 +553,18 @@ async def test_the_audit_row_records_counts_and_no_memory(stubbed: Any) -> None:
         "revision": 3,
         "conditions_sha256": copy_rules.hashlib.sha256(CONDITIONS.encode()).hexdigest(),
         "from_namespace": SOURCE,
+        "dry_run": True,
         "matched": 2,
         "would_apply": 1,
+        "applied": 0,
+        "failed": 0,
         "noop": 0,
         "refused": 1,
         "already_copied": 0,
+        "pending": 0,
         "truncated": False,
         "reasons": {"pending_review": 1},
+        "applied_rows": [],
     }
     recorded = json.dumps(subject)
     for row in body["rows"]:
@@ -563,7 +587,10 @@ def test_the_op_is_a_writers_audited_preview_reachable_by_name_over_mcp() -> Non
     assert op.name not in _MCP_HIDDEN_OPS and not listed_under_all(op)
     # A token narrowed below the namespace is refused the op.
     assert not honours_read_scope(op.name)
-    assert set(MemoryCopyRuleRunInput.model_fields) == {"org", "namespace", "rule_id", "limit"}
+    fields = {"org", "namespace", "rule_id", "limit", "dry_run", "revision"}
+    assert set(MemoryCopyRuleRunInput.model_fields) == fields
+    # A call that names neither previews.
+    assert MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="r").dry_run is True
     for limit in (0, 1001):
         with pytest.raises(ValueError, match="limit"):
             MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="r", limit=limit)

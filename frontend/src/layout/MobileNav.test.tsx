@@ -124,6 +124,14 @@ describe("MobileNav", () => {
     expect(screen.getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Memories" })).not.toHaveAttribute("aria-current");
   });
+
+  // Fails if a route of the Memories section leaves no tab current, or marks More.
+  it.each(["recall", "copy-rules"] as const)("keeps Memories current on its %s tab", (view) => {
+    useStore.setState({ view });
+    render(<MobileNav />);
+    expect(screen.getByRole("link", { name: "Memories" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "More" })).not.toHaveAttribute("aria-current");
+  });
 });
 
 describe("the tabs", () => {

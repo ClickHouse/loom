@@ -89,6 +89,7 @@ onTokenStored((token, before) => {
 // shown; the shell (header, sidebar, store) is what every page pays for.
 const Recent = lazy(() => import("./views/Recent").then((m) => ({ default: m.Recent })));
 const RecallLab = lazy(() => import("./views/RecallLab").then((m) => ({ default: m.RecallLab })));
+const CopyRules = lazy(() => import("./views/CopyRules").then((m) => ({ default: m.CopyRules })));
 const Profile = lazy(() => import("./views/Profile").then((m) => ({ default: m.Profile })));
 const Documents = lazy(() => import("./views/Documents").then((m) => ({ default: m.Documents })));
 const Skills = lazy(() => import("./views/Skills").then((m) => ({ default: m.Skills })));
@@ -718,6 +719,8 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <Recent />;
     case "recall":
       return <RecallLab />;
+    case "copy-rules":
+      return <CopyRules />;
     case "profile":
       return <Profile />;
     case "knowledge":

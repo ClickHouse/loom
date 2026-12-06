@@ -3467,7 +3467,7 @@ OPS: dict[str, OpSpec] = {
         False,
         "writer",
         "experimental",
-        2000,
+        8000,
         True,
         False,
     ),
@@ -15352,21 +15352,25 @@ class CopyRule(TypedDict, total=False):
 
 
 class MemoryCopyRuleRunInput(TypedDict, total=False):
-    "Preview what a copy rule would propose, memory by memory; nothing is written."
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
 
     org: Required[str]
     namespace: Required[str]
     rule_id: Required[str]
     limit: NotRequired[int]
+    dry_run: NotRequired[bool]
+    revision: NotRequired[Optional[int]]
 
 
 class MemoryCopyRuleRunBody(TypedDict, total=False):
-    "Preview what a copy rule would propose, memory by memory; nothing is written."
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     rule_id: Required[str]
     limit: NotRequired[int]
+    dry_run: NotRequired[bool]
+    revision: NotRequired[Optional[int]]
 
 
 class MemoryCopyRuleRunOutput(TypedDict, total=False):
@@ -15382,6 +15386,10 @@ class MemoryCopyRuleRunOutput(TypedDict, total=False):
     truncated: Required[bool]
     reasons: NotRequired[dict[str, int]]
     rows: NotRequired[list["CopyRuleRow"]]
+    dry_run: NotRequired[bool]
+    applied: NotRequired[int]
+    failed: NotRequired[int]
+    pending: NotRequired[int]
 
 
 class CopyRuleRow(TypedDict, total=False):
@@ -15390,7 +15398,7 @@ class CopyRuleRow(TypedDict, total=False):
     session_id: Required[str]
     memory_id: Required[str]
     content_sha256: Required[str]
-    status: Required[Literal["would_apply", "noop", "refused"]]
+    status: Required[Literal["would_apply", "applied", "noop", "refused", "failed"]]
     reason: NotRequired[str]
     target_memory_id: NotRequired[str]
 

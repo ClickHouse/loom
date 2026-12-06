@@ -6576,6 +6576,8 @@ export interface MemoryCopyRuleRunInput {
   namespace: string;
   rule_id: string;
   limit?: number;
+  dry_run?: boolean;
+  revision?: number | null;
 }
 
 export interface CopyRuleRow {
@@ -6584,7 +6586,7 @@ export interface CopyRuleRow {
   session_id: string;
   memory_id: string;
   content_sha256: string;
-  status: "would_apply" | "noop" | "refused";
+  status: "would_apply" | "applied" | "noop" | "refused" | "failed";
   reason?: string;
   target_memory_id?: string;
 }
@@ -6602,6 +6604,10 @@ export interface MemoryCopyRuleRunOutput {
   truncated: boolean;
   reasons?: Record<string, number>;
   rows?: CopyRuleRow[];
+  dry_run?: boolean;
+  applied?: number;
+  failed?: number;
+  pending?: number;
 }
 
 export interface CopyRuleConditions {
@@ -13328,7 +13334,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false },
   { name: "memory.copy_rule.delete", group: "memory", method: "copyRuleDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.copy_rule.list", group: "memory", method: "copyRuleList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
-  { name: "memory.copy_rule.run", group: "memory", method: "copyRuleRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
+  { name: "memory.copy_rule.run", group: "memory", method: "copyRuleRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false },
   { name: "memory.copy_rule.set", group: "memory", method: "copyRuleSet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.copy_to", group: "memory", method: "copyTo", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.cross_promote", group: "memory", method: "crossPromote", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
