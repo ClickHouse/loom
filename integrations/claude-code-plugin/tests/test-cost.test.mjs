@@ -144,8 +144,9 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
     // What sets the shell up may stand before it.
     `source .venv/bin/activate && export PYTHONPATH=src; pytest ${FILE}`,
     `. .venv/bin/activate; pytest ${FILE} -q`,
-    // The word `cd` at the end of a value is no move.
+    // The word `cd` at the end of a value is no move, before a line's end too.
     `export OUT=/media/cd; pytest ${FILE}`,
+    `export OUT=/media/cd\npytest ${FILE}`,
     // What reads the run's output may follow it.
     `pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt; echo exit=$?`,
   ]) {
@@ -238,8 +239,9 @@ test("a run that follows commands which name no test runner is a file run", () =
     `cat >> src/parser.py <<'E'\nclass Finder:\n    found = False\nE\ntimeout 590 python -m pytest -q ${FILE}`,
     `git checkout src/parser.py; sed -i 's/a/b/' src/parser.py; echo 'x = 1' >> /tmp/t.py; pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt`,
     `rm /tmp/ex.py; pytest ${FILE}`,
-    // The word `cd` at the end of an argument is no move.
+    // The word `cd` at the end of an argument is no move, before a line's end too.
     `ls /media/cd; pytest ${FILE}`,
+    `ls /media/cd\npytest ${FILE}`,
     // A build tool with no test target among its words.
     `make install; pytest ${FILE}`,
     // The run starts whatever a command before it returned, an `||` list too.
