@@ -852,3 +852,53 @@ def test_a_compact_uses_block_can_be_withheld_by_an_explicit_token_cap():
     unlimited = _run(_FakeRepo(ONE), name="DB::Foo::bar", token_budget=0)
     assert isinstance(unlimited.uses, dict) and unlimited.uses_tokens > 1
     assert unlimited.definitions and all(not unit.elided for unit in unlimited.definitions)
+
+
+def test_the_block_of_an_overload_row_reads_its_lent_compiler_ids():
+    """A `path:line` inside one overload resolves to the parser row with its file's compiler
+    ids (`overload_ids`); the compiler tier's call edges point at those ids, so the block
+    reads them with the row's own id, as the lead's callers leg walks them."""
+    from server.code.app import symbol_uses
+
+    class _Repo:
+        def __init__(self) -> None:
+            self.asked: dict[str, list[str]] = {}
+
+        async def symbol_stats(self, org, ns, ids):
+            self.asked["stats"] = list(ids)
+            return {}
+
+        async def edges_for_symbols(self, org, ns, ids, *, direction, limit):
+            self.asked["callers"] = list(ids)
+            return [
+                {
+                    "from_symbol_id": "u",
+                    "to_symbol_id": "c1",
+                    "from_qualified_name": "DB::use",
+                    "to_qualified_name": "DB::executeQuery",
+                    "path": "src/Use.cpp",
+                    "line": 7,
+                    "tier": "scip",
+                    "edge_kind": "calls",
+                    "confidence": 1.0,
+                }
+            ]
+
+        async def live_call_misses_for_names(self, org, ns, names, *, limit):
+            return []
+
+    row = {
+        "symbol_id": "p",
+        "qualified_name": "DB::executeQuery",
+        "name": "executeQuery",
+        "kind": "function",
+        "path": "src/executeQuery.cpp",
+        "start_line": 20,
+        "end_line": 40,
+        "tier": "treesitter",
+        "overload_ids": ["c1", "c2"],
+    }
+    repo = _Repo()
+    block, _ = asyncio.run(symbol_uses.uses_brief(repo, "o", "n", [row]))
+    assert repo.asked == {"stats": ["p", "c1", "c2"], "callers": ["p", "c1", "c2"]}
+    assert block["count"] == 1 and block["top"][0]["caller"] == "DB::use"

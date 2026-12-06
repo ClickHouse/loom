@@ -285,8 +285,10 @@ async def uses_brief(
     handed on so the definitions' `fan_in` field does not read the table
     twice. Never raises: a read that did not answer yields the noted block."""
     from server.code.app import fan_in as code_fan_in
+    from server.code.app.symbol.resolve import walk_ids
 
-    ids = [str(r.get("symbol_id") or "") for r in rows if r.get("symbol_id")]
+    # every id a walk from the row seeds: a twin's both tiers, an overload's lent compiler ids
+    ids = list(dict.fromkeys(sid for r in rows if r.get("symbol_id") for sid in walk_ids(r)))
     stats: dict[str, dict[str, Any]] = {}
     try:
         stats = await code_fan_in.stats_for(repo, org, ns, ids)
