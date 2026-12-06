@@ -506,7 +506,7 @@ from the namespace's [audit log](observability/audit.md), newest first, 50 at a 
 run, and how many memories were proposed, held back and failed. A preview's count reads as
 what it would have proposed. A record the dashboard cannot read shows when and by whom
 alone. The list covers every rule of the namespace, a deleted rule's included, and has no
-filter by rule.
+filter by rule. A namespace that holds no rule shows it under the empty state.
 
 A repository index and a tracker namespace hold no copy rule: with one in the header the
 page says what the namespace holds instead. A server that does not serve the copy rule

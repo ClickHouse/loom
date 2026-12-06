@@ -231,7 +231,11 @@ function RuleList() {
         // during a rolling upgrade): one line, with no Retry and no action.
         <p className="m-0 text-sm text-text-muted">{COPY_RULES_ABSENT}</p>
       ) : empty ? (
-        <ListState kind="empty" icon="copy" title="No copy rules" description={DESCRIPTION} actions={add} />
+        <>
+          <ListState kind="empty" icon="copy" title="No copy rules" description={DESCRIPTION} actions={add} />
+          {/* A deleted rule's records outlive it. */}
+          <PastRuns />
+        </>
       ) : (
         <>
           <p className="mb-4 max-w-2xl text-sm text-text-muted">{DESCRIPTION}</p>
@@ -340,8 +344,9 @@ function RuleList() {
   );
 }
 
-/** Past runs, under the rules: the records the namespace's previews and runs left. Closed
- *  when the page opens, so the page's load reads the rules alone; each opening reads. */
+/** Past runs, under the rules or the empty state: the records the namespace's previews and
+ *  runs left. Closed when the page opens, so the page's load reads the rules alone; each
+ *  opening reads. */
 function PastRuns() {
   const id = useId();
   const [open, setOpen] = useState(false);

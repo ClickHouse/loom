@@ -2001,7 +2001,6 @@ export const COPY_RULE_RAN = {
   would_apply: 0,
   dry_run: false,
   applied: 2,
-  pending: 2,
   rows: COPY_RULE_PREVIEW.rows.map((row) => (row.status === "would_apply" ? { ...row, status: "applied" } : row)),
 };
 
@@ -2023,7 +2022,7 @@ export const COPY_RULE_RUNS = [
     noop: 0,
     refused: 2,
     already_copied: 1,
-    pending: counts.applied,
+    pending: 0,
     truncated: false,
     reasons: { collision: 1, sensitive: 1 },
     ...counts,

@@ -194,8 +194,9 @@ describe("CopyRules", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  // Fails if an empty answer renders a table or two primary buttons, or if the first save
-  // leaves the focus on the page's body.
+  // Fails if an empty answer renders a table or two primary buttons, if Past runs is not
+  // offered or reads before it is opened, or if the first save leaves the focus on the
+  // page's body.
   it("shows the empty state with Add", async () => {
     vi.mocked(listCopyRules).mockResolvedValue({ rules: [] });
     vi.mocked(listMine).mockResolvedValue([{ ...member("viewer"), namespace: "ops" }]);
@@ -205,6 +206,14 @@ describe("CopyRules", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getAllByText(DESCRIPTION)).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Add copy rule" })).toHaveLength(1);
+    // The records of a deleted rule outlive it, so Past runs is offered with no rule listed.
+    const past = screen.getByRole("button", { name: "Past runs" });
+    expect(past).toHaveAttribute("aria-expanded", "false");
+    expect(vi.mocked(listAuditLog)).not.toHaveBeenCalled();
+    await user.click(past);
+    await waitFor(() => expect(vi.mocked(listAuditLog)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(listAuditLog).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
+    expect(await screen.findByText("No previews or runs in the last 90 days.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Add copy rule" }));
     const dialog = await screen.findByRole("dialog", { name: "Add copy rule" });
     expect(await axeViolations(container)).toEqual([]);
