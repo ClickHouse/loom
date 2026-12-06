@@ -58,8 +58,9 @@ async def names_at_head(
         paths = {path for path, _, _ in spelled.values()}
         absent = (await at_commit.files_at(at, paths, op=_OP)).absent
         if absent:
+            listed = ", ".join(sorted(absent))
             raise ValidationError(
-                f"{_OP}: at_commit {at.sha[:12]} holds no file at {min(absent)} (none there, "
+                f"{_OP}: at_commit {at.sha[:12]} holds no file at {listed} (none there, "
                 "a directory or a submodule); with at_commit a name gives the file's full "
                 "repository path"
             )

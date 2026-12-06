@@ -177,6 +177,12 @@ def test_a_refused_name_runs_no_diff_of_the_range(mirror, monkeypatch) -> None:
         asyncio.run(lines_at.names_at_head(_at(mirror), ["later.cc:1"]))
 
 
+def test_a_refusal_names_every_absent_file(mirror) -> None:
+    names = ["nowhere.cc:1", "later.cc:1", "app/jobs.cc:3"]
+    with pytest.raises(ValidationError, match="holds no file at later.cc, nowhere.cc [(]"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), names))
+
+
 def test_a_diff_cut_at_its_bound_is_refused(mirror, monkeypatch) -> None:
     monkeypatch.setattr(lines_at, "_FILE_HUNKS", 1)
     with pytest.raises(ValidationError, match="too large to place"):
