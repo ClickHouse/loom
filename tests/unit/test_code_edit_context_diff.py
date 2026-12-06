@@ -7,9 +7,13 @@ import pytest
 
 from server.code.app.symbol.diff import changed_line_names
 from server.core.errors import ValidationError
-from tests.unit.test_code_edit_context_batch import GET_IN_X, _edit, _intel_on, _Repo, _row
+from tests.unit.code_edit_fakes import GET_IN_X, EditRepo, code_plane_on, edit_row, run_edit_context
 
-__all__ = ["_intel_on"]  # the fixture that turns the code plane on
+
+@pytest.fixture(autouse=True)
+def _intel_on(monkeypatch):
+    code_plane_on(monkeypatch)
+
 
 DIFF = """\
 diff --git a/pkg/a/x.py b/pkg/a/x.py
@@ -63,8 +67,8 @@ def test_a_file_the_diff_adds_names_no_line() -> None:
 
 def test_the_diff_reads_its_changed_lines_as_names() -> None:
     span = {"start_line": 30, "end_line": 40}
-    close = {**_row("close", "pkg.a.x::close_reader", "pkg/a/x.py"), **span}
-    out = _edit(_Repo([GET_IN_X, close]), diff=DIFF)
+    close = {**edit_row("close", "pkg.a.x::close_reader", "pkg/a/x.py"), **span}
+    out = run_edit_context(EditRepo([GET_IN_X, close]), diff=DIFF)
     assert [(t.name, t.status) for t in out.edit_targets] == [
         ("pkg/a/x.py:1", "not_found"),
         ("pkg/a/x.py:12", "resolved"),
@@ -76,7 +80,9 @@ def test_the_diff_reads_its_changed_lines_as_names() -> None:
 
 def test_names_past_eight_are_listed_not_read() -> None:
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 21, 2))
-    out = _edit(_Repo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}")
+    out = run_edit_context(
+        EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
+    )
     assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in range(1, 17, 2)]
     assert out.names_not_read == ["pkg/a/x.py:17", "pkg/a/x.py:19"]
 
@@ -84,11 +90,18 @@ def test_names_past_eight_are_listed_not_read() -> None:
 @pytest.mark.parametrize("other", [{"names": ["a.py:1"]}, {"name": "f"}, {"clues": ["def f"]}])
 def test_a_diff_is_sent_alone(other) -> None:
     with pytest.raises(ValidationError, match="diff cannot be combined"):
-        _edit(_Repo([]), diff=DIFF, **other)
+        run_edit_context(EditRepo([]), diff=DIFF, **other)
 
 
 def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
     deleted = "--- a/gone.py\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x = 1\n"
     for diff in (deleted, "not a diff"):
         with pytest.raises(ValidationError, match="changes no line of a file it keeps"):
-            _edit(_Repo([]), diff=diff)
+            run_edit_context(EditRepo([]), diff=diff)
+
+
+def test_a_path_longer_than_a_name_is_refused_by_its_name() -> None:
+    path = "a" * 1025
+    diff = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-x\n+y\n"
+    with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*at most 1024"):
+        run_edit_context(EditRepo([]), diff=diff)

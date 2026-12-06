@@ -208,14 +208,15 @@ _CONTEXT_END_RE = re.compile("[\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 
 def _parse_unified_diff_full(
-    diff: str,
+    diff: str, old_paths: dict[str, str] | None = None
 ) -> tuple[dict[str, list[tuple[int, int]]], dict[str, set[str]], dict[str, list[Hunk]]]:
     """(ranges, header_names, changes): per path, the NEW-side line ranges, the function
     names git put in the hunk headers (`@@ … @@ <context>`), and each hunk's OLD-side
-    changed lines. A hunk sent without its lines (the coding-agent hooks send headers
-    only, from a zero-context diff) changes what its header's old range says: `-12,3`
-    replaces lines 12 to 14, `-12,0` inserts after line 12. With context lines in a
-    headers-only diff the range includes them."""
+    changed lines. `old_paths`, when given, gets each file's old path (its `--- ` header,
+    `/dev/null` for an added file) under the new one. A hunk sent without its lines (the
+    coding-agent hooks send headers only, from a zero-context diff) changes what its
+    header's old range says: `-12,3` replaces lines 12 to 14, `-12,0` inserts after line
+    12. With context lines in a headers-only diff the range includes them."""
     ranges: dict[str, list[tuple[int, int]]] = {}
     names: dict[str, set[str]] = {}
     changes: dict[str, list[Hunk]] = {}
@@ -233,6 +234,9 @@ def _parse_unified_diff_full(
             if p.startswith("b/"):
                 p = p[2:]
             path = "" if p == "/dev/null" else p
+            before = lines[i - 2] if i >= 2 else ""
+            if path and old_paths is not None and before.startswith("--- "):
+                old_paths[path] = before[4:].strip().removeprefix("a/")
             if path:
                 ranges.setdefault(path, [])
                 names.setdefault(path, set())
@@ -263,9 +267,10 @@ def changed_line_names(diff: str) -> list[str]:
     the first line a run removes or rewrites, or for lines it adds the old line they
     follow (line 1 at the top of the file). In the diff's order, each name once. A file
     the diff adds or deletes names no line."""
-    old_paths = _old_paths(diff)
+    old_paths: dict[str, str] = {}
+    _, _, changes = _parse_unified_diff_full(diff, old_paths)
     names: dict[str, None] = {}
-    for new_path, hunks in _parse_unified_diff_full(diff)[2].items():
+    for new_path, hunks in changes.items():
         path = old_paths.get(new_path, new_path)
         if path == "/dev/null":
             continue
@@ -275,17 +280,6 @@ def changed_line_names(diff: str) -> list[str]:
             for line in sorted(lines):
                 names.setdefault(f"{path}:{line}")
     return list(names)
-
-
-def _old_paths(diff: str) -> dict[str, str]:
-    """For each file header pair (`--- a/old`, `+++ b/new`), new path -> old path, as
-    `_parse_unified_diff_full` spells the new one."""
-    lines = [x.removesuffix("\r") for x in diff.removesuffix("\n").split("\n")]
-    out: dict[str, str] = {}
-    for old, new in zip(lines, lines[1:], strict=False):
-        if old.startswith("--- ") and new.startswith("+++ "):
-            out[new[4:].strip().removeprefix("b/")] = old[4:].strip().removeprefix("a/")
-    return out
 
 
 def _file_header_at(lines: list[str], i: int, *, body_seen: bool) -> bool:

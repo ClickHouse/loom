@@ -795,8 +795,11 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
         asked = CodeEditContextInput.model_validate(
             {**input.model_dump(exclude={"diff"}), "names": names[:EDIT_CONTEXT_MAX_NAMES]}
         )
-    except PydanticValidationError as e:  # a path longer than a name may be
-        raise ValidationError(f"code.edit_context diff: {e.errors()[0]['msg']}") from e
+    except PydanticValidationError as e:  # a diff path over the length a name allows
+        error = e.errors()[0]
+        raise ValidationError(
+            f"code.edit_context diff names {str(error.get('input'))[:200]!r}: {error['msg']}"
+        ) from e
     out = await handle_code_edit_context(asked)
     out.names_not_read = names[EDIT_CONTEXT_MAX_NAMES:]
     return out
