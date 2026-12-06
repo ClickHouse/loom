@@ -57,3 +57,51 @@ def test_a_run_that_judged_nothing_writes_no_calibration(
     )
     assert asyncio.run(jc.run(args)) == 1
     assert not out.exists()
+
+
+def test_challenge_errors_are_reported_separately(tmp_path, monkeypatch):
+    dataset = tmp_path / "items.json"
+    dataset.write_text(json.dumps(_DATA))
+    monkeypatch.setenv("BENCH_OPENAI_API_KEY", "test")
+    prompts = []
+
+    async def reply(client, model, prompt, api_key, **kwargs):
+        prompts.append(prompt)
+        if "Joanna had mixed feelings" in prompt:
+            return "unparseable"
+        return '{"label":"CORRECT"}'
+
+    monkeypatch.setattr(jc, "_chat", reply)
+    args = argparse.Namespace(
+        dataset=dataset,
+        n=2,
+        seed=7,
+        judge_model="test",
+        concurrency=1,
+        out=tmp_path / "summary.json",
+        probes_out=tmp_path / "probes.jsonl",
+    )
+    assert asyncio.run(jc.run(args)) == 0
+    summary = json.loads(args.out.read_text())
+    assert (summary["n_pos"], summary["n_neg"]) == (2, 2)
+    cases = {
+        p["case_type"]: p
+        for line in args.probes_out.read_text().splitlines()
+        if "case_type" in (p := json.loads(line))
+    }
+    assert {kind: p["truth"] for kind, p in cases.items()} == {
+        "incomplete_list": "WRONG",
+        "vague_topical": "WRONG",
+        "contradiction": "WRONG",
+        "complete_paraphrase": "CORRECT",
+        "equivalent_date": "CORRECT",
+        "wrong_date": "WRONG",
+    }
+    for kind, p in cases.items():
+        counts = summary["challenge_by_type"][kind]
+        assert counts == {
+            "total": 1,
+            "misclassified": int(p["truth"] == "WRONG" and kind != "vague_topical"),
+            "errors": int(kind == "vague_topical"),
+        }
+        assert summary["judge_rubric"].format(**p) in prompts
