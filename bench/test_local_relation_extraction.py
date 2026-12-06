@@ -659,3 +659,108 @@ def test_loom_arms_in_one_invocation_write_and_read_namespaces_of_their_own() ->
         assert arm.extract(OWNED.text).relations == [depends]
     assert sorted(graph) == ["run-loom-extract-n", "run-loom-stated-n"]
     assert [len(rows) for rows in graph.values()] == [1, 1]
+
+
+def _stored_chat_arm(notes: list[lre.Note], replies: list[str]) -> dict[str, object]:
+    """A chat arm's result as a run stores it, with scores that say the parser read nothing."""
+    stale = lre.quality_fields(notes, [None] * len(notes))
+    return {
+        "arm": "chat",
+        "available": True,
+        "version": "m",
+        **stale,
+        "skipped": [f"{n.id}: stale" for n in notes],
+        "notes_per_s": 0.5,
+        "cold_start_s": 3.0,
+        "cpu_s_per_note": None,
+        "peak_rss_mb": None,
+        "chat_replies": replies,
+    }
+
+
+def test_a_rescore_recomputes_what_the_stored_replies_decide_and_keeps_what_was_measured() -> None:
+    answer = json.dumps(
+        {
+            "entities": [
+                {"text": "checkout-api", "type": "service"},
+                {"text": "ledger-db", "type": "datastore"},
+            ],
+            "relations": [{"head": "checkout-api", "type": "depends_on", "tail": "ledger-db"}],
+        }
+    )
+    notes = [lre.Note(i, "plain", GOLD.text, GOLD.entities, GOLD.relations) for i in "nmo"]
+    stored = _stored_chat_arm(notes, [answer, "no object here", UNLISTED_TAIL])
+    report = {"dataset": "d", "hardware": {"cpus": 8}, "arms": [stored]}
+    rescored, copied = lre.rescore(report, notes)
+    assert copied == [] and rescored["dataset"] == "d" and rescored["hardware"] == {"cpus": 8}
+    (arm,) = rescored["arms"]
+    scores = (arm["coverage"], arm["relation_precision"], arm["relation_recall"])
+    assert scores == (0.6667, 1.0, 0.3333)
+    assert arm["skipped"] == ["m: ValueError: substring not found"]
+    assert arm["untyped_endpoint_relations"] == 1
+    measured = ("version", "notes_per_s", "cold_start_s", "cpu_s_per_note", "peak_rss_mb")
+    assert {k: arm[k] for k in measured} == {k: stored[k] for k in measured}
+    assert arm["chat_replies"] == stored["chat_replies"]
+    assert list(arm)[: len(stored)] == list(stored), "stored fields keep their place"
+    assert lre.rescore(rescored, notes) == (rescored, [])
+
+
+@pytest.mark.parametrize("run", ["chat", "loom_extract"])
+def test_a_committed_run_file_agrees_with_what_its_stored_output_scores(run: str) -> None:
+    report = json.loads(_committed(run).read_text())
+    rescored, copied = lre.rescore(report, lre.load_notes(lre.FIXTURE))
+    assert copied == []
+    for stored, arm in zip(report["arms"], rescored["arms"], strict=True):
+        assert {k: arm[k] for k in stored} == stored
+        assert arm["relation_recall"] is not None and arm["notes"] == stored["notes"]
+
+
+def test_the_committed_retirement_file_agrees_with_what_its_reads_judge() -> None:
+    report = json.loads(_committed("retire").read_text())
+    rescored, copied = lre.rescore(report, lre.load_notes(lre.FIXTURE))
+    assert copied == [] and rescored["settle_s"] == report["settle_s"]
+    assert len(rescored["check_retire"]) == len(report["check_retire"]) > 0
+    for stored, entry in zip(report["check_retire"], rescored["check_retire"], strict=True):
+        assert {k: entry[k] for k in stored} == stored
+        assert set(lre.RETIRE_STEPS) <= set(entry)
+        assert entry["delete"] == (not entry["reads"]["delete"]["triples"])
+        assert entry["delete_walk"] == (not entry["reads"]["delete"]["traverse"])
+
+
+def test_an_arm_that_cannot_be_rescored_is_copied_unchanged_and_named() -> None:
+    notes = lre.load_notes(lre.FIXTURE)
+    stated = json.loads(_committed("loom_stated").read_text())
+    rescored, copied = lre.rescore(stated, notes)
+    assert rescored == stated
+    assert len(copied) == 1 and copied[0].startswith("loom-stated: ")
+    assert "typed entities" in copied[0]
+
+    spans = json.loads(_committed("gliner2_large_run1").read_text())
+    down = {"arm": "chat", "available": False, "reason": "no --chat-model", "coverage": 0.0}
+    short = _stored_chat_arm([GOLD], [])
+    report = {**spans, "arms": [*spans["arms"], down, short]}
+    rescored, copied = lre.rescore(report, [GOLD])
+    assert rescored == report
+    assert [line.split(": ", 1)[0] for line in copied] == ["spans", "chat", "chat"]
+    assert "0 stored replies for the 1 notes" in copied[2]
+
+
+def test_rescore_writes_the_file_it_is_given_and_names_what_it_copied(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run(source: str) -> tuple[dict[str, object], str]:
+        out = tmp_path / f"{source}.json"
+        argv = ["lre", "--rescore", str(_committed(source)), "--out", str(out)]
+        monkeypatch.setattr(sys, "argv", argv)
+        assert lre.main() == 0
+        return json.loads(out.read_text()), capsys.readouterr().out
+
+    notes = lre.load_notes(lre.FIXTURE)
+    for source in ("chat", "loom_stated", "retire"):
+        written, printed = run(source)
+        expected, copied = lre.rescore(json.loads(_committed(source).read_text()), notes)
+        assert written == expected
+        assert ("copied unchanged: loom-stated: " in printed) == bool(copied)
+        assert ("| passing |" in printed) == (source == "retire")
+    stored = _committed("loom_stated").read_text()
+    assert (tmp_path / "loom_stated.json").read_text() == stored, "the run's own layout"

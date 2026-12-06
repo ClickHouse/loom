@@ -61,9 +61,19 @@ set. A note that denies a relation labels it under `denied`, with its
 wording under `negation`. `--write-fixture` regenerates it from the templates
 below.
 
+`--rescore FILE` recomputes, with no model and no server, what the raw output a
+run file stores decides: the quality fields of a chat arm from its replies and of
+loom-extract from its triples, read against the labels of `--dataset`, and the
+verdicts of a `--check-retire` file from its reads. Every measured field is kept.
+An arm the file holds no such output of is copied unchanged and named;
+loom-stated is one, as its triples were read against the span model's typed
+entities, which the file does not hold. `--out` writes the result.
+
     PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
         --arms writer,rules,spans,chat --chat-base-url http://localhost:11434/v1 \
         --chat-model <model> --out bench/out/local_relation_extraction.json
+    PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
+        --rescore bench/results/local_relation_extraction_chat.json
 """
 
 from __future__ import annotations
@@ -480,6 +490,24 @@ def summarize(c: Counts) -> dict[str, Any]:
         "wrong_direction": c.wrong_direction,
         "corrections_per_note": _ratio(c.corrections, c.notes),
     }
+
+
+def quality_fields(notes: list[Note], answers: list[Extraction | None]) -> dict[str, Any]:
+    """What the labels say of one arm's answers, the same for a run and for a rescore of
+    what it stored: the scores over all notes and by category, and the denied relations
+    stated, by wording. A note with no answer (None) scores as no candidates."""
+    total, by_category = Counts(), {c: Counts() for c in CATEGORIES}
+    denied = dict.fromkeys(NEGATION_FORMS, 0)
+    for note, got in zip(notes, answers, strict=True):
+        counts = score_note(note, got)
+        total.add(counts)
+        by_category[note.category].add(counts)
+        if note.denied and got is not None:
+            denied[note.negation] += denied_extracted(note, got)
+    out = summarize(total)
+    out["by_category"] = {c: summarize(v) for c, v in by_category.items() if v.notes}
+    out["denied_relations_extracted"] = denied
+    return out
 
 
 # --------------------------------------------------------------------------- arms
@@ -1172,6 +1200,11 @@ def _peak_rss_mb() -> float:
     return round(peak / (1024 * 1024 if sys.platform == "darwin" else 1024), 1)
 
 
+def _skip_line(note: Note, reason: object) -> str:
+    """A note with no answer, as a result lists it under `skipped`."""
+    return f"{note.id}: {reason}"[:200]
+
+
 def run_arm(name: str, notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
     """Load one arm and score every note; called in the arm's own process."""
     arm = build_arm(name, notes, args)
@@ -1181,32 +1214,25 @@ def run_arm(name: str, notes: list[Note], args: argparse.Namespace) -> dict[str,
     except ExtractorUnavailable as e:
         return {"arm": name, "available": False, "reason": str(e), "coverage": 0.0}
     load_s = time.perf_counter() - started
-    total, by_category = Counts(), {c: Counts() for c in CATEGORIES}
     first_s = wall_s = 0.0
     cpu_started = time.process_time()
+    answers: list[Extraction | None] = []
     skipped: list[str] = []
-    denied = dict.fromkeys(NEGATION_FORMS, 0)
     for i, note in enumerate(notes):
         t0 = time.perf_counter()
         try:
-            got: Extraction | None = arm.extract(note.text)
+            answers.append(arm.extract(note.text))
         except NoteSkipped as e:
-            got = None
-            skipped.append(f"{note.id}: {e}"[:200])
+            answers.append(None)
+            skipped.append(_skip_line(note, e))
         took = time.perf_counter() - t0
         wall_s += took
         if i == 0:
             first_s = took
-        counts = score_note(note, got)
-        total.add(counts)
-        by_category[note.category].add(counts)
-        if note.denied and got is not None:
-            denied[note.negation] += denied_extracted(note, got)
+    quality = quality_fields(notes, answers)
     cpu_s = time.process_time() - cpu_started
     out: dict[str, Any] = {"arm": name, "available": True, "version": arm.version}
-    out.update(summarize(total))
-    out["by_category"] = {c: summarize(v) for c, v in by_category.items() if v.notes}
-    out["denied_relations_extracted"] = denied
+    out.update(quality)
     out["skipped"] = skipped
     out["notes_per_s"] = round(len(notes) / wall_s, 3) if wall_s else None
     out["cold_start_s"] = round(load_s + first_s, 3)
@@ -1257,6 +1283,113 @@ def run_arms(names: list[str], args: argparse.Namespace) -> list[dict[str, Any]]
                 raise SystemExit(f"arm {name!r} failed with exit code {done.returncode}")
             results.append(json.loads(Path(path).read_text()))
     return results
+
+
+# --------------------------------------------------------------------------- rescoring
+
+
+class NotRescored(ValueError):
+    """A run file holds nothing an arm's quality fields can be recomputed from."""
+
+
+# One arm's stored output read again: the notes it ran on, each note's answer or the
+# reason it has none, and the counts that are the arm's own.
+Reread = tuple[list[Note], list[Extraction | str], dict[str, Any]]
+
+
+def _rows(triples: list[list[str]]) -> list[dict[str, Any]]:
+    """Stored triples as the `facts.list` rows the parsers read."""
+    return [{"subject": s, "relation": r, "object": o} for s, r, o in triples]
+
+
+def _chat_answers(arm: dict[str, Any], notes: list[Note]) -> Reread:
+    """Each stored reply through the reply parser. Replies are stored in the dataset's
+    order; one the parser cannot read is a skipped note, as in the run."""
+    replies = arm["chat_replies"]
+    if len(replies) != len(notes):
+        raise NotRescored(f"{len(replies)} stored replies for the {len(notes)} notes of --dataset")
+    answers: list[Extraction | str] = []
+    for note, reply in zip(notes, replies, strict=True):
+        try:
+            answers.append(parse_chat_reply(note.text, reply))
+        except Exception as e:  # noqa: BLE001 — an unreadable reply skips its note, as in the run
+            answers.append(f"{type(e).__name__}: {e}")
+    untyped = sum(a.untyped_endpoint_relations for a in answers if isinstance(a, Extraction))
+    return notes, answers, {"untyped_endpoint_relations": untyped}
+
+
+def _loom_extract_answers(arm: dict[str, Any], notes: list[Note]) -> Reread:
+    """Each note's stored triples through the triple parser, read against the labels as in
+    the run. The run's notes are those with stored triples and those it skipped."""
+    triples: dict[str, list[list[str]]] = arm["loom_triples"]
+    reasons = dict(line.split(": ", 1) for line in arm.get("skipped") or [] if ": " in line)
+    ran = [n for n in notes if n.id in triples or n.id in reasons]
+    if not len(ran) == len({*triples, *reasons}) == arm["notes"]:
+        raise NotRescored(f"--dataset holds {len(ran)} of the run's {arm['notes']} notes")
+    answers: list[Extraction | str] = []
+    rejected = {"declared": 0, "rejected": 0, "reversed": 0}
+    for note in ran:
+        if note.id not in triples:
+            answers.append(reasons[note.id])
+            continue
+        rows = _rows(triples[note.id])
+        for k, n in rejected_rows(note, note.entities, rows).items():
+            rejected[k] += n
+        answers.append(parse_loom_facts(note.text, note.entities, rows))
+    return ran, answers, {"loom_rejected": rejected}
+
+
+def rescore_arm(arm: dict[str, Any], notes: list[Note]) -> dict[str, Any]:
+    """An arm's result with the fields its stored raw output decides recomputed: the
+    quality fields, the skipped notes and the arm's own counts. Every other field is the
+    run's. Raises `NotRescored` for an arm the file holds no such output of."""
+    name = arm.get("arm")
+    if not arm.get("available"):
+        raise NotRescored("the arm was unavailable in the run")
+    if name == "loom-stated":
+        raise NotRescored(
+            "its triples were read against the span model's typed entities, "
+            "which the file does not hold"
+        )
+    if name == "chat" and "chat_replies" in arm:
+        ran, answers, own = _chat_answers(arm, notes)
+    elif name == "loom-extract" and "loom_triples" in arm:
+        ran, answers, own = _loom_extract_answers(arm, notes)
+    else:
+        raise NotRescored("the file holds no raw output of the arm")
+    fresh = quality_fields(ran, [a if isinstance(a, Extraction) else None for a in answers])
+    fresh["skipped"] = [
+        _skip_line(n, a) for n, a in zip(ran, answers, strict=True) if isinstance(a, str)
+    ]
+    return {**arm, **fresh, **own}
+
+
+def rescore(report: dict[str, Any], notes: list[Note]) -> tuple[dict[str, Any], list[str]]:
+    """A run file's report recomputed from the raw output it stores, with no model and no
+    server: each arm's quality fields from its replies or triples, or a retirement
+    report's verdicts from its reads. Measured fields are kept. An arm that cannot be
+    rescored is copied unchanged and named, with the reason, in the second value."""
+    if "check_retire" in report:
+        by_id = {n.id: n for n in notes}
+        entries = []
+        for stored in report["check_retire"]:
+            if stored["note"] not in by_id:
+                raise SystemExit(f"note {stored['note']!r} of the run file is not in --dataset")
+            reads: dict[str, GraphRead] = {
+                step: (_rows(read["triples"]), read["traverse"])
+                for step, read in stored["reads"].items()
+            }
+            entries.append(retire_entry(by_id[stored["note"]], stored.get("erasure"), reads))
+        return {**report, "check_retire": entries}, []
+    arms: list[dict[str, Any]] = []
+    copied: list[str] = []
+    for arm in report["arms"]:
+        try:
+            arms.append(rescore_arm(arm, notes))
+        except NotRescored as e:
+            arms.append(arm)
+            copied.append(f"{arm.get('arm')}: {e}")
+    return {**report, "arms": arms}, copied
 
 
 def _cell(value: Any) -> str:
@@ -1326,6 +1459,11 @@ def hardware() -> dict[str, Any]:
     }
 
 
+def _save(path: Path, report: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2) + "\n")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dataset", type=Path, default=FIXTURE)
@@ -1354,17 +1492,34 @@ def main() -> int:
         help="write, revise, delete and erase each note with 2+ relations on --loom-url",
     )
     parser.add_argument("--settle-s", type=float, default=5.0, help="wait before a settled read")
+    parser.add_argument(
+        "--rescore",
+        type=Path,
+        metavar="FILE",
+        help="recompute a run file's quality fields, or a retirement file's verdicts, from "
+        "the raw output it stores, against --dataset; no model, no server",
+    )
     parser.add_argument("--arm", help=argparse.SUPPRESS)
     parser.add_argument("--result-json", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
+    if args.rescore:
+        report, copied = rescore(json.loads(args.rescore.read_text()), load_notes(args.dataset))
+        if "check_retire" in report:
+            print(render_retire(report["check_retire"]))
+        else:
+            print(render_report(report["arms"]))
+        if copied:
+            print("\n" + "\n".join(f"copied unchanged: {line}" for line in copied))
+        if args.out:
+            _save(args.out, report)
+            print(f"\n-> {args.out}")
+        return 0
     if args.check_retire:
         results = check_retire(load_notes(args.dataset), args)
         print(render_retire(results))
         if args.out:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            report = {"settle_s": args.settle_s, "check_retire": results}
-            args.out.write_text(json.dumps(report, indent=2) + "\n")
+            _save(args.out, {"settle_s": args.settle_s, "check_retire": results})
         return 0
     if args.write_fixture:
         print(f"wrote {write_fixture(args.dataset)} notes -> {args.dataset}")
@@ -1376,9 +1531,7 @@ def main() -> int:
     results = run_arms([a.strip() for a in args.arms.split(",") if a.strip()], args)
     print(render_report(results))
     if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        report = {"dataset": str(args.dataset), "hardware": hardware(), "arms": results}
-        args.out.write_text(json.dumps(report, indent=2) + "\n")
+        _save(args.out, {"dataset": str(args.dataset), "hardware": hardware(), "arms": results})
         print(f"\n-> {args.out}")
     return 0
 
