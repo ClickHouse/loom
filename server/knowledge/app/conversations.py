@@ -232,10 +232,13 @@ async def _replay_import_turn(
     input: ConversationAppendInput,
     msg_id: str,
     msg_ts: datetime,
+    *,
+    now: datetime,
+    retention_days: int | None = None,
 ) -> ConversationAppendOutput:
     """Finish any missing embedding when an imported turn already landed (e.g.
     cancelled between message insert and embedding write), using stored content
-    and ownership while preserving deletion and sensitivity checks."""
+    and ownership while preserving deletion, retention, and sensitivity checks."""
     with traced("ch.query.conversation_message_state"):
         stored = await conversation_repo.message_state(
             input.org, input.namespace, input.agent, input.thread_id, msg_id, user_id=input.user_id
@@ -248,6 +251,10 @@ async def _replay_import_turn(
     if stored.role not in ("user", "assistant") or await asyncio.to_thread(
         reads_high, stored.content
     ):
+        return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
+    if retention_days is None:
+        retention_days = await _conversation_retention_days(input.org, input.namespace)
+    if retention_days > 0 and stored_ts < now - timedelta(days=retention_days):
         return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
     with traced("ch.query.conversation_embedding_state"):
         emb = await conversation_repo.embedding_state(
@@ -324,6 +331,7 @@ async def _append_turn(
             msg_id=msg_id, ts=msg_ts, stored=False, reason="logging_disabled"
         )
 
+    retention_days: int | None = None
     expired = False
     if ts is not None:
         retention_days = await _conversation_retention_days(input.org, input.namespace)
@@ -368,7 +376,14 @@ async def _append_turn(
                     conversation_repo, msg_row, input, msg_id, once_per_identity=True
                 )
         if already:
-            return await _replay_import_turn(conversation_repo, input, msg_id, msg_ts)
+            return await _replay_import_turn(
+                conversation_repo,
+                input,
+                msg_id,
+                msg_ts,
+                now=now,
+                retention_days=retention_days,
+            )
         if expired:
             return ConversationAppendOutput(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"

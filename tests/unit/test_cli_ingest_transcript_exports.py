@@ -913,7 +913,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         return None
 
     async def fake_retention(*a: Any, **k: Any) -> int:
-        return 30
+        return 40
 
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
@@ -983,7 +983,9 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
 
     # Replay repairing a dim=0 failure placeholder strictly advances ts past version_ts
     # even when the placeholder sits at the last millisecond of a month.
-    month_end_ts = datetime(2026, 1, 31, 23, 59, 59, 999000)
+    month_end_ts = datetime.now(UTC).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0, tzinfo=None
+    ) - timedelta(milliseconds=1)
     for mid, p_ts in (
         ("m-fail", recent.replace(tzinfo=None, microsecond=123000)),
         ("m-month", month_end_ts),
@@ -1073,9 +1075,9 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     assert out_del.stored is False and out_del.reason == "deleted"
     assert "m-del" not in stored_embs
 
-    # Retention still blocks unstored expired turns, but a stored turn whose ts
-    # fell past the retention cutoff still replays to finish a missing embedding
-    # (while tombstoned expired turns still return stored=False, reason="deleted").
+    # Retention still blocks unstored expired turns, while a stored live turn whose
+    # stored ts is past the current retention cutoff keeps stored=True, reason="duplicate"
+    # without writing an un-TTL'd embedding excerpt (even if replayed with ts=None).
     expired_ts = datetime.now(UTC) - timedelta(days=45)
     out_new_expired = await h.handle_conversation_import(
         req.model_copy(update={"msg_id": "m-new-exp", "ts": expired_ts})
@@ -1091,12 +1093,12 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         "ts": expired_ts.replace(tzinfo=None),
         "tombstoned": False,
     }
-    out_stored_exp = await h.handle_conversation_import(
-        req.model_copy(update={"msg_id": "m-stored-exp", "ts": expired_ts})
-    )
-    assert out_stored_exp.stored is True and out_stored_exp.reason == "duplicate"
-    assert stored_embs["m-stored-exp"][1].dim == 2
-    assert stored_embs["m-stored-exp"][1].excerpt == "stored before retention tightened"
+    for replay_ts in (expired_ts, None):
+        out_stored_exp = await h.handle_conversation_import(
+            req.model_copy(update={"msg_id": "m-stored-exp", "ts": replay_ts})
+        )
+        assert out_stored_exp.stored is True and out_stored_exp.reason == "duplicate"
+        assert "m-stored-exp" not in stored_embs
 
     stored_msgs["m-tomb-exp"] = {
         "role": "user",
