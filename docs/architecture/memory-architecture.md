@@ -1814,6 +1814,11 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
 - A projection failure never fails the primary write.
 - Writes are not transactional across tables; bulk writes and cross-namespace promotion
   are not atomic.
+- Loom deletes only what its writer asked to delete
+  ([retention](../concepts/memory.md#retention)). One path retires documents nobody
+  asked it to: the copies of a source assigned to a worker subject, once nobody has
+  verified its connection within the copy age bound
+  ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)).
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
   reason.
 - Canonical authentication registries are in `CANONICAL_OWNER_TABLES`; their owner

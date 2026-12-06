@@ -4792,6 +4792,8 @@ export interface KnowledgeSourceSync {
   status?: string;
   reason?: string;
   verified_at?: string;
+  /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never. */
+  copies_expired_at?: string;
   next_due_at?: string;
   documents_seen?: number;
   changed?: number;

@@ -628,6 +628,51 @@ async def assigned_to(
     return [_source(r) for r in rows]
 
 
+# Rows one scan of the assigned sources returns; the scan resumes past the last.
+ASSIGNED_PAGE_SIZE = 1000  # not a setting: a bound on one statement
+
+
+class AssignedRow(NamedTuple):
+    """An active assigned source as the copy age scan reads it: its identity, when it
+    was created, and its org's SHA-256 in hex, which the scan orders and resumes by (an
+    org is up to 2,048 bytes, a worker's resume cursor 512 characters)."""
+
+    org: str
+    namespace: str
+    name: str
+    source_id: str
+    created_at: datetime
+    org_cursor: str
+
+
+async def assigned_sources_page(
+    after: tuple[str, str, str], *, ch: _CHClient | None = None
+) -> list[AssignedRow]:
+    """The active sources assigned to a worker subject, of every org, past `after` (an
+    org's hash, a namespace, a name) in that order, ASSIGNED_PAGE_SIZE at most: the
+    retirement worker's discovery, which reads no config, item or subject."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor "
+        f"FROM {TABLE} FINAL "
+        f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject != '' "
+        "AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) "
+        f"ORDER BY org_cursor, namespace, name LIMIT {ASSIGNED_PAGE_SIZE}",
+        params={"org_hash": after[0], "ns": after[1], "name": after[2]},
+    )
+    return [
+        AssignedRow(
+            str(r["org"]),
+            str(r["namespace"]),
+            str(r["name"]),
+            str(r["source_id"]),
+            as_aware_utc(r["created_at"]),
+            str(r["org_cursor"]),
+        )
+        for r in rows
+    ]
+
+
 class TurnHolder(NamedTuple):
     """Who holds a source's turn lease, since when, and whether the hold has lapsed, all
     on the lease store's clock."""
@@ -1166,6 +1211,8 @@ async def count_assigned_copies(
 
 
 __all__ = [
+    "ASSIGNED_PAGE_SIZE",
+    "AssignedRow",
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
     "REVISIONS_PAGE",
@@ -1174,6 +1221,7 @@ __all__ = [
     "all_active_sources",
     "assigned_copies",
     "assigned_held",
+    "assigned_sources_page",
     "assigned_stored",
     "copies_at",
     "count_assigned_copies",

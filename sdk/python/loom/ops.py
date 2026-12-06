@@ -12950,6 +12950,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     status: NotRequired[str]
     reason: NotRequired[str]
     verified_at: NotRequired[str]
+    copies_expired_at: NotRequired[str]
     next_due_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
