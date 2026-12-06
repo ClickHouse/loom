@@ -871,6 +871,48 @@ describe("the add-source dialog from a person's own Library", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
   });
 
+  it("a place change with an add unanswered says nothing of the collection the add was sent to", async () => {
+    grantsAt["col-drafts"] = [grant(ME, "admin")];
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    await openOwn();
+    // Two collections made here: the second is the pick.
+    await create("Drafts", { ...PLANS, namespace: "col-drafts", title: "Drafts" });
+    await create("Plans", PLANS);
+    await fill();
+    await check();
+    // The add is sent and has not answered when the Library leaves the place.
+    vi.mocked(addKnowledgeSource).mockReturnValueOnce(new Promise(() => {}));
+    await userEvent.click(addButton());
+    await waitFor(() => expect(sentTo()).toContainEqual(["col-plans", false]));
+    act(() => leave());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // The server may yet store the source in Plans; Drafts holds none.
+    expect(staysSaid("Plans")).toBe(0);
+    expect(staysSaid("Drafts")).toBe(1);
+  });
+
+  it("a place change before Add sends the add says the collection stays, and no add is sent", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    await openOwn();
+    await create("Plans", PLANS);
+    await fill();
+    await check();
+    // The read of the audience Add starts with has not answered when the Library leaves the place.
+    let answer = () => {};
+    api.listGrants.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ rows: grantsAt["col-plans"], next_cursor: null });
+        }),
+    );
+    await userEvent.click(addButton());
+    await waitFor(() => expect(grantReads("col-plans")).toBe(2));
+    act(() => leave());
+    expect(staysSaid("Plans")).toBe(1);
+    await act(async () => answer());
+    expect(sentTo()).toEqual([["col-plans", true]]);
+  });
+
   it("a title that already names a collection selects it with its own audience", async () => {
     await openOwn();
     // The server answers with the collection the title names there: found, not made.

@@ -176,6 +176,8 @@ export function AddSourceToDestination({
   const selected = useRef(false);
   // The destination the source was added to, once one was.
   const addedTo = useRef<string | null>(null);
+  // The destination an add was sent to and has not answered (`SourceDestination.adding`).
+  const adding = useRef<string | null>(null);
   useEffect(() => {
     setCreated((all) =>
       all.some((c) => c.entry && destinations.byName.has(c.namespace))
@@ -203,12 +205,14 @@ export function AddSourceToDestination({
   // The dialog closes as this unmounts: on its own close, or as the Library leaves the place
   // it opened on, which asks for no close. Nothing removes a collection nobody asked to
   // delete: the person is told that each one this dialog made stays, from the last render.
+  // One whose add has not answered is left out: the server may yet store its source.
   const last = useRef({ created, byName, repeated });
   last.current = { created, byName, repeated };
   useEffect(
     () => () => {
       for (const c of last.current.created) {
-        const left = c.made && c.namespace !== addedTo.current ? last.current.byName.get(c.namespace) : undefined;
+        const empty = c.made && c.namespace !== addedTo.current && c.namespace !== adding.current;
+        const left = empty ? last.current.byName.get(c.namespace) : undefined;
         if (left) toast(`${distinctTitle(left, last.current.repeated)} stays in the Library, with no source.`, "info");
       }
     },
@@ -511,6 +515,7 @@ export function AddSourceToDestination({
     admin: pick !== null && pick === openedNamespace ? admin : collection?.role === "admin",
     hint,
     confirm,
+    adding,
     closed,
   };
   return (
