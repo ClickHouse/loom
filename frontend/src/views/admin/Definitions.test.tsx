@@ -837,7 +837,8 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     current,
   });
   const MORE = "More than two definitions hold this name: declare what each applies to, or correct them.";
-  const NOT_RECORDED = "Not recorded: this server does not record it for definitions, or a definition is gone.";
+  const NOT_RECORDED =
+    "Not recorded: this server does not record it for definitions, a definition is gone, or the two were once marked as a conflict. After a conflict, declare what each applies to, or edit or delete one.";
 
   async function showDiffering(disputes: DefinitionDispute[], onAllowed?: () => void) {
     vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes }));

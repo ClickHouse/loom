@@ -381,7 +381,9 @@ function AppliesToDialog({
   );
 }
 
-const NOT_RECORDED = "Not recorded: this server does not record it for definitions, or a definition is gone.";
+// `resolved: false` carries no cause, so the message names each one an admin can meet.
+const NOT_RECORDED =
+  "Not recorded: this server does not record it for definitions, a definition is gone, or the two were once marked as a conflict. After a conflict, declare what each applies to, or edit or delete one.";
 const EDITED =
   "A definition changed after the list was read, so nothing was recorded. Close this and decide on the text as it reads now.";
 

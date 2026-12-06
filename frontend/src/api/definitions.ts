@@ -118,8 +118,10 @@ export async function listDefinitionDisputes(
 /**
  * POST /v1/conflicts.resolve (admin): records that two definitions of one name both apply,
  * under the hash each claim was read with, so a definition edited since is refused with 409
- * PRECONDITION_FAILED. False when nothing was recorded: a definition is gone, or the server
- * records the decision for conflicting memories only.
+ * PRECONDITION_FAILED. False when nothing was recorded: a definition is gone, the server
+ * records the decision for conflicting memories only, or a conflict once joined the two
+ * (`first` lists `second` in `conflict_with`): the server then answers for that conflict,
+ * and a declared scope, an edit or a delete settles the name.
  */
 export async function allowBoth(
   id: Pick<Identity, "org" | "namespace">,

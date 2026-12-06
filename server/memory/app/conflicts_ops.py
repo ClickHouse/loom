@@ -322,13 +322,13 @@ async def _sides(
     input: ConflictsResolveInput, target: Any
 ) -> tuple[Any, dict[str, Any], list[str]] | None:
     """What a resolve acts on: `target`, the target's head as the handler read it (None
-    when it is gone), the heads of the live peers it fans out
-    to (every peer the target names, or the one in `peer_id`) and, of those peers, the
-    ids that await a decision too. None when there is nothing to decide: the target is
-    gone or is outside an unresolved conflict, or the peer in `peer_id` is not named by
-    it, is gone, or is settled. The peers are keyed by their heads' own ids, as the
-    target's side is: a request may spell the target's id another way, and the write
-    knows a row by the id it reads. A `peer_id` is matched as the target names it.
+    when it is gone), the heads of the live peers it fans out to (every peer the target
+    names, or the one in `peer_id`) and, of those peers, the ids that await a decision
+    too. None when there is nothing to decide: the target is gone or is outside an
+    unresolved conflict, or the peer in `peer_id` is not named by it, is gone, or is
+    settled. The peers are keyed by their heads' own ids, as the target's side is: a
+    request may spell the target's id another way, and the write knows a row by the id
+    it reads. A `peer_id` is matched as the target names it.
 
     An ordinary fact is not a resolve's to tombstone, and a proposal awaiting review is
     not a resolve's to serve. A row keeps its `conflict_with` once its conflict is
