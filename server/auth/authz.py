@@ -423,7 +423,8 @@ async def _check_authorized_claims(
     raise _refused(
         f"role {required_role.name} required; "
         f"principal has {[r.name for r in auth.roles]} "
-        f"(no per-namespace grant elevates)",
+        f"(no per-namespace grant elevates). To hold it: a grant from an admin of "
+        f"{org}/{namespace}, or a token minted with {required_role.name} on it.",
         org,
         namespace,
     )
@@ -722,9 +723,12 @@ def _scoped_refusal(
 ) -> PermissionError:
     if capped:
         return _refused(_capped_message(org, namespace, required_role), org, namespace)
+    # No grant raises a scoped token's role, so the refusal offers none.
     return _refused(
         f"scoped token: {required_role.name} required on {org}/{namespace}; "
-        f"token grants {role.name if role else 'no access'} there",
+        f"token grants {role.name if role else 'no access'} there. To hold it: a token "
+        f"minted with {required_role.name} on that namespace; a grant does not raise a "
+        f"scoped token.",
         org,
         namespace,
     )
@@ -733,7 +737,8 @@ def _scoped_refusal(
 def _capped_message(org: str, namespace: str, required_role: Role) -> str:
     return (
         f"this token's claim on {org}/{namespace} goes no further than the grant held "
-        f"there, which does not allow {required_role.name}"
+        f"there, which does not allow {required_role.name}. An admin of the namespace can "
+        f"raise the grant."
     )
 
 

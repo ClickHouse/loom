@@ -3,9 +3,10 @@
 Every code row is private and the join is the read, so a
 principal refused on a code namespace is one click from access — the refusal
 text must say so. A refusal on an ordinary memory namespace says nothing of
-the kind. Pure unit: the repo config and the grant lookup are patched; no CH
-(the scoped-resolve path is CH-free by invariant and this pins that it makes
-no read: the fake CH client raises on any use)."""
+the kind. A role refusal on either also says how the role is held. Pure unit:
+the repo config and the grant lookup are patched; no CH (the scoped-resolve
+path is CH-free by invariant and this pins that it makes no read: the fake CH
+client raises on any use)."""
 
 from __future__ import annotations
 
@@ -13,12 +14,13 @@ import pytest
 
 import server.auth.authz as authz
 from server.auth.jwt import AuthInfo
-from server.operations.base import Role
+from server.operations.base import Role, grant_rank
 
 ORG = "clickhouse"
 CODE_NS = "code-clickhouse"
 MEMORY_NS = "team-notes"
 JOIN = "This is a repository namespace: join it from the dashboard's Repositories page, or call code.repos"
+SCOPED_HOW = "To hold it: a token minted with {role} on that namespace; a grant does not raise a scoped token."
 
 
 def _scoped(ns: str = "clickgap-public", role: str = "writer") -> AuthInfo:
@@ -32,11 +34,11 @@ def _scoped(ns: str = "clickgap-public", role: str = "writer") -> AuthInfo:
     )
 
 
-def _flat_viewer() -> AuthInfo:
+def _flat_viewer(namespace: str = "personal") -> AuthInfo:
     return AuthInfo(
         subject="someone@x",
         org=ORG,
-        namespaces=("personal",),
+        namespaces=(namespace,),
         roles=(Role.VIEWER,),
         is_service_account=False,
     )
@@ -91,9 +93,9 @@ async def test_scoped_token_refused_a_write_on_a_repository_names_the_join(plane
         await authz.check_authorized(_scoped(), Role.WRITER, org=ORG, namespace=CODE_NS)
     msg = str(ei.value)
     assert msg.startswith(
-        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants no access there"
+        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants no access there. "
+        f"{SCOPED_HOW.format(role='WRITER')} {JOIN}"
     )
-    assert JOIN in msg
 
 
 @pytest.mark.asyncio
@@ -108,8 +110,9 @@ async def test_scoped_token_refused_on_a_memory_namespace_does_not(plane) -> Non
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(_scoped(), Role.VIEWER, org=ORG, namespace=MEMORY_NS)
     msg = str(ei.value)
-    assert (
-        msg == f"scoped token: VIEWER required on {ORG}/{MEMORY_NS}; token grants no access there"
+    assert msg == (
+        f"scoped token: VIEWER required on {ORG}/{MEMORY_NS}; token grants no access there. "
+        f"{SCOPED_HOW.format(role='VIEWER')}"
     )
     assert "Repositories" not in msg
 
@@ -122,9 +125,57 @@ async def test_flat_viewer_refused_on_a_memory_namespace_does_not(plane) -> None
 
 
 def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
-    e = authz._refused(
-        "scoped token: VIEWER required on x/y; token grants no access there", ORG, CODE_NS
+    refusal = (
+        "scoped token: VIEWER required on x/y; token grants no access there. "
+        f"{SCOPED_HOW.format(role='VIEWER')}"
     )
+    e = authz._refused(refusal, ORG, CODE_NS)
     assert isinstance(e, PermissionError)  # same class → AUTH_INSUFFICIENT at the transport
-    assert str(e).startswith("scoped token: VIEWER required on x/y; token grants no access there ")
+    assert str(e).startswith(f"{refusal} ")
     assert str(e).endswith("or call code.repos to see what you can join.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth", "grant", "said"),
+    [
+        pytest.param(
+            _flat_viewer(MEMORY_NS),
+            None,
+            "role WRITER required; principal has ['VIEWER'] (no per-namespace grant elevates). "
+            f"To hold it: a grant from an admin of {ORG}/{MEMORY_NS}, or a token minted with "
+            "WRITER on it.",
+            id="flat",
+        ),
+        pytest.param(
+            _scoped(MEMORY_NS, "viewer"),
+            None,
+            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants VIEWER there. "
+            f"{SCOPED_HOW.format(role='WRITER')}",
+            id="scoped",
+        ),
+        pytest.param(
+            _flat_viewer(MEMORY_NS),
+            "viewer",
+            f"this token's claim on {ORG}/{MEMORY_NS} goes no further than the grant held "
+            "there, which does not allow WRITER. An admin of the namespace can raise the grant.",
+            id="capped",
+        ),
+    ],
+)
+async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
+    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, grant: str | None, said: str
+) -> None:
+    """A refusal that ends at the role leaves the caller to find the remedy by failing
+    again. No grant raises a scoped token's role, so offering one there would send the
+    caller to ask for a change that admits nothing."""
+
+    async def _cap(auth: AuthInfo, org: str, namespace: str) -> int | None:
+        return None if grant is None else grant_rank(grant)
+
+    monkeypatch.setattr(authz, "claim_cap", _cap)
+    with pytest.raises(PermissionError) as ei:
+        await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=MEMORY_NS)
+    msg = str(ei.value)
+    assert msg == said
+    assert not (auth.has_ns_roles() and "a grant from" in msg)
