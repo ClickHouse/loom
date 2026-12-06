@@ -2096,8 +2096,9 @@ In a call that is read:
   line ends;
 - a later stage of a pipeline is no run;
 - a simple command that holds `&`, `<` or `>` outside quotes is no run. A redirect
-  between descriptors (`2>&1`) or to `/dev/null` is passed over;
-- a simple command of more than 24 words from its program on is no run;
+  between descriptors (`2>&1`) or to `/dev/null` is passed over, inside quotes too,
+  where a blank takes its place in the word;
+- a simple command of more than 24 words after its variable assignments is no run;
 - a run is noted where its folder is in the checkout of the row the session read. Its
   folder is the command's, or the one the `cd` that starts the call changed to;
 - a run in another checkout under that one is not noted. A folder that holds a `.git`,

@@ -44,9 +44,11 @@
 // A run is a simple command of the call, cut at `;`, `&&`, `||`, `|` and line
 // ends, that is no later stage of a pipeline, holds no `&`, `<` or `>`
 // outside quotes but for a redirect between descriptors or to the null
-// device, and has 24 words at most from its program on. A run is noted where
-// its folder is the checkout's own (`place`): in the checkout of the row the
-// session read, and in no other checkout under it.
+// device, and has 24 words at most after its variable assignments. Such a
+// redirect is passed over inside quotes too, where a blank takes its place in
+// the word. A run is noted where its folder is the checkout's own (`place`):
+// in the checkout of the row the session read, and in no other checkout
+// under it.
 //
 // The program is the first word after the variable assignments: a bare name
 // with no dot, or the module of `python -m` or `pypy -m`, where the
@@ -177,7 +179,7 @@ const OPEN_PIPE = /(?<!\|)\|&?[ \t\r]*(?:\n|$)/;
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
 const INTERPRETER = /^(?:python|pypy)(?:\d(?:\.\d+)?)?$/;
 // The opener of a here-document, with what follows it; `<<<` opens none.
-const OPENER = /(?<!<)<<(?!<)(-?)[ \t]*([^\s;&|<>()]*)/g;
+const OPENER = /(?<!<)<<(?!<)(-?)[ \t]*([^ \t\n;&|<>()]*)/g;
 // The word of a here-document this reads, without its quotes.
 const BODY_WORD = /^[A-Za-z_][\w.-]*$/;
 // The option letters a module can follow in one word: `-mmypy`, `-Bmmypy`.
@@ -299,8 +301,8 @@ function withoutComments(text) {
   return out;
 }
 
-/** The words of `part`, one stage of a simple command, from its program on:
- *  after its variable assignments, which are ones only outside quotes. */
+/** The words of `part`, one stage of a simple command, after its variable
+ *  assignments, which are ones only outside quotes. */
 function commandWords(part) {
   const pieces = splitOutsideQuotes(part, [" ", "\t"]).filter(Boolean);
   const from = pieces.findIndex((piece) => !ASSIGNMENT.test(piece));
@@ -331,8 +333,8 @@ function simpleCommands(text) {
   });
 }
 
-/** The run of the words of one simple command from its program on,
- *  `{ program, words, flags }` with the words after the program and its
+/** The run of the words of one simple command after its variable
+ *  assignments, `{ program, words, flags }` with the words after the program and its
  *  distinct flags; null for none. */
 function runOf(all) {
   if (!all.length || all.length > MAX_WORDS) return null;

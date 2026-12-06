@@ -1782,8 +1782,9 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     `||`, `|` and line ends (`splitOutsideQuotes`). A later stage of a
     pipeline is no run. A simple command that holds `&`, `<` or `>` outside
     quotes is no run; a redirect between descriptors (`2>&1`) or to
-    `/dev/null` is passed over (`NO_FILE_REDIRECT`). A simple command of
-    more than 24 words from its program on is no run.
+    `/dev/null` is passed over (`NO_FILE_REDIRECT`), inside quotes too,
+    where a blank takes its place in the word. A simple command of more than
+    24 words after its variable assignments is no run.
   - **The folder.** A run is noted where its folder is in the checkout of
     the row the session read. Its folder is the payload's `cwd`, or the one
     the `cd` that starts the call changed to. A run in another checkout
