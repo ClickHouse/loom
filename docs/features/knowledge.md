@@ -255,7 +255,7 @@ know never reads as one it knows.
 | [`knowledge.source.check`](../reference/operations/knowledge.md#knowledgesourcecheck)             | writer | Probe a stored source with its own credential or its owner's connection now; nothing is written.                                                              |
 | [`knowledge.source.rotate`](../reference/operations/knowledge.md#knowledgesourcerotate)           | admin  | Probe a new credential, then replace the stored one.                                                                                                          |
 | [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | writer | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                                                    |
-| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync pass over this source (`full`: list every document).                                                                              |
+| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync of this source (`full`: list every document); answers `starts_after`.                                                             |
 
 A source reads its items, of mixed types, each an object with a `type`: at most 300
 (`MAX_ITEMS`) for `gdrive`, and 20 for `linear` and `notion`, whose turns read every
@@ -417,8 +417,11 @@ source's: it is not counted, listed or retired, and it never holds a name. The
 `source:*` tags of a document the worker wrote belong to the worker: a tag edit
 (`knowledge.update_metadata`) or a re-save of the same text (`knowledge.add`, `upsert`,
 `bulk_add`) by anyone else, which keeps the worker as the document's author, may change
-its other tags but not add or drop a `source:*` one (`SOURCE_TAGS_LOCKED`). A caller
-tags its own documents freely.
+its other tags but not add or drop a `source:*` one (`SOURCE_TAGS_LOCKED`). The
+`source_*` keys of its metadata belong to the worker in the same way: such a re-save
+sends them as they are stored and may change the other keys, and one that adds, drops or
+changes a `source_*` key is refused (`SOURCE_METADATA_LOCKED`). A caller tags its own
+documents freely and sets any metadata on them.
 
 A name is free for `add` only while no document of an earlier source of that name is
 live, since a new source of the name would take them over. A removed source whose
@@ -472,10 +475,12 @@ worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#c
 | `SOURCE_DELETE_PENDING`  | `add` names a removed source whose documents are still waiting to be retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `SOURCE_DOCUMENTS_KEPT`  | `add` names a removed source whose kept documents are still live; retire them first with `knowledge.source.remove` and `delete_documents=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `SOURCE_REPLACED`        | `update`, `rotate`, `sync_now` or `push_confirm`'s source was removed and added again during the call (409); act on the current source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `SOURCE_WORKER_OWNED`    | `check`, `update`, `rotate`, `sync_now`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, or `add` or `worker_assign` names a removed one that was not assigned to a worker subject (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `SOURCE_WORKER_OWNED`    | `check`, `update`, `rotate`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, `sync_now` names one that is not assigned to a worker subject, or `add` or `worker_assign` names a removed one that was not assigned to a worker subject (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `SOURCE_RETIRING`        | `add` or `worker_assign` names a removed source assigned to a worker subject whose removal is not cleared yet (409); retry later, or use another name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `OVERLOADED`             | Another write of the namespace's sources held the lease past a short wait; or `add` or `update` would store a source a build without items cannot read while such a build may still serve ([rolling upgrades](../architecture/rolling-upgrades.md), rule 49); or an `update` or `rotate` found the source's items, config or credential changed by another write during its probe (503, `retry_after_s`).                                                                                                                                                                                                                                                                                                                                                                           |
+| `SOURCE_ADDRESS_TAKEN`   | `knowledge.source.worker.put` names a document whose address holds a live document the source does not own (409); nothing is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `SOURCE_TAGS_LOCKED`     | A write that keeps the sync worker as a document's author changes its `source:*` tags.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `SOURCE_METADATA_LOCKED` | A re-save that keeps the sync worker as a document's author adds, drops or changes a `source_*` key of its metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `SOURCE_NOT_FOUND`       | No active source of that name in the namespace (404); for `remove` with `delete_documents=true`, no source of that name was ever registered there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `CONFIRM_REQUIRED`       | `remove`'s `confirm` is not the source's name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
@@ -525,11 +530,114 @@ likes; a changed `generation`, `profile_digest`, `selection`, item list,
   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
 
 `knowledge.source.list` and `inspect` show an assigned source to every reader of the
-namespace with its items, `worker_subject`, `reader` and `managed_by`, the subject that
-assigned it. The dashboard lists it with "Synced by" and "Managed by" and offers no
-action on it: it is changed where it was assigned. The other source operations refuse it
-with `SOURCE_WORKER_OWNED`. The design is in
+namespace with its items, `worker_subject`, `reader`, `max_documents`, `managed_by` (the
+subject that assigned it) and its `sync`. The dashboard lists it with "Synced by",
+"Managed by" and its status, and offers a writer of the namespace one action, Sync now:
+it is changed where it was assigned. `knowledge.source.sync_now` records a request, and
+the worker subject's next turn runs at once. The other source operations refuse the
+source with `SOURCE_WORKER_OWNED`. The design is in
 [document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
+
+The worker subject syncs the source in turns: `knowledge.source.worker.claim`
+(experimental) answers the next due source assigned to the caller, with a claim that is
+the bearer secret of that turn, and `knowledge.source.worker.commit` (experimental)
+records its progress and its outcome. Only the worker subject's own token is answered a
+turn; any other caller is answered `status: none`, as a worker with nothing due. A
+commit whose turn ran past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or whose source
+was changed, paused or removed since the claim, answers `CLAIM_LOST` (409): claim again.
+
+Inside a turn the worker subject uploads each document with
+`knowledge.source.worker.put` (experimental) and reads what Loom holds with
+`knowledge.source.worker.stored` (experimental). A document from an assigned source is
+an ordinary document of the namespace: every reader finds it with `knowledge.search`
+and reads it with `knowledge.get`. It is stored as `source_class` `imported` under the
+sync worker's actor, with the tags `source:<name>` and `source-id:<id>`, the host's
+document id, revision and link in its metadata, and the worker subject that uploaded it
+as `source_worker_subject`. An imported document is never mined into memories. `put`
+answers `stored`, `unchanged`, `too_large` (a text over 4,000,000 bytes), `over_cap`
+or `over_budget`, and 409 `SOURCE_ADDRESS_TAKEN` when a document the source does not
+own is at the document's address.
+
+A commit's `observations` report documents the host no longer serves: `gone`, `denied`
+or `absent`. Loom retires those copies before it records the commit, and the answer's
+`retired` counts them. `absent` is accepted only from a full turn whose listing
+completed and listed at least one document, so a listing that failed or came back empty
+removes nothing. A turn that ends with `access_revoked` retires every copy of the
+source. `knowledge.source.list` shows how many copies the last turn retired as
+`sync.removed`.
+
+An assigned source's `sync.status` says who acts next:
+
+| `status`          | `reason`                                                                  | Meaning and remedy                                                                                                                                                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`              |                                                                           | The last turn listed everything. `unconverted_reasons` counts documents left out: `over_cap` (the source is at `max_documents`: raise it where the source was assigned) and `over_budget` (the model gateway refused the embedding call for the namespace's identity). |
+| `importing`       |                                                                           | A listing stopped part-way; the next turn goes on at once. Nothing to do.                                                                                                                                                                                              |
+| `needs_reconnect` |                                                                           | Reconnect the account where it was connected, then assign the source again or run `sync_now`.                                                                                                                                                                          |
+| `blocked`         | `server_off`                                                              | The connection was turned off for this agent: turn it on, then run `sync_now`.                                                                                                                                                                                         |
+| `blocked`         | `mapping_changed`                                                         | The connection's tools changed or are no longer allowed: check the connection's tool policy, approve the mapping again, then run `sync_now`.                                                                                                                           |
+| `blocked`         | `tool_not_allowed`                                                        | The connection is not allowed for this agent: allow it, then run `sync_now`.                                                                                                                                                                                           |
+| `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Retried by itself, each wait twice the last up to six hours (`sync.next_due_at`); `sync_now` retries at once.                                                                                                                                                          |
+| `revoked`         |                                                                           | Access was withdrawn at the provider. `sync_now` starts no turn: assign the source again.                                                                                                                                                                              |
+
+`sync.verified_at` is when the worker subject last read the source without an error, and
+`sync.next_due_at` when its next turn is due, empty while the source waits for a person
+or is paused.
+
+#### How long an unverified source's copies are served
+
+An assigned source's copies are served for a bounded time after `sync.verified_at`, or
+after the source was created when no turn ever ended without an error:
+`LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS`, seven days (604,800 seconds) at the
+default and never under one hour. Past it the retirement worker
+(`knowledge_source_retire`) retires the copies the source wrote, and only those: a
+document a member of the namespace wrote is never retired, whatever its address or tags.
+The source stays in the namespace with its name and status, and `sync.copies_expired_at`
+says when its copies went. The dashboard's row says "Copies removed" with how long the
+connection went unchecked, until a turn ends after it.
+
+The bound covers three cases:
+
+- A worker that stopped: nothing ends a turn, so nothing renews `verified_at`.
+- A connection that waits for a person (`needs_reconnect`). An upstream that withdraws
+  the account's access reaches Loom as `needs_reconnect`, so the bound is how long those
+  copies are served.
+- A source blocked by a changed mapping (`blocked`, `mapping_changed`): every source of
+  that connection expires together when the mapping is not approved within the bound.
+
+An agent that is parked, or a source that is paused, for longer than the bound loses its
+copies the same way. A source at its document limit whose turns end without an error
+keeps them: `over_cap` and `over_budget` are counts, not errors.
+
+What an expiry costs is one import: the worker subject's next turn lists everything, and
+each document is converted and embedded again. Nothing else is lost, and nobody has to
+act in Loom. No turn starts while the retirement worker still holds the expiry, which it
+clears as it does a removal: once no copy is live and the expiry is older than one sync
+turn's bound plus 60 seconds. After that the next turn starts as soon as the worker runs
+and the connection works. The retirement worker queues a source's expiry within the
+bound plus one sweep of the assigned sources, which reads up to 1,000 of them a pass. It
+retires the copies when its queue reaches the source, at most 40 sources a pass, so
+sources that expire together lose their copies over several passes,
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` apart.
+
+Seven days means that access withdrawn upstream, which the worker never observes as
+such, is served for about a week, and that an agent parked over a weekend keeps its
+copies. Lowering the setting expires, on the retirement worker's next sweep, every
+source not verified within the new value, and each of them is imported again.
+
+Keep the bound above `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` (one day at its
+default) plus one turn's bound (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) and one
+sweep. A source with `selection: listed` and `changed_since: false` lists its container
+whole in one turn per full interval, and only a turn that ends without an error renews
+`verified_at`. At a bound equal to that interval or under it, such a source expires
+although nothing is wrong, and it holds no copy until its next turn imports everything
+again. So a bound of one day suits a deployment whose workers never stop only with the
+full interval set under it, and a full interval raised to the bound needs the bound
+raised first.
+
+Change the value on the deployment's own counts, which the worker logs each pass:
+`expired_silent` (the worker stopped), `expired_waiting` (a person must act) and
+`silent_over_day` (sources inside the bound that nobody verified for a day)
+([how the scan works](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
 
 #### Removing an assigned source
 
@@ -624,6 +732,23 @@ active source a turn: sources an admin asked for with `sync_now` first, then the
 rest from where the previous pass stopped. A source whose namespace is inactive is
 skipped. Each turn holds a lease of its own, so two copies of the worker never sync one
 source at once.
+
+A request does not wait for that pass. `sync_now`, and an `update` that asks for a full
+sync, leave a marker beside the request, and the `knowledge_source_requests` worker,
+which looks for markers every 60 seconds, starts the source's turn: the same turn, under
+the same lease, with the same result in `sync`. It does so for a source shown to every
+reader of its namespace whose last turn ended `ok`; any other source's request waits for
+the sync worker's pass, as does every request while the worker is stopped or the
+namespace has an erasure open. A source asked for again soon after a turn waits until
+`LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` (default 120) have passed since that
+turn finished, and `sync_now` answers the earliest time the turn starts as
+`starts_after` (empty when the request waits for the sync worker's pass). The request
+is finished once `sync.requested_at` is empty again. The turns started this way handle
+`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` documents per sync interval between
+them, beside the same number the sync worker's pass handles, and a source they leave
+part-way is finished by the sync worker's pass. They mine nothing: a document such a
+turn writes is [mined](#mining-decisions) by the sync worker's next pass, which also
+updates `sync.pending_extract`.
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and
@@ -845,9 +970,9 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 
 | Field                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `requested_at`           | A `sync_now` request no turn has finished yet.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `requested_at`           | A `sync_now` request no turn has finished yet; empty again once a turn finished it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `last_synced_at`         | When the last turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `status`                 | `ok`, `rate_limited` (the next pass retries), `credential_invalid` (the stored key no longer opens or is refused: rotate it) or `failed`.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `status`                 | `ok`, `rate_limited` (the next pass retries), `credential_invalid` (the stored key no longer opens or is refused: rotate it) or `failed`; a source assigned to a worker subject has [its own statuses](#a-source-assigned-to-a-worker-subject).                                                                                                                                                                                                                                                                                                      |
 | `documents_seen`         | Files (or a project's documents, pages, or recordings) the turn listed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `changed`, `removed`     | Documents it wrote and retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `unconverted`, `skipped` | Files it did not write: the store gave no https link, no extractor, refused or too large, a recording with no transcript yet, or given up after three passes on the same revision; another writer's document at the address.                                                                                                                                                                                                                                                                                                                         |
@@ -1049,6 +1174,39 @@ read: `revision` is the document revision the chunk was written as and `format` 
 document's format. A chunk of an [ingested file](#ingesting-files) also carries its
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
+
+**Imported copies.** A hit of a document the worker of an
+[assigned source](#a-source-assigned-to-a-worker-subject) uploaded also carries
+`synced_from`; every other hit carries `null`:
+
+| Field         | Meaning                                                                                                                                |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | The source's name in the hit's namespace.                                                                                              |
+| `title`       | The document's title.                                                                                                                  |
+| `link`        | The https link to the document at the host; `""` when the copy has none, or the stored link is not https with a host and no user name. |
+| `document_id` | The host's id of the document: the host's own read tool takes it.                                                                      |
+| `synced_at`   | When the source's worker last completed a turn without an error; `""` when no turn has.                                                |
+| `uploaded_by` | The worker subject that uploaded the copy.                                                                                             |
+
+The copy is a snapshot: `synced_at` is the last time the source's connection was
+verified, so every copy of the source is at most that old, and `ingested_at` is when
+this copy was written. To read the document as it is now, open `link` or pass
+`document_id` to the host's own read tool. A removed source's copies keep the time of
+its last verified turn until they are retired. Only a document the sync wrote gets the
+object: a member's own document that carries the same metadata keys has `null`, and no
+other writer's re-save changes the keys the sync recorded (`SOURCE_METADATA_LOCKED`). The
+object costs one read of the documents at the page's imported hits whose address is a
+copy's (`source-doc:<source id>:…`) and one read of the sources' sync state per
+namespace, and nothing when the page holds no such hit; when that state cannot be read,
+`synced_at` is `""` and the response's `degraded` lists `knowledge: synced_at_unread`.
+
+`loom_search` prints one line under such a hit in its knowledge section,
+`imported from <name>, checked <age>; current document: <link> (id <document_id>)`
+(`last check unknown` when `synced_at` is empty), and its structured hit keeps the
+object and `source_class` `imported`: the text is a copy of what the host holds, to be
+read as data. In the Library, a passage of an imported copy is headed by the document's
+title, says which source it is from and when that source was last checked, and links to
+the document at the host.
 
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read
 (the tables and columns a SQL statement creates and reads, a TOML key path). In hybrid

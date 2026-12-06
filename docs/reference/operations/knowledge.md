@@ -717,6 +717,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
+| `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 
 ## `knowledge.source.list`
@@ -895,7 +896,7 @@ Replace a registered document source's credential.
 
 ## `knowledge.source.sync_now`
 
-Record a request to sync one document source in its sync state: the sync worker starts its next pass with it.
+Record a request to sync one document source in its sync state.
 
 `POST /v1/knowledge.source.sync_now` · MCP `loom_knowledge_source_sync_now` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -910,6 +911,7 @@ Record a request to sync one document source in its sync state: the sync worker 
 | --- | --- | --- |
 | `name` | `str` | The source the request was recorded for. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker; false: the request waits until it does. |
+| `starts_after` | `str` | The earliest time the request worker starts this source's turn, ISO UTC; empty when the request waits for the sync worker's next pass (a source that is not shared with the whole namespace, or one whose last turn did not end ok). |
 
 ## `knowledge.source.update`
 
@@ -939,6 +941,101 @@ Add items to a registered document source or remove them, or change a gdrive sou
 | `added` | `list[dict[str, Any]]` | The items this call added. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
+
+## `knowledge.source.worker.claim`
+
+Ask for one turn of one document source assigned to the calling worker subject.
+
+`POST /v1/knowledge.source.worker.claim` · MCP `loom_knowledge_source_worker_claim` · role `writer` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `readers` | `list[str]` | required | The readers this worker runs, 1-16 names; a source of another reader is not offered. |
+| `profile_digests` | `list[str]` | required | The SHA-256 digests of the reader profiles this worker holds, 1-64; a source approved on another profile is not offered. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `str` | `claimed`: a turn is the caller's; `none`: nothing to do now. |
+| `retry_after_s` | `int` | With `none`: seconds until the caller's next source is due, 15 at least and the deployment's sync interval at most. |
+| `claim` | `str` | With `claimed`: the turn's proof, sent with every commit. |
+| `turn_ends_in_s` | `int` | With `claimed`: seconds until the turn ends by its age. |
+| `source` | `KnowledgeSourceWorkerTurn \| None` | With `claimed`: the source to sync. |
+| `attention` | `list[KnowledgeSourceWorkerAttention]` | With `none`: up to 8 of the caller's sources that wait for a person. |
+
+## `knowledge.source.worker.commit`
+
+Record a claimed turn's progress, and with `done` its outcome, which ends the turn.
+
+`POST /v1/knowledge.source.worker.commit` · MCP `loom_knowledge_source_worker_commit` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace of the claimed source. |
+| `name` | `str` | required | The claimed source's name. |
+| `claim` | `str` | required | The claim the turn was answered with. |
+| `seq` | `int` | required | This commit's number in the turn, from 1, rising. |
+| `checkpoint` | `str` | `''` | The worker's cursor, at most 4096 bytes; the next claim of this registration returns it. |
+| `counts` | `KnowledgeSourceWorkerCounts` | *(computed)* | What the turn did so far, in documents. |
+| `done` | `bool` | `False` | End the turn with this commit. |
+| `listing` | `Literal['complete', 'partial']` | `'partial'` | With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. |
+| `error` | `str` | `''` | With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protocol, internal, access_revoked; '' when it did not. |
+| `observations` | `list[KnowledgeSourceWorkerObservation]` | *(computed)* | Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one the source holds no copy of is ignored. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `str` | `ok`: recorded, or already recorded by an earlier commit of the turn. |
+| `next_due_s` | `int` | After `done`: seconds until the source's next turn is due; 0 otherwise. |
+| `source_id` | `str` | The registration's id. |
+| `retired` | `int` | Copies this commit retired: the accepted observations the source held a copy of, and with `access_revoked` the copies retired before the answer. |
+
+## `knowledge.source.worker.put`
+
+Upload one document of a claimed source: its text becomes the source's copy of `document_id`, an imported document every reader of the namespace can search.
+
+`POST /v1/knowledge.source.worker.put` · MCP `loom_knowledge_source_worker_put` · role `writer` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace of the claimed source. |
+| `name` | `str` | required | The claimed source's name. |
+| `claim` | `str` | required | The claim the turn was answered with. |
+| `document_id` | `str` | required | The host's id of the document, at most 2048 bytes. |
+| `revision` | `str` | required | The host's revision of the document, at most 2048 bytes. |
+| `text_sha256` | `str` | required | The SHA-256 of the document's text as UTF-8, lower-case hex. |
+| `title` | `str` | required | The document's title; stored without control characters, cut at 512 characters. |
+| `source_link` | `str` | `''` | An https link to the document at the host, with no user name; '' for none. |
+| `mime_type` | `str` | required | What the text is: text/plain or text/markdown. |
+| `modified_at` | `str` | `''` | When the host last changed the document, ISO 8601 with an offset; '' for unknown. |
+| `payload` | `str` | required | The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. |
+| `payload_encoding` | `Literal['identity', 'gzip']` | `'identity'` | How `payload` carries the text. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `str` | `stored`, `unchanged`, `too_large`, `over_cap` or `over_budget`. |
+| `source_uri` | `str` | With `stored` and `unchanged`: the copy's address in the namespace. |
+
+## `knowledge.source.worker.stored`
+
+Read one page of what a claimed source holds: for each copy the host's document id, the revision it was uploaded at, its stored hash and whether it is searchable.
+
+`POST /v1/knowledge.source.worker.stored` · MCP `loom_knowledge_source_worker_stored` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace of the claimed source. |
+| `name` | `str` | required | The claimed source's name. |
+| `claim` | `str` | required | The claim the turn was answered with. |
+| `after` | `str` | `''` | The `next` of the page before; '' for the first page. |
+| `limit` | `int` | `500` | Copies a page holds at most, 1-500; a page also stops at 1,000,000 bytes. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `items` | `list[KnowledgeSourceWorkerStoredItem]` |  |
+| `next` | `str` | The `after` of the next page; '' when this page ends the source. |
 
 ## `knowledge.source.worker_accounts`
 
@@ -1030,6 +1127,24 @@ Link the caller's own operator-provisioned worker account to an approved profile
 | `connection_id` | `UUID \| None` | The linked account's opaque ID when `status` is `ok`. |
 | `connection_generation` | `str \| None` | Its exact decimal generation when `status` is `ok`. |
 
+## `knowledge.source.worker_link`
+
+Link the caller's own enrolled worker account to a collection's team worker source.
+
+`POST /v1/knowledge.source.worker_link` · MCP `loom_knowledge_source_worker_link` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the source is registered in. |
+| `name` | `str` | required | Name of the team worker source to read. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's worker account enrolled in this collection, on the source's worker and profile. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: the caller reads the source live through that account; `denied`: the caller, the source or the account cannot be linked here; `overloaded`: a writer holds a row it reads, so retry; `unavailable`: the deployment has no source workers… |
+| `link_generation` | `str \| None` | Exact decimal generation of the link when `status` is `ok`. |
+
 ## `knowledge.source.worker_preview`
 
 Preview a worker source on the caller's linked account; nothing is written.
@@ -1046,13 +1161,13 @@ Preview a worker source on the caller's linked account; nothing is written.
 | `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
 | `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. |
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
-| `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
+| `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overloaded` (another selection check on the worker runs in this process, or the… |
-| `reader_policy` | `ReaderPolicy \| None` | Who reads through the source: `owner_only`, the caller. |
+| `reader_policy` | `ReaderPolicy \| None` | Who reads through the source: `owner_only`, the caller alone; `current_team_access`, also each member who links their own account. |
 | `stores_copy` | `bool \| None` | Whether Loom stores a copy. |
 | `disclosure` | `str \| None` | What the mode reads and keeps. |
 | `selected` | `int \| None` | Resources the selection names. |
@@ -1095,7 +1210,7 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
 | `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. |
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
-| `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
+| `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
 | `fingerprint` | `str` | required | The preview's `fingerprint`. |
 | `evidence` | `str` | required | The preview's `evidence`. |
@@ -1105,6 +1220,23 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running, or a writer holds the… |
 | `source_id` | `UUID \| None` | The new source's ID on `ok`. |
 | `name` | `str \| None` | The new source's name on `ok`. |
+
+## `knowledge.source.worker_unlink`
+
+Unlink a reader's worker account from a worker source.
+
+`POST /v1/knowledge.source.worker_unlink` · MCP `loom_knowledge_source_worker_unlink` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the source is registered in. |
+| `name` | `str` | required | Name of the worker source. |
+| `reader` | `str \| None` | `None` | Any verified spelling of the reader to unlink (sign-in subject or email); omit for the caller. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: none of the links the caller may end is active, whether or not one was removed; `denied`: the caller cannot unlink that reader here, or no worker source has the name; `overloaded`: another write to the link landed first, so retry… |
 
 ## `knowledge.suites.get`
 
@@ -1165,6 +1297,60 @@ Publish one frozen revision of a namespace's regression suite: the memory keys a
 | `written` | `bool` | True when this call wrote a new revision. |
 | `conflict` | `bool` | True when the suite moved past `expected_revision` and this document differs from its current one: nothing was written. |
 | `revision` | `int` | The suite's current revision after the call, which the next publish passes as `expected_revision`. |
+
+## `knowledge.suites.results`
+
+The state of one content of a memory key under the suite that covers the key, with the newest result set for that content at the suite's current revision.
+
+`POST /v1/knowledge.suites.results` · MCP `loom_knowledge_suites_results` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_key` | `str` | required | The memory key to read results for. |
+| `content_sha256` | `str` | required | The `content_sha256` of the content to read results for. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `covered` | `bool` | False when no suite of the namespace covers the key; every other field is then empty. |
+| `suite` | `str` | The suite that covers the key, and its current revision. |
+| `revision` | `int` |  |
+| `state` | `Literal['satisfied', 'failed', 'missing', 'outdated', '']` | `satisfied`, `failed` and `missing` describe the newest result set for this content at the current revision; `missing` is also the state when the key has no result set, and `outdated` when its only sets are for other content or an earlier… |
+| `passed` | `int` | Cases of the deciding set by their outcome with the candidate; zeros without one. |
+| `failed` | `int` |  |
+| `unavailable` | `int` |  |
+| `runner` | `str` | The actor that recorded the deciding set, what it said produced the outcomes, and when the server stored it (UTC); empty and None without one. |
+| `config` | `dict[str, str]` |  |
+| `recorded_at` | `datetime \| None` |  |
+| `earlier` | `int` | Older result sets for the same content and revision, and how many of them hold a failed case. |
+| `earlier_failed` | `int` |  |
+| `cases` | `list[SuiteCaseResult]` | The deciding set's cases, by id; empty without one. |
+| `kinds` | `dict[str, int]` | The current revision's cases by kind, every kind named. |
+
+## `knowledge.suites.submit_results`
+
+Record how every case of a suite's current revision went for one exact content of a memory key the suite covers.
+
+`POST /v1/knowledge.suites.submit_results` · MCP `loom_knowledge_suites_submit_results` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `suite` | `str` | required | The suite whose cases were run. |
+| `revision` | `int` | required | The revision whose cases were run; it must be the suite's current revision. |
+| `memory_key` | `str` | required | The memory key the candidate content is proposed for; the suite must cover it. |
+| `content_sha256` | `str` | required | The `content_sha256` the server served for the candidate content: 64 lower-case hex characters. |
+| `outcomes` | `list[SuiteCaseOutcome]` | required | One entry for every case of the revision, each case once. |
+| `config` | `dict[str, str]` | required | What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters, digits and `_`, a value of at most 128 characters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `state` | `Literal['satisfied', 'failed', 'missing']` | What the recorded set says: `failed` when a case failed, `missing` when none failed and one could not run, `satisfied` when every case passed. |
+| `passed` | `int` | Cases of the set by their outcome with the candidate. |
+| `failed` | `int` |  |
+| `unavailable` | `int` |  |
 
 ## `knowledge.synthesize`
 

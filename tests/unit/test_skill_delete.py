@@ -433,4 +433,5 @@ def test_skill_delete_is_an_administrators_op_with_its_own_rate_class() -> None:
     assert (op.maturity, op.read_only, op.budget_p99_ms) == ("experimental", False, 600)
     assert op_class_for("skill.delete") == "skill.delete"
     assert DEFAULT_LIMITS["skill.delete"] == Limit(capacity=10, rate=1 / 60)
-    assert "skill.delete" in NOT_IN_DASHBOARD
+    # The Skills page's delete dialog calls it.
+    assert "dashboard" in op.reach and "skill.delete" not in NOT_IN_DASHBOARD

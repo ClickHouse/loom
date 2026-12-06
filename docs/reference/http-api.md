@@ -270,8 +270,8 @@ policy exposes when `LOOM_CORS_ORIGINS` is set: `X-Request-Id`,
 
 ## Unknown and removed fields
 
-Input models ignore keys they have no field for, so Loom names them instead of
-dropping them silently (`server/transport/arg_check.py`):
+An op's input model ignores a top-level key it has no field for, so Loom names
+the key instead of dropping it silently (`server/transport/arg_check.py`):
 
 - A successful response carries `ignored_args` (the top-level keys the op did
   not apply) and, when one is a near miss for a real field, `did_you_mean`
@@ -282,8 +282,17 @@ dropping them silently (`server/transport/arg_check.py`):
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
   write it would have made is not the one asked for.
+- The nested objects of `memory.apply` (`target`, `target.filter`,
+  `target.search` and the `expire`, `lock`, `label` and `demote` blocks) refuse
+  a key they have no field for with `422 VALIDATION_FAILED`: a filter the
+  caller did not write must not select rows. The key's entry in
+  `detail.errors` has the type `extra_forbidden` and the key's path as `loc`
+  (`["target", "filter", "tag_any"]`). The call is refused before it runs, with
+  `dry_run` on or off. Over MCP the refusal also names the field a near miss
+  most likely meant ([MCP errors](./mcp.md#errors)).
 - A field removed from the wire is treated as unknown: served, and named in
-  `ignored_args`, so an older client keeps running without the feature.
+  `ignored_args`, so an older client keeps running without the feature. A field
+  removed from one of `memory.apply`'s nested objects is refused instead.
 - An op may report a field it reads but did not apply. That field is listed
   first in `ignored_args` and in the header, before the unread keys.
   `memory.set_from_messages` does this for `agent_learnings=true` while
@@ -489,16 +498,20 @@ Every call that names a namespace draws from token buckets keyed by namespace
 and **op class**: `memory`, `memory.read` (exact-key reads such as
 `memory.get`), `memory.import`, `knowledge.search`, `knowledge.query`,
 `knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect` and
-`knowledge.citations.check` aside, and the admin reads `knowledge.suites.get` and
-`knowledge.suites.list`), `knowledge.citations.check`, `knowledge.add`,
-`code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete` and
-`default` (`server/core/ratelimit.py`, `DEFAULT_LIMITS`). Three tiers must all admit it:
+`knowledge.citations.check` aside, and the admin reads `knowledge.suites.get`,
+`knowledge.suites.list` and `knowledge.suites.results`), `knowledge.citations.check`,
+`knowledge.add`,
+`code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete`,
+`source.worker.poll` (`knowledge.source.worker.claim` and
+`knowledge.source.worker.stored`), `source.worker.write`
+(`knowledge.source.worker.commit` and `knowledge.source.worker.put`) and `default` (`server/core/ratelimit.py`,
+`DEFAULT_LIMITS`). Three tiers must all admit it:
 
-| Tier      | Key                            | Default (burst / per second)                                                                                                                                                                                                                                                                                                     |
-| --------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| namespace | (namespace, op class)          | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.citations.check` 10 / 1, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `assistant.ask` 10 / 1, `skill.delete` 10 / 1 a minute, `default` 50 / 10 |
-| org       | (verified token org, op class) | 3 × the namespace limit, so a tenant with many namespaces cannot sustain many times one namespace's budget                                                                                                                                                                                                                       |
-| actor     | (namespace, token subject)     | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                                                                                                   |
+| Tier      | Key                            | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                  |
+| --------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| namespace | (namespace, op class)          | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.citations.check` 10 / 1, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `assistant.ask` 10 / 1, `skill.delete` 10 / 1 a minute, `source.worker.poll` 20 / 2, `source.worker.write` 40 / 0.5, `default` 50 / 10 |
+| org       | (verified token org, op class) | 3 × the namespace limit, so a tenant with many namespaces cannot sustain many times one namespace's budget; `source.worker.poll` 200 / 40 and `source.worker.write` 200 / 20, since each agent polls its own namespace                                                                                                                                                                        |
+| actor     | (namespace, token subject)     | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                                                                                                                                                                |
 
 - The limits are deployment-wide targets: each process holds the limit divided by
   the live serving replicas in `loom.instances` (at least `LOOM_REPLICA_COUNT`, which
@@ -514,6 +527,9 @@ and **op class**: `memory`, `memory.read` (exact-key reads such as
 - An empty bucket answers `429 RATE_LIMITED` with `Retry-After`, the
   `X-RateLimit-*` headers and `detail.retry_after_s`. Both SDKs pace on these
   headers and wait out a 429 for up to 15 s per call by default.
+- `knowledge.source.worker.claim` names no namespace: it draws its buckets on the
+  calling agent's own namespace, and its 429 carries `Retry-After` and
+  `detail.retry_after_s` without the `X-RateLimit-*` headers.
 
 Rate-limit tuning for a deployment is in
 [Performance tuning](../guides/performance-tuning.md).

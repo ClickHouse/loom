@@ -6,12 +6,15 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { getMemoryById, isPassRun, listRunsPage, PASS_AGENT } from "../../api";
 import {
   curatorStatus,
+  type CuratorBudget,
   type CuratorFinding,
   type CuratorFindings,
+  type CuratorLastPass,
   type CuratorPrimer,
   type CuratorProposals,
   type CuratorStatus,
 } from "../../api/curator";
+import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { errorLine } from "../../lib/errorWords";
@@ -98,6 +101,42 @@ function LastPass({ pass }: { pass: PassFacts }) {
   );
 }
 
+/** How the model work of a pass ended, by the server's code. A code this build has no
+ *  words for is shown as it is. */
+const MODEL: Record<string, string> = {
+  ok: "the model answered",
+  not_called: "no call was made",
+  no_provider: "the deployment has no model provider",
+  off: "the org's model calls are switched off, or the switch could not be read",
+  over_cap: "the curator's share of the daily cost cap was spent",
+  unavailable: "three calls in a row failed",
+};
+
+const usd = (amount: number) => `$${amount.toFixed(4)}`;
+
+/** What the curator spent in 24 hours against its share of the namespace's daily cost cap. */
+function spent(budget: CuratorBudget): string {
+  if (budget.unavailable) return "The curator's spend could not be read.";
+  const own = usd(budget.curator_spent_24h_usd);
+  return budget.cap_usd > 0
+    ? `The curator spent ${own} of its ${usd(budget.curator_cap_usd)} share of the daily cost cap in the last 24 hours.`
+    : `The curator spent ${own} in the last 24 hours. This namespace has no daily cost cap.`;
+}
+
+/** The model work of a pass that ran in `assist` mode: how it ended, its calls and what
+ *  they cost, then the curator's spend against its share. A pass in another mode calls no
+ *  model and draws nothing. */
+function ModelWork({ pass, budget }: { pass: CuratorLastPass; budget: CuratorBudget | null | undefined }) {
+  if (pass.mode !== "assist" || !pass.model) return null;
+  const calls = pass.llm_calls ?? 0;
+  return (
+    <Line>
+      Model work of the last pass: {MODEL[pass.model] ?? pass.model}; {fmtInt(calls)} {calls === 1 ? "call" : "calls"},{" "}
+      {usd(pass.spend_usd ?? 0)}. {budget && spent(budget)}
+    </Line>
+  );
+}
+
 /** When the state's pass is due: relative, with the UTC time beside it. A time that is not
  *  ahead reads "now", since the worker's next tick takes the pass; `late` says how long ago
  *  it was due, which only the overdue state does. */
@@ -137,8 +176,9 @@ const STATES: Record<
   ok: { badge: "On", tone: "success", say: (at) => `The next pass is due ${at}.` },
 };
 
-/** Whether the scheduled pass runs in the namespace, its newest pass, and the way to the
- *  passes on the Runs page. A server that sends no state draws nothing. */
+/** Whether the scheduled pass runs in the namespace, what the namespace's mode still needs
+ *  with who can change each, its newest pass with its model work, and the way to the passes
+ *  on the Runs page. A server that sends no state draws nothing. */
 function ScheduledPass({ status }: { status: CuratorStatus }) {
   const navigate = useStore((s) => s.navigate);
   if (!status.state) return null;
@@ -167,7 +207,9 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
             </p>
           </div>
         )}
+        <UnmetSetup entries={unmetSetup(status.setup, status.mode)} />
         {last && <LastPass pass={{ startedAt: last.started_at, status: last.status, outcome: last.outcome }} />}
+        {last && <ModelWork pass={last} budget={status.budget} />}
       </div>
     </Card>
   );

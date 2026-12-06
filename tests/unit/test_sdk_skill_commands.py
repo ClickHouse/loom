@@ -2,8 +2,8 @@
 
 The commands print what `skill.list` and `skill.get` answer. These tests fail when
 `--json` prints anything but the op's answer, when `show` prints the text before the
-notice, when a missing skill exits 0, or when a character of an answer reaches the
-terminal as a control sequence.
+notice or leaves out what the notice says of the namespace token, when a missing skill
+exits 0, or when a character of an answer reaches the terminal as a control sequence.
 """
 
 from __future__ import annotations
@@ -20,6 +20,9 @@ from loom import cli, cli_skill
 from server.core.paths import AGENT_GUIDE_DIR, SERVED_SKILLS_DIR
 from server.identity.api.models_skills import SkillGetInput, SkillListInput
 from server.identity.app.skills import handle_skill_get, handle_skill_list
+from server.identity.domain.skill_format import NAMESPACE_TOKEN, content_sha256
+from tests.unit import skill_store
+from tests.unit.principals import acting_as, principal
 
 HANDLERS = {
     "skill.list": (SkillListInput, handle_skill_list),
@@ -156,6 +159,28 @@ def test_show_prints_the_notice_first_then_skill_md_then_the_file_list(
         "builtin",
         False,
     )
+
+
+def test_show_prints_what_the_namespace_token_names_before_the_text_that_holds_it(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = f"---\nname: runbook\ndescription: d\n---\n\nSave the tag to {NAMESPACE_TOKEN}.\n"
+    sha = content_sha256([("SKILL.md", text)])
+    store = skill_store.install(monkeypatch)
+    store.add("runbook", 1, "save", 1, sha, org="dev", namespace="team", content=text)
+    store.add("runbook", 2, "publish", 1, sha, org="dev", namespace="team")
+    # What the server answers a reader of the namespace who may not write to it.
+    with acting_as(principal("viewer", org="dev", namespaces=("team",))):
+        answer = asyncio.run(
+            handle_skill_get(SkillGetInput(org="dev", namespace="team", name="runbook"))
+        )
+    server.answers["skill.get"] = answer.model_dump(mode="json")
+    assert cli.main(["skill", "show", "team/runbook"]) == 0
+    out = capsys.readouterr().out
+    # The notice's one line, then the text with the token as stored.
+    assert out == f"{answer.notice}\n\n{text}"
+    assert f"`{NAMESPACE_TOKEN}` in its text names `team`" in answer.notice
+    assert "may not write to it" in answer.notice and "\n" not in answer.notice
 
 
 def test_show_with_files_prints_each_files_text_after_the_list(

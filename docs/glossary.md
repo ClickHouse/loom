@@ -196,6 +196,15 @@ the rows agents write (`memory.promote` / `memory.demote`, table `loom.shared`).
 **Source class** — the server-stamped provenance of a row: `asserted`, `extracted`,
 `observed`, `derived`, `imported` or `external`. A request may only downgrade it.
 
+**Steward** — the account or group a namespace admin names to answer for a shared memory
+(`stewardship.assign`). The namespace's fallback steward answers for every item whose own
+steward cannot act. See [stewardship](features/memory/history-and-provenance.md#stewardship).
+
+**Stewardship state** — whether a memory's review is current (`missing`,
+`never_reviewed`, `out_of_date`, `correction_requested`, `needs_evidence`, `overdue`,
+`due`, `current`), derived on every read and never stored. It changes nothing about how
+the memory is served or ranked.
+
 **Tier** — which extractor produced a code-index fact (parser or compiler); answers say
 which tier backs them.
 

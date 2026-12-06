@@ -227,7 +227,7 @@ pub enum ResponseLabel {
 pub struct Response {
     #[serde(deserialize_with = "required_nullable")]
     pub required_null: Option<String>,
-    #[serde(default = "default_0")]
+    #[serde(default = "default_response_label")]
     pub label: ResponseLabel,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,38 +241,38 @@ pub enum DefaultsLabel {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Defaults {
-    #[serde(default = "default_1")]
+    #[serde(default = "default_defaults_flag")]
     pub flag: Option<bool>,
-    #[serde(default = "default_2")]
+    #[serde(default = "default_defaults_count")]
     pub count: Option<Integer>,
-    #[serde(default = "default_3")]
+    #[serde(default = "default_defaults_text")]
     pub text: Option<String>,
-    #[serde(default = "default_4")]
+    #[serde(default = "default_defaults_items")]
     pub items: Option<Vec<String>>,
-    #[serde(default = "default_5")]
+    #[serde(default = "default_defaults_mapping")]
     pub mapping: Option<std::collections::HashMap<String, String>>,
-    #[serde(default = "default_6")]
+    #[serde(default = "default_defaults_label")]
     pub label: DefaultsLabel,
 }
-fn default_0() -> ResponseLabel {
+fn default_response_label() -> ResponseLabel {
     serde_json::from_str("\"ready\"").expect("schema default")
 }
-fn default_1() -> Option<bool> {
+fn default_defaults_flag() -> Option<bool> {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2() -> Option<Integer> {
+fn default_defaults_count() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_3() -> Option<String> {
+fn default_defaults_text() -> Option<String> {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_4() -> Option<Vec<String>> {
+fn default_defaults_items() -> Option<Vec<String>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_5() -> Option<std::collections::HashMap<String, String>> {
+fn default_defaults_mapping() -> Option<std::collections::HashMap<String, String>> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_6() -> DefaultsLabel {
+fn default_defaults_label() -> DefaultsLabel {
     serde_json::from_str("\"\"").expect("schema default")
 }
 #[test]

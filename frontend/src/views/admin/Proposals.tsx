@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
@@ -12,8 +13,10 @@ import {
   type MemoryProposal,
   type MemoryById,
   type ProposalDecision,
+  type ProposalOrder,
   type Scope,
 } from "../../api";
+import { curatorStatus, type CuratorOpinion } from "../../api/curator";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
@@ -32,6 +35,8 @@ import { MetaList, MetaRow } from "../../components/ui/Meta";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { TableSkeleton } from "../../components/Skeleton";
+import { ProposalChecks } from "./ProposalChecks";
+import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 
 const HEADERS = [
   { label: "Fact" },
@@ -56,6 +61,14 @@ const ACCEPT_MAX = 20;
 const ACCEPT_OVER = `Accept at most ${ACCEPT_MAX} proposals at a time: each is shown in full.`;
 
 const ADVICE_TEXT = { accept: "Ready to accept", reject: "Suggest rejecting" } as const;
+
+/** The ends of the queue the list can start from. */
+const ORDERS: { value: ProposalOrder; label: string }[] = [
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" },
+];
+// A server a release behind lists the newest first whatever order it is asked for.
+const ORDER_IGNORED = "Oldest first is not available on this deployment yet.";
 
 /** The complete row of a proposal once it is read, and why it cannot be shown. */
 interface Read {
@@ -99,14 +112,16 @@ const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "
 
 /** Facts on trial (written with `proposed=true`) and how the runs that relied on each
  *  went: a row's key opens its review, which accepts it to serve it by default or rejects
- *  it to retire it. The address names the proposal under review (`?key=`). A caller who can
- *  decide ticks rows and rejects or accepts them in one batch, from a plan that shows what
- *  is sent. */
+ *  it to retire it. The address names the proposal under review (`?key=`). The toolbar's
+ *  toggle lists the newest or the oldest end of the queue. A caller who can decide ticks
+ *  rows and rejects or accepts them in one batch, from a plan that shows what is sent. */
 export function ProposalsPanel() {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
   const [rows, setRows] = useState<MemoryProposal[] | null>(null);
   const [total, setTotal] = useState(0);
+  // Whether the list answer says the server could not read the suite checks.
+  const [unreadChecks, setUnreadChecks] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -148,22 +163,58 @@ export function ProposalsPanel() {
     setViewParam("key", null);
   };
 
+  // The end of the queue the toggle asks for, and the end the rows on screen came from.
+  const [order, setOrder] = useState<ProposalOrder>("newest");
+  const [listed, setListed] = useState<ProposalOrder>("newest");
+  // Says why the toggle went back to the newest; the next choice clears it.
+  const [orderIgnored, setOrderIgnored] = useState(false);
+  const reorder = (next: ProposalOrder) => {
+    setOrderIgnored(false);
+    setOrder(next);
+  };
+
   // A decision holds every row until the list is read again.
   const [reading, setReading] = useState(false);
   useAbortableEffect(
     (signal, live) => {
       setError(null);
       setReading(true);
-      listProposals(scope, { signal })
+      listProposals(scope, { order, signal })
         .then((r) => {
           if (!live()) return;
+          // A server a release behind names the order among the inputs it ignored and lists
+          // the newest first: the toggle goes back, and the read that starts brings the rows.
+          if (order === "oldest" && r.ignored_args?.includes("order")) {
+            setOrderIgnored(true);
+            setOrder("newest");
+            return;
+          }
           setRows(r.proposals);
           setTotal(r.total);
+          setUnreadChecks(checksUnread(r.degraded));
+          setListed(order);
         })
         .catch((e) => live() && setError(e))
         .finally(() => live() && setReading(false));
     },
-    [identity.org, identity.namespace, reload],
+    [identity.org, identity.namespace, reload, order],
+  );
+
+  // What the deployment's model answered about the rows listed, by proposal: one read
+  // beside the list's, for a role that reaches the curator's report. Any other role makes
+  // no call, and a read that fails leaves the rows without the line. The lines on screen
+  // stay until the read answers, so a row changes height once when the list is read again.
+  const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
+  const [opinions, setOpinions] = useState<Map<string, CuratorOpinion>>(new Map());
+  useAbortableEffect(
+    (signal, live) => {
+      const ids = (rows ?? []).map((p) => p.memory_id);
+      if (!readsOpinions || ids.length === 0) return void setOpinions(new Map());
+      curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
+        .then((r) => live() && setOpinions(new Map((r.opinions?.items ?? []).map((o) => [o.memory_id, o]))))
+        .catch(() => live() && setOpinions(new Map()));
+    },
+    [rows, readsOpinions],
   );
 
   // The key the address names, as the panel opens and as Back or Forward lands on it.
@@ -268,16 +319,31 @@ export function ProposalsPanel() {
   // Escape clears the selection only while no dialog is over the list.
   const selection = useRowSelection(batchable, { enabled: review === null && batch === null });
   const selected = selection.selected;
-  // The selection bar leaves with its last row, and the count that takes its place holds no
-  // control: the focus one of the bar's controls held goes to the panel. The panel holds the
-  // whole table, so the focus must not scroll it into view.
+  // The bar stays over the skeleton, the rows and a failed read; an empty answer takes it away.
+  const barShown = !!error || rows?.length !== 0;
+  // What last took the focus inside the panel: once it is off the page, it left with the focus.
+  const focused = useRef<Element | null>(null);
+  useEffect(() => {
+    const el = panel.current;
+    const note = (e: FocusEvent) => {
+      focused.current = e.target as Element | null;
+    };
+    el?.addEventListener("focusin", note);
+    return () => el?.removeEventListener("focusin", note);
+  }, []);
+  // The selection bar leaves with its last row, and the bar that takes its place holds no
+  // search; the whole bar leaves with the rows for the empty state. The focus one of their
+  // controls held goes to the panel. The panel holds the whole table, so the focus must not
+  // scroll it into view.
   const selecting = selected.size > 0;
   const wasSelecting = useRef(selecting);
   useLayoutEffect(() => {
     const lost = !document.activeElement || document.activeElement === document.body;
-    if (wasSelecting.current && !selecting && lost) panel.current?.focus({ preventScroll: true });
+    // An empty first answer takes the bar from a page that held no focus, and gives it none.
+    const taken = !barShown && focused.current?.isConnected === false;
+    if (lost && ((wasSelecting.current && !selecting) || taken)) panel.current?.focus({ preventScroll: true });
     wasSelecting.current = selecting;
-  }, [selecting]);
+  }, [selecting, barShown]);
   const openBatch = (decision: Batch["decision"]) => {
     setBatch({ decision, proposals: (rows ?? []).filter((p) => selected.has(p.memory_id)) });
     setBatchNo((n) => n + 1);
@@ -289,6 +355,8 @@ export function ProposalsPanel() {
     setReading(true);
     setReload((n) => n + 1);
   };
+  // The column is drawn only when a listed row has checks to show, or they could not be read.
+  const checksColumn = hasChecksColumn(rows ?? [], unreadChecks);
   // The rows are one tab stop; the dialog over them owns the keys while it is open.
   const rowNav = useRowNav({ enabled: review === null && batch === null && (rows?.length ?? 0) > 0 });
 
@@ -310,7 +378,13 @@ export function ProposalsPanel() {
           panel.current?.focus();
         }}
       >
-        {review && <ProposalFacts proposal={review.proposal} reader={whoami?.subject ?? ""} />}
+        {review && (
+          <ProposalFacts
+            proposal={review.proposal}
+            reader={whoami?.subject ?? ""}
+            opinion={opinions.get(review.proposal.memory_id)}
+          />
+        )}
         {review?.error ? (
           <p role="alert">{review.error}</p>
         ) : !review?.row ? (
@@ -319,6 +393,15 @@ export function ProposalsPanel() {
           <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words text-sm">
             {valueText(review.row.value)}
           </pre>
+        )}
+        {/* For the hash read with the text above, which is the hash a decision sends. */}
+        {review?.proposal.checks && review.row?.content_sha256 && !review.error && (
+          <ProposalChecks
+            scope={scope}
+            memoryKey={review.proposal.memory_key}
+            contentSha256={review.row.content_sha256}
+            checks={review.proposal.checks}
+          />
         )}
         <div className="mt-4">
           <TextAreaField
@@ -379,9 +462,7 @@ export function ProposalsPanel() {
           }}
         />
       )}
-      {error ? (
-        <ListState kind="error" things="proposals" error={error} onRetry={() => setReload((n) => n + 1)} />
-      ) : rows?.length === 0 ? (
+      {!barShown ? (
         <ListState
           kind="empty"
           icon="check-in-circle"
@@ -393,12 +474,13 @@ export function ProposalsPanel() {
           <ListToolbar
             label="Proposal count and selection"
             search={false}
-            // A cut list says how much of the whole it shows.
+            // A cut list says how much of the whole it shows, and from which end. A failed
+            // read shows no row to count.
             count={
-              rows === null
+              error || rows === null
                 ? undefined
                 : total > rows.length
-                  ? `the newest ${rows.length.toLocaleString()} of ${counted(total)}`
+                  ? `the ${listed} ${rows.length.toLocaleString()} of ${counted(total)}`
                   : counted(rows.length)
             }
             selection={
@@ -420,78 +502,96 @@ export function ProposalsPanel() {
                 : null
             }
           >
-            {null}
+            {/* Beside a long count on a phone the toggle scrolls in place, not the page. */}
+            <div className="-m-1 flex min-w-0 items-center gap-2 overflow-x-auto p-1">
+              <ButtonGroup
+                aria-label="Proposal order"
+                options={ORDERS}
+                selected={order}
+                onClick={(value) => reorder(value === "oldest" ? "oldest" : "newest")}
+              />
+              {/* Mounted empty, so the line is announced when the toggle goes back. */}
+              <span role="status" className="whitespace-nowrap text-xs text-text-muted">
+                {orderIgnored && ORDER_IGNORED}
+              </span>
+            </div>
           </ListToolbar>
-          <div ref={rowNav}>
-            <Table
-              aria-label="Proposals"
-              aria-busy={rows === null || reading || undefined}
-              noDataMessage={rows === null ? <TableSkeleton label="Loading proposals" /> : undefined}
-              size="sm"
-              headers={canDecide ? SELECT_HEADERS : HEADERS}
-              rows={(rows ?? []).map((p) => ({
-                id: p.memory_id,
-                isActive: selected.has(p.memory_id),
-                items: [
-                  ...(canDecide
-                    ? [
-                        {
-                          // The checkbox is a 44 px target under a touch pointer (styles.css).
-                          className: inBatch.has(p.memory_id) ? "row-check-cell" : undefined,
-                          // Never a tab stop: Space on the row's key reaches it.
-                          label: inBatch.has(p.memory_id) ? (
-                            <Checkbox
-                              checked={selected.has(p.memory_id)}
-                              aria-label={`Select ${p.memory_key}`}
-                              onClick={(e) => selection.toggle(p.memory_id, e.shiftKey)}
-                            />
-                          ) : null,
-                        },
-                      ]
-                    : []),
-                  {
-                    label: (
-                      <div className="min-w-0">
-                        <Link
-                          component="button"
-                          type="button"
-                          data-row-open=""
-                          size="sm"
-                          weight="mono"
-                          className="min-w-0 max-w-full truncate text-left"
-                          // Held while a decision or a read is out: the row may be leaving.
-                          aria-disabled={held || undefined}
-                          onClick={() => !held && void openReview(p)}
-                        >
-                          {p.memory_key}
-                        </Link>
-                        {p.sensitivity === "high" ? (
-                          <Badge text="sensitive" state="neutral" size="sm" />
-                        ) : (
-                          <div className="text-sm line-clamp-2">{p.value_preview}</div>
-                        )}
-                        {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
-                        {canDecide && !inBatch.has(p.memory_id) && (
-                          <div className="mt-1 text-xs text-text-muted">{aloneReason(p, perKey)}</div>
-                        )}
-                      </div>
-                    ),
-                    overflowMode: "wrap",
-                  },
-                  { label: <AgentBadge agent={p.agent} /> },
-                  { label: p.actor ? <NameBadge name={actorName(p.actor)} quiet /> : null },
-                  {
-                    label: (
-                      <span className="tabular">
-                        {p.graded_passes} passed · {p.graded_fails} failed
-                      </span>
-                    ),
-                  },
-                  { label: <ListTime time={p.created_at} quiet /> },
-                ],
-              }))}
-            />
-          </div>
+          {error ? (
+            <ListState kind="error" things="proposals" error={error} onRetry={() => setReload((n) => n + 1)} />
+          ) : (
+            <div ref={rowNav}>
+              <Table
+                aria-label="Proposals"
+                aria-busy={rows === null || reading || undefined}
+                noDataMessage={rows === null ? <TableSkeleton label="Loading proposals" /> : undefined}
+                size="sm"
+                headers={withChecksHeader(canDecide ? SELECT_HEADERS : HEADERS, checksColumn)}
+                rows={(rows ?? []).map((p) => ({
+                  id: p.memory_id,
+                  isActive: selected.has(p.memory_id),
+                  items: [
+                    ...(canDecide
+                      ? [
+                          {
+                            // The checkbox is a 44 px target under a touch pointer (styles.css).
+                            className: inBatch.has(p.memory_id) ? "row-check-cell" : undefined,
+                            // Never a tab stop: Space on the row's key reaches it.
+                            label: inBatch.has(p.memory_id) ? (
+                              <Checkbox
+                                checked={selected.has(p.memory_id)}
+                                aria-label={`Select ${p.memory_key}`}
+                                onClick={(e) => selection.toggle(p.memory_id, e.shiftKey)}
+                              />
+                            ) : null,
+                          },
+                        ]
+                      : []),
+                    {
+                      label: (
+                        <div className="min-w-0">
+                          <Link
+                            component="button"
+                            type="button"
+                            data-row-open=""
+                            size="sm"
+                            weight="mono"
+                            className="min-w-0 max-w-full truncate text-left"
+                            // Held while a decision or a read is out: the row may be leaving.
+                            aria-disabled={held || undefined}
+                            onClick={() => !held && void openReview(p)}
+                          >
+                            {p.memory_key}
+                          </Link>
+                          {p.sensitivity === "high" ? (
+                            <Badge text="sensitive" state="neutral" size="sm" />
+                          ) : (
+                            <div className="text-sm line-clamp-2">{p.value_preview}</div>
+                          )}
+                          {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
+                          {canDecide && !inBatch.has(p.memory_id) && (
+                            <div className="mt-1 text-xs text-text-muted">{aloneReason(p, perKey)}</div>
+                          )}
+                          <ProposalOpinion opinion={opinions.get(p.memory_id)} />
+                        </div>
+                      ),
+                      overflowMode: "wrap",
+                    },
+                    { label: <AgentBadge agent={p.agent} /> },
+                    { label: p.actor ? <NameBadge name={actorName(p.actor)} quiet /> : null },
+                    {
+                      label: (
+                        <span className="tabular">
+                          {p.graded_passes} passed · {p.graded_fails} failed
+                        </span>
+                      ),
+                    },
+                    ...(checksColumn ? [{ label: <ChecksCell checks={p.checks} unread={unreadChecks} /> }] : []),
+                    { label: <ListTime time={p.created_at} quiet /> },
+                  ],
+                }))}
+              />
+            </div>
+          )}
         </>
       )}
     </div>
@@ -517,10 +617,30 @@ function ProposalAdvice({ proposal, className = "" }: { proposal: MemoryProposal
   );
 }
 
+/** The model's opinion on a row, on a line of its own under the advice: the server's words
+ *  for the verdict. A row without an opinion draws nothing. */
+function ProposalOpinion({ opinion }: { opinion: CuratorOpinion | undefined }) {
+  if (!opinion) return null;
+  return (
+    <div className="mt-1 text-xs text-text-muted" data-testid="proposal-opinion">
+      Model opinion: {opinion.verdict.title}
+      {opinion.earlier_guide && ". Given under an earlier guide."}
+    </div>
+  );
+}
+
 /** What the reviewer weighs before the text: the key a decision names, who proposed it,
- *  through which agent, since when, how the graded runs that used its key went, and the
- *  advice on it. */
-function ProposalFacts({ proposal, reader }: { proposal: MemoryProposal; reader: string }) {
+ *  through which agent, since when, how the graded runs that used its key went, the
+ *  advice on it and, for an administrator, the model's opinion. */
+function ProposalFacts({
+  proposal,
+  reader,
+  opinion,
+}: {
+  proposal: MemoryProposal;
+  reader: string;
+  opinion?: CuratorOpinion;
+}) {
   const actor = proposal.actor ?? "";
   const graded = proposal.graded_passes + proposal.graded_fails > 0;
   return (
@@ -552,6 +672,14 @@ function ProposalFacts({ proposal, reader }: { proposal: MemoryProposal; reader:
       {hasAdvice(proposal) && (
         <MetaRow label="Advice">
           <ProposalAdvice proposal={proposal} />
+        </MetaRow>
+      )}
+      {opinion && (
+        <MetaRow label="Model opinion">
+          {opinion.verdict.title}. {opinion.reason.title}.
+          <span className="block text-text-muted">
+            {opinion.earlier_guide && "Given under an earlier guide. "}An opinion is not evidence.
+          </span>
         </MetaRow>
       )}
     </MetaList>

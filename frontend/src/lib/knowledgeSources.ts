@@ -5,6 +5,7 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
+import { listTimeTitle, parseChTime } from "./format";
 import type { AppState } from "./state";
 
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
@@ -13,8 +14,19 @@ export interface KnowledgeSourceSync {
   requested_at: string;
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
-  /** ok · failed · rate_limited · credential_invalid · provider_removed; "" = never run. */
+  /** ok · failed · rate_limited · credential_invalid · provider_removed; "" = never run.
+   *  A source assigned to a worker subject also answers importing · needs_reconnect ·
+   *  blocked · revoked. */
   status: string;
+  /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
+  reason?: string;
+  /** Only on an assigned source: when its worker subject last read it without an error. */
+  verified_at?: string;
+  /** Only on an assigned source: when its copies were last removed because its connection
+   *  had not been verified within the deployment's bound; "" = never. */
+  copies_expired_at?: string;
+  /** Only on an assigned source: when its next turn is due; "" while it waits for a person. */
+  next_due_at?: string;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -71,6 +83,8 @@ export interface KnowledgeSource {
    *  the subject that assigned it, which alone changes it. Absent or "" on any other. */
   worker_subject?: string;
   managed_by?: string;
+  /** Only on an assigned source: the most documents it imports. */
+  max_documents?: number;
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */
@@ -306,14 +320,66 @@ export interface SyncBadge {
  *  they start with `listing:` on a turn that did not fail. */
 const CUT_SHORT = ["pass bound reached", "listing:"];
 
+/** Why an assigned source is `blocked`, by the reason its worker subject reported. */
+const BLOCKED_LINE: Record<string, string> = {
+  server_off: "The connection was turned off for this agent.",
+  mapping_changed:
+    "The connection's tools changed or are no longer allowed: check the connection's tool policy, then approve the mapping again.",
+  tool_not_allowed: "This connection is not allowed for this agent.",
+};
+
+/** The documents an assigned source's last turn left out because one of Loom's own limits
+ *  was reached, one line per limit; none when it imported everything it listed. */
+export function notImported(sync: KnowledgeSourceSync, maxDocuments = 0): string[] {
+  const docs = (n: number) => `${n} ${n === 1 ? "document" : "documents"} not imported`;
+  const overCap = sync.unconverted_reasons.over_cap ?? 0;
+  const overBudget = sync.unconverted_reasons.over_budget ?? 0;
+  const lines: string[] = [];
+  if (overCap) lines.push(`${docs(overCap)}: the source is at its limit${maxDocuments ? ` of ${maxDocuments}` : ""}.`);
+  if (overBudget) lines.push(`${docs(overBudget)}: the namespace's document budget is spent.`);
+  return lines;
+}
+
+/** What an assigned source's row says while its copies are gone because nobody verified
+ *  its connection within the deployment's bound: from their removal until a turn ends
+ *  after it. The list carries no bound, so the line counts how long the connection went
+ *  unverified, from the source's creation when it never was; "" otherwise. */
+export function copiesExpired(sync: KnowledgeSourceSync, createdAt: string): string {
+  const expired = parseChTime(sync.copies_expired_at);
+  if (!expired) return "";
+  const synced = parseChTime(sync.last_synced_at);
+  if (synced && synced > expired) return "";
+  const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
+  const hours = since ? Math.floor((expired.getTime() - since.getTime()) / 3_600_000) : 0;
+  const days = Math.floor(hours / 24);
+  const unchecked = days >= 2 ? `${days} days` : hours >= 1 ? `${hours} ${hours === 1 ? "hour" : "hours"}` : "too long";
+  return `Copies removed: the connection was not checked for ${unchecked}. They are imported again at the next sync.`;
+}
+
 /** The last sync as one badge. A turn that ended `ok` with an `error` left a note: cut
  *  short (the pass bound, an incomplete listing) it reads "Incomplete"; any other note (an
- *  item or a file it could not read) reads "Synced with a note". The next pass goes on. */
-export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): SyncBadge {
+ *  item or a file it could not read) reads "Synced with a note". The next pass goes on. An
+ *  assigned source's status says who acts next: nobody (`importing`, `failed`), or a
+ *  person where the account was connected or the source was assigned. */
+export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string, maxDocuments = 0): SyncBadge {
   switch (sync.status) {
     case "":
       return { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
-    case "ok":
+    case "importing":
+      return { text: "Importing", tone: "muted", tip: "First import in progress." };
+    case "needs_reconnect":
+      return { text: "Needs reconnecting", tone: "warn", tip: "Reconnect the account where it was connected." };
+    case "blocked":
+      return {
+        text: "Blocked",
+        tone: "warn",
+        tip: BLOCKED_LINE[sync.reason ?? ""] ?? `Not synced. Reason: ${sync.reason || "not given"}.`,
+      };
+    case "revoked":
+      return { text: "Access withdrawn", tone: "danger", tip: "Access was withdrawn at the provider." };
+    case "ok": {
+      const limits = notImported(sync, maxDocuments);
+      if (limits.length) return { text: "Synced with a note", tone: "warn", tip: limits.join(" ") };
       if (!sync.error) return { text: "Synced", tone: "ok", tip: "The last sync read every changed document." };
       if (CUT_SHORT.some((marker) => sync.error.startsWith(marker))) {
         return {
@@ -323,6 +389,7 @@ export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): S
         };
       }
       return { text: "Synced with a note", tone: "warn", tip: `The last sync noted: ${sync.error}.` };
+    }
     case "provider_removed":
       return {
         text: "Meet sync retired",
@@ -343,6 +410,11 @@ export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): S
               : "The stored credential no longer works: rotate it.",
       };
     case "failed":
+      // An assigned source's failure carries its reason, and its worker subject retries it.
+      if (sync.reason) {
+        const next = listTimeTitle(sync.next_due_at);
+        return { text: "Sync failed", tone: "danger", tip: `Retried by itself${next ? `, next at ${next}` : ""}.` };
+      }
       return {
         text: "Sync failed",
         tone: "danger",

@@ -387,7 +387,7 @@ async def receive(
                 async with fenced(domain.writer_lease_name(reg.org, reg.namespace)) as uncertain:
                     uncertain(True)
                     await sources._update_state(
-                        fresh, state, {"requested_at": sources._now_iso(), "full": False}
+                        fresh, state, {"requested_at": sources._request_stamp(), "full": False}
                     )
                     uncertain(False)
 

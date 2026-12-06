@@ -184,6 +184,11 @@ and the row's current one:
 | `stale`        | Someone attested, and the content has changed since.              |
 | `none`         | Never attested, or revoked.                                       |
 
+`namespace.worklist` lists the active and conflicted rows of a namespace whose
+verification went stale, under its `stale_verification` kind, the most read key first,
+with who verified each and when
+([the worklist](../namespaces-and-sharing.md#the-worklist)).
+
 - An edit does not clear an attestation; it makes it `stale` until someone re-verifies.
 - `revoke=true` clears it. Re-verifying an unchanged row by the same actor is a no-op
   (`changed=false`).
@@ -282,6 +287,119 @@ holds data or grants, unless the caller already administers it) or one the calle
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).
+
+## Stewardship
+
+A shared memory can have a steward: the account or group that answers for it, and an
+interval in days at which it is reviewed. A namespace admin assigns one, a person who
+can write the namespace records a review of the content they read, and every viewer
+reads who maintains what. A state says whether a memory's review is current; it changes
+nothing about how the memory is served, ranked or expired.
+
+| Operation            | Role   | Answers                                                                             |
+| -------------------- | ------ | ----------------------------------------------------------------------------------- |
+| `stewardship.assign` | admin  | Name the steward and the interval of a shared memory, or the namespace's fallback.  |
+| `stewardship.review` | writer | Record a person's review of the content they read. It changes no value.             |
+| `stewardship.list`   | viewer | The namespace's items under stewardship, those needing attention first, and counts. |
+| `stewardship.get`    | viewer | One target's assignment, state and newest reviews.                                  |
+
+```bash
+loom call stewardship.assign namespace=<ns> target_kind=memory target_key=glossary/sla \
+  agent=<agent> steward=ana@example.com review_every_days:=90
+loom call stewardship.list namespace=<ns>
+```
+
+A memory target is addressed by the row's agent and key: `agent` is the agent that wrote
+the memory, as `memory.list` returns it. `loom call`, the Python SDK and MCP send the
+caller's own agent on a call that leaves `agent` out, which names another row, and an
+assignment of a key that agent does not hold answers 404. The namespace target is one
+row whatever `agent` the call carries.
+
+A steward is a Loom account that holds a direct grant of writer or above on the
+namespace, or `group:<id>` of a live group with a member. A role carried only by a token
+is not a grant: give the account one with `grants.create` first. `target_kind=namespace`
+names the fallback steward, a person who answers for every item whose own steward cannot
+act. The interval is 30 to 730 days; `review_every_days:=0` ends stewardship of the
+item. A namespace holds at most 500 items under stewardship.
+
+Each item carries a `state`, the first of these that holds, and a `problem` when its
+steward cannot act:
+
+| `state`                | Meaning                                                     |
+| ---------------------- | ----------------------------------------------------------- |
+| `missing`              | The memory has no head a steward can review.                |
+| `never_reviewed`       | Nobody has reviewed it.                                     |
+| `out_of_date`          | The memory changed after its newest review.                 |
+| `correction_requested` | The newest review asked for a correction.                   |
+| `needs_evidence`       | The newest review asked for evidence.                       |
+| `overdue`              | The interval has passed since the newest confirming review. |
+| `due`                  | The interval passes within 14 days.                         |
+| `current`              | Reviewed, unchanged and inside the interval.                |
+
+| `problem`          | Meaning                                                                |
+| ------------------ | ---------------------------------------------------------------------- |
+| `unassigned`       | The item has no steward.                                               |
+| `steward_revoked`  | The steward can no longer sign in.                                     |
+| `steward_no_grant` | The steward holds no direct grant of writer or above on the namespace. |
+| `group_inactive`   | The steward is a group that no longer exists or has no member.         |
+
+`responsible` names who should act: the steward, or the fallback steward when the
+steward is a group or has a problem. `stewardship.list` takes `state`, `problems_only`
+and `mine` (the items the caller is responsible for) as filters; its `counts` cover
+every item whatever the filters.
+
+An item reads `missing` when its memory was deleted or renamed, was superseded,
+rejected or left as a proposal, is a duplicate of another row, is of high sensitivity,
+or is longer than 16,384 bytes; store a longer text as a document. A rename detaches the
+steward, because the assignment names the key: assign the steward to the renamed key and
+end the old item.
+
+### Recording a review
+
+A review is three calls: list what is yours, read the content, record what you found.
+
+```bash
+loom call stewardship.list namespace=<ns> mine:=true
+loom call memory.get namespace=<ns> agent=<agent> memory_key=glossary/sla
+loom call stewardship.review namespace=<ns> target_kind=memory target_key=glossary/sla \
+  agent=<agent> result=confirmed if_match_sha256=<content_sha256>
+```
+
+`if_match_sha256` is the `content_sha256` that `memory.get` returned with the text you
+read. A memory that holds other content answers 409 `PRECONDITION_FAILED` with
+`current_sha256` and records nothing: read it again and review what it says, never the
+returned hash unread. `result` is one of:
+
+| `result`               | Records                                           | Also                                         |
+| ---------------------- | ------------------------------------------------- | -------------------------------------------- |
+| `confirmed`            | The content is still right.                       | Attests the memory, as `memory.verify` does. |
+| `correction_requested` | The content needs a correction. It holds no text. | Removes a live attestation of that content.  |
+| `needs_evidence`       | The content needs a source. It holds no text.     | Removes a live attestation of that content.  |
+
+A review needs the writer role on the namespace and a signed-in person: sign in with
+`loom login`, or mint the token with `--user-token`. A service account answers 403.
+Being named the steward grants nothing, and any person who can write the namespace
+reviews; the review names who did. A confirm sets `next_review_at` one interval ahead,
+and the item reads `due` inside its last 14 days and `overdue` after. An edit of the
+memory makes the item read `out_of_date` until its new content is reviewed.
+`stewardship.get` returns the item's 20 newest reviews, each with `of_current_content`.
+
+### Verification and review
+
+Verifying a memory and reviewing it are two acts with two records.
+
+|                          | `memory.verify`                                  | `stewardship.review`                                         |
+| ------------------------ | ------------------------------------------------ | ------------------------------------------------------------ |
+| Who                      | A writer; a service account attests as `process` | A writer who is a signed-in person                           |
+| Records                  | Who attested which content                       | Who reviewed which content, and the result                   |
+| Has a date that runs out | No                                               | Yes: `next_review_at`, one interval after a confirm          |
+| After an edit            | `verification` reads `stale`                     | `state` reads `out_of_date`                                  |
+| Repeated, unchanged      | Writes nothing                                   | Appends a review, so the date moves                          |
+| Affects the other        | Records no review; a revoke undoes no review     | A confirm attests; another result removes a live attestation |
+
+The four operations are not MCP tools of the default listings; call them by name through
+`loom_op`. How the state is derived, what a review writes and what erasure removes is in
+[stewardship](../../architecture/stewardship.md).
 
 ## The audit log
 

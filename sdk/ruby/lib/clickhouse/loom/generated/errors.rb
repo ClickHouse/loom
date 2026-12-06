@@ -230,6 +230,11 @@ module ClickHouse
       CODE = "CHAR_LIMIT_EXCEEDED"
     end
 
+    # `CLAIM_LOST`: HTTP 409. 409 — the turn a worker subject claimed on a document source is no longer its own: the turn ran past its bound, the source's registration was rewritten (changed, paused or removed), the claim is not…
+    class ClaimLost < Error
+      CODE = "CLAIM_LOST"
+    end
+
     # `CODED_WIDTH_MISMATCH`: HTTP 503. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert.
     class CodedWidthMismatch < Error
       CODE = "CODED_WIDTH_MISMATCH"
@@ -680,7 +685,7 @@ module ClickHouse
       CODE = "POSTGRES_UNAVAILABLE"
     end
 
-    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, or an erasure that landed while a `namespace.restore` ran.
+    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that landed while a `namespace.restore` ran, or a copy rule saved with another source or past the 100 its namespace holds.
     class PreconditionFailed < Error
       CODE = "PRECONDITION_FAILED"
     end
@@ -855,6 +860,11 @@ module ClickHouse
       CODE = "SIGNUP_UNAVAILABLE"
     end
 
+    # `SOURCE_ADDRESS_TAKEN`: HTTP 409. 409 — a document that a worker subject uploads for its source has an address another writer's live document already holds.
+    class SourceAddressTaken < Error
+      CODE = "SOURCE_ADDRESS_TAKEN"
+    end
+
     # `SOURCE_DELETE_PENDING`: Server code
     class SourceDeletePending < Error
       CODE = "SOURCE_DELETE_PENDING"
@@ -878,6 +888,11 @@ module ClickHouse
     # `SOURCE_MANAGED_BY_REGISTRANT`: Server code
     class SourceManagedByRegistrant < Error
       CODE = "SOURCE_MANAGED_BY_REGISTRANT"
+    end
+
+    # `SOURCE_METADATA_LOCKED`: Server code
+    class SourceMetadataLocked < Error
+      CODE = "SOURCE_METADATA_LOCKED"
     end
 
     # `SOURCE_NOT_FOUND`: Server code
@@ -1020,7 +1035,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (203 codes); a code not
+    # The Error subclass for each server code (206 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1068,6 +1083,7 @@ module ClickHouse
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
       "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
+      "CLAIM_LOST" => ClaimLost,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
       "CONFIG_DRIFT" => ConfigDrift,
@@ -1193,11 +1209,13 @@ module ClickHouse
       "SIGNUP_IN_PROGRESS" => SignupInProgress,
       "SIGNUP_ORG_FIXED" => SignupOrgFixed,
       "SIGNUP_UNAVAILABLE" => SignupUnavailable,
+      "SOURCE_ADDRESS_TAKEN" => SourceAddressTaken,
       "SOURCE_DELETE_PENDING" => SourceDeletePending,
       "SOURCE_DOCUMENTS_KEPT" => SourceDocumentsKept,
       "SOURCE_EXISTS" => SourceExists,
       "SOURCE_FROM_CONFIG" => SourceFromConfig,
       "SOURCE_MANAGED_BY_REGISTRANT" => SourceManagedByRegistrant,
+      "SOURCE_METADATA_LOCKED" => SourceMetadataLocked,
       "SOURCE_NOT_FOUND" => SourceNotFound,
       "SOURCE_NOT_SERVED" => SourceNotServed,
       "SOURCE_QUOTA" => SourceQuota,

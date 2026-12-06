@@ -124,6 +124,25 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ReadFailure, "^reconnect$"):
                     await store.get(self.binding.connection_id)
 
+    async def test_a_record_declares_an_optional_resource_realm(self) -> None:
+        store = self._store()
+        self.addAsyncCleanup(store.aclose)
+        self.assertIsNone((await store.get(self.binding.connection_id)).resource_realm)
+        for realm in ("w", "tenant:Acme-01/workspace~7", "!" + "~" * 254):
+            with self.subTest(realm=realm):
+                self.record = {**self.record, "resource_realm": realm}
+                credential = await store.get(self.binding.connection_id)
+                self.assertEqual(credential.resource_realm, realm)
+
+    async def test_a_record_with_an_invalid_resource_realm_is_unavailable(self) -> None:
+        store = self._store()
+        self.addAsyncCleanup(store.aclose)
+        for realm in ("", "a" * 256, "two words", "tab\there", "line\n", "é", "\x00", 7):
+            with self.subTest(realm=realm):
+                self.record = {**self.record, "resource_realm": realm}
+                with self.assertRaisesRegex(ReadFailure, "^unavailable$"):
+                    await store.get(self.binding.connection_id)
+
     async def test_a_version_due_for_automatic_deletion_is_still_live(self) -> None:
         self.metadata = {**self.metadata, "deletion_time": "2999-01-01T00:00:00.123456789Z"}
         store = self._store()

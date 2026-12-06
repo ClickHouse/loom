@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   accessRuleWords,
+  copiesExpired,
   detailsHidden,
   credentialLabel,
   emptySourceForm,
@@ -15,6 +16,7 @@ import {
   sourceAddBody,
   sourceFormFingerprint,
   sourceFormProblems,
+  notImported,
   syncBadge,
   syncCounts,
   toggleInclude,
@@ -82,6 +84,72 @@ describe("syncBadge", () => {
       tone: "warn",
     });
     expect(syncBadge(sync({ status: "no_transcript" }))).toMatchObject({ text: "no_transcript", tone: "warn" });
+  });
+
+  // An assigned source's statuses: each says who acts next, and calls an MCP server
+  // "the connection".
+  it.each([
+    ["importing", "", "Importing", "muted", "First import in progress."],
+    ["needs_reconnect", "", "Needs reconnecting", "warn", "Reconnect the account where it was connected."],
+    ["blocked", "server_off", "Blocked", "warn", "The connection was turned off for this agent."],
+    [
+      "blocked",
+      "mapping_changed",
+      "Blocked",
+      "warn",
+      "The connection's tools changed or are no longer allowed: check the connection's tool policy, then approve the mapping again.",
+    ],
+    ["blocked", "tool_not_allowed", "Blocked", "warn", "This connection is not allowed for this agent."],
+    ["blocked", "quota_gone", "Blocked", "warn", "Not synced. Reason: quota_gone."],
+    ["revoked", "", "Access withdrawn", "danger", "Access was withdrawn at the provider."],
+  ] as const)("shows an assigned source that is %s (%s) as %s", (status, reason, text, tone, tip) => {
+    expect(syncBadge(sync({ status, reason }), "worker")).toEqual({ text, tone, tip });
+    expect(tip).not.toMatch(/server/i);
+  });
+
+  it("says an assigned source's failure is retried, and when", () => {
+    const failed = sync({ status: "failed", reason: "upstream_unavailable", next_due_at: "2026-03-01T12:30:00+00:00" });
+    expect(syncBadge(failed, "worker")).toEqual({
+      text: "Sync failed",
+      tone: "danger",
+      tip: "Retried by itself, next at Mar 1, 2026, 12:30 UTC.",
+    });
+    expect(syncBadge(sync({ status: "failed", reason: "timeout" }), "worker").tip).toBe("Retried by itself.");
+  });
+
+  it("keeps a source at one of Loom's limits synced, and counts what was not imported", () => {
+    const capped = sync({ status: "ok", unconverted: 3, unconverted_reasons: { over_cap: 2, over_budget: 1 } });
+    expect(notImported(capped, 2000)).toEqual([
+      "2 documents not imported: the source is at its limit of 2000.",
+      "1 document not imported: the namespace's document budget is spent.",
+    ]);
+    expect(syncBadge(capped, "worker", 2000)).toEqual({
+      text: "Synced with a note",
+      tone: "warn",
+      tip: "2 documents not imported: the source is at its limit of 2000. 1 document not imported: the namespace's document budget is spent.",
+    });
+    expect(notImported(sync({ status: "ok", unconverted_reasons: { too_large: 4 } }), 2000)).toEqual([]);
+  });
+
+  it("says an assigned source's copies were removed until a turn ends after it", () => {
+    const created = "2026-03-01 09:00:00";
+    const gone = sync({
+      status: "needs_reconnect",
+      last_synced_at: "2026-03-02T09:00:00+00:00",
+      verified_at: "2026-03-02T09:00:00+00:00",
+      copies_expired_at: "2026-03-09T09:20:00+00:00",
+    });
+    expect(copiesExpired(gone, created)).toBe(
+      "Copies removed: the connection was not checked for 7 days. They are imported again at the next sync.",
+    );
+    // Never verified: counted from the source's creation. A short bound reads in hours.
+    expect(copiesExpired({ ...gone, verified_at: "", last_synced_at: "" }, created)).toContain("for 8 days.");
+    expect(copiesExpired({ ...gone, copies_expired_at: "2026-03-02T10:05:00+00:00" }, created)).toContain(
+      "for 1 hour.",
+    );
+    // A turn that ended after the removal imported again; a source never expired says nothing.
+    expect(copiesExpired({ ...gone, last_synced_at: "2026-03-09T09:40:00+00:00" }, created)).toBe("");
+    expect(copiesExpired(sync({ status: "ok", verified_at: "2026-03-02T09:00:00+00:00" }), created)).toBe("");
   });
 });
 

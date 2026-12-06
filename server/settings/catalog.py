@@ -150,8 +150,11 @@ class EndUserIssuer:
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
-    # Comma-separated login handles and emails promoted to platform_admin
-    # (org-wide visibility). A handle matches a password account's subject; an
+    # Comma-separated login handles and emails promoted to platform_admin: a
+    # person listed reads, writes and administers every standard namespace of
+    # every org (not restricted namespaces, nor repository writes) with no grant
+    # there, and passes the platform-admin routes (the cell automation routes take
+    # only a cell's key-proof bot). A handle matches a password account's subject; an
     # email matches only an IdP-verified (OIDC) email, never the unverified
     # self-signup address. Empty names nobody here; `oidc_platform_admin_group`
     # also confers the role.
@@ -269,8 +272,9 @@ class AuthSettings(BaseModel):
     oidc_jit_org: str = ""
     # Comma-separated email domains JIT provisioning admits; empty admits any verified email.
     oidc_jit_email_domains: str = ""
-    # An IdP group whose members sign in as platform_admin (an exact `groups` entry in the
-    # verified ID token); a refresh keeps the role while listed, never adds it. Empty = none.
+    # IdP group (exact `groups` entry, verified ID token) whose members sign in as
+    # platform_admin, with the reach `platform_admins` describes; a refresh keeps the role
+    # while listed, never adds it. Empty = none.
     oidc_platform_admin_group: str = ""
     # Seconds one call to an identity provider may take: OIDC discovery, the token and
     # revocation endpoints, its signing keys, a machine issuer's discovery, and an end-user
@@ -2347,6 +2351,9 @@ class ExtractionSettings(BaseModel):
     # Namespaces replayed concurrently per pass; batches inside one namespace
     # stay serial in session-date order. At least 1: none would hang the pass.
     extraction_queue_namespace_concurrency: Annotated[int, LIVE] = Field(default=4, ge=1)
+    # Cache lifetime a replay asks for its system prompt, on the `anthropic` provider only: `1h`
+    # (a write costs 2x input) when the same prompt recurs 5 to 60 minutes apart, else `5m` (1.25x).
+    extraction_queue_prompt_cache_ttl: Annotated[Literal["1h", "5m"], LIVE] = "1h"
     # --- operator extraction policy ---
     # Most namespaces of one org that may hold their own extraction policy;
     # `extraction_policy.set` with scope `namespace` refuses one more.
@@ -2632,6 +2639,10 @@ class KnowledgeSettings(BaseModel):
     # Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy
     # in the collection's mirror. Turn it on only once every replica runs a build that has it.
     knowledge_source_worker_copies_enabled: bool = False
+    # Let a writer share a live worker source with the collection, and its members link their
+    # own accounts to it and read it; off, every team read is refused at its next check.
+    # Turn it on only once every replica runs a build that has it.
+    knowledge_source_worker_team_reads_enabled: bool = False
     # Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise
     # it only with each worker's `concurrent_per_org` at least this times
     # `knowledge_source_worker_turn_concurrency` plus room for live reads.
@@ -2667,14 +2678,26 @@ class KnowledgeSettings(BaseModel):
     # one document's extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
     # Documents one pass fetches, writes, retires or mines for decisions across the
-    # namespace sources; the rest wait for the next pass.
+    # namespace sources; the rest wait for the next pass. Also the documents the turns a
+    # sync request starts may fetch, write or retire in one sync interval, all of them
+    # together.
     knowledge_source_sync_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
+    # Seconds after a source's turn finished before a sync request may start its next
+    # one; a request made sooner starts when they have passed.
+    knowledge_source_sync_request_gap_seconds: Annotated[int, LIVE] = Field(default=120, ge=15)
     # Documents one pass fetches, writes and retires for the mirrored sources, apart from
     # the namespace sources' per-pass bound, so a mirror's size never takes their share.
     knowledge_source_mirror_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # Documents of stopped mirrored sources retired per cleanup pass, independently of
-    # the content-sync budget. Cleanup continues while syncing is switched off.
+    # the content-sync budget. Cleanup continues while syncing is switched off. Also the
+    # documents one commit of a worker's turn may report as removed, 500 at most.
     knowledge_source_retire_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
+    # Seconds a source assigned to a worker subject keeps its copies after its last turn with no
+    # error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a
+    # turn's bound and one sweep. Lowering it retires the copies of sources not verified within it.
+    knowledge_source_worker_copy_max_age_seconds: Annotated[int, LIVE] = Field(
+        default=604800, ge=3600
+    )
     # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
     # turn tries no new file, notes how many as `too_many_documents`, and still updates
     # and retires. At most 200,000: each read of the stored copies grows with its square.
@@ -3423,6 +3446,10 @@ class MemorySettings(BaseModel):
     # Seconds between two passes of one namespace (at least 3600). The worker checks every
     # 300 s which namespaces are due.
     curator_cadence_seconds: Annotated[int, LIVE] = Field(default=86400, ge=3600)
+    # The share of a namespace's daily LLM cost cap the curator may spend on the model
+    # calls of a pass in `assist` mode, counted over its own calls; the rest stays for
+    # the requests.
+    curator_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
 
     # ---- memory chunks ----
     # Max ~800-char verbatim chunks one set_from_messages call writes (512 ≈
@@ -4002,9 +4029,10 @@ class MemorySearchSettings(BaseModel):
     # (token subject, returned keys, query digest never the text, scope) plus
     # an hourly per-actor roll-up. Carries no user content.
     memory_exposure_ledger_enabled: Annotated[bool, LIVE] = True
-    # Read receipts in loom.read_receipts: one row per memory row or document chunk a read's
-    # answer carried, with the revision the read held (version and hash, never content or
-    # query text). Off stops new rows; stored ones expire by the table's TTL.
+    # Read receipts in loom.read_receipts: one row per memory row, document chunk or
+    # namespace's skill a read's answer carried, with the revision the read held (version
+    # and hash, never content or query text). Off stops new rows; stored ones expire by
+    # the table's TTL.
     read_receipts_enabled: Annotated[bool, LIVE] = True
     # Cosine floor: hits below it are dropped as noise (ANN always returns
     # top_k). The backstop when rerank is bypassed or fails.
@@ -4423,15 +4451,15 @@ class NamespaceSettings(BaseModel):
 
     # ---- namespace registration and GC ----
     # A principal's first write into a namespace with no loom.namespaces row
-    # inserts one: owner = token subject (none on a name already in use),
-    # `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a
-    # TTL). No ALTER.
+    # inserts one: owner = token subject (none on a name already in use or from
+    # a token of another org), `kind = 'bench'` under a bench prefix,
+    # `retention_days = 0` (never a TTL). No ALTER.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace
     # rather than into it, the code plane (registers `kind = 'code'` itself),
     # and the operator planes.
     namespace_autoregister_skip_prefixes: str = (
-        "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure."
+        "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
     )
     # Comma-separated name prefixes of throwaway harness namespaces: stamped
     # `kind = 'bench'` by `namespace.register` (when no kind is given) and
@@ -6595,7 +6623,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # over the namespace's rows; a GROUP BY over the served days of the last 7 days and
     # which of those ids are not pinned; the pinned rows, the lengths of their values,
     # the guide, the usage probe and the pins' `used` labels of the last 30 days. Then
-    # the revisions and hashed values of the facts the lists show.
+    # the revisions and hashed values of the facts the lists show. For a namespace in
+    # `assist` mode, four more: the mode, the pending proposals without their values,
+    # the guide and the namespace's last 100 pass rows.
     "curator.status": 1500,
     "decision.chain": 500,
     "decision.outcome": 1500,
@@ -6690,6 +6720,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.suites.publish": 800,
     "knowledge.suites.get": 400,
     "knowledge.suites.list": 400,
+    # A submit reads one suite's current selection and case ids and inserts one row; a
+    # results read is the namespace's suite heads and one aggregate over the sets of
+    # one memory key.
+    "knowledge.suites.submit_results": 800,
+    "knowledge.suites.results": 400,
     "knowledge.get": 30,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
@@ -6718,14 +6753,33 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
+    # The caller's rows and states in two reads; then, for each due source until one
+    # starts a turn, the retirement read, a lease attempt, the state read under the
+    # lease, and a count of the source's copies when that read shows the source is due
+    # or a release when it shows it is not.
+    "knowledge.source.worker.claim": 800,
+    # Up to 5 s once for the namespace's lease, three reads, one insert and a release;
+    # with observations one read and one bulk delete of at most 40 documents more. A
+    # commit that reports revoked access is the shape `revoked`.
+    "knowledge.source.worker.commit": 1000,
+    # The turn's proof (three reads), the address read, a count for a new address, then
+    # one upsert: an embedding call for the document's chunks and two inserts.
+    "knowledge.source.worker.put": 3000,
+    # The turn's proof, then two reads of one page of the source's key range, 500 rows
+    # at most: the page's addresses, and the copies with the chunks of that page.
+    "knowledge.source.worker.stored": 800,
     "knowledge.source.worker_accounts": 400,
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
     "knowledge.source.worker_assign": 1000,
     "knowledge.source.worker_approve": 400,
     "knowledge.source.worker_enroll": 5000,
+    # The caller checks and the owner's standing, then one transaction: three locked reads,
+    # the link read and one write.
+    "knowledge.source.worker_link": 1000,
     "knowledge.source.worker_preview": 60000,
     "knowledge.source.worker_profiles": 400,
     "knowledge.source.worker_register": 1000,
+    "knowledge.source.worker_unlink": 400,
     "knowledge.source.parse_links": 50,
     "knowledge.source.remove": 400,
     "knowledge.source.rotate": 30000,
@@ -6765,6 +6819,21 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,
+    # A save is a claim, three point reads and one insert, four reads for a new rule,
+    # which also counts the namespace's live rules; a list one FINAL read of at most 100
+    # rows on the full sort-key prefix.
+    "memory.copy_rule.delete": 400,
+    "memory.copy_rule.list": 300,
+    # Four reads: the rule, the source rows its conditions select, the destination's
+    # rows at their keys and the copies the rule's runs proposed. Each memory read covers
+    # its namespace's whole (org, namespace) range, less what a sort-key column or a skip
+    # index leaves out: the sort and filter columns of every row there, whole rows for
+    # the 1001 returned while ClickHouse's lazy materialization applies (whole rows for
+    # the range without it), and two rows a key from the destination. A run that writes
+    # adds a claim on the rule and four statements a proposal (the source, the head, the
+    # fenced insert and the audit row), for at most 25 proposals.
+    "memory.copy_rule.run": 8000,
+    "memory.copy_rule.set": 400,
     "memory.copy_to": 400,
     "memory.cross_promote": 400,
     # Two keyed reads + one wide mirror read over ≤ `limit` keys; the re-emit
@@ -7000,18 +7069,38 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # No statement: the content rules read at most 400,000 bytes of text (a package over a
     # size limit is refused without them), off the event loop.
     "skill.check": 150,
+    # The claim on the namespace's skills, one read of the name's rows without text, for
+    # a publish one sequential read of the caller's aliases, one waited audit insert and
+    # one waited insert.
+    "skill.decide": 600,
     # The claim on the namespace's skills, one read of the name's rows without text, one
     # waited audit insert, one waited insert, and a mutation that is queued, not waited
     # for, behind one read of the mutation queue.
     "skill.delete": 600,
     # The built-in skills are files of the image, read once per process. A namespace's
-    # skill is one read of its rows without text and one of a revision's text; a listing
-    # is one read of the fan-out's rows without text.
-    "skill.get": 200,
+    # skill is one read of its rows without text and one of a revision's text, each
+    # sequential for every reader, so each waits for a Keeper round trip; a listing is
+    # one read of the fan-out's rows without text.
+    "skill.get": 300,
     "skill.list": 200,
     # The package check (at most 400,000 bytes of text, off the event loop), the claim
     # on the namespace's skills, two reads and one waited insert.
     "skill.save": 600,
+    # The fleet read, the target's rows, then for an item put under stewardship the
+    # namespace's state and one head, the steward's grant, one insert and the read back:
+    # about ten statements.
+    "stewardship.assign": 800,
+    # The target's rows, one head, the steward's grant.
+    "stewardship.get": 300,
+    # The namespace's state in one statement, then the head of every item (two FINAL
+    # reads that probe each listed key in every part, the second hashing every value)
+    # and one grant read. At 500 items (`MAX_ITEMS`) of 1 KiB the four statements took
+    # about 100 ms in ClickHouse; a value may be 16 KiB.
+    "stewardship.list": 1500,
+    # The fleet read, the target's rows, one head (two FINAL reads), one strong read of
+    # the memory, the verify handler's read and insert for a confirm or a revoke, one
+    # insert and the read back: about a dozen statements, as an assign.
+    "stewardship.review": 1000,
     "task.accept": 1500,
     "task.block": 1500,
     "task.cancel": 1500,
@@ -7113,6 +7202,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. Not measured.
     "knowledge.source.remove": {"assigned": 25000},
+    # "revoked": a last commit that reports revoked access, which retires the source's
+    # copies before it answers: the commit itself, one count more, up to 10 s of pages
+    # of knowledge.bulk_delete, then the page in hand and one count. Not measured.
+    "knowledge.source.worker.commit": {"revoked": 12000},
     "memory.bulk_get": {"audited": 130},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).
@@ -7188,6 +7281,8 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "consolidate_merge": 256,
     # conversation.compact: the summary of a thread's oldest turns.
     "conversation_compact": 600,
+    # the curator's `assist` pass: one proposal's verdict and reason, two codes as JSON.
+    "curator_advice": 60,
     # loom decisions extract: one window's decisions as JSON (a whole document's, up to
     # memory_decision_extract_window_chars), each claim with its quotes.
     "decision_extract": 12000,

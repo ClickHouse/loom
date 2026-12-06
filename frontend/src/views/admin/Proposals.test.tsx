@@ -2,13 +2,15 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
+import { curatorStatus, type CuratorOpinion } from "../../api/curator";
 import { toast, toastError } from "../../components/Toast";
-import type { MemoryById, MemoryProposal } from "../../api";
+import type { MemoryById, MemoryProposal, SuiteChecks } from "../../api";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
 import { repositoryText } from "../../test/opNames";
 import { ProposalsPanel } from "./Proposals";
+import { readSuiteResults } from "../../api/suiteResults";
 
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 vi.mock("../../api", async (importOriginal) => {
@@ -20,6 +22,14 @@ vi.mock("../../api", async (importOriginal) => {
     decideProposals: vi.fn(async () => ({ decided: 1, results: [] })),
   };
 });
+// The review's Suite checks panel reads on open: no suite covers a key unless a test says so.
+vi.mock("../../api/suiteResults", () => ({
+  readSuiteResults: vi.fn(async () => ({ covered: false })),
+  getSuiteAt: vi.fn(),
+}));
+
+// The read of the model's opinions, which the panel makes for a role that reaches it.
+vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn() }));
 
 const P: MemoryProposal = {
   content_sha256: "a".repeat(64),
@@ -34,6 +44,18 @@ const P: MemoryProposal = {
   graded_fails: 0,
   ready: "accept",
 };
+/** The checks of a proposal whose key a suite covers; `over` names another state. */
+const checks = (over: Partial<SuiteChecks> = {}): SuiteChecks => ({
+  suite: "finance",
+  revision: 5,
+  state: "satisfied",
+  passed: 4,
+  failed: 0,
+  unavailable: 0,
+  ...over,
+});
+/** `P` under a key a suite covers. */
+const COVERED: MemoryProposal = { ...P, checks: checks() };
 /** A reason as the server words it. */
 const READY = { code: "policy_ready", title: "Meets the evidence thresholds" };
 const SCOPE = { org: "acme", namespace: "team" };
@@ -53,6 +75,8 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   signIn("admin");
   listed = [];
+  // No opinion unless a test says so.
+  vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [] } });
   vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
     whole(listed.find((p) => p.memory_id === id) ?? P),
   );
@@ -85,10 +109,15 @@ function whole(p: MemoryProposal, over: Partial<MemoryById> = {}): MemoryById {
   };
 }
 
-/** Renders the panel over `rows` (of `total`), as its read on open answers them. */
-async function show(rows: MemoryProposal[], total = rows.length) {
+/** Renders the panel over `rows` (of `total`), as its read on open answers them, with
+ *  what the server could not read for the answer in `degraded`. */
+async function show(rows: MemoryProposal[], total = rows.length, degraded?: string[]) {
   listed = rows;
-  vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: rows, total });
+  vi.mocked(api.listProposals).mockResolvedValueOnce({
+    proposals: rows,
+    total,
+    ...(degraded ? { degraded } : {}),
+  });
   render(<ProposalsPanel />);
   await screen.findAllByText(rows[0].memory_key);
 }
@@ -126,6 +155,23 @@ function showLinkedHeld(key: string, rows: MemoryProposal[]): (late: Listed | Er
       // The panel's handlers are first in line on this promise.
       await keyed.catch(() => {});
     });
+}
+
+/** A list read that stays out until `settle` answers it; `settle` resolves once the panel
+ *  has taken the answer. */
+function held(): { answer: Promise<Listed>; settle: (late: Listed) => Promise<void> } {
+  let resolve: (late: Listed) => void = () => {};
+  const answer = new Promise<Listed>((r) => {
+    resolve = r;
+  });
+  return {
+    answer,
+    settle: (late) =>
+      act(async () => {
+        resolve(late);
+        await answer;
+      }),
+  };
 }
 
 /** The notice that says `words`, by its live region. */
@@ -276,6 +322,111 @@ describe("ProposalsPanel", () => {
     expect(screen.getByText("2 proposals")).toBeInTheDocument();
   });
 
+  it("the toggle lists the oldest first", async () => {
+    // Fails when the toggle asks for no order, when the rows stay the newest, or when the
+    // count names another end of the queue than the one the rows on screen came from.
+    const waited = { ...P, memory_id: "m9", memory_key: "backup_window", value_preview: "Backups run nightly" };
+    const oldestRead = held();
+    vi.mocked(api.listProposals).mockImplementation((_id, opts) =>
+      opts?.order === "oldest" ? oldestRead.answer : Promise.resolve({ proposals: [P], total: 140 }),
+    );
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    const [newest, oldest] = ["Newest first", "Oldest first"].map((name) =>
+      within(within(bar).getByRole("group", { name: "Proposal order" })).getByRole("button", { name }),
+    );
+    expect(newest).toHaveAttribute("aria-pressed", "true");
+    expect(oldest).toHaveAttribute("aria-pressed", "false");
+
+    await userEvent.click(oldest);
+    expect(oldest).toHaveAttribute("aria-pressed", "true");
+    expect(vi.mocked(api.listProposals).mock.lastCall?.[1]).toMatchObject({ order: "oldest" });
+    // Until that read answers the rows on screen are the newest, and the count says so.
+    expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    await oldestRead.settle({ proposals: [waited], total: 140 });
+    expect(within(bar).getByText("the oldest 1 of 140 proposals")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "backup_window" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "deploy_window" })).toBeNull();
+    expect(screen.queryByText(/not available on this deployment/)).toBeNull();
+
+    await userEvent.click(newest);
+    expect(await within(bar).findByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    expect(newest).toHaveAttribute("aria-pressed", "true");
+    expect(vi.mocked(api.listProposals).mock.lastCall?.[1]).toMatchObject({ order: "newest" });
+  });
+
+  it("a server that ignores order says the list is newest first", async () => {
+    // Fails when the toggle or the count names the oldest end over rows a server a release
+    // behind listed newest first, or when nothing says why the choice did not hold.
+    vi.mocked(api.listProposals).mockImplementation(async (_id, opts) => ({
+      proposals: [P],
+      total: 140,
+      // That server lists the newest whatever it is asked, and names the input it ignored.
+      ...(opts?.order === "oldest" ? { ignored_args: ["order"] } : {}),
+    }));
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    // The line's live region is on the page before its text, so the text is announced.
+    const line = within(bar).getByRole("status");
+    expect(line).toBeEmptyDOMElement();
+    await userEvent.click(within(bar).getByRole("button", { name: "Oldest first" }));
+    await waitFor(() => expect(line).toHaveTextContent("Oldest first is not available on this deployment yet."));
+    expect(within(bar).getByRole("button", { name: "Newest first" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(bar).getByRole("button", { name: "Oldest first" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "deploy_window" })).toBeInTheDocument();
+    // The list is read once more as that server lists it, with no order asked.
+    await waitFor(() => expect(api.listProposals).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(api.listProposals).mock.lastCall?.[1]).toMatchObject({ order: "newest" });
+    expect(await axeViolations(bar)).toEqual([]);
+  });
+
+  it("a failed read keeps the toolbar and its toggle over the error", async () => {
+    // Fails when the bar leaves with the rows: the toggle pressed drops the focus to the
+    // page, and Retry can only ask again for the order that failed.
+    vi.mocked(api.listProposals).mockImplementation((_id, opts) =>
+      opts?.order === "oldest" ? Promise.reject(new Error("down")) : Promise.resolve({ proposals: [P], total: 140 }),
+    );
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    expect(await screen.findByText("Couldn't load proposals")).toBeInTheDocument();
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    const oldest = within(bar).getByRole("button", { name: "Oldest first" });
+    expect(oldest).toHaveFocus();
+    expect(oldest).toHaveAttribute("aria-pressed", "true");
+    // No row is on screen, so the bar counts none.
+    expect(within(bar).queryByText(/of 140 proposals/)).toBeNull();
+
+    await userEvent.click(within(bar).getByRole("button", { name: "Newest first" }));
+    expect(await screen.findByRole("button", { name: "deploy_window" })).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load proposals")).toBeNull();
+    expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+  });
+
+  it("an empty answer takes the toolbar away and puts the focus its toggle held on the panel", async () => {
+    // Fails when the focus falls to the page as the bar leaves for the empty state.
+    vi.mocked(api.listProposals).mockImplementation(async (_id, opts) =>
+      opts?.order === "oldest" ? { proposals: [], total: 0 } : { proposals: [P], total: 1 },
+    );
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    expect(await screen.findByText("No proposals")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Proposal count and selection" })).toBeNull();
+    expect(screen.getByText("No proposals").closest("[tabindex='-1']")).toHaveFocus();
+  });
+
+  it("an empty first answer moves no focus", async () => {
+    // Fails when a page that held no focus is given one as its first read answers empty.
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    render(<ProposalsPanel />);
+    expect(await screen.findByText("No proposals")).toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  });
+
   it("shows the advice badge and reason chips", async () => {
     // Titles no client could hold: the words on screen are the server's, also for a code
     // this build does not know.
@@ -340,6 +491,128 @@ describe("ProposalsPanel", () => {
     const text = within(dialog).getByText("The complete proposal text");
     expect(advice.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  const opinion = (memory_id: string, over: Partial<CuratorOpinion> = {}): CuratorOpinion => ({
+    memory_id,
+    // Titles no client could hold: the words on screen are the server's.
+    verdict: { code: "does_not_fit", title: "Does not fit, the server says" },
+    reason: { code: "not_durable", title: "True for one task only" },
+    earlier_guide: false,
+    ...over,
+  });
+  const opinionLine = (key: string) =>
+    within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).queryByTestId("proposal-opinion");
+
+  it("shows the model opinion apart from the advice for an admin", async () => {
+    const advised: MemoryProposal = { ...P, advice: "accept", advice_reasons: [READY] };
+    const plain: MemoryProposal = { ...P, memory_id: "m2", memory_key: "standup_time" };
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1")] } });
+    await show([advised, plain]);
+    // One read, for the opinions on the rows listed.
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(curatorStatus).mock.calls[0][0]).toEqual(SCOPE);
+    expect(vi.mocked(curatorStatus).mock.calls[0][1]).toMatchObject({
+      sections: ["opinions"],
+      memoryIds: ["m1", "m2"],
+    });
+    // The last line of the Fact cell, after the advice and outside its badge and chips.
+    const line = await waitFor(() => {
+      const found = opinionLine("deploy_window");
+      if (!found) throw new Error("no opinion line yet");
+      return found;
+    });
+    expect(line).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+    const advice = screen.getByText(READY.title);
+    expect(advice.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.contains(advice)).toBe(false);
+    expect(advice.parentElement?.contains(line)).toBe(false);
+    expect(line.parentElement?.lastElementChild).toBe(line);
+    // The advice is what the server sent with the proposal: the opinion changes none of it.
+    expect(screen.getByText("Ready to accept")).toBeInTheDocument();
+    // A row without an opinion has no line, and the list says nothing about evidence.
+    expect(opinionLine("standup_time")).toBeNull();
+    expect(screen.queryByText(/not evidence/)).toBeNull();
+
+    // The review shows it as its own fact, after the advice, and says once what it is.
+    const dialog = await open();
+    const said = fact(dialog, "Model opinion");
+    expect(said).toHaveTextContent("Does not fit, the server says. True for one task only.");
+    expect(said).toHaveTextContent("An opinion is not evidence.");
+    expect(said).not.toHaveTextContent("earlier guide");
+    const dialogAdvice = fact(dialog, "Advice");
+    expect(dialogAdvice).not.toHaveTextContent("Does not fit");
+    expect(dialogAdvice.compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(dialog).getAllByText(/An opinion is not evidence\./)).toHaveLength(1);
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it.each(["viewer", "writer"] as const)("makes no opinions call below admin: %s", async (role) => {
+    signIn(role);
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1")] } });
+    await show([P]);
+    expect(opinionLine("deploy_window")).toBeNull();
+    const dialog = await open();
+    expect(curatorStatus).not.toHaveBeenCalled();
+    expect(within(dialog).queryByText("Model opinion")).toBeNull();
+  });
+
+  it("says when the opinion was given under an earlier guide", async () => {
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1", { earlier_guide: true })] } });
+    await show([P]);
+    await waitFor(() =>
+      expect(opinionLine("deploy_window")).toHaveTextContent(
+        /^Model opinion: Does not fit, the server says\. Given under an earlier guide\.$/,
+      ),
+    );
+    const said = fact(await open(), "Model opinion");
+    expect(said).toHaveTextContent("Given under an earlier guide. An opinion is not evidence.");
+  });
+
+  it("leaves the rows as they are when the opinions cannot be read", async () => {
+    vi.mocked(curatorStatus).mockRejectedValue(new Error("no answer"));
+    await show([P]);
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    expect(opinionLine("deploy_window")).toBeNull();
+    const dialog = await open();
+    expect(within(dialog).queryByText("Model opinion")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("keeps the opinion lines while the list is read again", async () => {
+    // Fails when a new read of the list removes the lines before the opinions answer: the
+    // rows would change height twice under the pointer.
+    const plain: MemoryProposal = { ...P, memory_id: "m2", memory_key: "standup_time" };
+    listed = [P, plain];
+    vi.mocked(api.listProposals).mockImplementation(async () => ({ proposals: [P, plain], total: 2 }));
+    type Answer = Awaited<ReturnType<typeof curatorStatus>>;
+    let answer: (said: Answer) => void = () => {};
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [opinion("m1")] } })
+      .mockImplementationOnce(() => new Promise<Answer>((resolve) => (answer = resolve)))
+      .mockImplementationOnce(() => new Promise<Answer>((_, reject) => (fail = reject)));
+    render(<ProposalsPanel />);
+    await waitFor(() => expect(opinionLine("deploy_window")).not.toBeNull());
+
+    // The list answers again and the opinions on its rows are asked for.
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(opinionLine("deploy_window")).not.toBeNull();
+    // The answer is what the rows then show.
+    await act(async () => answer({ opinions: { items: [opinion("m2")] } }));
+    expect(opinionLine("deploy_window")).toBeNull();
+    expect(opinionLine("standup_time")).not.toBeNull();
+
+    // A read that fails leaves the rows without the line.
+    await userEvent.click(screen.getByRole("button", { name: "Newest first" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(3));
+    await act(async () => {});
+    expect(opinionLine("standup_time")).not.toBeNull();
+    await act(async () => fail(new Error("no answer")));
+    expect(opinionLine("standup_time")).toBeNull();
   });
 
   it("shows no advice for an answer without the fields", async () => {
@@ -1077,8 +1350,8 @@ describe("a batch of proposals", () => {
       },
     ],
   ])("%s empties the selection and puts the focus on the panel", async (_how, empty) => {
-    // Fails when the focus falls to the page as the selection bar leaves: the count that
-    // takes its place holds no control.
+    // Fails when the focus falls to the page as the selection bar leaves, or lands on the
+    // order toggle the bar brings back.
     await show([P, SECOND]);
     await pick("deploy_window", "standup_time");
     await empty();
@@ -1239,6 +1512,27 @@ describe("a batch of proposals", () => {
     await act(async () => answer({ proposals: [SECOND], total: 1 }));
   });
 
+  it("a selected row the other order does not list leaves the selection", async () => {
+    // Fails when a row ticked while the other end of the queue is read stays selected once
+    // that end's rows replace it, so a batch could name a row that is not on screen.
+    const oldestRead = held();
+    await show([P, SECOND], 140);
+    vi.mocked(api.listProposals).mockImplementationOnce(() => oldestRead.answer);
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    await userEvent.click(within(bar).getByRole("button", { name: "Oldest first" }));
+    await pick("deploy_window", "standup_time");
+    expect(within(bar).getAllByText("2 selected").length).toBeGreaterThan(0);
+    await oldestRead.settle({ proposals: [SECOND, THIRD], total: 140 });
+    // The row both ends list stays selected, among the rows now on screen.
+    expect(within(bar).getAllByText("1 selected").length).toBeGreaterThan(0);
+    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select rollback_rule" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select all 2 on this page" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+    expect(await within(bar).findByText("the oldest 2 of 140 proposals")).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Oldest first" })).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("the open plan has no accessibility violation", async () => {
     // Fails on an unnamed control or list, or a field whose hint is not tied to it.
     readsWhole();
@@ -1262,5 +1556,157 @@ describe("a batch of proposals", () => {
     await userEvent.click(within(accept).getByRole("button", { name: "Accept 2 proposals" }));
     await within(accept).findByText("Accepted 1 of 2");
     expect(await axeViolations(accept)).toEqual([]);
+  });
+});
+
+describe("the review's suite checks", () => {
+  it("are read for the hash the review shows, and sit between the text and the reason", async () => {
+    // Fails when the panel reads for the hash the list served, which an edit since leaves
+    // behind, or is drawn away from the text it is about.
+    const currentHash = "b".repeat(64);
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(COVERED, { content_sha256: currentHash }));
+    await show([COVERED]);
+    const dialog = await open();
+    const panel = await within(dialog).findByRole("region", { name: "Suite checks" });
+    expect(await within(panel).findByText("No regression suite covers this key.")).toBeInTheDocument();
+    expect(vi.mocked(readSuiteResults).mock.calls.map((call) => call.slice(0, 3))).toEqual([
+      [SCOPE, P.memory_key, currentHash],
+    ]);
+    const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(after(within(dialog).getByText("The complete proposal text"), panel)).toBe(true);
+    expect(after(panel, within(dialog).getByRole("textbox", { name: "Reason for rejecting" }))).toBe(true);
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("a failed read of the checks leaves both decisions as they are", async () => {
+    // Fails when the review cannot be decided because its checks could not be read.
+    vi.mocked(readSuiteResults).mockRejectedValueOnce(new api.ApiError({ status: 500, message: "boom" }));
+    await show([COVERED]);
+    const dialog = await open();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't load the suite checks: /);
+    expect(within(dialog).getByRole("button", { name: "Reject" })).not.toHaveAttribute("aria-disabled");
+    const accept = within(dialog).getByRole("button", { name: "Accept reviewed fact" });
+    expect(accept).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(accept);
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
+  });
+
+  it("are not read for a proposal the review could not show", async () => {
+    // Fails when checks are asked for, or drawn, under a text that is not on screen.
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(COVERED, { found: false }));
+    await show([COVERED]);
+    await userEvent.click(screen.getAllByRole("button", { name: P.memory_key })[0]);
+    const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
+    await within(dialog).findByText("This proposal is no longer available. Refresh the list.");
+    expect(within(dialog).queryByRole("region", { name: "Suite checks" })).toBeNull();
+    expect(readSuiteResults).not.toHaveBeenCalled();
+  });
+
+  it("are not read for a row that lists no checks", async () => {
+    // Fails when the review asks for the results of a key the list says no suite covers,
+    // or of a row whose checks the server could not read.
+    await show([P]);
+    const dialog = await open();
+    expect(within(dialog).queryByRole("region", { name: "Suite checks" })).toBeNull();
+    expect(readSuiteResults).not.toHaveBeenCalled();
+  });
+
+  it("a viewer reads the row's state line in the dialog and no panel call is made", async () => {
+    // Fails when a role below admin gets a role line, a refused call or nothing in place
+    // of the state the list served on the row.
+    signIn("viewer");
+    await show([{ ...P, checks: checks({ state: "failed", passed: 3, failed: 1 }) }]);
+    const dialog = await open();
+    const panel = within(dialog).getByRole("region", { name: "Suite checks" });
+    expect(panel).toHaveTextContent(/^Suite checks1 failedSuite finance, revision 5$/);
+    expect(readSuiteResults).not.toHaveBeenCalled();
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+});
+
+describe("the Suite checks column", () => {
+  /** The cells of the row under `key`, by the name of their column. */
+  function cell(key: string, column: string): HTMLElement {
+    const at = screen.getAllByRole("columnheader").findIndex((th) => th.textContent === column);
+    if (at < 0) throw new Error(`no ${column} column`);
+    const row = screen.getByRole("button", { name: key }).closest("tr") as HTMLElement;
+    return within(row).getAllByRole("cell")[at];
+  }
+
+  /** The state Click UI's class names the badge that draws `text` with. */
+  function badgeState(text: string): string {
+    const badge = screen.getByText(text).closest("[class*='typestate']");
+    return /typestate_[a-z]+-([a-z]+)/.exec(badge?.className ?? "")?.[1] ?? "";
+  }
+
+  /** A row under `key` with `state`, or with no checks. */
+  const row = (key: string, state: SuiteChecks | null): MemoryProposal => ({
+    ...P,
+    memory_id: key,
+    memory_key: key,
+    checks: state,
+  });
+
+  // One case per state the server lists. Fails when a state is drawn in other words, as
+  // colour alone, or a pass as a success.
+  it.each([
+    ["satisfied", checks(), "4 of 4 passed", "neutral"],
+    ["failed", checks({ state: "failed", passed: 3, failed: 1 }), "1 failed", "danger"],
+    ["missing with no result set", checks({ state: "missing", passed: 0 }), "No results yet", "warning"],
+    [
+      "missing with a case that could not run",
+      checks({ state: "missing", passed: 3, unavailable: 1 }),
+      "1 could not run",
+      "warning",
+    ],
+    ["outdated", checks({ state: "outdated", passed: 0 }), "Results outdated", "warning"],
+    // A state a later server sends shows under the server's word for it.
+    ["a state this build does not hold", checks({ state: "waived", passed: 0 }), "waived", "neutral"],
+  ])("draws %s", async (_name, state, text, badge) => {
+    await show([row("billing/plans/pro", state)]);
+    expect(cell("billing/plans/pro", "Suite checks")).toHaveTextContent(new RegExp(`^Suite checks${text}$`));
+    expect(badgeState(text)).toBe(badge);
+  });
+
+  it("stands beside Graded runs, and a row no suite covers has an empty cell", async () => {
+    // Fails when the column is drawn elsewhere, has no header, or a key no suite covers
+    // shows a state.
+    await show([row("billing/plans/pro", checks()), row("lesson_deploy", null)]);
+    const headers = screen.getAllByRole("columnheader").map((th) => th.textContent);
+    expect(headers.slice(-3)).toEqual(["Graded runs", "Suite checks", "Written"]);
+    expect(cell("billing/plans/pro", "Graded runs")).toHaveTextContent("4 passed · 0 failed");
+    // The table repeats the column's name in each cell for a narrow screen; nothing follows it.
+    expect(cell("lesson_deploy", "Suite checks")).toHaveTextContent(/^Suite checks$/);
+    expect(await axeViolations(screen.getByRole("table", { name: "Proposals" }))).toEqual([]);
+  });
+
+  it("draws no Suite checks column when no listed row has checks", async () => {
+    // Fails when a namespace with no suite, or a server a release behind, gets a sixth
+    // column of empty cells.
+    const { checks: _none, ...older } = row("standup_time", null);
+    await show([row("lesson_deploy", null), older]);
+    expect(screen.queryByRole("columnheader", { name: "Suite checks" })).toBeNull();
+    signIn("viewer");
+    cleanup();
+    resetNamespaceRoleCache();
+    await show([P]);
+    expect(screen.getAllByRole("columnheader")).toHaveLength(5);
+  });
+
+  it("says the checks are unavailable when the server could not read them", async () => {
+    // Fails when an unread state is drawn as no suite, as a state, or in a badge.
+    await show([row("billing/plans/pro", null), row("lesson_deploy", null)], 2, [
+      "memory.proposals: usage_unread (RuntimeError)",
+      "memory.proposals: checks_unread (RuntimeError)",
+    ]);
+    for (const key of ["billing/plans/pro", "lesson_deploy"]) {
+      const unread = cell(key, "Suite checks");
+      expect(unread).toHaveTextContent(/^Suite checksChecks unavailable$/);
+      expect(unread.querySelector("[class*='typestate']")).toBeNull();
+    }
+    // Another degradation of the answer draws no column.
+    cleanup();
+    await show([row("lesson_deploy", null)], 1, ["memory.proposals: usage_unread (RuntimeError)"]);
+    expect(screen.queryByRole("columnheader", { name: "Suite checks" })).toBeNull();
   });
 });

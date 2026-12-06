@@ -269,7 +269,13 @@ What a client gets with and without a plugin is in
   `claude-desktop`). The cache is in-process and bounded.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token and `namespace` and `agent` from the caller's
-  default workspace; explicit arguments win. `code.*` calls resolve to the code plane
+  default workspace; explicit arguments win. The default workspace is a namespace of the
+  caller's own org, so a call that names another org and no `namespace` (a blank or `-`
+  one names none) gets none: an op whose `namespace` is required fails validation naming
+  it, and one whose `namespace` is optional runs org-wide in that org. A namespace refusal
+  there names the grant to request, never omitting the namespace. A call with no token,
+  on a single-user server, takes the install's namespace whatever org it names, as over
+  HTTP. `code.*` calls resolve to the code plane
   instead, and on the `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
@@ -277,7 +283,9 @@ What a client gets with and without a plugin is in
   over HTTP (`authz.may_act_in_org`). A restricted namespace still refuses every other
   org, platform admins included. `loom_search` takes no `namespace` argument: it
   searches the caller's home namespace and its other memory-kind namespaces, up to the
-  fan-out cap.
+  fan-out cap. Naming another org, it searches the caller's namespaces of that org, the
+  one named after the caller first. When it reaches none there, it is refused with
+  `VALIDATION_FAILED`: it has nothing to search there.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on

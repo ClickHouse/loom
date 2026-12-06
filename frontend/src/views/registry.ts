@@ -8,6 +8,7 @@ import type { View } from "../lib/state";
 export const VIEW_LOADERS: Record<View, () => Promise<unknown>> = {
   memories: () => import("./Recent"),
   recall: () => import("./RecallLab"),
+  "copy-rules": () => import("./CopyRules"),
   profile: () => import("./Profile"),
   knowledge: () => import("./Documents"),
   skills: () => import("./Skills"),
@@ -24,6 +25,7 @@ export const VIEW_LOADERS: Record<View, () => Promise<unknown>> = {
   "admin:health": () => import("./admin/Health"),
   "admin:guardrails": () => import("./admin/Blacklist"),
   "admin:policies": () => import("./admin/Policies"),
+  "admin:suites": () => import("./admin/Suites"),
   "admin:activity": () => import("./admin/Audit"),
   "admin:usage": () => import("./admin/Spending"),
   "admin:agents": () => import("./admin/Agents"),

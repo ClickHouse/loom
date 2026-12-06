@@ -9,6 +9,7 @@ import { patchEntry, readPlace, rememberPlace, type InspectedOwner, type Place }
 export type View =
   | "memories"
   | "recall"
+  | "copy-rules"
   | "profile"
   | "knowledge"
   | "skills"
@@ -25,6 +26,7 @@ export type View =
   | "admin:health"
   | "admin:guardrails"
   | "admin:policies"
+  | "admin:suites"
   | "admin:activity"
   | "admin:usage"
   | "admin:agents"
@@ -34,6 +36,7 @@ export type View =
 export const ALL_VIEWS: View[] = [
   "memories",
   "recall",
+  "copy-rules",
   "profile",
   "knowledge",
   "skills",
@@ -50,6 +53,7 @@ export const ALL_VIEWS: View[] = [
   "admin:health",
   "admin:guardrails",
   "admin:policies",
+  "admin:suites",
   "admin:activity",
   "admin:usage",
   "admin:agents",
@@ -112,8 +116,11 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Runs page also starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs.
   runs: ["run", "agent"],
-  // The skill whose page is open (`?skill=builtin/<name>`) and the tab open on it.
-  skills: ["skill", "tab"],
+  // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
+  // with the revision shown), and the tab open on it.
+  skills: ["skill", "tab", "revision"],
+  // The regression suite whose page is open.
+  "admin:suites": ["suite"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -271,7 +278,7 @@ function linkedAgent(key: string): string {
 
 // The URL keys that name an object of one namespace: a switch drops them. The Runs page's
 // agent filter goes with them: another namespace's list starts on every agent.
-const SWITCH_CLEARS = ["memory", "thread", "doc", "task", "key", "run", "agent", ...HANDOFF_QUERY_KEYS];
+const SWITCH_CLEARS = ["memory", "thread", "doc", "task", "key", "run", "suite", "agent", ...HANDOFF_QUERY_KEYS];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
 // and only the person's own switch of namespace leaves it.
 const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];
@@ -410,6 +417,9 @@ export interface AppState {
   inspectedOwner: InspectedOwner | null;
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
+  /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.
+   *  Optional, with no initial value: one card's hand-off adds nothing to the index chunk. */
+  pendingMemoriesSearch?: string;
   // Header-search document target; Documents.tsx opens its preview dialog.
   pendingDocSourceUri: string | null;
   /** A thread to open on Conversations. */
@@ -526,7 +536,7 @@ export const useStore = create<AppState>((set, get) => ({
   setWhoami: (whoami) => set({ whoami }),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left
-  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?collection=`), and the entry is stamped with the new
+  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`), and the entry is stamped with the new
   // namespace and forgets the memory it remembered, so neither a reload nor Back reopens
   // the old namespace's object here. Any pick leaves a link's unreadable namespace, the
   // namespace the page already shows included.

@@ -15,10 +15,11 @@ from pydantic import ValidationError
 
 from server.identity.api import models_worklist
 from server.identity.api.models_worklist import NamespaceWorklistInput, NamespaceWorklistOutput
-from server.identity.app import namespace_worklist
+from server.identity.app import namespace_validate, namespace_worklist
 from server.memory.app import worklist as worklist_app
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
+from server.memory.domain import trust
 from server.memory.domain.worklist import KINDS
 from server.memory.store import lifecycle
 from server.memory.store import worklist as worklist_store
@@ -50,6 +51,8 @@ def _row(kind: str, n: int, *, total: int = 1, served: int = 0, **kw: Any) -> di
         "source_class": "agent",
         "sensitivity": "normal",
         "updated_at": AT,
+        "verified_by": "",
+        "verified_at": None,
         "served_count": served,
         "served_agents": 1 if served else 0,
         "last_served_at": AT if served else None,
@@ -76,23 +79,38 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The statement orders by served reads across kinds, so the kinds arrive mixed.
+    verified = {"verified_by": "human:alice", "verified_at": AT}
     ranked = [
         _row("proposal", 1, total=2, served=9),
         _row("conflict", 2, total=2, served=5),
+        # A conflicted row whose verification went stale is one row of each kind.
+        _row("stale_verification", 2, total=2, served=5, **verified),
         _row("proposal", 3, total=2),
+        _row("stale_verification", 5, total=2, **verified),
         _row("conflict", 4, total=2),
     ]
     _ch(ranked).install(monkeypatch)
     out = _run()
     table = [k.kind for k in KINDS]
-    assert [k.kind for k in out.kinds] == table == ["conflict", "proposal"]
+    assert [k.kind for k in out.kinds] == table == ["conflict", "proposal", "stale_verification"]
     assert [(i.kind, i.memory_id) for i in out.items] == [
         ("conflict", _id(2)),
         ("conflict", _id(4)),
         ("proposal", _id(1)),
         ("proposal", _id(3)),
+        ("stale_verification", _id(2)),
+        ("stale_verification", _id(5)),
     ]
     assert len({(i.kind, i.memory_id) for i in out.items}) == len(out.items)
+    # Who verified and when are the row's, under any kind; empty and null when never.
+    assert [(i.verified_by, i.verified_at) for i in out.items] == [
+        ("", None),
+        ("", None),
+        ("", None),
+        ("", None),
+        ("human:alice", AT),
+        ("human:alice", AT),
+    ]
     by_kind = {k.kind: k for k in out.kinds}
     assert (by_kind["conflict"].settle_op, by_kind["conflict"].settle_role) == (
         "conflicts.resolve",
@@ -102,6 +120,10 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "memory.proposal_decide",
         "admin",
     )
+    stale = by_kind["stale_verification"]
+    assert (stale.settle_op, stale.settle_role) == ("memory.verify", "writer")
+    # "stale" alone names a stale code link elsewhere: the reason says what went stale.
+    assert "verification" in stale.reason
     # The op a kind names is a registered one that takes the role it names.
     for k in KINDS:
         assert OPERATIONS_BY_NAME[k.settle_op].required_role.name.lower() == k.settle_role
@@ -112,6 +134,23 @@ def test_the_kind_table_and_its_predicates_name_the_same_kinds() -> None:
     sql = worklist_store._statement("")
     for kind, predicate in worklist_store.KIND_SQL.items():
         assert f"if({predicate}, '{kind}', '')" in sql
+        # A predicate that holds an OR of its own is one operand of the filter.
+        assert f"({predicate})" in sql.split("tombstoned_at IS NULL", 1)[1]
+
+
+def test_validate_and_the_worklist_share_one_stale_predicate() -> None:
+    hashes = (
+        "verified_sha256 = '' OR content_sha256 IN ('', '0') OR verified_sha256 != content_sha256"
+    )
+    assert trust.STALE_SQL == f"verified_by != '' AND ({hashes})"
+    kind = worklist_store.KIND_SQL["stale_verification"]
+    assert kind == f"status IN ('active', 'conflicted') AND {trust.STALE_SQL}"
+    check = namespace_validate._CHECKS["stale_verification"][2]
+    assert f"AND {trust.STALE_SQL}" in " ".join(check.split())
+    # Neither module spells a hash column of its own: a second copy of the predicate
+    # would let the two reads disagree on which rows are stale.
+    for module in (worklist_store, namespace_validate):
+        assert "verified_sha256" not in inspect.getsource(module), module.__name__
 
 
 def test_truncated_is_total_over_limit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -152,7 +191,7 @@ def test_the_served_probe_runs_only_when_every_listed_count_is_zero(
     ch = _ch([]).install(monkeypatch)
     out = _run()
     assert (out.items, out.served_recorded) == ([], False)
-    assert [k.total for k in out.kinds] == [0, 0]
+    assert [k.total for k in out.kinds] == [0, 0, 0]
     assert len(ch.statements(PROBE)) == 1
 
 

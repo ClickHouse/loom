@@ -1696,6 +1696,42 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.update", body, **options),
         )
 
+    async def source_worker_claim(
+        self, body: _ops.KnowledgeSourceWorkerClaimBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerClaimOutput:
+        """`knowledge.source.worker.claim`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerClaimOutput",
+            await self._agent.call("knowledge.source.worker.claim", body, **options),
+        )
+
+    async def source_worker_commit(
+        self, body: _ops.KnowledgeSourceWorkerCommitBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerCommitOutput:
+        """`knowledge.source.worker.commit`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerCommitOutput",
+            await self._agent.call("knowledge.source.worker.commit", body, **options),
+        )
+
+    async def source_worker_put(
+        self, body: _ops.KnowledgeSourceWorkerPutBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerPutOutput:
+        """`knowledge.source.worker.put`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerPutOutput",
+            await self._agent.call("knowledge.source.worker.put", body, **options),
+        )
+
+    async def source_worker_stored(
+        self, body: _ops.KnowledgeSourceWorkerStoredBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerStoredOutput:
+        """`knowledge.source.worker.stored`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerStoredOutput",
+            await self._agent.call("knowledge.source.worker.stored", body, **options),
+        )
+
     async def source_worker_accounts(
         self, body: _ops.KnowledgeSourceWorkerAccountsBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerAccountsOutput:
@@ -1732,6 +1768,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_enroll", body, **options),
         )
 
+    async def source_worker_link(
+        self, body: _ops.KnowledgeSourceWorkerLinkBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerLinkOutput:
+        """`knowledge.source.worker_link`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerLinkOutput",
+            await self._agent.call("knowledge.source.worker_link", body, **options),
+        )
+
     async def source_worker_preview(
         self, body: _ops.KnowledgeSourceWorkerPreviewBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerPreviewOutput:
@@ -1759,6 +1804,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_register", body, **options),
         )
 
+    async def source_worker_unlink(
+        self, body: _ops.KnowledgeSourceWorkerUnlinkBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerUnlinkOutput:
+        """`knowledge.source.worker_unlink`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerUnlinkOutput",
+            await self._agent.call("knowledge.source.worker_unlink", body, **options),
+        )
+
     async def suites_get(
         self, body: _ops.KnowledgeSuitesGetBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSuitesGetOutput:
@@ -1784,6 +1838,24 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSuitesPublishOutput",
             await self._agent.call("knowledge.suites.publish", body, **options),
+        )
+
+    async def suites_results(
+        self, body: _ops.KnowledgeSuitesResultsBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesResultsOutput:
+        """`knowledge.suites.results`."""
+        return cast(
+            "_ops.KnowledgeSuitesResultsOutput",
+            await self._agent.call("knowledge.suites.results", body, **options),
+        )
+
+    async def suites_submit_results(
+        self, body: _ops.KnowledgeSuitesSubmitResultsBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesSubmitResultsOutput:
+        """`knowledge.suites.submit_results`."""
+        return cast(
+            "_ops.KnowledgeSuitesSubmitResultsOutput",
+            await self._agent.call("knowledge.suites.submit_results", body, **options),
         )
 
     async def synthesize(
@@ -1966,6 +2038,42 @@ class MemoryOps:
         return cast(
             "_ops.MemoryConsolidateOutput",
             await self._agent.call("memory.consolidate", body, **options),
+        )
+
+    async def copy_rule_delete(
+        self, body: _ops.MemoryCopyRuleDeleteBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleDeleteOutput:
+        """`memory.copy_rule.delete`."""
+        return cast(
+            "_ops.MemoryCopyRuleDeleteOutput",
+            await self._agent.call("memory.copy_rule.delete", body, **options),
+        )
+
+    async def copy_rule_list(
+        self, body: _ops.MemoryCopyRuleListBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleListOutput:
+        """`memory.copy_rule.list`."""
+        return cast(
+            "_ops.MemoryCopyRuleListOutput",
+            await self._agent.call("memory.copy_rule.list", body, **options),
+        )
+
+    async def copy_rule_run(
+        self, body: _ops.MemoryCopyRuleRunBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleRunOutput:
+        """`memory.copy_rule.run`."""
+        return cast(
+            "_ops.MemoryCopyRuleRunOutput",
+            await self._agent.call("memory.copy_rule.run", body, **options),
+        )
+
+    async def copy_rule_set(
+        self, body: _ops.MemoryCopyRuleSetBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleSetOutput:
+        """`memory.copy_rule.set`."""
+        return cast(
+            "_ops.MemoryCopyRuleSetOutput",
+            await self._agent.call("memory.copy_rule.set", body, **options),
         )
 
     async def copy_to(
@@ -3329,6 +3437,14 @@ class SkillOps:
         """`skill.check`."""
         return cast("_ops.SkillCheckOutput", await self._agent.call("skill.check", body, **options))
 
+    async def decide(
+        self, body: _ops.SkillDecideBody | None = None, /, **options: Any
+    ) -> _ops.SkillDecideOutput:
+        """`skill.decide`."""
+        return cast(
+            "_ops.SkillDecideOutput", await self._agent.call("skill.decide", body, **options)
+        )
+
     async def delete(
         self, body: _ops.SkillDeleteBody | None = None, /, **options: Any
     ) -> _ops.SkillDeleteOutput:
@@ -3354,6 +3470,51 @@ class SkillOps:
     ) -> _ops.SkillSaveOutput:
         """`skill.save`."""
         return cast("_ops.SkillSaveOutput", await self._agent.call("skill.save", body, **options))
+
+
+class StewardshipOps:
+    """The `stewardship.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def assign(
+        self, body: _ops.StewardshipAssignBody | None = None, /, **options: Any
+    ) -> _ops.StewardshipAssignOutput:
+        """`stewardship.assign`."""
+        return cast(
+            "_ops.StewardshipAssignOutput",
+            await self._agent.call("stewardship.assign", body, **options),
+        )
+
+    async def get(
+        self, body: _ops.StewardshipGetBody | None = None, /, **options: Any
+    ) -> _ops.StewardshipGetOutput:
+        """`stewardship.get`."""
+        return cast(
+            "_ops.StewardshipGetOutput", await self._agent.call("stewardship.get", body, **options)
+        )
+
+    async def list(
+        self, body: _ops.StewardshipListBody | None = None, /, **options: Any
+    ) -> _ops.StewardshipListOutput:
+        """`stewardship.list`."""
+        return cast(
+            "_ops.StewardshipListOutput",
+            await self._agent.call("stewardship.list", body, **options),
+        )
+
+    async def review(
+        self, body: _ops.StewardshipReviewBody | None = None, /, **options: Any
+    ) -> _ops.StewardshipReviewOutput:
+        """`stewardship.review`."""
+        return cast(
+            "_ops.StewardshipReviewOutput",
+            await self._agent.call("stewardship.review", body, **options),
+        )
 
 
 class TaskOps:
@@ -3837,6 +3998,7 @@ class OpsClient:
         self.search = SearchOps(agent)
         self.session = SessionOps(agent)
         self.skill = SkillOps(agent)
+        self.stewardship = StewardshipOps(agent)
         self.task = TaskOps(agent)
         self.tracker = TrackerOps(agent)
         self.ui = UiOps(agent)

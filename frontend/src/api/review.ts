@@ -1,8 +1,76 @@
-// The Review queue's duplicate, proposal and revision reads and decisions.
+// The Review queue's conflict decisions, and its duplicate, proposal and revision reads and
+// decisions.
 import { LONG_CALL_MS, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
 export type Scope = Pick<Identity, "org" | "namespace">;
+
+// ===== Conflicts (the decisions, and the pairs allowed to differ) =====
+
+export type ResolveDecision = "revise" | "contract" | "allow";
+
+export interface AllowlistRow {
+  memory_key_a: string;
+  memory_key_b: string;
+  allowed_at: string;
+  allowed_by: string;
+  reason: string;
+}
+
+export async function listAllowlist(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: { limit?: number } & RequestOpts = {},
+): Promise<{ rows: AllowlistRow[] }> {
+  return post(
+    "/v1/conflicts.allowlist_list",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      limit: opts.limit || 100,
+    },
+    opts.signal,
+  );
+}
+
+export async function removeAllowlist(
+  id: Pick<Identity, "org" | "namespace">,
+  memory_key_a: string,
+  memory_key_b: string,
+  opts: { reason?: string; removed_by?: string } = {},
+): Promise<{ removed: boolean }> {
+  return post("/v1/conflicts.allowlist_remove", {
+    org: id.org,
+    namespace: id.namespace,
+    memory_key_a,
+    memory_key_b,
+    reason: opts.reason ?? "",
+    removed_by: opts.removed_by ?? "",
+  });
+}
+
+export async function resolveConflict(
+  id: Pick<Identity, "org" | "namespace">,
+  memory_id: string,
+  decision: ResolveDecision,
+  opts: { peer_id?: string; reason?: string; resolved_by?: string } = {},
+): Promise<{
+  resolved: boolean;
+  affected_memory_ids: string[];
+  /** The namespace's conflicted count after the writes; absent from a server a release
+   *  behind, null when nothing was resolved. */
+  total?: number | null;
+}> {
+  const body: Record<string, unknown> = {
+    org: id.org,
+    namespace: id.namespace,
+    memory_id,
+    decision,
+    reason: opts.reason ?? "",
+    resolved_by: opts.resolved_by ?? "",
+  };
+  if (opts.peer_id) body["peer_id"] = opts.peer_id;
+  return post("/v1/conflicts.resolve", body);
+}
 
 // ===== Duplicate memories (the dedup worker's pairs) =====
 
@@ -186,6 +254,23 @@ export interface MemoryProposal {
   advice_reasons?: ProposalAdviceReason[];
   /** The facts it contradicted while on trial: accepted, it waits in Conflicts. */
   conflict_with?: string[];
+  /** The state of the regression suite that covers the key, for this content. Null when no
+   *  suite covers the key or the server could not read the checks; absent from a server a
+   *  release behind. */
+  checks?: SuiteChecks | null;
+}
+
+/** `server/memory/api/models_proposals.py::ProposalChecks`: the covering suite, its current
+ *  revision, the state of the proposal's content under it, and the deciding result set's
+ *  cases by outcome. */
+export interface SuiteChecks {
+  suite: string;
+  revision: number;
+  /** `satisfied`, `failed`, `missing` or `outdated`; a later server may send another word. */
+  state: string;
+  passed: number;
+  failed: number;
+  unavailable: number;
 }
 
 /** One key's outcome, the fields of
@@ -204,16 +289,20 @@ export interface ProposalDecision {
   memory_id?: string;
 }
 
-/** How many proposals the Review queue asks for, newest first. */
+/** How many proposals the Review queue asks for, from one end of the queue. */
 export const PROPOSAL_LIST_LIMIT = 100;
 
-/** POST /v1/memory.proposals: the newest pending proposals, or with `keys` only those under
- *  these keys. A server a release behind lists every proposal and names `memory_keys` in
- *  `ignored_args`. */
+/** The end of the queue a proposal list starts from. */
+export type ProposalOrder = "newest" | "oldest";
+
+/** POST /v1/memory.proposals: the newest pending proposals, with `order: "oldest"` the ones
+ *  that waited longest, or with `keys` only those under these keys. A server a release
+ *  behind lists every proposal newest first and names `memory_keys` and `order` in
+ *  `ignored_args`. `degraded` names what the server could not read for this answer. */
 export async function listProposals(
   id: Scope,
-  opts: RequestOpts & { keys?: string[] } = {},
-): Promise<{ proposals: MemoryProposal[]; total: number; ignored_args?: string[] }> {
+  opts: RequestOpts & { keys?: string[]; order?: ProposalOrder } = {},
+): Promise<{ proposals: MemoryProposal[]; total: number; ignored_args?: string[]; degraded?: string[] }> {
   return post(
     "/v1/memory.proposals",
     {
@@ -221,6 +310,8 @@ export async function listProposals(
       namespace: id.namespace,
       limit: PROPOSAL_LIST_LIMIT,
       ...(opts.keys ? { memory_keys: opts.keys } : {}),
+      // The default order is sent as no field, which every server lists the same.
+      ...(opts.order === "oldest" ? { order: opts.order } : {}),
     },
     opts.signal,
   );

@@ -17,7 +17,7 @@ Report whether a skill folder passes the package rules (not whether its text is 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `namespace` | `str` | required | The namespace the folder is checked for. |
 | `files` | `list[SkillFile]` | required | Every file of the folder: `SKILL.md` at the root and the text files beside it. |
 
 | Output field | Type | Meaning |
@@ -31,6 +31,33 @@ Report whether a skill folder passes the package rules (not whether its text is 
 | `bytes` | `int` | The package's size in UTF-8 bytes. |
 | `file_count` | `int` | How many files the package holds. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the text names in code spans, each at its first mention; empty for a package over its byte or file limit, whose text is not read. |
+
+## `skill.decide`
+
+Publish or reject a revision of a namespace's skill, or archive the skill.
+
+`POST /v1/skill.decide` · MCP `loom_skill_decide` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required | The skill's name, as `skill.list` answers it. |
+| `decision` | `Literal['publish', 'reject', 'archive']` | required | `publish` or `reject` a revision, or `archive` the skill. |
+| `revision` | `int` | `0` | The revision to publish or reject; left at 0 (the default) to archive. |
+| `approved_sha256` | `str` | `''` | To publish: the `content_sha256` of the revision as the caller read it. |
+| `note` | `str` | `''` | Why: required to reject, optional to archive, not taken to publish; at most 500 characters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `namespace` | `str` | The namespace that holds the skill. |
+| `name` | `str` | The skill's name. |
+| `decision` | `Literal['publish', 'reject', 'archive']` | The decision asked. |
+| `revision` | `int` | The revision decided: the one named, or the one an archive stopped serving; 0 for an archive of a skill that was archived before. |
+| `content_sha256` | `str` | The hash of that revision's files; empty when `revision` is 0. |
+| `state` | `Literal['published', 'unpublished', 'archived']` | The skill's state after the call: `published`, `unpublished` or `archived`. |
+| `revision_state` | `Literal['', 'draft', 'published', 'rejected', 'superseded', 'withdrawn']` | The state of `revision` after the call; empty when `revision` is 0. |
+| `published_revision` | `int` | The served revision's number after the call; 0 when none is served. |
 
 ## `skill.delete`
 
@@ -77,6 +104,7 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `description` | `str` | The frontmatter's `description`. |
 | `frontmatter` | `dict[str, Any]` | The mapping the frontmatter of `SKILL.md` loads to. |
 | `notice` | `str` | What to know before reading the text: for a built-in, the server's version and how this server serves the skill (`mentor.guide`, the MCP skills extension, or not at all while `mcp_skills_enabled` is off), never what a client loaded. |
+| `binding` | `SkillBinding` | What `{{loom.skill_namespace}}` means for this caller, as `{namespace, writable}`. |
 | `content` | `str` | `SKILL.md`, as stored. |
 | `files` | `list[SkillFileEntry]` | Every other file of the skill, by path, each as `{path, bytes, sha256, text}`; with `path`, that file alone. |
 | `origin` | `SkillOrigin` | Where the files come from, as `source: {repo, path, commit}`; for a built-in, its tracked path at the serving build's commit, with `repo` empty. |
@@ -88,10 +116,12 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `unserved_content` | `str` | `SKILL.md` of a revision that is not published. |
 | `unserved_files` | `list[SkillFileEntry]` | The other files of a revision that is not published, as `files` lists them. |
 | `author` | `str` | The actor that saved the answered revision; empty when sign-in is off. |
+| `approved_by` | `str` | The actor that published the answered revision; empty unless it is the published one. |
+| `published_at` | `datetime \| None` | When the answered revision was published; None unless it is the published one. |
 | `contributors` | `list[str]` | Everyone who saved part of the answered revision's unpublished text: each saver's subject and the principal that created its token. |
-| `open_draft` | `SkillOpenDraft \| None` | The latest revision when no decision names it; None when the skill has no open draft. |
+| `open_draft` | `SkillOpenDraft \| None` | The latest revision when no decision names it; None when the skill has no open draft, and for a caller who may not write to the namespace. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the answered revision named when it was saved, against this build's registry. |
-| `history` | `list[SkillHistoryEntry]` | With `history`, every act recorded on the skill, oldest first. |
+| `history` | `list[SkillHistoryEntry]` | With `history`, every act recorded on the skill, oldest first, each decision with its note; empty for a caller who may not write to the namespace. |
 
 ## `skill.list`
 

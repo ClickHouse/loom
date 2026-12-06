@@ -327,9 +327,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`retrieval_defaults` ({search_mode, top_k, auto_touch, "
         "include_tags, bodies, reinforcement_weight}) sets what a search "
         "that leaves those fields unset runs on this namespace; an "
-        "explicit field on the call always wins. `curator_mode` (`off` or "
-        "`findings`) records whether the curator's scheduled pass reads "
-        "the namespace; a person's own namespace takes only `off`."
+        "explicit field on the call always wins. `curator_mode` (`off`, "
+        "`findings` or `assist`) records whether the curator's scheduled "
+        "pass reads the namespace; under `assist` the pass also sends the "
+        "namespace's guide and the text of its pending shared-scope "
+        "proposals not marked `high` to the deployment's model provider. "
+        "A person's own namespace takes only `off`."
     ),
     "namespace.list": (
         "Enumerate every namespace the caller can see (own + granted + "
@@ -512,6 +515,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "later edit shows it as `stale` until re-verified. Address by "
         "memory_id, or namespace + memory_key. Returns verification state "
         "human | process | stale | none."
+    ),
+    "stewardship.review": (
+        "Record the signed-in person's review of a memory under stewardship: "
+        "`confirmed`, `correction_requested` or `needs_evidence`. Call it only "
+        "when the user read the content in this conversation and said so — "
+        "never on your own judgement. For an item under stewardship use it "
+        "instead of memory.verify: a confirm also verifies the memory and sets "
+        "the next review date; the other two results remove its verification "
+        "and change no value. Send if_match_sha256, the content_sha256 "
+        "memory.get returned with the text the user read. A 409 means the "
+        "content changed: read it again, show the current text and ask again, "
+        "never resend the returned hash unseen. A service account is refused."
     ),
     "memory.for_file": (
         "What Loom knows about ONE file, shaped for the moment before an edit: "
@@ -923,8 +938,36 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "passes for a person to review, `reject` = at the fail limit. "
         "`advice` is `ready` with `accept` emptied by a blocker, and "
         "`advice_reasons` says why: advice, not a decision. "
+        "Each proposal lists the state of its regression suite's checks "
+        "(`checks`), when a suite covers its key. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
+        "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
+    ),
+    "memory.copy_rule.list": (
+        "List the namespace's copy rules: saved criteria for copying memories "
+        "into it from another namespace of the org. Each carries its source "
+        "(`from_namespace`), `conditions`, `owner`, `revision` and whether it "
+        "is `enabled`; `readable: false` marks conditions this server cannot "
+        "evaluate. `rule_id` reads one. Only a person saves or deletes a rule."
+    ),
+    "memory.copy_rule.run": (
+        "Preview what a copy rule (`rule_id`, from memory.copy_rule.list) would "
+        "propose into this namespace; by default nothing is written. Counts "
+        "every source memory the rule selects: `would_apply` (would be "
+        "proposed), `already_copied`, `noop` and `refused`, with `reasons` "
+        "counting each cause. `rows` lists up to `limit` of them by key with "
+        "`status` and `reason`: `collision` = another memory holds the key; "
+        "`removed` / `rejected` = a person deleted or rejected this copy; "
+        "`pending` = awaiting review; `diverged` = the source or the copy "
+        "changed since it was copied; `deferred` = waits for room under the "
+        "rule's 25 undecided proposals; `stopped_matching` = a copy whose "
+        "source the rule no longer selects. "
+        "`truncated` = more than 1000 matched. No memory text is returned. "
+        "Needs read access to the rule's source namespace. "
+        "`dry_run: false` writes each new match as a proposal (`applied`) for "
+        "another administrator to decide: it needs the rule owner's token, an "
+        "enabled rule and `revision`, the revision previewed."
     ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject one pending proposal "
@@ -940,7 +983,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on, the memory_keys it wrote, how many memories it recalled and "
         "observed, and what its model turns cost. `over_budget` names a budget "
         "the run has gone past. Use it to resume or audit a previous execution "
-        "before repeating its work."
+        "before repeating its work; run.reliance lists what the run read, by revision."
     ),
     "procedure.record_run": (
         "Report one execution of a procedure so loom can learn which path "
@@ -1398,15 +1441,24 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "unexecuted, and `unlinked`: the ones no coverage run measured and "
         "no call chain links a test to. The one test file named after a "
         "Python module you changed carries `named_for` and comes ahead of "
-        "the call-chain rows. At most four leads (a chain through other "
-        "definitions, a `test_map` row, a neighbour) are named, and "
-        "`tests_unnamed` is a lower bound on the rest. `obligations` is true while `tests` "
-        "or `untested` is non-empty: run the tests; write a test for the "
-        "untested rows or say why not. A green `stem_partner`, `test_map` or "
-        "`file_neighbor` test is about the file and may not run the changed "
-        "code. `unlinked` is not proof that no test runs a definition (tests "
-        "reach code through fixtures and entry points the graph has no edge "
-        "for): read it as 'the index cannot say'."
+        "the call-chain rows. At most four leads (a `static_call` row whose "
+        "test uses no touched definition, itself or through a test helper, "
+        "a `test_map` row, a neighbour) are named, and `tests_unnamed` is a "
+        "lower bound on the rest. Each row says `must_run`: true for a "
+        "changed test, a measured one, a test that uses a touched definition "
+        "itself or through a test helper (a fixture, a builder), and the "
+        "named file, listed first and never cut as leads (`must_run_total` "
+        "counts them); false for a test that reaches the change only through "
+        "another definition, not a test helper (a longer chain, a call of an "
+        "enclosing function, an override or a subclass) and for any other "
+        "`stem_partner`, `test_map` or `file_neighbor` row, which may not "
+        "run the changed code. "
+        "`obligations` is true while `tests` or `untested` is non-empty, "
+        "whatever each row's `must_run`: run the tests; write a test for the "
+        "untested rows or say why not. `unlinked` is not proof that no test "
+        "runs a definition (tests reach code through fixtures and entry "
+        "points the graph has no edge for): read it as 'the index cannot "
+        "say'."
     ),
     "code.trace": (
         "Paste a stack trace / fatal-log backtrace / sanitizer report and "
@@ -1957,8 +2009,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.worklist": (
         "The live memories of a namespace that wait for a person's decision, read-only, "
-        "by kind (conflicts, then proposals), each kind's most served key first. Items "
-        "name the row and its served reads over `window_days`, never its value; a kind "
+        "by kind (conflicts, proposals, then rows whose verification went stale), each "
+        "kind's most served key first. Items name the row, who verified it and its served "
+        "reads over `window_days`, never its value; a kind "
         "gives its total, why its rows wait, and the op and role that settle them "
         "(`settle_op`, `settle_role`). `served_recorded: false`: the namespace recorded no "
         "served read, so the order is by last write."
@@ -2344,11 +2397,12 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # offers no limit and sends the reader to each kind's count.
     "namespace.worklist": (
         "The live memories of a namespace that wait for a person's decision, read-only, "
-        "by kind (conflicts, then proposals): each kind's `total`, why its rows wait and "
-        "the role that settles them (`settle_role`), then at most five of its rows, the "
-        "most served key first. A kind is listed whole only when its `truncated` is false. "
-        "Items name the row and its key's served reads over `window_days`, never its "
-        "value. `served_recorded: false`: the namespace recorded no served read, so the "
+        "by kind (conflicts, proposals, then rows whose verification went stale): each "
+        "kind's `total`, why its rows wait and the role that settles them (`settle_role`), "
+        "then at most five of its rows, the most served key first. A kind is listed whole "
+        "only when its `truncated` is false. Items name the row, who verified it and its "
+        "key's served reads over `window_days`, never its value. "
+        "`served_recorded: false`: the namespace recorded no served read, so the "
         "order is by last write; it does not say that nothing was read."
     ),
     "namespace.guide_get": (

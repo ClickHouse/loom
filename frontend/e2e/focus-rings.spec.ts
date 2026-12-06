@@ -315,6 +315,7 @@ const TAB = '[role="tab"]';
 const ROUTE_TARGETS: Record<string, string[]> = {
   "/memories": [ROW, TAB],
   "/recall": [TAB],
+  "/copy-rules": [TAB],
   "/settings": [TAB],
   "/library": [ROW],
   "/skills": [ROW],
@@ -323,6 +324,7 @@ const ROUTE_TARGETS: Record<string, string[]> = {
   "/runs": [ROW],
   "/tasks": [".tq-row", '[data-nav^="group:"]'],
   "/admin/health": [TAB],
+  "/admin/suites": [ROW],
   "/admin/activity": [TAB],
 };
 

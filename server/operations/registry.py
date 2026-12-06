@@ -37,6 +37,7 @@ from server.knowledge.api import ops_knowledge as knowledge
 from server.knowledge.api import ops_query_history as query_history
 from server.knowledge.api import ops_source_live as knowledge_source_live
 from server.knowledge.api import ops_source_push as knowledge_source_push
+from server.knowledge.api import ops_source_worker as knowledge_source_worker
 from server.knowledge.api import ops_sources as knowledge_sources
 from server.knowledge.api import ops_suites as knowledge_suites
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
@@ -46,6 +47,7 @@ from server.memory.api import ops_calibration as calibration
 from server.memory.api import ops_conflicts as conflicts
 from server.memory.api import ops_context as context
 from server.memory.api import ops_context_offload as context_offload
+from server.memory.api import ops_copy_rules as copy_rules
 from server.memory.api import ops_curator as curator
 from server.memory.api import ops_decision as decision
 from server.memory.api import ops_demonstrate as demonstrate
@@ -59,6 +61,7 @@ from server.memory.api import ops_procedure as procedure
 from server.memory.api import ops_profile as profile
 from server.memory.api import ops_records as memory_records
 from server.memory.api import ops_session_brief as session_brief
+from server.memory.api import ops_stewardship as stewardship
 from server.memory.api import ops_webhook as webhook
 from server.memory.api import ops_working_memory as working_memory
 from server.operations.base import Operation
@@ -72,6 +75,7 @@ _OPERATION_MODULES = (
     memory_brief,
     memory_records,
     knowledge,
+    knowledge_source_worker,
     knowledge_sources,
     knowledge_source_live,
     knowledge_worker_setup,
@@ -84,6 +88,7 @@ _OPERATION_MODULES = (
     conversations,
     context,
     context_offload,
+    copy_rules,
     learnings,
     blacklist,
     webhook,
@@ -121,6 +126,7 @@ _OPERATION_MODULES = (
     ui,
     curator,
     skills,
+    stewardship,
     knowledge_suites,
 )
 

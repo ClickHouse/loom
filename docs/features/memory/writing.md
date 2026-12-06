@@ -187,7 +187,7 @@ key then answers `conflict_verdict: "conflict"`, `peers[0].memory_key:
 | `memory.delete`       | Writes a tombstone, looking past the caller's identity for the key (`found=false` when no live row exists). `memory.delete_version` instead reads only the caller's exact identity (a concrete agent) and, under the key's write lock, deletes only the version it names, else `tombstoned=false, reason="version_changed"`. Consolidated summaries lose the row: retired when no source survives, else `conflicted`. Permanent refusal blocks restoration and later intake of the removed content. |
 | `memory.move`         | Renames a key, carrying value, type, tags, entities, validity and provenance. The source becomes a redirect (`canonical_key`, `follow=true`) or, with `keep_redirect=false`, a tombstone. See [optimize a namespace](../../guides/optimize-namespace.md).                                                                                                                                                                                                                                           |
 | `memory.lock`         | `read_only` refuses value, expiry and deletion changes; `no_delete` refuses tombstone, redact, clear and consolidation. Both refuse `memory.reject` (423 `LOCKED`); a negative-outcome quarantine leaves a locked row as it is, while its negatives keep counting. A writer may lock or tighten (`until`, `ttl_seconds`); `memory.unlock` is admin. `locked=false, reason="not_found"` is not a lock.                                                                                               |
-| `memory.apply`        | A `target` (keys, a filter or a search; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default. Each row goes through the single-row path; refusals come back as `refused` rows. Refuses `agent="*"`.                                                                                                                                                                                                            |
+| `memory.apply`        | A `target` (keys, a filter or a search; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default. Each row goes through the single-row path; refusals come back as `refused` rows. Refuses `agent="*"`, and an unknown key inside `target` or an action block with 422 `VALIDATION_FAILED` naming its path ([unknown fields](../../reference/http-api.md#unknown-and-removed-fields)).                             |
 
 ## Provenance fields
 
@@ -354,6 +354,12 @@ each. A run in the proposal's namespace counts toward its trial when it names th
 proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
 
+A copy rule's run writes proposals too: each memory the rule newly selects is stored in the
+rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whose
+`source_trace` is `copy_rule:<rule_id>@<revision>`. It is listed and decided like any
+other proposal, and the owner cannot accept it. See
+[copy rules](../namespaces-and-sharing.md#run-a-rule).
+
 `memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
 after its commit, and the `memory.set` of a key with no live row can answer before that: its
 proposal is listed once it is published
@@ -370,6 +376,13 @@ proposal. A token narrowed below the namespace (`read_scope`) gets in `conflict_
 the ids of rows inside its read scope, and its graded counts, `last_graded_at` and `ready`
 come from the runs inside that scope alone. A `high` row lists no `content_sha256`: its
 hash comes with its value from `memory.get_by_id`.
+
+The listing starts from the newest proposal. `order="oldest"`
+(`loom call memory.proposals order=oldest`) starts it from the proposal that waited longest,
+by when each was first written, so `limit` and the scan cap (`memory_proposals_scan_cap`)
+keep the oldest rows in place of the newest. `total` and `count_only` answer the same number
+in either order. A server a release behind lists the newest first and names `order` in
+`ignored_args`.
 
 Each listed proposal carries `advice` and `advice_reasons`. `advice` is `ready` with
 `accept` emptied by a blocker; `reject` comes only from the policy's fail limit, and no
@@ -400,6 +413,14 @@ also after a rejection, keeps that date, and a key deleted and proposed again st
 one. The reasons come from the fields the answer serves its caller: a token narrowed below
 the namespace reads no `contradicts_fact` for a conflict outside its read scope.
 `count_only` computes no advice.
+
+Each listed proposal whose key a [regression suite](../regression-suites.md) covers also
+carries `checks`: the suite, its current revision, the state of the row's stored content
+(`satisfied`, `failed`, `missing` or `outdated`) and the deciding result set's cases by
+outcome, as [`knowledge.suites.results`](../regression-suites.md#read-the-results-of-a-proposal)
+answers them for that key and hash. `checks` is null for a key no suite covers, for a
+token narrowed below the namespace, and when the checks could not be read, which the
+answer's `degraded` names as `checks_unread`.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
@@ -569,9 +590,38 @@ other keys of the call are decided, and the proposal leaves the list once it is 
 call answers 422 with `reason: "forgotten"` and writes no row of the batch.
 
 The same batch sent again answers `not_proposed` for each key it decided and writes
-nothing. When a row of the batch changes between the call's read and its write, the call
-answers 503 `ADMISSION_CONTENDED` and writes no row of the batch; the retry answers each
-key. One call's decisions are one insert into the audit log.
+nothing; a decided key that still holds a pending proposal of other text answers
+`changed`, because the hash names none of what is left. When a row of the batch changes
+between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
+writes no row of the batch; the retry answers each key. One call's decisions are one
+insert into the audit log.
+
+### The labelled proposal set
+
+`tests/fixtures/proposal_triage_set.json` holds a set of pending proposals and the `code`
+each one's decision answers, so a change to the decide path is checked with no reviewer
+and no model. Each case is one key: the writes that put it in the queue, the decision a
+script sends for it, and the code of that call, of the same call sent again and of the
+call after a correction. The cases are a plan made before the writer proposes other
+text, a rejection sent with the hash of another text, two pending proposals of one key
+with one text and with two, a text that gains a zero-width space after the plan, an
+acceptance by the proposer and one by a service account (refused whole with 403
+`AUTH_INSUFFICIENT`), a value an earlier deletion refuses, a `high` row decided from the
+list and from its full read, and a proposal written with no token on a server that
+requires none. Three decisions are corrected with ordinary writes: the writer deletes an
+accepted fact and a proposal whose value is refused (`memory.delete`), and proposes a
+rejected key again.
+
+`tests/integration/test_proposal_triage_set.py` decides the set over HTTP against a
+running server, once as batches, one `memory.proposal_decide` per reviewer and decision,
+and once one key per call. It fails when an answer differs from its label, when a decided
+key does not hold the status of its decision, or when the batches take as many calls,
+and it prints the calls each route made, the keys each decide call decided and the
+undecided keys by code. Against a server that requires a token it leaves out the case
+written with no token and prints which case it left out. It counts calls and undecided
+keys: it does not measure a reviewer's time or whether a decision was right.
+`tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
+no case.
 
 ## Facts that need a second look
 
@@ -619,6 +669,44 @@ all pins share. The same report lists the candidates:
   namespace where no fact has a `used` label the list answers
   `unavailable: "no_usage_labels"` and names no pin: nothing there says which pins are
   used.
+
+### A model's opinion on a proposal
+
+A namespace whose curator mode is `assist` also gets a model's opinion on each pending
+proposal: whether the fact fits the namespace's guide (`fits`, `does_not_fit` or
+`unclear`) and why (`in_scope`, `outside_scope`, `not_durable`, `sensitive` or
+`unclear`). The scheduled pass asks once for each content of a proposal and each
+revision of the guide, and `curator.status` serves the answers in its `opinions`
+section, with how many pending proposals have one in `proposals.with_opinion`.
+
+In this mode the curator sends content of this namespace to the deployment's model
+provider: the namespace's guide and the text of each pending proposal of its shared
+scope that is not marked `high`, cut to 2,000 characters. A namespace with no guide gets
+no opinion.
+
+An opinion is for the person who reviews the proposal. It accepts and rejects nothing,
+and the `advice` of `memory.proposals` does not read it. An opinion on a proposal that
+was edited since is not served.
+
+```console
+$ loom curator status --namespace support
+curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
+model: ok; the model answered; 2 calls, $0.0004
+proposals: 2 pending, oldest 3 days; 2 filed and 0 decided in the last 7 days
+opinions: 2
+  Fits the guide (The guide covers it): refund-window
+  Does not fit the guide (True for a moment, a task or one person only): lunch-order
+```
+
+The calls are the namespace's spend, under the operation `worker.curator`, and stop at
+`LOOM_CURATOR_CAP_SHARE` of its daily cost cap
+([the model step](../../architecture/curator.md#the-model-step)). When no opinion was
+given, the `setup` list of `curator.status` says which prerequisite is not met and who
+can change it ([what the curator needs](../../architecture/curator.md#what-the-curator-needs)),
+and its `budget` section says what the curator spent of its share. In the dashboard an
+admin reads an opinion on the proposal's row of the **Review queue**'s **Proposals** tab
+and in its review.
 
 [Curator status](../../architecture/curator.md) describes what each section reads, its
 bounds and its codes. In the dashboard the same findings are on the **Review queue**'s

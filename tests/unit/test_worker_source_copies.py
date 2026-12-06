@@ -191,6 +191,7 @@ class _World:
             worker=lambda worker: self.worker if worker == _WORKER else None,
             worker_approval=self._approval,
             fence_delivery=AsyncMock(),
+            owner_standing=connected_accounts.worker_owner_standing,
         )
         w = source_sync_worker
         monkeypatch.setattr(w, "current_directory", lambda: self.directory)
@@ -1027,7 +1028,7 @@ async def test_worker_copies_take_their_turn_past_the_document_bound(monkeypatch
     copied = dataclasses.replace(native, source_id=str(uuid4()))
     turned: list[str] = []
 
-    async def one(src, state, run, result):
+    async def one(src, run, result):
         turned.append(src.source_id)
 
     monkeypatch.setattr(source_sync, "_sync_one", one)
