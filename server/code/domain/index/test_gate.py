@@ -125,9 +125,9 @@ _TEARDOWN_RE = re.compile(
 def is_teardown(qualified_name: str) -> bool:
     """Whether a definition tears an object or a test down, by the rule of its language: a
     C++ destructor or a C# finalizer (`~Name`), Python's `__del__`, and a test framework's
-    teardown hook (`tearDown`, `TearDown`, `tearDownClass`, `tearDownAfterClass`,
-    `teardown_method`, `asyncTearDown`, and shell's `oneTimeTearDown` and `teardown_file`),
-    by its whole name."""
+    teardown hook (`tearDown`, `asyncTearDown`, `TearDown`, `TearDownTestSuite`,
+    `tearDownClass`, `tearDownAfterClass`, `teardown_method`, and shell's `oneTimeTearDown`
+    and `teardown_file`), by its whole name."""
     name = re.split(r"::|\.", qualified_name or "")[-1]
     return bool(_TEARDOWN_RE.fullmatch(name))
 

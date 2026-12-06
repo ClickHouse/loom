@@ -270,3 +270,23 @@ async def test_a_teardown_named_node_with_a_call_in_a_test_body_is_that_test(int
     [row] = out.tests
     assert row["must_run"] is True
     assert row["evidence"] == "Split::x::check reaches the change in 1 hop(s)"
+
+
+async def test_a_teardowns_call_of_a_helper_leaves_it_a_teardown(intel) -> None:
+    """Only a node's direct uses of the change decide whether it is a teardown: a fixture's
+    `TearDown` that calls the changed function, and whose call of a helper of the change no
+    parser row holds (a member initialiser the compiler tier gives to it), is a lead."""
+    repo = _TeardownRepo()
+    path = "src/tests/gtest_fx.cpp"
+    repo.callers = {
+        "sA": [
+            _at(_edge("d1", "sA", "Fx::TearDown", path), 4),
+            _at(_edge("h", "sA", "makeCtx", "src/ctx.cpp"), 3),
+        ],
+        "h": [_at(_edge("d1", "h", "Fx::TearDown", path), 9)],
+    }
+    repo.parser = [_parser("p1", "Fx::TearDown", path, 2, 6, "function")]
+    out = await _gate(intel, repo, diff=_DIFF, depth=2)
+    rows = {t["test_path"]: t for t in out.tests}
+    assert rows[path]["must_run"] is False
+    assert out.must_run_total == 0

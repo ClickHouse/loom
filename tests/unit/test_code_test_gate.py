@@ -234,8 +234,8 @@ def _gate_row(path: str, why: str, must_run: bool) -> dict[str, Any]:
 def test_run_first_lists_only_tests_tied_to_the_change_in_the_gates_order() -> None:
     """A case's script and its expected output are one test, as are the files of one run
     command, under the stronger row; only a test that holds a `must_run` row is listed, at
-    most `RUN_FIRST`, and the leads it leaves out are counted, the gate's cut leads and the
-    rows it did not return among them."""
+    most `RUN_FIRST`, and the other rows it leaves out are counted, the gate's cut leads and
+    the rows it did not return among them."""
     rows = [
         _gate_row("tests/cases/a.expected", "changed_test", True),
         {**_gate_row("tests/cases/a.sh", "changed_test", True), "run": "sh tests/cases/a.sh"},
@@ -264,7 +264,7 @@ def test_run_first_lists_only_tests_tied_to_the_change_in_the_gates_order() -> N
     ]
     # a test of one file names no `test_paths`
     assert "test_paths" not in out["tests"][1] and out["tests"][1]["run_unknown"]
-    # 5 of the 9 rows are listed; 4 leads and the 3 cut ones are left out
+    # 5 of the 9 rows are listed; 4 other rows and the 3 cut leads are left out
     assert (out["must_run_left_out"], out["others_left_out"]) == (0, 7)
     assert (
         out["note"]

@@ -788,14 +788,14 @@ test reaches the change only through another definition says `false`: a test hel
 of two or more calls, a call of the function a touched nested function is defined in (which
 need not run the nested one), or an override or a subclass, as a test double is. So does one
 whose only use of the change is a teardown: a destructor (`~Name` in C++), Python's
-`__del__` or a test framework's teardown hook (`tearDown`, `TearDown`, `tearDownClass`,
-`tearDownAfterClass`, `teardown_method`), matched by its whole name. A teardown runs under
-every test of its class, so its use of the change points at no one test to run first. In a
-shell test, shunit2's `tearDown` and `oneTimeTearDown` and bats' `teardown` and
-`teardown_file` match by name too. The other `stem_partner` rows, and the `test_map` and
-`file_neighbor` rows, say `false` too. Those rows may not run the changed code, and a caller
-with a budget can leave them out. A coverage run or a changed test file makes a row `true`
-whatever the call chains say.
+`__del__` or a test framework's teardown hook (`tearDown`, `asyncTearDown`, `TearDown`,
+`TearDownTestSuite`, `tearDownClass`, `tearDownAfterClass`, `teardown_method`), matched by
+its whole name. A teardown runs under every test of its class, so its use of the change
+points at no one test to run first. In a shell test, shunit2's `tearDown` and
+`oneTimeTearDown` and bats' `teardown` and `teardown_file` match by name too. The other
+`stem_partner` rows, and the `test_map` and `file_neighbor` rows, say `false` too. Those
+rows may not run the changed code, and a caller with a budget can leave them out. A coverage
+run or a changed test file makes a row `true` whatever the call chains say.
 
 The compiler tier gives a C++ call to the nearest definition before its line, so a test
 macro that declares a class, its destructor and its test body on one line, as GoogleTest's
@@ -807,8 +807,8 @@ definition that is no teardown (the test body) is that definition's, and the row
 and the test stays a test.
 
 A review brief names the first five `must_run` tests of this list, one per test, in its
-`tests` section's `run_first` row, and counts the leads it leaves out ([review
-briefs](history-and-prs.md#review-briefs-and-conventions)).
+`tests` section's `run_first` row, and counts the `must_run` and the other test files it
+leaves out ([review briefs](history-and-prs.md#review-briefs-and-conventions)).
 
 The gate reads a test file (one under a test directory such as `tests/`, `test/` or `spec/`,
 or a test-named file such as `foo_test.go`) as a test, except a definition there that other

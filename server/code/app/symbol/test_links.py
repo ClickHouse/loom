@@ -63,9 +63,9 @@ class Links:
     # the nested one. `callees` lists the other reached nodes a node calls or takes as a
     # fixture, so a reader can tell a test helper from a test (`test_gate.use_nodes`). A
     # test node named as a teardown (`test_gate.is_teardown`) says `teardown` when the
-    # parser tier holds its uses in a teardown too, names the definition that holds them in
-    # `caller` when that is no teardown, and says neither when no parser row holds a use
-    # (`_teardowns`).
+    # parser tier holds its direct uses in a teardown too, names the definition that holds
+    # them in `caller` when that is no teardown, and says neither when no parser row holds a
+    # use (`_teardowns`).
     impacted: dict[str, dict[str, Any]] = field(default_factory=dict)
     # True when a hop's read hit its row limit, or the coverage rows read were cut
     capped: bool = False
@@ -176,8 +176,8 @@ async def _walk(
     """Reverse edges from the seeds, depth <= 3. Every reached node remembers which touched
     symbols it reaches (`roots`), so a test is credited to the definitions it links to,
     and the chain of calls that links it to one when there is one (`_chain_step`).
-    Returns (impacted, capped, the lines of the uses of reached definitions by the test
-    nodes named as a teardown): capped when a hop's read hit `read_limit`."""
+    Returns (impacted, capped, the lines of the direct uses of touched definitions by the
+    test nodes named as a teardown): capped when a hop's read hit `read_limit`."""
     roots_of = {sid: set(ids) for sid, ids in roots.items()}
     chains = {
         sid: (0, stands.get(sid) == "constructor", CHAIN_ENDS.index(stands.get(sid, "")))
@@ -224,8 +224,10 @@ async def _walk(
                 if impacted[sid].get("via") == "enclosing":
                     del impacted[sid]["via"]  # it uses a touched definition itself too
             node = impacted[sid]
-            if (
-                kind in _USE_EDGE_KINDS
+            if (  # the direct uses only, the ones that set `direct` above
+                hop == 0
+                and kind in _USE_EDGE_KINDS
+                and stands.get(to) != "enclosing"
                 and is_test_path(node["path"])
                 and is_teardown(node["qualified_name"])
             ):
@@ -249,15 +251,16 @@ async def _teardowns(
     impacted: dict[str, dict[str, Any]],
     lines: dict[str, set[int]],
 ) -> None:
-    """Mark the test nodes named as a teardown (`is_teardown`) whose uses of reached
-    definitions (`lines`) a teardown holds. The compiler tier gives a call to the nearest
-    definition before its line, so a C++ test macro that declares a class, its destructor
-    and its test body on one line has the body's calls given to the destructor. The parser
-    tier knows where each body ends: a node says `teardown` only when a parser-tier teardown
-    (`_tears_down`) is the innermost definition holding every one of its uses. A use the
-    parser tier holds in a definition that is no teardown is that definition's, which the
-    node names in `caller`; a use no parser row read holds (a file the parser tier lacks, a
-    read the store cut) keeps the compiler tier's attribution, and the node stays a test."""
+    """Mark the test nodes named as a teardown (`is_teardown`) whose direct uses of touched
+    definitions (`lines`, the uses that make a test `must_run`) a teardown holds. The
+    compiler tier gives a call to the nearest definition before its line, so a C++ test
+    macro that declares a class, its destructor and its test body on one line has the body's
+    calls given to the destructor. The parser tier knows where each body ends: a node says
+    `teardown` only when a parser-tier teardown (`_tears_down`) is the innermost definition
+    holding every one of its uses. A use the parser tier holds in a definition that is no
+    teardown is that definition's, which the node names in `caller`; a use no parser row
+    read holds (a file the parser tier lacks, a read the store cut) keeps the compiler
+    tier's attribution, and the node stays a test."""
     if not lines:
         return
     paths = sorted({str(impacted[sid]["path"]) for sid in lines})
