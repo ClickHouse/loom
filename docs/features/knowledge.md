@@ -733,8 +733,9 @@ rest from where the previous pass stopped. A source whose namespace is inactive 
 skipped. Each turn holds a lease of its own, so two copies of the worker never sync one
 source at once.
 
-A request does not wait for that pass. `sync_now`, and an `update` that asks for a full
-sync, leave a marker beside the request, and the `knowledge_source_requests` worker,
+A request does not wait for that pass. `sync_now`, an `update` that asks for a full
+sync and a verified [change notification](#change-notifications) leave a marker beside
+the request, and the `knowledge_source_requests` worker,
 which looks for markers every 60 seconds, starts the source's turn: the same turn, under
 the same lease, with the same result in `sync`. It does so for a source shown to every
 reader of its namespace whose last turn ended `ok`; any other source's request waits for
@@ -913,6 +914,73 @@ complete full listing lacks it and a lookup finds it gone, in the trash, or unde
 of the listed pages, the listed databases and the pages that listing had; a child moved
 out from under them, and its own children, are retired this way. A database query the
 store marks incomplete is an incomplete listing (`listing: incomplete result`).
+
+### Change notifications
+
+A `gdrive`, `notion` or `linear` source shown to every reader of its namespace can have
+its provider notify Loom of a change, so an edit is searchable after one gap at most and
+the turn that reads it, without waiting for the next pass. A notification is a hint: it
+asks for the source's turn, writes no content, and chooses nothing the turn reads. The
+pass every sync interval stays behind every source and serves a notification that was
+missed ([design](../architecture/source-push.md)).
+
+An operator turns notifications on with two switches and a public address:
+
+| Setting                                   | What it does                                                                                                                                                                                 |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED=true` | Runs the sync worker and the `knowledge_source_requests` worker, which starts the turn a notification asks for.                                                                              |
+| `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED=true` | Allows setup, answers the providers' callbacks and renews `gdrive` channels. While it is off a callback is refused and every source keeps polling.                                           |
+| `LOOM_PUBLIC_BASE_URL`                    | The deployment's HTTPS origin, with no path. A provider posts to `<origin>/hooks/knowledge/<namespace>/<source id>/<setup>?org=<org>`, so that path must reach the server from the provider. |
+
+A namespace administrator then sets up each source, from its **Push notifications**
+menu item in the dashboard or with the three operations:
+
+| Source kind | Setup                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gdrive`    | `knowledge.source.push_configure` creates the channels for the account and up to 19 shared drives it belongs to and answers `active`. There is nothing to choose at the provider.                                                                                                                                                                                       |
+| `linear`    | `push_configure` answers `pending` with the notification address (`callback_url`). Create a webhook in Linear with that address, subscribed to Documents and Projects, then call `knowledge.source.push_confirm` with the answer's `generation` and the webhook's `signing_secret`.                                                                                     |
+| `notion`    | `push_configure` answers `pending` with the notification address. Add it to the Notion connection, subscribed to the page, database and data source events. `knowledge.source.push_status` with `reveal_challenge: true` shows the verification token Notion sent; verify it in Notion, then call `push_confirm` with the `generation` and the `challenge_fingerprint`. |
+
+[Event types to subscribe to](../architecture/source-push.md#event-types-to-subscribe-to)
+lists each event and what the turn it asks for does. Issue and comment events ask for
+nothing.
+
+To check that it works, edit a document of the source at the provider.
+`knowledge.source.push_status` then answers a `last_delivery_at` within seconds: the
+time a verified notification last recorded a sync request for the source. Once the turn
+has run, `sync.last_synced_at` of `knowledge.source.inspect` moves and the edit is
+searchable. A notification that arrives while a request already waits joins that request
+and leaves `last_delivery_at` as it is, so under a run of notifications the time is that
+of the first.
+
+| `status` of `push_status`  | Meaning                                                                                 | Remedy                                                                                                        |
+| -------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `disabled`                 | The source has no setup: none was made, or a rotation, an update or a removal ended it. | Call `push_configure`.                                                                                        |
+| `pending`                  | The provider's side is not confirmed yet.                                               | Finish the kind's steps above. `push_configure` again starts over with a new address.                         |
+| `active`                   | Verified notifications ask for the source's turn.                                       | None.                                                                                                         |
+| `expired`                  | A `gdrive` channel passed its expiry without a renewal.                                 | Call `push_configure` again, and check in the worker status that `knowledge_source_push` runs.                |
+| `obsolete`                 | The source's credential or items changed after the setup.                               | Call `push_configure` again; for `linear` and `notion`, give the provider the new address.                    |
+| any, with `enabled: false` | The deployment's switch is off: no callback is answered.                                | An operator sets `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED=true`. A setup can still be read and disabled meanwhile. |
+
+Three bounds keep a provider that sends many notifications from becoming load:
+
+- A source gets one turn per `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` (default
+  120). A notification that arrives while a request waits adds nothing, and one that
+  arrives during the turn asks for one more turn, which starts after the gap.
+- A turn a request started that ended `ok` and neither wrote nor retired a document
+  holds the source's next such turn for one sync interval
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`), so notifications about items outside
+  the source cost one turn per interval. A turn that writes or retires a document ends
+  the hold, and `sync_now` and `update` are never held.
+- All the turns requests start handle `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS`
+  documents per sync interval between them, and a source whose last turn did not end
+  `ok` gets no turn from a notification: its request waits for the pass.
+
+A deployment with no public address keeps polling. A job that learns of a change, such
+as a hook in the provider's own automation, can call `knowledge.source.sync_now` for the
+source instead: it leaves the same marker under the same gap and document bounds. Its
+token needs the administrator role on the namespace of a source shared with that
+namespace.
 
 ### Mining decisions
 

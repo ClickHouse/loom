@@ -4818,6 +4818,11 @@ fn knowledge_source_push_configure() {
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "knowledge.source.push_configure:expires_at"
     );
+    assert_eq!(
+        encoded["last_delivery_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.push_configure:last_delivery_at"
+    );
 }
 #[test]
 fn knowledge_source_push_status() {
@@ -4879,6 +4884,11 @@ fn knowledge_source_push_status() {
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "knowledge.source.push_status:expires_at"
     );
+    assert_eq!(
+        encoded["last_delivery_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.push_status:last_delivery_at"
+    );
 }
 #[test]
 fn knowledge_source_push_confirm() {
@@ -4937,6 +4947,11 @@ fn knowledge_source_push_confirm() {
         encoded["expires_at"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "knowledge.source.push_confirm:expires_at"
+    );
+    assert_eq!(
+        encoded["last_delivery_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.push_confirm:last_delivery_at"
     );
 }
 #[test]

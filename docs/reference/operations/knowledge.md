@@ -800,6 +800,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `verification_token` | `str` |  |
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
+| `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
 
 ## `knowledge.source.push_confirm`
 
@@ -828,6 +829,7 @@ Activate the exact pending setup.
 | `verification_token` | `str` |  |
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
+| `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
 
 ## `knowledge.source.push_status`
 
@@ -854,6 +856,7 @@ Read push setup as a namespace admin.
 | `verification_token` | `str` |  |
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
+| `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
 
 ## `knowledge.source.remove`
 

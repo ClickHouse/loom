@@ -4973,6 +4973,8 @@ export interface PushStatusOutput {
   verification_token?: string;
   channels?: number;
   expires_at?: number;
+  /** When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty  */
+  last_delivery_at?: string;
 }
 
 export interface KnowledgeSourcePushConfirmInput {

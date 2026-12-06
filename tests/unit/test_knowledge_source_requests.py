@@ -11,12 +11,14 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.core import leases
+from server.knowledge.api.models_sources import KnowledgeSourceSyncNowInput
+from server.knowledge.app import source_push, source_sync
 from server.knowledge.app import source_requests as requests
-from server.knowledge.app import source_sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_requests as store
@@ -46,6 +48,9 @@ class _Turns:
         self.spend = 0
         self.status = "ok"
         self.during: Any = None
+        # Documents each turn writes, and whether the pass bound cuts it short.
+        self.changed = 0
+        self.cut = False
 
     async def __call__(self, src: KnowledgeSource, state: Any, run: Any) -> Any:
         self.ran.append(src.name)
@@ -53,9 +58,11 @@ class _Turns:
         run.left -= min(run.left, self.spend)
         if self.during is not None:
             await self.during(src)
-        turn = source_sync.TurnResult()
+        turn = source_sync.TurnResult(changed=self.changed)
         if self.status != "ok":
             turn.fail(self.status, "the provider refused")
+        if self.cut:
+            turn.mark(source_sync.TurnMark.PASS_BOUND)
         return turn
 
 
@@ -78,6 +85,11 @@ class _Setup(SimpleNamespace):
 
     def pending(self, name: str = "decks") -> bool:
         return self.markers.pending.get((ORG, NS, name), False)
+
+    def deliver(self, name: str = "decks") -> None:
+        """A proven delivery about the source's documents, as the callback records it."""
+        src = next(s for s in self.world.sources if s.name == name)
+        asyncio.run(source_push.request_sync(src))
 
 
 @pytest.fixture
@@ -116,6 +128,12 @@ def setup(
 
     monkeypatch.setattr(leases, "cluster_lease", _cluster)
     monkeypatch.setattr(leases, "has_live_holder", _has_live_holder)
+
+    @contextlib.asynccontextmanager
+    async def _fenced(name: str, **kw: Any) -> AsyncIterator[Any]:
+        yield lambda uncertain: None
+
+    monkeypatch.setattr(source_push, "fenced", _fenced)
 
     async def _open(org: str, *, ch: Any = None) -> list[dict[str, Any]]:
         return list(s.erasures)
@@ -217,7 +235,8 @@ def test_a_held_lease_is_checked_before_any_state_read(setup: _Setup) -> None:
     setup.held.clear()
     _pass()
     assert setup.events[:2] == ["lease", "lease"] and "state" in setup.events[2:]
-    assert setup.markers.reads == [(ORG, NS, "decks")]
+    # The turn reads its marker at its start and, having served a request, at its end.
+    assert setup.markers.reads == [(ORG, NS, "decks")] * 2
 
 
 def test_a_marker_with_no_request_is_cleared_without_a_turn(setup: _Setup) -> None:
@@ -283,7 +302,7 @@ def test_a_marker_inside_the_gap_is_not_read_again_until_it_can_run(
     setup.clock.advance(15)
     _pass()
     assert setup.turns.ran == ["decks"] and not setup.pending()
-    assert setup.markers.reads == reads * 2
+    assert setup.markers.reads == reads * 3  # the wait, then the turn's start and end
 
 
 def test_prompt_turns_share_one_document_allowance_per_sync_interval(
@@ -298,7 +317,9 @@ def test_prompt_turns_share_one_document_allowance_per_sync_interval(
     setup.turns.spend = 2
     _pass()
     assert (setup.turns.ran, setup.turns.left) == (["a", "b"], [3, 1])
-    assert setup.pending("c") and setup.markers.reads == [(ORG, NS, "a"), (ORG, NS, "b")]
+    # Each turn's start and end; nothing of `c`, which the spent allowance left unread.
+    served = [(ORG, NS, "a")] * 2 + [(ORG, NS, "b")] * 2
+    assert setup.pending("c") and setup.markers.reads == served
     reads, events = list(setup.markers.reads), list(setup.events)
     setup.clock.advance(15)
     _pass()  # the same interval: nothing left, and no read to find that out
@@ -482,6 +503,193 @@ def test_a_prompt_turn_writes_one_state_row_and_at_most_two_marker_rows(
     _pass()
     assert setup.turns.ran == ["decks"] and states == ["decks"]
     assert setup.markers.writes == [(ORG, NS, "decks", True), (ORG, NS, "decks", False)]
+
+
+async def _joined(src: KnowledgeSource) -> None:
+    """A delivery that arrives while the turn runs: its request waits, so it joins it."""
+    await source_push.request_sync(src)
+
+
+@pytest.mark.parametrize("full", [False, True], ids=["plain", "full"])
+def test_a_delivery_during_a_turn_renews_the_request(setup: _Setup, full: bool) -> None:
+    # Cleared with the turn's own request, an edit made while the turn was listing
+    # would wait for the next poll.
+    setup.ask(**({"full": True} if full else {}))
+    setup.turns.during, setup.turns.changed = _joined, 1
+    _pass()
+    renewed = _detail(setup.world)["requested_at"]
+    assert setup.turns.ran == ["decks"] and renewed and renewed != ASKED
+    assert datetime.fromisoformat(renewed).isoformat(timespec="microseconds") == renewed
+    assert setup.pending() and "request_idle_at" not in _detail(setup.world)
+    # The delivery wrote no state row of its own: the turn's one write carries the renewal.
+    assert setup.markers.writes == [(ORG, NS, "decks", False), (ORG, NS, "decks", True)]
+    # The renewed request starts one more turn, after the gap, and that one ends it.
+    setup.turns.during = None
+    setup.clock.advance(60)
+    _pass()
+    assert setup.turns.ran == ["decks"]
+    setup.clock.advance(float(settings.knowledge_source_sync_request_gap_seconds))
+    _pass()
+    assert setup.turns.ran == ["decks", "decks"] and not setup.pending()
+    assert "requested_at" not in _detail(setup.world)
+
+
+def test_a_delivery_during_a_full_turn_leaves_a_plain_request(setup: _Setup) -> None:
+    # A renewal that kept `full` would list the whole source again for one edit.
+    setup.ask(full=True)
+    setup.turns.during, setup.turns.changed = _joined, 1
+    _pass()
+    detail = _detail(setup.world)
+    assert detail["requested_at"] != ASKED and "full" not in detail
+
+
+@pytest.mark.parametrize("ending", ["cut", "rate_limited"])
+def test_an_incomplete_turn_keeps_its_request_and_the_marker(setup: _Setup, ending: str) -> None:
+    # A renewal here would stamp a request the turn has not finished as a new one, and
+    # a full request would lose its `full`.
+    setup.ask(full=True)
+    setup.turns.during = _joined
+    setup.turns.cut, setup.turns.status = ending == "cut", "ok" if ending == "cut" else ending
+    _pass()
+    detail = _detail(setup.world)
+    assert (detail["requested_at"], detail["full"]) == (ASKED, True)
+    assert setup.pending() and "request_idle_at" not in detail
+
+
+def test_an_empty_turn_that_served_a_request_holds_the_next_for_a_sync_interval(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without the hold, notifications about items outside the source would buy a
+    # provider listing every gap for as long as they keep coming.
+    monkeypatch.setattr(settings, "knowledge_source_sync_request_gap_seconds", 120)
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    setup.ask()
+    _pass()
+    ended = setup.clock.t
+    assert _detail(setup.world)["request_idle_at"] == _detail(setup.world)["last_synced_at"]
+    setup.deliver()
+    assert setup.pending() and _detail(setup.world)["requested_at"] != ASKED
+    while setup.clock.t + 60 < ended + 900:
+        setup.clock.advance(60)
+        setup.deliver()  # joins: the marker is pending
+        _pass()
+    assert setup.turns.ran == ["decks"] and setup.pending()
+    setup.clock.advance(60)
+    _pass()
+    assert setup.turns.ran == ["decks", "decks"]
+    # A turn that wrote a document ends the hold: the next request waits the gap only.
+    setup.turns.changed = 1
+    setup.deliver()
+    setup.clock.advance(900)
+    _pass()
+    assert len(setup.turns.ran) == 3 and "request_idle_at" not in _detail(setup.world)
+    setup.deliver()
+    setup.clock.advance(120)
+    _pass()
+    assert len(setup.turns.ran) == 4
+
+
+def test_an_empty_poll_with_no_request_holds_nothing(setup: _Setup) -> None:
+    # A hold after every quiet poll would delay each edit's turn by a sync interval.
+    asyncio.run(source_sync.run_sync())
+    assert setup.turns.ran == ["decks"] and "request_idle_at" not in _detail(setup.world)
+    setup.deliver()
+    setup.clock.advance(float(settings.knowledge_source_sync_request_gap_seconds))
+    _pass()
+    assert setup.turns.ran == ["decks", "decks"]
+
+
+def test_sync_now_is_not_held(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A person who asks for a sync during a hold must not wait a sync interval for it.
+    monkeypatch.setattr(settings, "knowledge_source_sync_request_gap_seconds", 120)
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    setup.ask()
+    _pass()
+    setup.deliver()
+    setup.clock.advance(60)
+    _pass()  # the worker read the hold and waits
+    assert setup.turns.ran == ["decks"] and _detail(setup.world)["request_idle_at"]
+    monkeypatch.setattr(source_ops, "utc_now", lambda: WALL + timedelta(seconds=setup.clock.t))
+    monkeypatch.setattr(source_ops, "_require_source_namespace", AsyncMock())
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="decks")
+    out = asyncio.run(source_ops.handle_knowledge_source_sync_now(body))
+    assert not _detail(setup.world)["request_idle_at"]
+    # The answer names the gap's end, not the hold's, and the turn starts then.
+    last = datetime.fromisoformat(_detail(setup.world)["last_synced_at"])
+    assert datetime.fromisoformat(out.starts_after) == last + timedelta(seconds=120)
+    setup.clock.advance(120)
+    _pass()
+    assert setup.turns.ran == ["decks", "decks"]
+
+
+def test_a_pending_that_loses_to_an_earlier_clear_leaves_the_request_to_the_poll(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The marker's row is ordered by the servers' clocks: a delivery's `pending` can
+    # sort under the clear of the turn before it. The request must still be served.
+    write = setup.markers.write
+
+    async def _lost(org: str, ns: str, name: str, *, pending: bool, **kw: Any) -> None:
+        await write(org, ns, name, pending=pending)
+        setup.markers.pending[(org, ns, name)] = False  # the earlier clear reads back
+
+    monkeypatch.setattr(store, "write", _lost)
+    setup.deliver()
+    assert _detail(setup.world)["requested_at"] and not setup.pending()
+    setup.clock.advance(3600)
+    result, _ = _pass()
+    assert setup.turns.ran == [] and result.sources == 0
+    asyncio.run(source_sync.run_sync())
+    assert setup.turns.ran == ["decks"] and "requested_at" not in _detail(setup.world)
+
+
+def test_a_clear_that_loses_costs_one_renewed_request(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A turn's clear can sort under the `pending` before it, so the marker still reads
+    # pending at the turn's end. That costs one more turn, never one per pass.
+    write = setup.markers.write
+    lost = {"clears": 1}
+
+    async def _first_clear_lost(org: str, ns: str, name: str, *, pending: bool, **kw: Any) -> None:
+        await write(org, ns, name, pending=pending)
+        if not pending and lost["clears"]:
+            lost["clears"] -= 1
+            setup.markers.pending[(org, ns, name)] = True  # the older `pending` reads back
+
+    monkeypatch.setattr(store, "write", _first_clear_lost)
+    setup.ask()
+    setup.turns.changed = 1
+    _pass()
+    assert setup.turns.ran == ["decks"] and setup.pending()
+    assert _detail(setup.world)["requested_at"] != ASKED
+    for _ in range(6):
+        setup.clock.advance(60)
+        _pass()
+    assert setup.turns.ran == ["decks", "decks"] and not setup.pending()
+    assert "requested_at" not in _detail(setup.world)
+
+
+def test_a_burst_against_a_rate_limited_source_makes_no_more_turns_than_polling(
+    setup: _Setup,
+) -> None:
+    # Each prompt turn of a source its provider is rate limiting is another refused
+    # request: a burst of deliveries must leave it to the poll.
+    setup.world.states["decks"] = {
+        "state_value": "",
+        "detail": json.dumps({"status": "rate_limited", "last_synced_at": WALL.isoformat()}),
+    }
+    setup.turns.status = "rate_limited"
+    for _ in range(4):
+        for _ in range(50):
+            setup.deliver()
+        setup.clock.advance(300)
+        result, _ = _pass()
+        assert result.sources == 0
+    assert setup.turns.ran == [] and _detail(setup.world)["requested_at"]
+    assert setup.markers.writes == [] and _sentinel(setup) in setup.markers.writes
+    asyncio.run(source_sync.run_sync())
+    assert setup.turns.ran == ["decks"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
