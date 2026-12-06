@@ -95,7 +95,8 @@ default arms and `--rescore` need no model and no server and take seconds. A
 span arm downloads its model (0.9 GB base, 2 GB large) and a chat arm needs a
 local model server (about 2 GB for a 3B model). On 8 CPUs the 240 notes take
 about 2 minutes (base), 5 (large), 33 (chat) and 14 (loom-stated), loom-extract
-about an hour for 60 notes, and `--check-retire` under 10 minutes.
+about an hour for 60 notes, and `--check-retire` about 17 minutes for its 30
+notes, most of them in the two settled reads and the erasure of each namespace.
 
     PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
         --arms writer,rules,spans,chat --chat-base-url http://localhost:11434/v1 \

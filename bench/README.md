@@ -165,7 +165,9 @@ built from it is right.
   precision, recall, span accuracy, wrong-direction relations, coverage,
   throughput, cold start and peak memory; each arm in its own process. The
   Loom arms write through a running server and `--check-retire` checks that
-  revising, deleting and erasing a note retires its relations.
+  revising, deleting and erasing a note retires its relations. `--rescore`
+  recomputes a run file's scores, or a retirement file's verdicts, from the raw
+  output it stores, with no model and no server.
 - **`retention_curve.py`** / **`entity_drift.py`** — do seeded facts survive N
   periods of unrelated writes; how far an entity's summary moves between
   versions.
