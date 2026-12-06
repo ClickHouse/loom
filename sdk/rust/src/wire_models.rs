@@ -2153,6 +2153,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("skill.save", true, false, &["namespace", "org"], &[]),
     ("skill.delete", true, false, &["namespace", "org"], &[]),
     ("skill.decide", true, false, &["namespace", "org"], &[]),
+    ("skill.usage", true, true, &["namespace", "org"], &[]),
     (
         "stewardship.assign",
         true,
@@ -31844,6 +31845,8 @@ pub struct KnowledgeSuitesGetOutput {
     pub written_at: Option<String>,
     #[serde(default = "default_knowledge_suites_get_output_drafts")]
     pub drafts: Vec<SuiteDraft>,
+    #[serde(default = "default_knowledge_suites_get_output_required")]
+    pub required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31911,6 +31914,8 @@ pub struct SuiteHead {
     pub written_at: String,
     #[serde(default = "default_suite_head_pending_drafts")]
     pub pending_drafts: Integer,
+    #[serde(default = "default_suite_head_required")]
+    pub required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31972,6 +31977,8 @@ pub struct KnowledgeSuitesPublishOutput {
     #[serde(default = "default_knowledge_suites_publish_output_conflict")]
     pub conflict: bool,
     pub revision: Integer,
+    #[serde(default = "default_knowledge_suites_publish_output_required")]
+    pub required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32059,6 +32066,12 @@ pub struct KnowledgeSuitesPublishInput {
     pub memory_keys: Vec<String>,
     pub memory_key_prefixes: Vec<String>,
     pub cases: Vec<KnowledgeSuitesPublishInputSuiteCase>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub required: Option<Option<bool>>,
 }
 impl KnowledgeSuitesPublishInput {
     pub fn new(
@@ -32076,6 +32089,7 @@ impl KnowledgeSuitesPublishInput {
             memory_keys: memory_keys.into_iter().map(Into::into).collect(),
             memory_key_prefixes: memory_key_prefixes.into_iter().map(Into::into).collect(),
             cases,
+            required: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -32084,6 +32098,14 @@ impl KnowledgeSuitesPublishInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = Some(Some(required));
+        self
+    }
+    pub fn required_null(mut self) -> Self {
+        self.required = Some(None);
         self
     }
     pub async fn send(
@@ -32180,6 +32202,8 @@ pub struct KnowledgeSuitesResultsOutput {
     pub suite: String,
     #[serde(default = "default_knowledge_suites_results_output_revision")]
     pub revision: Integer,
+    #[serde(default = "default_knowledge_suites_results_output_required")]
+    pub required: bool,
     #[serde(default = "default_knowledge_suites_results_output_state")]
     pub state: KnowledgeSuitesResultsOutputState,
     #[serde(default = "default_knowledge_suites_results_output_passed")]
@@ -43626,6 +43650,8 @@ pub struct ProposalChecks {
     pub passed: Integer,
     pub failed: Integer,
     pub unavailable: Integer,
+    #[serde(default = "default_proposal_checks_required")]
+    pub required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62134,6 +62160,138 @@ impl SkillSaveInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillFetches {
+    pub revision: Integer,
+    pub content_sha256: String,
+    #[serde(default = "default_skill_fetches_sessions")]
+    pub sessions: Integer,
+    #[serde(default = "default_skill_fetches_subjects")]
+    pub subjects: Integer,
+    #[serde(default = "default_skill_fetches_last_at")]
+    pub last_at: Option<String>,
+    #[serde(default = "default_skill_fetches_inspector_fetches")]
+    pub inspector_fetches: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillFetchSubject {
+    pub subject: String,
+    pub revision: Integer,
+    pub transport: String,
+    pub consumer: String,
+    pub first_at: String,
+    pub last_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillUsage {
+    pub namespace: String,
+    pub name: String,
+    #[serde(default = "default_skill_usage_published_revision")]
+    pub published_revision: Integer,
+    #[serde(default = "default_skill_usage_published_at")]
+    pub published_at: Option<String>,
+    #[serde(default = "default_skill_usage_fetches")]
+    pub fetches: Vec<SkillFetches>,
+    #[serde(default = "default_skill_usage_stale")]
+    pub stale: Vec<String>,
+    #[serde(default = "default_skill_usage_statement")]
+    pub statement: String,
+    #[serde(default = "default_skill_usage_subjects")]
+    pub subjects: Vec<SkillFetchSubject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillUsageOutput {
+    pub window_days: Integer,
+    pub statement: String,
+    #[serde(default = "default_skill_usage_output_skills")]
+    pub skills: Vec<SkillUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillUsageInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub days: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub by_subject: Option<bool>,
+}
+impl Default for SkillUsageInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SkillUsageInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: None,
+            days: None,
+            by_subject: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+    pub fn days(mut self, days: impl Into<Integer>) -> Self {
+        self.days = Some(days.into());
+        self
+    }
+    pub fn by_subject(mut self, by_subject: bool) -> Self {
+        self.by_subject = Some(by_subject);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SkillUsageOutput>, crate::CallFailure> {
+        client.call("skill.usage", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum StewardshipItemTargetKind {
@@ -72258,8 +72416,14 @@ fn default_knowledge_suites_get_output_written_at() -> Option<String> {
 fn default_knowledge_suites_get_output_drafts() -> Vec<SuiteDraft> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_suites_get_output_required() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_suite_head_pending_drafts() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_suite_head_required() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_suites_list_output_suites() -> Vec<SuiteHead> {
     serde_json::from_str("[]").expect("schema default")
@@ -72267,11 +72431,17 @@ fn default_knowledge_suites_list_output_suites() -> Vec<SuiteHead> {
 fn default_knowledge_suites_publish_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_suites_publish_output_required() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_suites_results_output_suite() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_suites_results_output_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_suites_results_output_required() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_suites_results_output_state() -> KnowledgeSuitesResultsOutputState {
     serde_json::from_str("\"\"").expect("schema default")
@@ -73827,6 +73997,9 @@ fn default_memory_proposal_advice() -> MemoryProposalAdvice {
 }
 fn default_memory_proposal_advice_reasons() -> Vec<ProposalAdviceReason> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_proposal_checks_required() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_proposal_checks() -> Option<ProposalChecks> {
     serde_json::from_str("null").expect("schema default")
@@ -76054,6 +76227,39 @@ fn default_skill_save_output_operations() -> Vec<SkillOperation> {
 }
 fn default_skill_save_output_current() -> Option<SkillCurrent> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_skill_usage_published_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_usage_published_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_skill_fetches_sessions() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_fetches_subjects() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_fetches_last_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_skill_fetches_inspector_fetches() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_usage_fetches() -> Vec<SkillFetches> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_usage_stale() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_usage_statement() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_usage_subjects() -> Vec<SkillFetchSubject> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_usage_output_skills() -> Vec<SkillUsage> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_stewardship_assign_output_item() -> Option<StewardshipItem> {
     serde_json::from_str("null").expect("schema default")

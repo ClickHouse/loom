@@ -6731,6 +6731,7 @@ type KnowledgeSuitesGetOutput struct {
 	WrittenBy         *string            `json:"written_by,omitempty"`
 	WrittenAt         Optional[string]   `json:"written_at,omitempty"`
 	Drafts            *[]SuiteDraft      `json:"drafts,omitempty"`
+	Required          *bool              `json:"required,omitempty"`
 }
 
 // KnowledgeSuitesListInput is the request to knowledge.suites.list.
@@ -6750,13 +6751,14 @@ type KnowledgeSuitesListOutput struct {
 
 // KnowledgeSuitesPublishInput is the request to knowledge.suites.publish.
 type KnowledgeSuitesPublishInput struct {
-	Org               string      `json:"org"`
-	Namespace         string      `json:"namespace"`
-	Suite             string      `json:"suite"`
-	ExpectedRevision  int64       `json:"expected_revision"`
-	MemoryKeys        []string    `json:"memory_keys"`
-	MemoryKeyPrefixes []string    `json:"memory_key_prefixes"`
-	Cases             []SuiteCase `json:"cases"`
+	Org               string         `json:"org"`
+	Namespace         string         `json:"namespace"`
+	Suite             string         `json:"suite"`
+	ExpectedRevision  int64          `json:"expected_revision"`
+	MemoryKeys        []string       `json:"memory_keys"`
+	MemoryKeyPrefixes []string       `json:"memory_key_prefixes"`
+	Cases             []SuiteCase    `json:"cases"`
+	Required          Optional[bool] `json:"required,omitempty"`
 }
 
 // KnowledgeSuitesPublishOutput is the response from knowledge.suites.publish.
@@ -6768,6 +6770,7 @@ type KnowledgeSuitesPublishOutput struct {
 	Written     bool               `json:"written"`
 	Conflict    *bool              `json:"conflict,omitempty"`
 	Revision    int64              `json:"revision"`
+	Required    *bool              `json:"required,omitempty"`
 }
 
 // KnowledgeSuitesResultsInput is the request to knowledge.suites.results.
@@ -6787,6 +6790,7 @@ type KnowledgeSuitesResultsOutput struct {
 	Covered       bool               `json:"covered"`
 	Suite         *string            `json:"suite,omitempty"`
 	Revision      *int64             `json:"revision,omitempty"`
+	Required      *bool              `json:"required,omitempty"`
 	State         *string            `json:"state,omitempty"`
 	Passed        *int64             `json:"passed,omitempty"`
 	Failed        *int64             `json:"failed,omitempty"`
@@ -12047,6 +12051,7 @@ type ProposalChecks struct {
 	Passed      int64  `json:"passed"`
 	Failed      int64  `json:"failed"`
 	Unavailable int64  `json:"unavailable"`
+	Required    *bool  `json:"required,omitempty"`
 }
 
 // ProposalPolicy is a model used by Loom operations.
@@ -13006,6 +13011,26 @@ type SkillDeleteOutput struct {
 	TextRemoved      bool               `json:"text_removed"`
 }
 
+// SkillFetchSubject is a model used by Loom operations.
+type SkillFetchSubject struct {
+	Subject   string `json:"subject"`
+	Revision  int64  `json:"revision"`
+	Transport string `json:"transport"`
+	Consumer  string `json:"consumer"`
+	FirstAt   string `json:"first_at"`
+	LastAt    string `json:"last_at"`
+}
+
+// SkillFetches is a model used by Loom operations.
+type SkillFetches struct {
+	Revision         int64            `json:"revision"`
+	ContentSHA256    string           `json:"content_sha256"`
+	Sessions         *int64           `json:"sessions,omitempty"`
+	Subjects         *int64           `json:"subjects,omitempty"`
+	LastAt           Optional[string] `json:"last_at,omitempty"`
+	InspectorFetches *int64           `json:"inspector_fetches,omitempty"`
+}
+
 // SkillFile is a model used by Loom operations.
 type SkillFile struct {
 	Path string `json:"path"`
@@ -13187,6 +13212,38 @@ type SkillSource struct {
 	Repo   *string `json:"repo,omitempty"`
 	Path   *string `json:"path,omitempty"`
 	Commit *string `json:"commit,omitempty"`
+}
+
+// SkillUsage is a model used by Loom operations.
+type SkillUsage struct {
+	Namespace         string               `json:"namespace"`
+	Name              string               `json:"name"`
+	PublishedRevision *int64               `json:"published_revision,omitempty"`
+	PublishedAt       Optional[string]     `json:"published_at,omitempty"`
+	Fetches           *[]SkillFetches      `json:"fetches,omitempty"`
+	Stale             *[]string            `json:"stale,omitempty"`
+	Statement         *string              `json:"statement,omitempty"`
+	Subjects          *[]SkillFetchSubject `json:"subjects,omitempty"`
+}
+
+// SkillUsageInput is the request to skill.usage.
+type SkillUsageInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	Name      *string `json:"name,omitempty"`
+	Days      *int64  `json:"days,omitempty"`
+	BySubject *bool   `json:"by_subject,omitempty"`
+}
+
+// SkillUsageOutput is the response from skill.usage.
+type SkillUsageOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	WindowDays  int64              `json:"window_days"`
+	Statement   string             `json:"statement"`
+	Skills      *[]SkillUsage      `json:"skills,omitempty"`
 }
 
 // SnapshotAuditRow is a model used by Loom operations.
@@ -13487,6 +13544,7 @@ type SuiteHead struct {
 	WrittenBy         string           `json:"written_by"`
 	WrittenAt         string           `json:"written_at"`
 	PendingDrafts     *int64           `json:"pending_drafts,omitempty"`
+	Required          *bool            `json:"required,omitempty"`
 }
 
 // SuiteOrigin is a model used by Loom operations.

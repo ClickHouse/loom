@@ -14,6 +14,10 @@ An authenticated human administrator independent of the proposer accepts with
 at `reject_after_fails` fails (0 = never). Pass thresholds mark a proposal ready for
 review. A decision writes a full version and mirrors its status onto embeddings.
 
+Where the regression suite that covers a proposal's key is required, an acceptance
+also needs the suite's checks satisfied for the exact content accepted, at the suite's
+current revision (`_required_checks`). Satisfied checks accept nothing: every other
+refusal still applies.
 """
 
 from __future__ import annotations
@@ -26,10 +30,13 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
+from server.core.ch import sequential_reads
 from server.core.errors import ValidationError
+from server.core.hashing import sha256_value
 from server.core.repo_base import query_all_sliced
 from server.identity.app.reviewers import NotAReviewer, independent, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.knowledge.app import suite_checks
 from server.memory.app import webhooks
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
@@ -158,10 +165,39 @@ class DecideResult:
     memory_id: str = ""  # the row decided or judged ('' when none)
 
 
-def _undecided(key: str, code: str, row: Any = None) -> DecideResult:
-    """`key` left pending under `code`; `row` is the row that was judged, when one was."""
+def _undecided(
+    key: str, code: str, row: Any = None, checks: suite_checks.Checks | None = None
+) -> DecideResult:
+    """`key` left pending under `code`; `row` is the row that was judged, when one was,
+    and `checks` the checks of its content, which word `checks_required`."""
     memory_id = "" if row is None else str(row.memory_id)
-    return DecideResult(key, False, PROPOSED, triage.REASONS[code], code, memory_id)
+    if code == triage.CHECKS_REQUIRED and checks is not None:
+        reason = triage.checks_reason(
+            checks.suite, checks.revision, checks.state, checks.failed, checks.unavailable
+        )
+    else:
+        reason = triage.REASONS[code]
+    return DecideResult(key, False, PROPOSED, reason, code, memory_id)
+
+
+async def _required_checks(
+    org: str, namespace: str, picked: dict[str, Any], decision: Decision, *, ch: Any
+) -> dict[str, suite_checks.Checks]:
+    """The suite checks of each picked row's content, by key, for an acceptance: the
+    state of the hash an acceptance binds, under the suite that covers the key. Empty for
+    a rejection, which reads no suite. Both reads are sequentially consistent, so a
+    failing set or a revision another replica just wrote is seen; a read that fails
+    fails the call, and nothing is accepted on checks that were not read."""
+    if decision != "accept":
+        return {}
+    hashes = {
+        key: sha256_value(row.value)
+        for key, row in picked.items()
+        if not isinstance(row, DecideResult)
+    }
+    with sequential_reads():
+        read = await suite_checks.for_keys(org, namespace, list(hashes.items()), ch=ch)
+    return {key: checks for (key, _), checks in read.items()}
 
 
 async def decide(
@@ -205,6 +241,7 @@ async def decide(
         else None
     )
     picked = await _picked(org, namespace, wanted, sent, ch=ch)
+    checks = await _required_checks(org, namespace, picked, decision, ch=ch)
     to_write: list[dict[str, Any]] = []
     decided: list[Any] = []
     out: list[DecideResult] = []
@@ -213,9 +250,11 @@ async def decide(
         if isinstance(row, DecideResult):
             out.append(row)
             continue
-        code = _refusal(row, decision, reviewers, None if sent is None else sent.get(key, ""))
+        code = _refusal(
+            row, decision, reviewers, None if sent is None else sent.get(key, ""), checks.get(key)
+        )
         if code:
-            out.append(_undecided(key, code, row))
+            out.append(_undecided(key, code, row, checks.get(key)))
             continue
         to_write.append(_decided_version(row, decision, actor, reason))
         decided.append(row)
@@ -233,7 +272,7 @@ async def decide(
     # non-active flips, and an accepted proposal's mirror still says proposed.
     await memory_repo.mirror_status_to_embeddings(to_write, ch=ch)
     await _audit_decisions(
-        org, namespace, decided, decision, actor=actor, reason=reason, policy=policy
+        org, namespace, decided, decision, checks, actor=actor, reason=reason, policy=policy
     )
     if decision == "accept":
         await _surface_conflicts(org, decided)
@@ -357,14 +396,25 @@ async def _not_pending(org: str, namespace: str, keys: list[str], *, ch: Any) ->
     return out
 
 
-def _refusal(row: Any, decision: Decision, reviewers: set[str], sent: str | None) -> str:
+def _refusal(
+    row: Any,
+    decision: Decision,
+    reviewers: set[str],
+    sent: str | None,
+    checks: suite_checks.Checks | None = None,
+) -> str:
     """The code that leaves the picked `row` pending, '' when the decision stands. `sent`
-    is the hash the reviewer read; None for a decision that names no text.
+    is the hash the reviewer read; None for a decision that names no text. `checks` is
+    the state of the row's content under the suite that covers its key, None when no
+    suite does.
 
     An acceptance binds the whole value. A rejection is bound by the stored hash, which
     the listing serves, or by the hash of the served value, which a full read serves:
-    the two differ for an object with a null field, which the JSON column drops."""
-    from server.core.hashing import hash_text, served_content_sha256, sha256_value
+    the two differ for an object with a null field, which the JSON column drops.
+
+    A required suite refuses last, after the reviewer and the hash: its checks hold an
+    acceptance the other rules allow and allow none they refuse."""
+    from server.core.hashing import hash_text, served_content_sha256
     from server.memory.domain.trust import is_valid_actor, subject_of
 
     if decision == "accept":
@@ -373,8 +423,10 @@ def _refusal(row: Any, decision: Decision, reviewers: set[str], sent: str | None
             return triage.PROPOSER_UNKNOWN
         if not independent(reviewers, {subject_of(proposer)}):
             return triage.NOT_INDEPENDENT
-        bound = not row.value_truncated and sent == sha256_value(row.value)
-        return "" if bound else triage.CHANGED
+        if row.value_truncated or sent != sha256_value(row.value):
+            return triage.CHANGED
+        held = checks is not None and checks.required and checks.state != "satisfied"
+        return triage.CHECKS_REQUIRED if held else ""
     if sent is None or sent == hash_text(row.content_sha256):
         return ""
     bound = not row.value_truncated and sent == served_content_sha256(row.value)
@@ -410,11 +462,15 @@ async def _audit_decisions(
     namespace: str,
     rows: list[Any],
     decision: Decision,
+    checks: dict[str, suite_checks.Checks],
     *,
     actor: str,
     reason: str,
     policy: ProposalPolicy | None,
 ) -> None:
+    """One audit row per decided row. `checks` holds the suite checks an acceptance read,
+    by key: the row of a key a suite covers records the suite, its revision and the
+    state the content was accepted in."""
     from server.observability import audit as _audit
 
     # A caller's reason is kept on a rejected row (`rejection_reason`), which erasure
@@ -437,6 +493,11 @@ async def _audit_decisions(
                 "memory_id": str(row.memory_id),
                 "content_sha256": str(getattr(row, "content_sha256", "") or ""),
                 **why,
+                **(
+                    {"checks": {"suite": c.suite, "revision": c.revision, "state": c.state}}
+                    if (c := checks.get(str(row.memory_key))) is not None
+                    else {}
+                ),
             }
             for row in rows
         ],

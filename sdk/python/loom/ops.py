@@ -410,6 +410,7 @@ OpName = Literal[
     "skill.get",
     "skill.list",
     "skill.save",
+    "skill.usage",
     "stewardship.assign",
     "stewardship.get",
     "stewardship.list",
@@ -839,6 +840,7 @@ OP_NAMES: tuple[str, ...] = (
     "skill.get",
     "skill.list",
     "skill.save",
+    "skill.usage",
     "stewardship.assign",
     "stewardship.get",
     "stewardship.list",
@@ -5348,6 +5350,18 @@ OPS: dict[str, OpSpec] = {
         600,
         True,
         False,
+    ),
+    "skill.usage": OpSpec(
+        "skill.usage",
+        "SkillUsageInput",
+        "SkillUsageBody",
+        "SkillUsageOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
+        False,
+        True,
     ),
     "stewardship.assign": OpSpec(
         "stewardship.assign",
@@ -14192,6 +14206,7 @@ class KnowledgeSuitesGetOutput(TypedDict, total=False):
     written_by: NotRequired[str]
     written_at: NotRequired[Optional[str]]
     drafts: NotRequired[list["SuiteDraft"]]
+    required: NotRequired[bool]
 
 
 class SuiteCase(TypedDict, total=False):
@@ -14233,6 +14248,7 @@ class SuiteHead(TypedDict, total=False):
     written_by: Required[str]
     written_at: Required[str]  # date-time as ISO-8601 text
     pending_drafts: NotRequired[int]
+    required: NotRequired[bool]
 
 
 class KnowledgeSuitesPublishInput(TypedDict, total=False):
@@ -14245,6 +14261,7 @@ class KnowledgeSuitesPublishInput(TypedDict, total=False):
     memory_keys: Required[list[str]]
     memory_key_prefixes: Required[list[str]]
     cases: Required[list["SuiteCase"]]
+    required: NotRequired[Optional[bool]]
 
 
 class KnowledgeSuitesPublishBody(TypedDict, total=False):
@@ -14257,12 +14274,14 @@ class KnowledgeSuitesPublishBody(TypedDict, total=False):
     memory_keys: Required[list[str]]
     memory_key_prefixes: Required[list[str]]
     cases: Required[list["SuiteCase"]]
+    required: NotRequired[Optional[bool]]
 
 
 class KnowledgeSuitesPublishOutput(TypedDict, total=False):
     written: Required[bool]
     conflict: NotRequired[bool]
     revision: Required[int]
+    required: NotRequired[bool]
 
 
 class KnowledgeSuitesResultsInput(TypedDict, total=False):
@@ -14283,6 +14302,7 @@ class KnowledgeSuitesResultsOutput(TypedDict, total=False):
     covered: Required[bool]
     suite: NotRequired[str]
     revision: NotRequired[int]
+    required: NotRequired[bool]
     state: NotRequired[Literal["satisfied", "failed", "missing", "outdated", ""]]
     passed: NotRequired[int]
     failed: NotRequired[int]
@@ -17626,6 +17646,7 @@ class ProposalChecks(TypedDict, total=False):
     passed: Required[int]
     failed: Required[int]
     unavailable: Required[int]
+    required: NotRequired[bool]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -22529,6 +22550,61 @@ class SkillSaveOutput(TypedDict, total=False):
 class SkillCurrent(TypedDict, total=False):
     revision: Required[int]
     content_sha256: Required[str]
+
+
+class SkillUsageInput(TypedDict, total=False):
+    "Report which revisions of a namespace's skills were fetched, and which skills"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: NotRequired[str]
+    days: NotRequired[int]
+    by_subject: NotRequired[bool]
+
+
+class SkillUsageBody(TypedDict, total=False):
+    "Report which revisions of a namespace's skills were fetched, and which skills"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    days: NotRequired[int]
+    by_subject: NotRequired[bool]
+
+
+class SkillUsageOutput(TypedDict, total=False):
+    window_days: Required[int]
+    statement: Required[str]
+    skills: NotRequired[list["SkillUsage"]]
+
+
+class SkillUsage(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    published_revision: NotRequired[int]
+    published_at: NotRequired[Optional[str]]
+    fetches: NotRequired[list["SkillFetches"]]
+    stale: NotRequired[list[str]]
+    statement: NotRequired[str]
+    subjects: NotRequired[list["SkillFetchSubject"]]
+
+
+class SkillFetches(TypedDict, total=False):
+    revision: Required[int]
+    content_sha256: Required[str]
+    sessions: NotRequired[int]
+    subjects: NotRequired[int]
+    last_at: NotRequired[Optional[str]]
+    inspector_fetches: NotRequired[int]
+
+
+class SkillFetchSubject(TypedDict, total=False):
+    subject: Required[str]
+    revision: Required[int]
+    transport: Required[str]
+    consumer: Required[str]
+    first_at: Required[str]  # date-time as ISO-8601 text
+    last_at: Required[str]  # date-time as ISO-8601 text
 
 
 class StewardshipAssignInput(TypedDict, total=False):

@@ -941,7 +941,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`advice` is `ready` with `accept` emptied by a blocker, and "
         "`advice_reasons` says why: advice, not a decision. "
         "Each proposal lists the state of its regression suite's checks "
-        "(`checks`), when a suite covers its key. "
+        "(`checks`), when a suite covers its key; `checks.required` = an "
+        "accept needs them satisfied. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
@@ -976,7 +977,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "per key. `approved_sha256` maps each key to the `content_sha256` of "
         "the text that was read (memory.get_by_id to accept; that or "
         "memory.proposals to reject); a key without it stays undecided. Only "
-        "a human administrator who did not propose a row accepts it. Each "
+        "a human administrator who did not propose a row accepts it, and a "
+        "required regression suite refuses an accept whose checks are not "
+        "satisfied for that content. Each "
         "result has a `code` and the `memory_id` judged; each decision is a "
         "new version with an audit row."
     ),
@@ -1645,8 +1648,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "pack (files, callers, tests). Neither: a repo orientation map."
     ),
     "code.review_brief": (
-        "A merged PR's review brief, built once at merge and read as a "
-        "point. `verdict` answers first: gaps (`verdict_causes` names each) "
+        "A merged PR's review brief, built at merge (and again on a read of "
+        "one stored at an older payload version) and read as a point. "
+        "`verdict` answers first: gaps (`verdict_causes` names each) "
         "| no_source_change | nothing_to_check | covered_no_gaps (never on a "
         "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "

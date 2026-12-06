@@ -3203,6 +3203,12 @@ type SkillDeleteInput = wire.SkillDeleteInput
 // SkillDeleteOutput is the response from skill.delete.
 type SkillDeleteOutput = wire.SkillDeleteOutput
 
+// SkillFetchSubject is a model used by Loom operations.
+type SkillFetchSubject = wire.SkillFetchSubject
+
+// SkillFetches is a model used by Loom operations.
+type SkillFetches = wire.SkillFetches
+
 // SkillFile is a model used by Loom operations.
 type SkillFile = wire.SkillFile
 
@@ -3247,6 +3253,15 @@ type SkillSaveOutput = wire.SkillSaveOutput
 
 // SkillSource is a model used by Loom operations.
 type SkillSource = wire.SkillSource
+
+// SkillUsage is a model used by Loom operations.
+type SkillUsage = wire.SkillUsage
+
+// SkillUsageInput is the request to skill.usage.
+type SkillUsageInput = wire.SkillUsageInput
+
+// SkillUsageOutput is the response from skill.usage.
+type SkillUsageOutput = wire.SkillUsageOutput
 
 // SnapshotAuditRow is a model used by Loom operations.
 type SnapshotAuditRow = wire.SnapshotAuditRow
@@ -9130,6 +9145,19 @@ func (s SkillService) Save(ctx context.Context, in SkillSaveInput) (*SkillSaveOu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SkillSaveOutput](s.client, ctx, "skill.save", in)
+}
+
+// Usage calls skill.usage.
+// Use WithInput to supply additional request fields.
+func (s SkillService) Usage(ctx context.Context, opts ...Option[SkillUsageInput]) (*SkillUsageOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillUsageOutput](s.client, ctx, "skill.usage", in)
 }
 
 // Assign calls stewardship.assign.

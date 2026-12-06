@@ -1193,6 +1193,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           total: 3,
           next_cursor: "",
         });
+      case "/v1/skill.usage":
+        // The built-in skills are no namespace's: the report names none.
+        return json({ window_days: 30, statement: "", skills: [] });
       case "/v1/knowledge.suites.list":
         return json({ suites: SUITES });
       case "/v1/knowledge.suites.get":

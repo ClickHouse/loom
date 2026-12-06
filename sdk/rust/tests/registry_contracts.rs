@@ -14154,6 +14154,22 @@ fn skill_decide() {
     );
 }
 #[test]
+fn skill_usage() {
+    let value: clickhouse_loom::SkillUsageInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillUsageOutput =
+        serde_json::from_str("{\"window_days\":1,\"statement\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["skills"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.usage:skills"
+    );
+}
+#[test]
 fn stewardship_assign() {
     let value: clickhouse_loom::StewardshipAssignInput = serde_json::from_str(
         "{\"org\":\"sample\",\"namespace\":\"sample\",\"target_kind\":\"memory\"}",
@@ -14257,6 +14273,11 @@ fn knowledge_suites_publish() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.suites.publish:conflict"
     );
+    assert_eq!(
+        encoded["required"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.suites.publish:required"
+    );
 }
 #[test]
 fn knowledge_suites_get() {
@@ -14303,6 +14324,11 @@ fn knowledge_suites_get() {
         encoded["drafts"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.suites.get:drafts"
+    );
+    assert_eq!(
+        encoded["required"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.suites.get:required"
     );
 }
 #[test]
@@ -14373,6 +14399,11 @@ fn knowledge_suites_results() {
         encoded["revision"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.suites.results:revision"
+    );
+    assert_eq!(
+        encoded["required"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.suites.results:required"
     );
     assert_eq!(
         encoded["state"],

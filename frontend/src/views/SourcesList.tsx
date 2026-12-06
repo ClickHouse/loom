@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { listKnowledgeSources } from "../api/knowledgeSources";
+import { listKnowledgeSources, syncKnowledgeSourceNow } from "../api/knowledgeSources";
 import { useStore } from "../lib/state";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ApiError } from "../lib/errors";
@@ -28,6 +28,7 @@ import {
   SYNC_OFF,
   syncBadge,
   syncCounts,
+  syncRequestWords,
   unconvertedDetail,
   type KnowledgeSource,
   type PlaceNoun,
@@ -39,7 +40,7 @@ import { NameBadge } from "../components/AgentBadge";
 import { Skeleton } from "../components/Skeleton";
 import { IconButton } from "../components/IconButton";
 import { BusyButton } from "../components/ui/BusyButton";
-import { toast } from "../components/Toast";
+import { toast, toastError } from "../components/Toast";
 import { ListTime, LoadingSkeleton, TipTarget } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
@@ -366,6 +367,27 @@ function ScopedSourcesList({
   const close = (v: boolean) => {
     if (!v) setActing(null);
   };
+  // A source added to this place. Its first sync waits for the sync worker's pass; where
+  // everyone who can see the place reads the copies (`shared`), a request starts the turn
+  // sooner, so the toast offers one. With sync off nothing runs, and the list says so.
+  const added = (name: string, shared: boolean) => {
+    const syncs = state.kind === "ready" && state.enabled;
+    const requestSync = () => {
+      syncKnowledgeSourceNow(id, name, false).then(
+        (out) => {
+          toast(syncRequestWords(out), "ok");
+          reload();
+        },
+        (e: unknown) => toastError(`Couldn't request a sync of ${name}`, e),
+      );
+    };
+    toast(
+      syncs ? `Added ${name}. The first sync runs at the next scheduled pass.` : `Added ${name}`,
+      "ok",
+      syncs && shared ? { action: { label: "Sync now", run: requestSync } } : {},
+    );
+    reload();
+  };
 
   // The Library's section hides while its list loads, on an empty place that takes
   // no source or that this caller cannot add to, and from a non-admin when the list failed.
@@ -442,13 +464,13 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, to) => {
+            onAdded={(name, to, shared) => {
               if (to.namespace === namespace) {
-                toast(`Added ${name}`, "ok");
-                reload();
+                added(name, shared);
                 return;
               }
-              // It landed elsewhere: the list in view holds nothing new to read.
+              // It landed elsewhere: the list in view holds nothing new to read, and Open
+              // is the toast's one action. Sync now is on the source's row there.
               toast(`Added ${name} to ${to.title}`, "ok", {
                 action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
               });
@@ -468,10 +490,7 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name) => {
-              toast(`Added ${name}`, "ok");
-              reload();
-            }}
+            onAdded={(name, _to, shared) => added(name, shared)}
           />
         </Suspense>
       )}
@@ -537,6 +556,7 @@ function ScopedSourcesList({
               org={org}
               namespace={namespace}
               name={acting.source.name}
+              assigned={isAssignedSource(acting.source)}
               onOpenChange={close}
               onRequested={reload}
             />
