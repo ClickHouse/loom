@@ -1314,15 +1314,19 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "rejected). The queue holds memories "
         "several writers back (promoted to shared), conversation-seeded facts "
         "(promoted to a namespace memory row), and rules a bot stated about itself "
-        "(source_kind=assistant_turn, promoted to knowledge). Use when the user "
-        "wants to review the promotion queue or find a decided candidate's id."
+        "(source_kind=assistant_turn, promoted to knowledge). A curator's drafted "
+        "answer (source_kind=curator_draft) is listed to namespace admins only, with "
+        "the content_sha256 a review accepts it by and the document it cites. Use when "
+        "the user wants to review the promotion queue or find a decided candidate's id."
     ),
     "learnings.review": (
         "Approve or reject a pending learning. Approving promotes a candidate "
         "several writers back to scope=shared, a conversation-seeded fact to a "
         "namespace memory row, and a bot's rule to the namespace's knowledge, "
         "where that bot's reads find it for every user; rejecting keeps the "
-        "candidate as rejected."
+        "candidate as rejected. A curator's draft is promoted only by a human admin "
+        "who passes approved_sha256, the content_sha256 learnings.list served, and "
+        "becomes a namespace fact; once decided it takes no other decision."
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (

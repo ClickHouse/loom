@@ -14522,6 +14522,8 @@ class LearningEntry(TypedDict, total=False):
     rationale: Required[str]
     source_kind: NotRequired[str]
     source_resource_id: NotRequired[str]
+    content_sha256: NotRequired[str]
+    evidence: NotRequired[Optional[dict[str, Any]]]
     agent: NotRequired[str]
     status: Required[Literal["pending", "promoted", "rejected"]]
     proposed_at: Required[str]  # date-time as ISO-8601 text
@@ -14562,6 +14564,7 @@ class LearningsReviewInput(TypedDict, total=False):
     reason: NotRequired[str]
     destination: NotRequired[Optional[Literal["memory", "knowledge", "both"]]]
     approver: NotRequired[str]
+    approved_sha256: NotRequired[str]
 
 
 class LearningsReviewBody(TypedDict, total=False):
@@ -14572,6 +14575,7 @@ class LearningsReviewBody(TypedDict, total=False):
     reason: NotRequired[str]
     destination: NotRequired[Optional[Literal["memory", "knowledge", "both"]]]
     approver: NotRequired[str]
+    approved_sha256: NotRequired[str]
 
 
 class LearningsReviewOutput(TypedDict, total=False):

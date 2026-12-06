@@ -514,6 +514,71 @@ Each entry is the answer of one function of `server/memory/app/curator_gates.py`
 - The model step has two conditions that are not entries: a mode of `assist`, which the `mode` field says, and a namespace whose name is not reserved, which no setting changes.
 - The command line and the **Curator** tab list an unmet entry only where the stored mode needs it: none while the mode is `off`, the `pass` entries in any other mode, and the `opinions` entries in `assist`. The settings dialog, where an admin is choosing `assist`, lists every unmet entry but `mode`.
 
+## Drafted answers
+
+A draft is an answer the curator wrote to a question several people asked, from one shared document. Until a person accepts it, it is text nobody has reviewed, so only the namespace's administrators read it. It is stored as a candidate of the [learnings review queue](../features/memory/procedures-and-learnings.md#learnings-review-queue) with `source_kind` `curator_draft`, and never as a memory row: no memory read, search or count holds it, and `memory.proposals` does not list it, because the proposal policy, the advice and the suite checks judge proposals and a draft is judged on the document it cites. This section describes the candidate, its review and the fact it becomes. No pass writes a draft.
+
+### The candidate
+
+| Column               | Holds                                                                                                                                                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory_key`         | The key the fact is written under, `curator/gap/<k>`.                                                                                                                                                                                 |
+| `proposed_value`     | The drafted answer.                                                                                                                                                                                                                   |
+| `source_resource_id` | The gap the draft answers.                                                                                                                                                                                                            |
+| `evidence`           | A pointer as JSON, never a quote or a passage: the `kind`, `key`, `version` and `sha256` of the shared document the draft cites, the keys to `recheck`, the `run_id` of the pass that drafted it, and the draft it is a `redraft_of`. |
+
+`learnings.list` lists a draft only to a caller with the admin role on the namespace. For every other caller the row is absent from the list and from the counts of `learnings.quality`, and `memory.lineage` names no such candidate. The filter is part of each statement, so it applies before a limit or a count. An administrator's entry carries `content_sha256`, the server's hash of the drafted answer, and `evidence`, the pointer. An administrator whose grant is revoked stops reading drafts when the replica's grant cache refreshes, as for every read that needs the admin role.
+
+### The review
+
+`learnings.review` decides a draft. The operation needs the admin role, and a draft answers 404 `RESOURCE_NOT_FOUND` to a caller the namespace does not admit as an administrator, as a candidate that does not exist does.
+
+| Decision  | Who                                                                          | What it needs                                                                                                                                                                                             |
+| --------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `promote` | A person who administers the namespace, signed in under their own name.      | `approved_sha256` equal to the `content_sha256` the list served. An empty or different hash answers 409 `PRECONDITION_FAILED`, which does not return the stored hash. `destination` is `memory` or unset. |
+| `reject`  | Any caller with the admin role on the namespace, a service account included. | Nothing: `approved_sha256` is ignored.                                                                                                                                                                    |
+
+- A service account that promotes is refused with 403 `AUTH_INSUFFICIENT`.
+- One review of a draft runs at a time: a second answers 503 `OVERLOADED` while the first holds the draft's claim.
+- A draft is decided once. A decided draft answers its status to a repeat of the same decision and 409 `PRECONDITION_FAILED` to the other one. Its `promoted` or `rejected` row is what records that the question was drafted, and a later draft of the same question is a new candidate that names it in `redraft_of`.
+- A refusal writes nothing.
+
+### The fact
+
+A promotion writes the draft through `memory.set` as the curator's namespace-wide row and then records the decision:
+
+| Field                   | Value                                                                                  |
+| ----------------------- | -------------------------------------------------------------------------------------- |
+| Identity                | `(org, namespace, loom-curator, -, -)` under the draft's `memory_key`, type `semantic` |
+| `actor`                 | The reviewer, from the review's token: accepting the draft is the reviewer's write.    |
+| `source_class`          | `derived`                                                                              |
+| `source_trace`          | `curator:<candidate_id>`                                                               |
+| `source_resource_id`    | The `key` of the cited document.                                                       |
+| `grounding`, `evidence` | `verbatim` and the draft's pointer. No request body can set either column.             |
+| Precondition            | `if_match_sha256: absent`: the write lands only where no live row holds the key.       |
+
+A refusal of the write leaves the draft pending: a row now under the key (409 `PRECONDITION_FAILED`), a blacklisted value, or a conflict with a pinned fact. A review that stopped after the write and before the decision row completes on a repeat: a live row of the curator that carries the draft's trace and content hash is taken as written, and the repeat records the decision without a second write. Rejecting a draft writes no memory.
+
+### Redaction and erasure
+
+Redacting a version of the fact a draft became blanks that draft's candidate: its `proposed_value`, `rationale`, `decision_reason` and `evidence` in every version. The candidate is the one the row's `source_trace` names, read by id, whatever key the fact holds by then. A blanked draft answers `learnings.review` as a missing candidate does. A namespace erasure deletes every row of the namespace in `loom.learnings_queue`, drafts of every status included, in its `learnings_queue.delete` step. A candidate row of a private kind is written under the lease that step takes, so a write and the deletion never overlap.
+
+### Rolling back
+
+A build without drafts lists a `curator_draft` candidate, with its text, to every viewer of the namespace. So `learnings.review` of a draft answers 503 `OVERLOADED` until every live replica has the migration that adds `evidence` ([rolling upgrades](rolling-upgrades.md), rule 102), and a rollback below this build is not supported while a `curator_draft` row of any status exists. Rejecting the drafts does not make a rollback safe: a rejection keeps the draft's text on its status row. Before a rollback:
+
+1. Set `curator_mode` to `off` in every namespace, and let the reviews in flight end.
+2. Delete the drafts, and check that none is left:
+
+   ```sql
+   ALTER TABLE loom.learnings_queue DELETE WHERE source_kind = 'curator_draft' SETTINGS mutations_sync = 2;
+   SELECT count() FROM loom.learnings_queue WHERE source_kind = 'curator_draft';
+   ```
+
+3. Roll back.
+
+A fact a draft became is an ordinary memory row. It stays, and the older build serves it as it serves any fact.
+
 ## Source entry points
 
 - `server/memory/api/ops_curator.py` (`curator_status`), `server/memory/api/models_curator.py`: the operation and its wire models.
@@ -544,6 +609,9 @@ Each entry is the answer of one function of `server/memory/app/curator_gates.py`
 - `server/memory/app/curator_opinions.py` (`run_step`, `current_opinions`, `hash_prefix`): the model step, the opinions `curator.status` serves and the keyed prefix.
 - `server/memory/domain/curator_prompts.py` (`PROMPT_VERSION`, `OPINION_SYSTEM`, `opinion_user`, `parse_opinion`): the prompt, the two sets of codes with their titles, and the parse of an answer.
 - `server/memory/store/curator.py` (`opinion_rows`, `opinion_texts`): the proposals a model may be sent, and their cut text.
+- `server/memory/domain/definitions.py` (`CURATOR_DRAFT_KIND`, `PRIVATE_CANDIDATE_KINDS`, `CURATOR_DRAFT_MIGRATION`): the kind of a draft, the candidates only an administrator reads, and the number of the migration that adds `evidence`.
+- `server/memory/app/curator_draft_review.py` (`require_acceptance`, `fact`, `written`): who may accept a draft, the fact an acceptance writes, and the repeat that finds it written. `server/memory/app/learnings.py` (`handle_learnings_review`): the review.
+- `server/memory/app/definition_review.py` (`redact_candidates`): the candidate a redaction blanks.
 - `server/memory/domain/curator.py` (the `MODEL_` codes, `OPINIONS_A_PASS`, `OPINION_START_SECONDS`, `OPINION_LOOKBACK_ROWS`, `OPINION_TEXT_MAX`, `OPINION_CALL_SECONDS`, `OPINION_FAILURES_STOP`): the gates' codes and the bounds of the model step.
 
 ## Invariants
@@ -559,6 +627,9 @@ Each entry is the answer of one function of `server/memory/app/curator_gates.py`
 - An opinion is a verdict and a reason from closed sets. It changes no advice, no count and no decision, and no code reads it but `curator.status`.
 - An opinion is served only on the content the model read, and a stored opinion holds no value and no plain content hash.
 - An opinion is readable by whoever can read the proposal: the pass row that stores it is a run every viewer of the namespace may read, and the Runs page shows its metadata. The **Proposals** tab shows it to administrators because `curator.status` is an ADMIN op.
+- A draft is read by the namespace's administrators only, in every status, and answers as a missing candidate to everyone else.
+- A draft becomes a fact only when a person who administers the namespace accepts the hash of the text they were served. The fact's `actor` is that reviewer, and its `source_class` is `derived`. The curator performs no belief-revision verb: the promotion is the reviewer's Expand.
+- A draft's `evidence` holds a pointer and no text of the document it cites.
 - A prerequisite is read by one function, which the worker, the model step and `curator.status` all call, and one that cannot be read is not met.
 - A pass reads one namespace, and its row carries the identity `(org, namespace, loom-curator, -, -)`.
 - A pass does not run when the fleet is not at the mode's migration, the classification cannot be read or the lease is held, and it keeps no count when the erasure ledger cannot be read.

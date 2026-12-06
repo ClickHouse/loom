@@ -3022,7 +3022,8 @@
           "decision",
           "destination",
           "reason",
-          "approver"
+          "approver",
+          "approved_sha256"
         ]
       }
     },
