@@ -138,6 +138,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # Nor does it record how it did on them, or read which cases it failed.
         "knowledge.suites.submit_results",
         "knowledge.suites.results",
+        # It files a draft case (knowledge.suites.add_draft, called by name); whether
+        # a draft joins the suite is a maintainer's call, made outside the chat.
+        "knowledge.suites.dismiss_drafts",
     }
 )
 

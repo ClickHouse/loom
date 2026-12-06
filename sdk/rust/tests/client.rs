@@ -60,6 +60,9 @@ mod auth_retry_review;
 #[path = "builder_compatibility/mod.rs"]
 mod builder_compatibility;
 
+#[path = "knowledge_files/mod.rs"]
+mod knowledge_files;
+
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
 mod blocking_cases;

@@ -127,7 +127,11 @@ def test_copy_rules_leave_with_their_destination_and_with_their_source(
         (ledger_steps.delete_skills_by_namespace, ["loom.skills"]),
         (
             ledger_steps.delete_knowledge_suites_by_namespace,
-            ["loom.knowledge_suites", "loom.knowledge_suite_results"],
+            [
+                "loom.knowledge_suites",
+                "loom.knowledge_suite_results",
+                "loom.knowledge_suite_drafts",
+            ],
         ),
         (ledger_steps.delete_consolidation_runs_by_namespace, ["loom.consolidation_runs"]),
         (ledger_steps.delete_projection_failures_by_namespace, ["loom.memory_projection_failures"]),
