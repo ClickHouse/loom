@@ -777,6 +777,7 @@ export interface CodeEditContextInput {
   names?: string[];
   /** Set false after reading extra bodies. */
   include_related_source?: boolean;
+  at_commit?: string;
 }
 
 export interface CodeUnit {
@@ -864,6 +865,7 @@ export interface CodeSymbolOutput {
   presence?: Array<Record<string, unknown>>;
   summary?: Record<string, string[]>;
   edit_targets?: CodeEditContextTarget[];
+  at_commit?: Record<string, unknown>;
   read_sources?: CodeEditReadSource[] | null;
 }
 

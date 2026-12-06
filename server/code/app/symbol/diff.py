@@ -13,6 +13,7 @@ from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index import coverage_runs as cr
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.index.verdicts import is_graphed_path
+from server.code.domain.lines_since import HUNK_HEADER
 
 # What a diff's changed lines are matched against. A class is a definition a diff can edit
 # outside every method (an attribute, a decorator), and a line of its body is not the
@@ -190,7 +191,7 @@ def _hunk_context_name(ctx: str) -> str:
     return cand
 
 
-_HUNK_RE = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
+_HUNK_RE = re.compile(HUNK_HEADER + r"(.*)$")
 # The line ends `str.splitlines` reads besides a newline: a hunk header's context ends at
 # the first, as the hooks' `diffHeaders` cuts it
 _CONTEXT_END_RE = re.compile("[\r\v\f\x1c-\x1e\x85\u2028\u2029]")

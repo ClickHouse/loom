@@ -688,10 +688,47 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
     if input.names:
         if input.name or input.clues:
             raise ValidationError("code.edit_context names cannot be combined with name or clues")
-        return await _batched_edit_context(input)
-    if not input.name and not input.clues:
+    elif not input.name and not input.clues:
         raise ValidationError("code.edit_context requires a name or literal clues")
-    return await _single_edit_context(input)
+    if input.at_commit:
+        return await _edit_context_at_commit(input)
+    return await (_batched_edit_context(input) if input.names else _single_edit_context(input))
+
+
+async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutput:
+    """The answer for names read at `at_commit`: each name as the head reads it
+    (`lines_at`), the targets under the caller's own names."""
+    from server.code.app import at_commit
+    from server.code.app.symbol.lines_at import names_at_head
+
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    if input.clues:
+        raise ValidationError(
+            "code.edit_context at_commit reads `names` or a `path:line` / `path:symbol` "
+            "name; clues are text of the indexed head"
+        )
+    at = await at_commit.resolve(CodeRepo(), org, ns, input.at_commit, op="code.edit_context")
+    assert at is not None  # resolve answers None only for an empty at_commit
+    asked = input.names or [input.name]
+    at_head, differs = await names_at_head(at, asked)
+    # a name of a file the head no longer holds ('') is answered not found, unresolved
+    kept = [name for name in at_head if name]
+    out = CodeSymbolOutput(definitions=[])
+    if kept and input.names:
+        out = await _batched_edit_context(input.model_copy(update={"names": kept}))
+    elif kept:
+        out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
+    if input.names:
+        answered = iter(out.edit_targets)
+        out.edit_targets = [
+            CodeEditContextTarget(name=name, status="not_found")
+            if not head
+            else next(answered).model_copy(update={"name": name})
+            for name, head in zip(asked, at_head, strict=True)
+        ]
+    if differs:
+        out.at_commit = {"sha": at.sha, "head": at.head, "names": differs}
+    return out
 
 
 async def _single_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
@@ -716,7 +753,9 @@ async def _edit_context_for_target(
         )
     out = await handle_code_symbol(
         CodeSymbolInput(
-            **input.model_dump(exclude={"name", "clues", "names", "include_related_source"}),
+            **input.model_dump(
+                exclude={"name", "clues", "names", "include_related_source", "at_commit"}
+            ),
             name=target.name,
             include_history=False,
             lead=False,
