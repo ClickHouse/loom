@@ -532,8 +532,10 @@ remain exact.
 
 The C/C++ harness runs the repository's CMake configure (compile database only, no
 build) on the first run in a tree, or when its `CMakeCache.txt` is missing, was made in
-another directory, or names a compiler the host no longer has. It runs the configure
-again on the existing cache before a full index and for a delta whose window adds a
+another directory, or names a compiler other than the one it picks: `CC` and `CXX`, or
+else the first of `clang-22`, `clang-21`, `clang-18` and `clang` on `PATH`, so a host
+that installs a newer clang configures each tree again once. It runs the configure again
+on the existing cache before a full index and for a delta whose window adds a
 `.cpp`, `.cc` or `.cxx` file or adds, changes or deletes a `CMakeLists.txt` or `.cmake`
 file, because the compile database lists only the translation units of the tree it was
 configured on. A reconfigure that fails fails the run with CMake's last lines, and the

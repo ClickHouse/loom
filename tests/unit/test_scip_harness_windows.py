@@ -229,7 +229,7 @@ class _CppWindow:
             for n in ("a.cpp", "b.cpp")
         ]
         (self.repo / "build" / "compile_commands.json").write_text(json.dumps(compdb))
-        # a cache made here, whose compilers the host has: the reconfigure tests keep it
+        # a cache made here, naming the compilers CC and CXX pick: the reconfigure tests keep it
         (self.repo / "build" / "CMakeCache.txt").write_text(
             f"CMAKE_CACHEFILE_DIR:INTERNAL={self.repo / 'build'}\n"
             "CMAKE_GENERATOR:INTERNAL=Ninja\n"
@@ -256,6 +256,8 @@ class _CppWindow:
             "SCIP_CLANG": str(bin_dir / "scip-clang"),
             "JOBS": "1",
             "CMAKE_CALLS": str(self.cmake_calls),
+            "CC": "/bin/sh",
+            "CXX": "/bin/sh",
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         }
 
@@ -388,14 +390,22 @@ def test_a_full_index_whose_reconfigure_fails_fails(tmp_path: Path) -> None:
         "CMAKE_C_COMPILER:FILEPATH=/bin/sh\nCMAKE_CXX_COMPILER:FILEPATH=/nonexistent/clang++-18\n",
         "CMAKE_C_COMPILER:FILEPATH=/nonexistent/clang-18\nCMAKE_CXX_COMPILER:FILEPATH=/bin/sh\n",
         "CMAKE_CACHEFILE_DIR:INTERNAL=/elsewhere/build\nCMAKE_CXX_COMPILER:FILEPATH=/bin/sh\n",
+        "CMAKE_C_COMPILER:FILEPATH=/bin/sh\nCMAKE_CXX_COMPILER:FILEPATH=/bin/sh\n",
     ],
-    ids=["no cache", "missing C++ compiler", "missing C compiler", "made elsewhere"],
+    ids=[
+        "no cache",
+        "missing C++ compiler",
+        "missing C compiler",
+        "made elsewhere",
+        "other compiler",
+    ],
 )
 def test_a_cache_that_cannot_be_reconfigured_is_configured_from_scratch(
     tmp_path: Path, cache: str | None
 ) -> None:
-    """No cache, or one made in another directory or naming a compiler the host no longer
-    has: the pinned first configure, not a reconfigure that would fail on every run."""
+    """No cache, or one made in another directory or naming a compiler other than the one
+    picked (gone from the host, or older than a clang installed since): the pinned first
+    configure, not a reconfigure that would keep the old compiler."""
     w = _CppWindow(tmp_path)
     if cache is None:
         (w.repo / "build" / "CMakeCache.txt").unlink()
@@ -405,6 +415,32 @@ def test_a_cache_that_cannot_be_reconfigured_is_configured_from_scratch(
         w.run_unchecked(index_docs=["src/a.cpp", "src/b.cpp"], CC="cc", CXX="c++").returncode == 0
     )
     assert len(w.cmake_runs) == 1 and "-G Ninja" in w.cmake_runs[0]
+
+
+def test_the_newest_clang_is_picked_and_an_older_cache_is_configured_again(
+    tmp_path: Path,
+) -> None:
+    """clang-22 wins over clang-21 on PATH, and a cache naming clang-21 is not reconfigured
+    on (its CMake may refuse it) but configured from scratch with clang-22."""
+    w = _CppWindow(tmp_path)
+    fakes = tmp_path / "fakes"
+    fakes.mkdir()
+    for name in ("clang-21", "clang++-21", "clang-22", "clang++-22"):
+        (fakes / name).write_text("#!/bin/sh\n")
+        (fakes / name).chmod(0o755)
+    (w.repo / "build" / "CMakeCache.txt").write_text(
+        f"CMAKE_CACHEFILE_DIR:INTERNAL={w.repo / 'build'}\n"
+        f"CMAKE_C_COMPILER:FILEPATH={fakes / 'clang-21'}\n"
+        f"CMAKE_CXX_COMPILER:FILEPATH={fakes / 'clang++-21'}\n"
+    )
+    w.env = {k: v for k, v in w.env.items() if k not in ("CC", "CXX")}
+    w.env["PATH"] = f"{fakes}{os.pathsep}{w.env['PATH']}"
+    proc = w.run_unchecked(index_docs=["src/a.cpp", "src/b.cpp"])
+    assert proc.returncode == 0, proc.stdout
+    assert f"with {fakes / 'clang++-22'}" in proc.stdout
+    assert (
+        len(w.cmake_runs) == 1 and f"-DCMAKE_CXX_COMPILER={fakes / 'clang++-22'}" in w.cmake_runs[0]
+    )
 
 
 def test_a_first_configure_without_clang_on_path_fails_classified_cmake(tmp_path: Path) -> None:
