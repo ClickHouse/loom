@@ -209,22 +209,21 @@ def _revoked(org: str, maker: str, made_at: int) -> bool:
 
 async def _maker_admin(org: str, namespace: str, maker: str) -> bool:
     """Whether `maker`'s grants make them admin there (`authz.subject_grant_role`) and
-    their account is active. A read that fails answers 503, so a link is not given up
-    for an outage."""
+    their account is active. Read as the gate's grant cache reads, past the admin grant of
+    a namespace just registered on another replica, so a lagging read neither refuses the
+    admin the gate let in nor lists their new link as stopped. A read that fails answers
+    503, so a link is not given up for an outage."""
     reset()  # this decision's own reads, not an earlier one's in the request
-    role = await subject_grant_role(org, namespace, maker)
-    active = await creator_account_active(org, maker)
+    with own_write_reads():
+        role = await subject_grant_role(org, namespace, maker)
+        active = await creator_account_active(org, maker)
     if unreadable():
         raise BackendUnavailableError("the inviter's grants could not be read: try again")
     return role is not None and role.value >= Role.ADMIN.value and active
 
 
 async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInviteOutput:
-    # Read as the gate's grant cache reads, past the admin grant of a namespace just
-    # registered on another replica: a lagging read refuses the admin the gate let in.
-    with own_write_reads():
-        stands = await _maker_stands(input.org, input.namespace, maker, int(time.time()))
-    if not stands:
+    if not await _maker_stands(input.org, input.namespace, maker, int(time.time())):
         raise ValidationError(
             f"an invitation link stands on its maker's grants on {input.org}/{input.namespace}, "
             f"and those of {maker!r} do not make them admin there with an active account: an "

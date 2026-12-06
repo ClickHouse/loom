@@ -519,6 +519,9 @@ async def test_the_makers_grant_is_read_as_the_gate_reads_it(
     monkeypatch.setattr(mod, "subject_grant_role", role)
     await invite("robin@example.com")
     assert seen == [True]
+    # Listed right after, the new link stands: a lagging read would mark it stopped.
+    listed = await mod.handle_grants_list_invites(GrantsListInvitesInput(org="o", namespace="ns"))
+    assert seen == [True, True] and [r.stopped for r in listed.rows] == [False]
 
 
 @pytest.mark.asyncio
