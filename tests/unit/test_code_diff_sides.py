@@ -567,6 +567,9 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("    * co_await next_value", "src/a.cpp", False),
         ("    * new row", "src/a.cpp", False),
         ("    * delete row", "src/a.cpp", False),
+        ("    * buf unused;", "src/a.h", False),
+        ("    * buf unused,", "src/a.h", False),
+        ("    * \\U000003C0", "src/a.cpp", False),
         ("    * limits. rows", "src/a.cpp", False),
         ("    * NONNULL g_foo", "src/a.h", False),
         ("    * MAYBE_UNUSED value", "src/a.h", False),
@@ -660,11 +663,14 @@ def test_a_line_comment_removed_from_a_class_body_is_no_change_and_a_block_one_i
 
 
 def test_a_blank_shell_line_on_the_first_line_is_a_change() -> None:
-    """A blank line put above an interpreter line moves it off the line it is read on."""
-    _, _, changes = _parse_unified_diff_full(
-        "--- a/src/run.sh\n+++ b/src/run.sh\n@@ -0,0 +1 @@\n+\n"
-    )
-    assert unmapped_lines([], changes) == {"src/run.sh": [(1, 1, "added")]}
+    """A blank line put above an interpreter line, or taken from above it, moves it off or
+    onto the line it is read on."""
+    for hunk, line in (
+        ("@@ -0,0 +1 @@\n+\n", (1, 1, "added")),
+        ("@@ -1 +0,0 @@\n-\n", (1, 1, "removed")),
+    ):
+        _, _, changes = _parse_unified_diff_full(f"--- a/src/run.sh\n+++ b/src/run.sh\n{hunk}")
+        assert unmapped_lines([], changes) == {"src/run.sh": [line]}, hunk
 
 
 def test_a_python_blank_line_on_the_first_two_lines_is_a_change() -> None:
