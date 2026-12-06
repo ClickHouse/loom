@@ -9507,6 +9507,11 @@ fn code_symbol() {
         "code.symbol:names_not_read"
     );
     assert_eq!(
+        encoded["names_not_listed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.symbol:names_not_listed"
+    );
+    assert_eq!(
         encoded["read_sources"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.symbol:read_sources"
@@ -9630,6 +9635,11 @@ fn code_edit_context() {
         encoded["names_not_read"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.edit_context:names_not_read"
+    );
+    assert_eq!(
+        encoded["names_not_listed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.edit_context:names_not_listed"
     );
     assert_eq!(
         encoded["read_sources"],

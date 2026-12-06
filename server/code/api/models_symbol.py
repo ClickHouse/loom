@@ -40,6 +40,9 @@ EDIT_TEST_CONTEXT_LINES = 10
 # not a setting: the request schema and exact clue batching share this maximum.
 EDIT_CONTEXT_MAX_NAMES = 8
 EDIT_NAME_CHARS = 1024  # the longest name or `path:line` code.edit_context takes
+# not a setting: bounds a response field, 32 calls' worth of names, so no diff answers
+# with more than about 256 KB of them; `names_not_listed` counts the rest.
+DIFF_NAMES_LISTED = 32 * EDIT_CONTEXT_MAX_NAMES
 _EditName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=EDIT_NAME_CHARS)
 ]
@@ -293,6 +296,8 @@ class CodeSymbolOutput(BaseModel):
             data.pop("at_commit", None)
         if not data.get("names_not_read"):
             data.pop("names_not_read", None)
+        if not data.get("names_not_listed"):
+            data.pop("names_not_listed", None)
         return _lead_first(data)
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
@@ -398,9 +403,12 @@ class CodeSymbolOutput(BaseModel):
     # otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
     # code.edit_context with a `diff`: the names of its changed lines past the eight it
-    # read, in the diff's order, to send as `names`, eight per call, with the same
-    # `at_commit`. Off the wire otherwise.
+    # read, in the diff's order and at most 256, to send as `names`, eight per call, with
+    # the same `at_commit`. Off the wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
+    # code.edit_context with a `diff`: how many changed lines past `names_not_read` the
+    # answer does not list; send a smaller diff for them. Off the wire when 0.
+    names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
 

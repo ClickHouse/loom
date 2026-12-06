@@ -86,6 +86,7 @@ def test_the_diff_reads_its_changed_lines_as_names() -> None:
     ]
     assert [d.unit_id for d in out.definitions] == ["get-x", "close"]
     assert out.names_not_read == [] and "names_not_read" not in out.model_dump()
+    assert "names_not_listed" not in out.model_dump()
 
 
 def test_names_past_eight_are_listed_not_read() -> None:
@@ -160,3 +161,28 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     out = run_edit_context(EditRepo([GET_IN_X]), diff=docs + changed("pkg/a/x.py"))
     assert [t.name for t in out.edit_targets] == ["pkg/a/x.py:3"]
     assert not out.names_not_read
+
+
+def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) -> None:
+    import asyncio
+
+    from server.code.app.symbol import symbol as h
+    from server.code.domain.index import repos
+    from tests.unit.code_fixtures import repo_config
+
+    entry = repo_config(path_prefixes=("src/",), exclude=("src/gen/**",))
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: entry)
+    names = ["utils/tool.py:3", "src/gen/api.py:3", "src/app.py:3"]
+    assert asyncio.run(h._source_lines(EditRepo([]), "o", "n", names)) == ["src/app.py:3"]
+
+
+def test_names_past_the_listed_bound_are_counted() -> None:
+    from server.code.api.models_symbol import DIFF_NAMES_LISTED
+
+    count = 8 + DIFF_NAMES_LISTED + 5
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * count, 2))
+    out = run_edit_context(
+        EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
+    )
+    assert len(out.names_not_read) == DIFF_NAMES_LISTED and out.names_not_listed == 5
+    assert out.model_dump()["names_not_listed"] == 5

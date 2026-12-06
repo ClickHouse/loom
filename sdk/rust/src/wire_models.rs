@@ -9755,6 +9755,8 @@ pub struct CodeSymbolOutput {
     pub at_commit: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_symbol_output_names_not_read")]
     pub names_not_read: Vec<String>,
+    #[serde(default = "default_code_symbol_output_names_not_listed")]
+    pub names_not_listed: Integer,
     #[serde(default = "default_code_symbol_output_read_sources")]
     pub read_sources: Option<Vec<CodeEditReadSource>>,
 }
@@ -69676,6 +69678,9 @@ fn default_code_symbol_output_at_commit() -> std::collections::HashMap<String, V
 }
 fn default_code_symbol_output_names_not_read() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_symbol_output_names_not_listed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_code_symbol_output_read_sources() -> Option<Vec<CodeEditReadSource>> {
     serde_json::from_str("null").expect("schema default")

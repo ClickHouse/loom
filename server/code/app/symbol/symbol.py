@@ -12,6 +12,7 @@ from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.api.models_symbol import (
+    DIFF_NAMES_LISTED,
     EDIT_CONTEXT_MAX_NAMES,
     EDIT_NAME_CHARS,
     EDIT_TEST_CONTEXT_LINES,
@@ -779,7 +780,8 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
 
 async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
     """The answer for a diff: its changed lines' names (`changed_line_names`), the first
-    `EDIT_CONTEXT_MAX_NAMES` read as `names`, the rest listed in `names_not_read`."""
+    `EDIT_CONTEXT_MAX_NAMES` read as `names`, the next `DIFF_NAMES_LISTED` listed in
+    `names_not_read` and any past them counted in `names_not_listed`."""
     from server.code.app.symbol.diff import changed_line_names
 
     if input.name or input.names or input.clues:
@@ -790,8 +792,9 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
         raise ValidationError(
             "code.edit_context diff changes no line of a file it keeps that a path:line name "
             "can spell: it only adds, copies, deletes or renames files, or changes only paths "
-            "a name cannot spell (no extension, as Makefile, a space or a quoted path), or it "
-            "is not a unified diff with file headers (--- a/path, +++ b/path) and hunks"
+            "a name cannot spell (one without an extension such as Makefile, with a space, or "
+            "quoted), or it is not a unified diff with file headers (--- a/path, +++ b/path) "
+            "and hunks"
         )
     names = await _source_lines(CodeRepo(), org, ns, changed)
     if not names:
@@ -808,16 +811,20 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
         {**input.model_dump(exclude={"diff"}), "names": names[:EDIT_CONTEXT_MAX_NAMES]}
     )
     out = await handle_code_edit_context(asked)
-    out.names_not_read = names[EDIT_CONTEXT_MAX_NAMES:]
+    rest = names[EDIT_CONTEXT_MAX_NAMES:]
+    out.names_not_read = rest[:DIFF_NAMES_LISTED]
+    out.names_not_listed = len(rest) - len(out.names_not_read)
     return out
 
 
 async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> list[str]:
-    """The `path:line` names in files the index reads definitions from, as the review brief
-    counts source (`is_lane`): by the language the index recorded for the file, or, for a
-    file the index does not hold, by its path where the ingest's denylist lets it in.
-    Docs, plain config and refused files take none of the reads a diff's names get."""
-    from server.code.app.index.denylist import default_denylist, denylist_for
+    """The `path:line` names in files the index reads definitions from (`is_lane`): by the
+    language the index recorded for the file, or, for a file the index does not hold, by
+    its path where the namespace's repository entry takes it (`takes_path`: its path
+    prefixes and the denylist of its config, without the ignore and attributes files),
+    as the review brief judges a path. Docs, plain config and files outside the index
+    take none of the reads a diff's names get."""
+    from server.code.app.index.denylist import default_denylist, denylist_for, takes_path
     from server.code.app.index.ingest_parse import detect_lang, is_lane
     from server.code.domain.index.repos import repo_for_namespace
 
@@ -825,11 +832,13 @@ async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> 
     rows = await repo.file_rows_for_paths(org, ns, list(dict.fromkeys(paths.values())))
     cfg = repo_for_namespace(org, ns)
     deny = denylist_for(cfg) if cfg is not None else default_denylist()
+    prefixes = tuple(cfg.path_prefixes) if cfg is not None else ()
 
     def source(path: str) -> bool:
         if path in rows:
             return is_lane(path, rows[path]["lang"])
-        return not deny.reason(path) and is_lane(path, detect_lang(path, b""))
+        held = takes_path(prefixes, deny, path, declared=True)
+        return held and is_lane(path, detect_lang(path, b""))
 
     kept = {path for path in set(paths.values()) if source(path)}
     return [name for name in names if paths[name] in kept]

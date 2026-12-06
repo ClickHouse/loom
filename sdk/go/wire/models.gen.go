@@ -2533,6 +2533,7 @@ type CodeSymbolOutput struct {
 	EditTargets     *[]CodeEditContextTarget                 `json:"edit_targets,omitempty"`
 	AtCommit        *map[string]json.RawMessage              `json:"at_commit,omitempty"`
 	NamesNotRead    *[]string                                `json:"names_not_read,omitempty"`
+	NamesNotListed  *int64                                   `json:"names_not_listed,omitempty"`
 	ReadSources     Optional[[]CodeEditReadSource]           `json:"read_sources,omitempty"`
 }
 
