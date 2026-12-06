@@ -64,11 +64,14 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_update.set_defaults(func=_cmd_update)
     p_assign = ssub.add_parser(
         "assign",
-        help="Assign a source to a worker subject, or change that assignment; the namespace "
-        "is an agent's own for that agent's subject and a shared one for any other, and "
-        "every reader of it reads the copies (knowledge.source.worker_assign, experimental).",
+        help="Assign a source to a worker subject, or change that assignment; every reader "
+        "of the namespace reads the copies (knowledge.source.worker_assign, experimental).",
     )
-    _common(p_assign, "The namespace the copies live in")
+    _common(
+        p_assign,
+        "The namespace the copies live in: the agent's own for an agent's subject, a "
+        "shared one for any other",
+    )
     p_assign.add_argument("--name", required=True, help="The source's name in the namespace")
     p_assign.add_argument(
         "--worker-subject",
