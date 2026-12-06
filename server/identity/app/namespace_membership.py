@@ -571,12 +571,12 @@ async def handle_namespace_list_mine(
         ]
 
         from server.auth.authz import live_claims
-        from server.auth.context import current_auth
+        from server.auth.context import current_auth, named_claims
 
         auth = current_auth()
         if auth is not None:
             jwt_only = await live_claims(
-                auth, input.org, [ns for ns in auth.namespaces if ns not in seen]
+                auth, input.org, [ns for ns in named_claims(auth, input.org) if ns not in seen]
             )
             # Claim-only namespaces have no grant row to JOIN through, so look up
             # kind/visibility directly — otherwise a code namespace named in a

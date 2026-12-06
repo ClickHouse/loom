@@ -5,7 +5,7 @@ import { Unavailable } from "../components/ui/Unavailable";
 import { canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
 import { openNewDialog } from "../lib/newDialogs";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { useStore, viewHref, type AdminBadges } from "../lib/state";
+import { navigationHref, useStore, viewHref, type AdminBadges } from "../lib/state";
 import {
   adminItems,
   DOCS_LINK,
@@ -13,6 +13,7 @@ import {
   NavBadge,
   RAIL_GROUPS,
   SETTINGS_ITEM,
+  writerReviewItem,
   type NavItem,
   type NavLink,
 } from "./Sidebar";
@@ -50,6 +51,9 @@ export function mobileMoreItems(
   }));
   const admin = groupAdminItems(adminItems(whoami, mine, namespace, badges));
   groups.push(...admin.map(({ label, items }) => ({ group: label, items })));
+  // A writer who does not admin the namespace: the Review queue, open on Stewardship.
+  const review = writerReviewItem(whoami, mine, namespace);
+  if (review) groups.push({ group: "Review", items: [review] });
   groups.push({ group: "Workspace", items: [SETTINGS_ITEM], links: [DOCS_LINK] });
   return groups;
 }
@@ -58,7 +62,7 @@ export function mobileMoreItems(
  *  out), then every route the sidebar has, in its groups. */
 export default function MoreSheet({ onClose }: { onClose: () => void }) {
   const view = useStore((s) => s.view);
-  const setView = useStore((s) => s.setView);
+  const navigate = useStore((s) => s.navigate);
   const whoami = useStore((s) => s.whoami);
   const myNamespaces = useStore((s) => s.myNamespaces);
   const namespace = useStore((s) => s.identity?.namespace ?? "");
@@ -122,11 +126,11 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
               return (
                 <a
                   key={m.id}
-                  href={viewHref(m.id)}
+                  href={m.query ? navigationHref(m.id, m.query) : viewHref(m.id)}
                   onClick={(e) => {
                     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
                     e.preventDefault();
-                    setView(m.id);
+                    navigate(m.id, m.query ? { query: m.query } : undefined);
                     onClose();
                   }}
                   aria-current={active ? "page" : undefined}

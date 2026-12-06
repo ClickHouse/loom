@@ -1,28 +1,41 @@
 """Wire models for `curator.status`: what in a namespace needs a person. The proposal
-queue's counts, the accepted facts that were reported harmful or failed graded runs, and
-the facts whose linked code or source document changed, each with the write that fixes
-it. Nothing is stored and no model is called."""
+queue's counts, the accepted facts that were reported harmful or failed graded runs, the
+facts whose linked code or source document changed, the startup budget the guide and the
+pinned facts spend, and the facts to pin or unpin, each finding with the write that
+applies it; whether the curator's scheduled pass runs in the namespace, with its newest
+pass, how many repeated questions that pass gave each code and what the curator still
+needs there; the opinions a pass in `assist` mode stored
+on the pending proposals; and the namespace's daily cost cap with the curator's share of
+it. The operation stores nothing and calls no model."""
 
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
 from server.identity.api.models_namespace_tune import TuneApply
-from server.memory.domain.curator import Section
+from server.memory.domain.curator import State, StatusSection
 
 
 class CuratorStatusInput(BaseModel):
-    """Report a namespace's proposal queue and the facts that need a second look.
-    Read-only, for a namespace admin: nothing is changed, and each finding names the
-    write that fixes it for a person to run."""
+    """Report what in a namespace needs a person and what its sessions start with.
+    The proposal queue, the facts that need a second look, the startup budget and the
+    facts to pin or unpin, whether the curator's scheduled pass runs there and what it
+    still needs, the opinions a pass in `assist` mode stored on whether each pending
+    proposal fits the namespace's guide, and the daily cost cap with the curator's share
+    of it. Read-only, for a namespace admin: nothing is changed, no model is called, and
+    each finding names the write that applies it for a person to run."""
 
     org: str
     namespace: str
-    # The sections to compute: `proposals`, `flagged`, `stale`; empty (the default)
-    # computes all of them.
-    sections: list[Section] = Field(default_factory=list)
+    # The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`,
+    # `opinions`, `budget`; empty (the default) computes all of them.
+    sections: list[StatusSection] = Field(default_factory=list)
     # Findings returned per section, 1 to 50 (default 20).
     limit: int = Field(default=20, ge=1, le=50)
+    # The proposals whose opinions the `opinions` section returns, at most 100: every one
+    # of them that has an opinion, whatever `limit` is. Empty (the default) returns the
+    # opinions on the newest proposals, `limit` of them.
+    memory_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
 class CuratorProposals(BaseModel):
@@ -37,32 +50,63 @@ class CuratorProposals(BaseModel):
     # Proposals accepted or rejected in the last 7 days.
     decided_7d: int = 0
     # True when `pending` is over the most proposals memory.proposals reads for one
-    # listing (`memory_proposals_scan_cap`): the listing shows the newest of them.
+    # listing (`memory_proposals_scan_cap`): the listing shows the newest of them, or the
+    # oldest with `order="oldest"`.
     over_scan_cap: bool = False
+    # Pending proposals with a model opinion on their current content: what the
+    # `opinions` section lists when it is asked for without `memory_ids` and `limit`.
+    with_opinion: int = 0
     # Why the section could not be computed, or "".
     unavailable: str = ""
 
 
-class CuratorFinding(BaseModel):
-    """One fact that needs a second look, and the write that fixes it."""
+class CuratorPrimer(BaseModel):
+    """What every session of the namespace starts with, against its startup budgets.
+    The guide and the pinned facts in estimated tokens, each against the startup
+    context's budget for it. It names no write: a person edits the guide with
+    `namespace.guide_set`, and the `unpin` section lists the pins to lift."""
 
-    # The fact's stable id, the one its write is addressed by.
+    # The namespace's guide as the startup context shows it; 0 when it has none.
+    guide_tokens: int
+    # The startup context's budget for the guide.
+    guide_budget_tokens: int
+    # The served facts that are pinned.
+    pinned: int
+    # Their values, each as the startup context prints it.
+    pinned_tokens: int
+    # The startup context's budget for its memories section, which the pinned facts lead.
+    pinned_budget_tokens: int
+    # True when the guide or the pinned facts are over their budget.
+    over: bool
+    # `too_large` when the namespace holds more pinned facts than the section reads:
+    # `pinned` and `pinned_tokens` are then 0, not computed, and `over` is true, since
+    # that many pins are over their budget. "" when the section was computed.
+    unavailable: str = ""
+
+
+class CuratorFinding(BaseModel):
+    """One fact that needs a second look, and the write that applies the finding."""
+
+    # The fact's stable id, the one `memory.update_by_id` is addressed by.
     memory_id: str
     # The fact's key.
     memory_key: str
-    # Why the fact is listed: `harm_reported`, `graded_fails`, `stale_link` or
-    # `source_changed`.
+    # Why the fact is listed: `harm_reported`, `graded_fails`, `stale_link`,
+    # `source_changed`, `served_often`, `unused_pin` or `over_budget_pin`.
     code: str
     # The code in words, the same on every surface.
     title: str
-    # How many reports or failed runs the fact has; 0 for a code that counts nothing.
+    # How many reports or failed runs the fact has, the days it was served on
+    # (`served_often`) or its `used` labels of the last 30 days (`over_budget_pin`); 0
+    # for a code that counts nothing.
     count: int = 0
     # What the finding points at: for `stale_link` the linked file and definition.
     ref: str = ""
-    # The write that fixes the fact, with its id and the content hash memory.get serves for
-    # it filled in and the new value left to the person. Null for a fact whose hash a
-    # report does not cite: a high-sensitivity fact, or a value over
-    # `namespace_report_hash_max_bytes`.
+    # The write that applies the finding. For a flagged or stale fact and for a pin
+    # candidate it carries the content hash memory.get serves for the fact, and leaves
+    # the value to the person. Null for such a fact whose hash a report does not cite: a
+    # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
+    # carries no hash and is complete.
     apply: TuneApply | None = None
 
 
@@ -71,12 +115,166 @@ class CuratorFindings(BaseModel):
 
     items: list[CuratorFinding] = Field(default_factory=list)
     # `too_large` when a read behind the section reached its scan cap: `items` is empty
-    # because a cut list would read as complete. "" when the section was computed.
+    # because a cut list would read as complete. `no_usage_labels` for the `unpin`
+    # section of a namespace where no fact has a `used` label: a pin without one is not
+    # known to be unused there. "" when the section was computed.
     unavailable: str = ""
 
 
+class CuratorCode(BaseModel):
+    """A code of a closed set and the words for it, the same on every surface."""
+
+    code: str
+    title: str
+
+
+class CuratorOpinion(BaseModel):
+    """What the deployment's model answered about one pending proposal: whether it fits
+    the namespace's guide. It is a second reading for the reviewer. It changes no advice
+    and no count, and `memory.proposal_decide` never reads it."""
+
+    # The proposal's stable id, the one `memory.proposals` lists it under.
+    memory_id: str
+    # The proposal's key.
+    memory_key: str
+    # `fits`, `does_not_fit` or `unclear`.
+    verdict: CuratorCode
+    # Why: `in_scope`, `outside_scope`, `not_durable`, `sensitive` or `unclear`.
+    reason: CuratorCode
+    # The revision of the guide the model read.
+    guide_revision: int
+    # The version of the prompt the model was asked with.
+    prompt_version: int
+    # True when the guide has a later revision than the one the model read; the next
+    # pass asks again.
+    earlier_guide: bool = False
+
+
+class CuratorOpinions(BaseModel):
+    """The opinions on the namespace's pending proposals, the newest proposal first."""
+
+    # One for each pending proposal whose content is what the model read. A proposal
+    # edited since has none until the next pass, and neither has one marked `high` or
+    # filed under a user or a session.
+    items: list[CuratorOpinion] = Field(default_factory=list)
+    # `too_large` when more proposals are pending than one listing reads
+    # (`memory_proposals_scan_cap`): `items` is empty because a cut list would read as
+    # complete. "" when the section was computed.
+    unavailable: str = ""
+
+
+class CuratorSetup(BaseModel):
+    """One thing the curator needs in the namespace, and who can change it.
+    Read on every call, in every mode; one that cannot be read is not met."""
+
+    # `deployment_on`, `fleet_ready`, `mode` or `restricted_serve`, which a scheduled
+    # pass needs; `provider`, `model_on`, `under_cap` or `guide`, which the model's
+    # opinions need as well; `gaps_on`, `capture_on`, `shared_documents` or
+    # `no_mirrored_source`, without which a pass counts no repeated question as
+    # `draftable`.
+    code: str
+    # What holds when it is met, the same words on every surface.
+    title: str
+    # `pass`, `opinions` or `drafts`.
+    needed_for: str
+    # Whether it holds now.
+    met: bool
+    # The role that can change it: `operator`, `org_admin` or `namespace_admin`.
+    changed_by: str
+
+
+class CuratorBudget(BaseModel):
+    """The namespace's daily cost cap and the curator's share of it, in USD."""
+
+    # The cap on the namespace's model and embedding spend over 24 hours: its own, else
+    # the deployment's default; 0 for a namespace with no cap.
+    cap_usd: float = 0.0
+    # What the namespace spent in the last 24 hours.
+    spent_24h_usd: float = 0.0
+    # The most the curator's model calls may spend of the cap: `cap_usd` times the
+    # deployment's curator share; 0 for a namespace with no cap.
+    curator_cap_usd: float = 0.0
+    # What the curator's model calls spent in the last 24 hours.
+    curator_spent_24h_usd: float = 0.0
+    # `unreadable` when the cap or the spend could not be read: every figure is then 0,
+    # not computed. "" when the section was computed.
+    unavailable: str = ""
+
+
+class CuratorQuestionCount(BaseModel):
+    """How many of the questions people keep asking a pass decided one way."""
+
+    # `draftable` for a question a shared document could answer, else why not:
+    # `gaps_off`, `capture_off` or `mirrored_source`, which hold for every question of
+    # the pass; `gap_ineligible`, `erasure`, `definition_draft_exists`,
+    # `already_drafted`, `drafted_other_wording`, `no_evidence` or `sensitive_passage`.
+    code: str
+    # The code in words, the same on every surface.
+    title: str
+    # The questions the pass decided so.
+    count: int
+
+
+class CuratorLastPass(BaseModel):
+    """The namespace's newest scheduled pass, from its row of the run ledger."""
+
+    # The pass row's id, the one `run.get` and `run.list` serve it under.
+    run_id: str
+    # When the pass started, as the run ledger serves it.
+    started_at: str
+    # The row's status: `active` while the pass runs, then `completed` or `failed`.
+    status: str
+    # How the pass ended: `ok`, `time_bound`, `mode_changed`, `erasure`, `error` or
+    # `abandoned`; '' while it runs, and for a row whose metadata cannot be read.
+    outcome: str
+    # Milliseconds from the pass's start to the write that closed its row; 0 while it runs.
+    duration_ms: int
+    # The mode the pass ran in; '' for a row whose metadata cannot be read.
+    mode: str
+    # What the pass counted, by section; a section it did not count has no entry.
+    counts: dict[str, int] = Field(default_factory=dict)
+    # How the model work of the pass ended: `ok`; `not_called` for a pass that made no
+    # call, and for every pass outside `assist` mode; `no_provider` when the deployment
+    # has no model provider; `off` when the org's model calls are switched off or the
+    # switch could not be read; `over_cap` when the curator's share of the namespace's
+    # daily cost cap is spent or the spend could not be read; `unavailable` after three
+    # calls in a row raised or ran out of time. '' from a build that does not state it.
+    model: str = ""
+    # The model calls the pass made.
+    llm_calls: int = 0
+    # What those calls cost, in USD.
+    spend_usd: float = 0.0
+    # What a pass in `assist` mode decided of the namespace's 20 most asked knowledge
+    # gaps, the questions people keep asking: `draftable` first, 0 when none is, then a
+    # count for each other code that holds a question. No question's text is served.
+    # Empty for a pass that did not decide them: every pass outside `assist` mode, and
+    # one made while the org's model calls were off or the curator's share of the daily
+    # cost cap was spent.
+    questions: list[CuratorQuestionCount] = Field(default_factory=list)
+
+
 class CuratorStatusOutput(BaseModel):
-    """Each section asked for; a section not asked for is null."""
+    """The state of the scheduled pass and each section asked for.
+
+    The state comes with the namespace's newest pass and what the curator needs there;
+    a section not asked for is null."""
+
+    # The curator mode the namespace's registry row holds, `off` for a namespace that set
+    # none or takes none; '' from a build that does not state it.
+    mode: str = ""
+    # Whether the scheduled pass runs in the namespace: the first of `off`,
+    # `deployment_off`, `waiting`, `overdue`, `failed`, `ok` that holds; null from a build
+    # that does not state it.
+    state: State | None = None
+    # When the next pass is due: the newest pass's start plus the cadence, or the time of
+    # the call for a namespace with no pass. Null when the state is `off` or
+    # `deployment_off`.
+    next_due_at: str | None = None
+    # The newest pass, whatever the mode is now; null when the namespace has none.
+    last_pass: CuratorLastPass | None = None
+    # What the curator needs before it runs in the namespace, each with whether it is
+    # met and who can change it; empty from a build that does not state it.
+    setup: list[CuratorSetup] = Field(default_factory=list)
 
     # The proposal queue in counts: how many wait, how long the oldest has waited, and how
     # many were filed and decided in the last 7 days.
@@ -88,3 +286,18 @@ class CuratorStatusOutput(BaseModel):
     # Served facts with a stale code link, newest check first, then those tagged
     # `source-changed`, newest write first.
     stale: CuratorFindings | None = None
+    # The tokens the guide and the pinned facts spend of the startup context's budgets.
+    primer: CuratorPrimer | None = None
+    # Served facts that are not pinned and were served on at least 3 of the last 7 days,
+    # most days first.
+    pin: CuratorFindings | None = None
+    # Pinned facts with no `used` label in 30 days, then, while the other pins are over
+    # the budget, the least used of them first.
+    unpin: CuratorFindings | None = None
+    # What the deployment's model answered about each pending proposal, from the passes
+    # of a namespace in `assist` mode; empty in any other mode, without a guide and
+    # with no pending proposal.
+    opinions: CuratorOpinions | None = None
+    # The namespace's daily cost cap and its spend of the last 24 hours, with the
+    # curator's share of each.
+    budget: CuratorBudget | None = None

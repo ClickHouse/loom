@@ -10,6 +10,20 @@ tool mappings use the same size, request, schema and deadline bounds.
 The worker package contains no Loom server, database client or indexing code.
 Loom integration, refresh and publication are separate from this package.
 
+## Two ways to run the package
+
+- **The companion** (`loom-source-worker`): a process that holds upstream
+  credentials and serves live reads, access checks and enrollment to the Loom
+  service. The rest of this page describes it.
+- **Beside an account host** (`loom_source_worker.host.run_once`): a call the
+  host's job makes. It syncs the document sources assigned to the host identity
+  into Loom through two functions of the host's tool channel, `call_tool` and
+  `list_tools`. It holds no credential, opens no listener and reads none of the
+  configuration below. The
+  [guide](../docs/guides/document-worker-beside-a-host.md) has the setup, and
+  the [boundary page](../docs/architecture/mcp-source-worker-boundary.md#the-host-backend)
+  the contract of the two functions.
+
 ## Running the companion
 
 Run `loom-source-worker`, or build the image from the repository root with
@@ -79,7 +93,13 @@ only as a `resources/read` reply split into several parts. Loom's selection
 proof for setting up a worker source runs two access checks at once, so a worker
 that serves setup needs `concurrent` and `concurrent_per_org` of at least 2, and
 more to leave room for the org's live reads; below that, every proof of two or
-more resources answers `overloaded`.
+more resources answers `overloaded`. Loom's sync of stored copies sends at once
+up to the product of `knowledge_source_worker_turn_concurrency` and
+`knowledge_source_worker_copy_concurrency` requests (default 1). Before raising
+either setting, give each worker that serves copies a `concurrent_per_org` of at
+least that product plus room for the org's live reads and setup, and twice the
+product where a manual `loom knowledge sync` runs beside Loom's background sync;
+below that, live reads and sync turns answer `overloaded`.
 
 Read slots stay occupied until the worker sends the response, the deadline
 expires, or the request disconnects. Startup rejects configurations where
@@ -295,6 +315,43 @@ configuration and logs. The record's generation must match Vault's version.
 }
 ```
 
+A record may also set `resource_realm`: a name, 1 to 255 visible ASCII
+characters, for the upstream tenant or workspace its account reads, such as a
+workspace ID, or one constant for a single-tenant service. Loom lets a team
+reader read a source only through an account whose realm equals the owner's, so
+give two records the same realm only when one resource ID names the same
+upstream object for both accounts. The realm is the operator's claim; the worker
+does not check it upstream. A record without the field declares no realm, and a
+record whose realm has any other length or character answers `unavailable`.
+
+Each team reader needs a record of their own: their own upstream token, their
+canonical sign-in subject as `owner`, the owner's worker and profile, and the
+realm of the owner's record, under a connection ID of its own for that
+collection. The worker serves a reader's read only from a record whose `owner`
+is that reader, never from the owner's. The reader enrolls it with
+`knowledge.source.worker_enroll` and links it to the source with
+`knowledge.source.worker_link` ([team
+sources](../docs/architecture/mcp-source-worker-boundary.md#team-sources)).
+Revoking the record stops that reader's reads.
+
+Loom keeps the realm digest an account was first enrolled with, or its lack of
+one, and refuses as `denied` an enrollment of the same connection ID that
+attests another. To add, change or remove a realm, write a record under a new
+`connection_id` and enroll that connection. A worker source stays bound to the
+connection it was registered on, so register each source of the old connection
+again on the new one under another name: registration answers `name_taken` for a
+name an active source holds, and a removed worker source keeps its name. Then
+remove the old source, which retires its copies, and revoke the old record.
+
+Upgrade every worker replica before writing a realm into any record: a worker
+build that does not know `resource_realm` answers `unavailable` for every read
+and enrollment of a record that carries it. A rollback to such a build stops
+every source on those connections the same way. Before rolling back, either move
+each of them to a new connection ID whose record has no realm and register its
+sources again there under other names, as above, or accept that they stop. The
+[rolling-upgrade rules](../docs/architecture/rolling-upgrades.md) hold this as
+rule 90.
+
 Use the same profile digest in this grant payload. The issuer must derive each
 field from current authority and selection, and use a fresh request UUID.
 
@@ -343,9 +400,15 @@ that admits the organization and a credential that suits the profile.
 It then answers `200` with `{"statement": "<token>"}`: a token signed with the
 enrollment key whose claims are `iss` (`urn:loom:source-worker:<worker_id>`),
 the same `aud`, the grant's own `iat` and `exp`, and the grant's `binding`
-unchanged. The statement carries no credential, bearer audience, endpoint or
-document data. Enrollment holds one of four slots of its own, separate from read
-slots, until it replies or the request disconnects.
+unchanged. When the record declares a `resource_realm`, the binding also carries
+`resource_space`: the hex SHA-256 of the UTF-8 text
+`loom-source-worker-realm-v1`, `org`, `profile_digest` and the realm, each
+followed by a NUL byte except the realm. Equal realms thus match only within one
+organization and profile. The digest keeps the realm itself off the wire, but
+anyone who can read Loom's account rows can confirm a realm they guess. The
+statement carries no credential, realm, bearer audience, endpoint or document
+data. Enrollment holds one of four slots of its own, separate from read slots,
+until it replies or the request disconnects.
 
 ## Responses
 

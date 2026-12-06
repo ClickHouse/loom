@@ -122,6 +122,77 @@ class MemoryDefinitionsListOutput(BaseModel):
 
 
 # ============================================================
+# memory.definitions.disputes — the names whose current definitions differ
+# ============================================================
+
+
+class MemoryDefinitionsDisputesInput(BaseModel):
+    """Names whose current definitions differ; none is preferred, so show both or ask which applies.
+
+    Each name comes with the definitions that disagree. Only live definitions saved for
+    the whole namespace (agent, user and session `-`) under a `definition/` key are
+    compared. A dispute whose `state` is `alternatives` holds definitions that declare
+    different teams or products in `applies_to`. The read writes nothing."""
+
+    org: str
+    namespace: str
+    # A definition's term or one of its aliases, compared as names are (case and spacing
+    # folded): only the dispute that holds it is returned. None returns every dispute.
+    term: str | None = None
+
+
+class DefinitionClaim(BaseModel):
+    """One live namespace-wide definition that holds a disputed name."""
+
+    memory_key: str
+    memory_id: str
+    version: int
+    # The hash memory.promote takes as `approved_sha256`.
+    content_sha256: str
+    term: str  # as the definition writes it
+    aliases: list[str] = Field(default_factory=list)  # as the definition writes them
+    # The definition's `body`; None when it is not a string, and the definition is then
+    # compared by its whole value.
+    body: str | None = None
+    # The team or product the definition says it applies to: the `team` and `product` of
+    # its value's `applies_to`, as written, trimmed; a blank one is left out. Empty when it
+    # declares none, and when `applies_to` is not an object of those two keys with string
+    # values of at most 64 characters.
+    applies_to: dict[str, str] = Field(default_factory=dict)
+
+
+class DefinitionDispute(BaseModel):
+    # Every name (folded, sorted) exactly these definitions hold. A name is in at most one
+    # dispute, so any of them is what `term` takes.
+    names: list[str]
+    # Two or more, by key; the order prefers none.
+    claims: list[DefinitionClaim]
+    # `alternatives` when every two claims whose texts differ both declare one `applies_to`
+    # key with different values (case and spacing folded): definitions for different teams
+    # or products, so ask which applies. `suspected` otherwise, and when the request's
+    # bound ended before every pair was checked: the definitions may contradict each other.
+    state: Literal["suspected", "alternatives"] = "suspected"
+
+
+class MemoryDefinitionsDisputesOutput(BaseModel):
+    # By each dispute's first name.
+    disputes: list[DefinitionDispute]
+    # Live namespace-wide definitions whose names were compared.
+    compared: int
+    # Live rows under `definition/` that were not compared: no valid term or aliases,
+    # names past the per-definition bound, labelled `high`, or one that changed before
+    # it was read.
+    skipped: int
+    # Definitions exist that were not reached: more than `memory_shared_definitions_max`
+    # of them, or names past the request's bound.
+    capped: bool
+    # Folded names two or more compared definitions hold whose text was not read (the
+    # request's text bound); a call with `term` set to one reads it when its definitions
+    # fit the bound.
+    unread_names: list[str] = Field(default_factory=list)
+
+
+# ============================================================
 # memory.reject — explicit lifecycle state
 # ============================================================
 

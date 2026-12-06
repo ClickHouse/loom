@@ -1,10 +1,13 @@
 """`loom curator status` (the Python SDK's command): one line per section and one per
 finding of the `curator.status` answer, with no fact's value and no write argument on
-the terminal; `--json` prints the answer whole."""
+the terminal; `--json` prints the answer whole. `loom curator mode` prints the
+`namespace.register` row that sets a namespace's curator mode and sends it only with
+`--apply`, with the stored owner and tags."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -96,7 +99,9 @@ class _Wire:
         return httpx.Response(self.status, json=self.reply)
 
 
-def _wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wire: _Wire) -> _Wire:
+def _wired[Server: Callable[[httpx.Request], httpx.Response]](
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wire: Server
+) -> Server:
     for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOOM_BASE_URL", "http://example.invalid")
@@ -141,6 +146,361 @@ def test_status_prints_one_line_per_finding(
     sent = wire.bodies[0]
     assert (sent["org"], sent["namespace"]) == ("acme", "support")
     assert not {"sections", "limit"} & set(sent)
+
+
+RUNNING = {
+    "mode": "findings",
+    "state": "ok",
+    "next_due_at": "2027-01-16T07:59:00.000Z",
+    "last_pass": {
+        "run_id": "cur-1799999940",
+        "started_at": "2027-01-15T07:59:00.000Z",
+        "status": "completed",
+        "outcome": "ok",
+        "duration_ms": 1500,
+        "mode": "findings",
+        "counts": {"proposals": 3, "flagged": 2},
+    },
+}
+
+
+def test_status_leads_with_the_state_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Whether the curator runs is what tells an admin how to read the findings: a
+    report that opens with them, or leaves the state out, reads the same on a namespace
+    whose passes stopped."""
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **RUNNING}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines() == [
+        "curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z",
+        "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
+        "counted proposals 3, flagged 2",
+        *REPORT,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("running", "lines"),
+    [
+        (
+            {"mode": "off", "state": "off", "next_due_at": None, "last_pass": None},
+            [
+                "curator: off; no scheduled pass reads this namespace, "
+                "and the findings are computed on every call"
+            ],
+        ),
+        (
+            {"mode": "findings", "state": "deployment_off", "next_due_at": None},
+            [
+                "curator: deployment_off, mode findings; "
+                "an operator has not turned the curator on for this deployment"
+            ],
+        ),
+        (
+            {"mode": "findings", "state": "waiting", "next_due_at": "2027-01-15T08:00:00.000Z"},
+            ["curator: waiting, mode findings; the first pass is due 2027-01-15T08:00:00.000Z"],
+        ),
+        (
+            {
+                "mode": "findings",
+                "state": "overdue",
+                "next_due_at": "2027-01-14T07:00:00.000Z",
+                # A pass that never closed its row: no outcome, no time and no count.
+                "last_pass": {
+                    "run_id": "cur-1799827200",
+                    "started_at": "2027-01-13T07:00:00.000Z",
+                    "status": "active",
+                    "outcome": "",
+                    "duration_ms": 0,
+                    "mode": "findings",
+                    "counts": {},
+                },
+            },
+            [
+                "curator: overdue, mode findings; a pass was due 2027-01-14T07:00:00.000Z "
+                "(the worker is behind or stopped)",
+                "last pass: cur-1799827200, started 2027-01-13T07:00:00.000Z, active",
+            ],
+        ),
+        (
+            {
+                "mode": "findings",
+                "state": "failed",
+                "next_due_at": "2027-01-16T07:59:00.000Z",
+                "last_pass": {**RUNNING["last_pass"], "status": "failed", "outcome": "error"},
+            },
+            [
+                "curator: failed, mode findings; the last pass failed, "
+                "and the next is due 2027-01-16T07:59:00.000Z",
+                "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, failed (error), "
+                "1500 ms; counted proposals 3, flagged 2",
+            ],
+        ),
+        # A state a later server names: the code, with no words of this build's.
+        (
+            {"mode": "assist", "state": "paused", "next_due_at": None},
+            ["curator: paused, mode assist"],
+        ),
+    ],
+)
+def test_each_state_has_its_line_and_a_last_pass_only_when_there_is_one(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    running: dict[str, Any],
+    lines: list[str],
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **running}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines() == [*lines, *REPORT]
+
+
+ASSIST = {
+    **RUNNING,
+    "mode": "assist",
+    "last_pass": {
+        **RUNNING["last_pass"],
+        "mode": "assist",
+        "model": "over_cap",
+        "llm_calls": 2,
+        "spend_usd": 0.00125,
+    },
+}
+OPINIONS = {
+    "items": [
+        {
+            "memory_id": "id-of-refund-window",
+            "memory_key": "refund-window",
+            "verdict": {"code": "fits", "title": "Fits the guide"},
+            "reason": {"code": "in_scope", "title": "In the guide's scope"},
+            "guide_revision": 3,
+            "prompt_version": 1,
+            "earlier_guide": False,
+            # No field of an opinion holds the proposal's text or a model's sentence. One
+            # that did would stay off the terminal.
+            "value": "the text of refund-window",
+        },
+        {
+            "memory_id": "id-of-lunch-order",
+            "memory_key": "lunch-order",
+            "verdict": {"code": "does_not_fit", "title": "Does not fit the guide"},
+            "reason": {"code": "not_durable", "title": "Not a durable fact"},
+            "guide_revision": 2,
+            "prompt_version": 1,
+            "earlier_guide": True,
+        },
+    ],
+    "unavailable": "",
+}
+
+
+def test_an_assist_pass_prints_its_model_line_and_one_line_per_opinion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the report leaves out how the model work ended or what it cost, when
+    an opinion is printed without its reason or its key, or when an opinion made on an
+    earlier guide reads like one made on the current guide."""
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **ASSIST, "opinions": OPINIONS}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines() == [
+        "curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z",
+        "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
+        "counted proposals 3, flagged 2",
+        "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
+        "2 calls, $0.0013",
+        REPORT[0],
+        "opinions: 2",
+        "  Fits the guide (In the guide's scope): refund-window",
+        "  Does not fit the guide (Not a durable fact): lunch-order"
+        "  (on an earlier revision of the guide)",
+        *REPORT[1:],
+    ]
+    assert "the text of" not in out
+
+
+@pytest.mark.parametrize(
+    ("answer", "absent"),
+    [
+        # A pass in a mode that calls no model has no model work to report.
+        ({**RUNNING, "last_pass": {**RUNNING["last_pass"], "model": "not_called"}}, "model:"),
+        # A namespace with no opinion has no opinions line, and its hint is unchanged.
+        ({**ASSIST, "opinions": {"items": [], "unavailable": ""}}, "opinions"),
+    ],
+)
+def test_no_model_line_for_a_findings_pass_and_no_opinions_line_without_one(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    answer: dict[str, Any],
+    absent: str,
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **answer}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert absent not in out
+    assert out.splitlines()[-len(REPORT) :] == REPORT
+
+
+def test_opinions_that_were_not_computed_say_why_and_a_later_model_code_is_printed_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    later = {**ASSIST, "last_pass": {**ASSIST["last_pass"], "model": "queued"}}
+    opinions = {"items": [], "unavailable": "too_large"}
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **later, "opinions": opinions}))
+    _, out, _ = _status(capsys, prog="python -m loom")
+    lines = out.splitlines()
+    assert lines[2] == "model: queued; 2 calls, $0.0013"
+    assert lines[4] == "opinions: not computed (too_large)"
+
+
+QUESTIONS = [
+    {"code": "draftable", "title": "A shared document could answer it", "count": 1},
+    {"code": "no_evidence", "title": "No shared document has a passage on it", "count": 2},
+    # A code a later server names, sent without a title, is printed alone.
+    {"code": "held", "count": 4},
+]
+
+
+def test_a_pass_that_decided_questions_prints_them_with_the_servers_titles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the report leaves out how many repeated questions a shared document
+    could answer, prints a count without the server's words for its code, or prints a
+    line for a pass that decided no question."""
+    asked = {**ASSIST, "last_pass": {**ASSIST["last_pass"], "questions": QUESTIONS}}
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **asked}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines()[2:4] == [
+        "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
+        "2 calls, $0.0013",
+        "questions: 1 draftable (A shared document could answer it), "
+        "2 no_evidence (No shared document has a passage on it), 4 held",
+    ]
+    assert out.splitlines()[4:] == REPORT
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        # A pass that decided no question, and a server that sends no such counts.
+        {**ASSIST["last_pass"], "questions": []},
+        ASSIST["last_pass"],
+    ],
+)
+def test_no_questions_line_for_a_pass_that_decided_none(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    last: dict[str, Any],
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **ASSIST, "last_pass": last}))
+    _, out, _ = _status(capsys, prog="python -m loom")
+    assert "questions:" not in out and out.splitlines()[3:] == REPORT
+
+
+def _need(code: str, needed_for: str, changed_by: str, met: bool) -> dict[str, Any]:
+    return {
+        "code": code,
+        "title": f"Title of {code}",
+        "needed_for": needed_for,
+        "met": met,
+        "changed_by": changed_by,
+    }
+
+
+SETUP = [
+    _need("deployment_on", "pass", "operator", False),
+    _need("mode", "pass", "namespace_admin", True),
+    _need("model_on", "opinions", "org_admin", False),
+    _need("guide", "opinions", "namespace_admin", False),
+    _need("capture_on", "drafts", "namespace_admin", False),
+    # A prerequisite and a role a later server names are printed by their codes.
+    _need("digest_on", "digest", "reviewer", False),
+]
+BUDGET = {
+    "cap_usd": 5.0,
+    "spent_24h_usd": 0.75,
+    "curator_cap_usd": 1.25,
+    "curator_spent_24h_usd": 0.00125,
+    "unavailable": "",
+}
+
+
+def test_status_prints_what_is_not_met_after_the_state_and_the_budget_after_the_last_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a met prerequisite is printed, when an unmet one is printed without who
+    can change it, or when the budget line leaves out the curator's share."""
+    answer = {**ANSWER, **ASSIST, "setup": SETUP, "budget": BUDGET}
+    _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines()[:8] == [
+        "curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z",
+        "not met: Title of deployment_on (needed for a pass; an operator can change it)",
+        "not met: Title of model_on (needed for model opinions; an org admin can change it)",
+        "not met: Title of guide (needed for model opinions; a namespace admin can change it)",
+        "not met: Title of capture_on (needed for a draftable question; "
+        "a namespace admin can change it)",
+        "not met: Title of digest_on (needed for digest; reviewer can change it)",
+        "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
+        "counted proposals 3, flagged 2",
+        "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
+        "2 calls, $0.0013",
+    ]
+    assert out.splitlines()[8] == (
+        "budget: the curator spent $0.0013 of its $1.2500 share in 24 hours; "
+        "the namespace $0.7500 of its $5.0000 daily cost cap"
+    )
+    assert out.splitlines()[9:] == REPORT
+
+
+@pytest.mark.parametrize(
+    ("answer", "lines"),
+    [
+        # In a mode that asks no model, what the opinions need is not asked for, and
+        # the curator spends nothing: only what a pass needs is printed.
+        (
+            {**RUNNING, "setup": SETUP, "budget": BUDGET},
+            ["not met: Title of deployment_on (needed for a pass; an operator can change it)"],
+        ),
+        # Every prerequisite met: no line.
+        ({**RUNNING, "setup": [{**entry, "met": True} for entry in SETUP]}, []),
+        # A namespace whose mode is off asks for no pass: nothing it needs is unmet.
+        ({"mode": "off", "state": "off", "next_due_at": None, "setup": SETUP}, []),
+        # A server that lists none.
+        (RUNNING, []),
+        # A namespace with no cap, and a budget that could not be read.
+        (
+            {**ASSIST, "last_pass": None, "budget": {**BUDGET, "cap_usd": 0, "curator_cap_usd": 0}},
+            [
+                "budget: the curator spent $0.0013 of the namespace's $0.7500 in 24 hours; "
+                "the namespace has no daily cost cap"
+            ],
+        ),
+        (
+            {**ASSIST, "last_pass": None, "budget": {"unavailable": "unreadable"}},
+            ["budget: not computed (unreadable)"],
+        ),
+    ],
+)
+def test_the_setup_and_budget_lines_follow_the_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    answer: dict[str, Any],
+    lines: list[str],
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **answer}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    printed = [line for line in out.splitlines() if line.startswith(("not met:", "budget:"))]
+    assert printed == lines
 
 
 def test_json_prints_the_operations_answer(
@@ -208,6 +568,112 @@ def test_a_section_the_answer_leaves_out_has_no_line(
     assert _status(capsys) == (0, "\n", "")
 
 
+def _write(op: str, role: str, complete: bool) -> dict[str, Any]:
+    return {
+        "op": op,
+        "via": "op",
+        "args": {"org": "acme", "namespace": "support", "agent": "bot", "memory_key": "k"},
+        "args_complete": complete,
+        "required_role": role,
+        "guard": "",
+    }
+
+
+SERVED_OFTEN = (
+    "Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it"
+)
+PRIMER = {
+    "guide_tokens": 240,
+    "guide_budget_tokens": 200,
+    "pinned": 3,
+    "pinned_tokens": 620,
+    "pinned_budget_tokens": 500,
+    "over": True,
+    "unavailable": "",
+}
+PINS: dict[str, Any] = {
+    "primer": PRIMER,
+    "pin": {
+        "items": [
+            _item(
+                "deploy-checklist",
+                "served_often",
+                SERVED_OFTEN,
+                count=5,
+                apply=_write("memory.pin", "writer", False),
+            )
+        ],
+        "unavailable": "",
+    },
+    "unpin": {
+        "items": [
+            _item(
+                "old-banner",
+                "unused_pin",
+                "Pinned, with no use labelled in 30 days",
+                apply=_write("memory.unpin", "admin", True),
+            ),
+            _item(
+                "holiday-hours",
+                "over_budget_pin",
+                "Among the least used pins while the pinned facts are over budget",
+                count=1,
+                apply=_write("memory.unpin", "admin", True),
+            ),
+        ],
+        "unavailable": "",
+    },
+}
+
+
+def test_status_prints_the_primer_and_one_line_per_pin_and_unpin_finding(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **PINS}))
+    code, out, _ = _status(capsys)
+    # After the first three sections, in the answer's order.
+    assert code == 0 and out.split("\n")[len(REPORT) - 1 :] == [
+        "primer: guide 240 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget",
+        "pin: 1",
+        f"  {SERVED_OFTEN} (5): deploy-checklist  fix with memory.pin",
+        "unpin: 2",
+        "  Pinned, with no use labelled in 30 days: old-banner  fix with memory.unpin",
+        "  Among the least used pins while the pinned facts are over budget (1): "
+        "holiday-hours  fix with memory.unpin",
+        REPORT[-1],
+        "",
+    ]
+    for section in ("pin", "unpin"):
+        for item in PINS[section]["items"]:
+            assert item["value"] not in out and item["memory_id"] not in out
+
+
+def test_a_primer_within_its_budgets_and_pin_sections_not_computed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {
+        "primer": {**PRIMER, "guide_tokens": 120, "pinned_tokens": 380, "over": False},
+        "pin": {"items": [], "unavailable": ""},
+        "unpin": {"items": [], "unavailable": "no_usage_labels"},
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, _ = _status(capsys)
+    assert code == 0 and out.split("\n") == [
+        "primer: guide 120 of 200 tokens; 3 pinned, 380 of 500 tokens",
+        "pin: 0",
+        "unpin: not computed (no_usage_labels)",
+        "",
+    ]
+    # More pins than the section reads: the guide's figure is computed, and still printed.
+    uncounted = {**PRIMER, "guide_tokens": 120, "pinned": 0, "pinned_tokens": 0}
+    wire.reply = {"primer": {**uncounted, "unavailable": "too_large"}}
+    assert _status(capsys) == (
+        0,
+        "primer: guide 120 of 200 tokens; pinned facts not computed (too_large); over budget\n",
+        "",
+    )
+
+
 def test_a_key_with_a_line_break_stays_on_its_line_and_a_fact_with_no_write_says_so(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -237,3 +703,111 @@ def test_the_command_needs_a_namespace_and_a_refusal_is_said_without_the_token(
     assert (code, out) == (1, "")
     assert err.startswith("loom curator: ")
     assert "private-admin-bearer" not in err
+
+
+# What `namespace.get` answers for a registered namespace: `loom curator mode` sends the
+# owner and the tags back, and leaves every other setting to the stored row.
+STORED_ROW: dict[str, Any] = {
+    "found": True,
+    "namespace": "support",
+    "owner_email": "owner@example.com",
+    "description": "what support knows",
+    "tags": ["billing", "auto-registered"],
+    "visibility": "public",
+    "daily_cost_cap_usd": 5.0,
+    "curator_mode": "off",
+}
+# Every field the command sends; the rest of a body is the SDK's identity fields.
+SENT = ("org", "namespace", "owner_email", "tags", "curator_mode")
+
+
+class _Registry:
+    """A server that answers `namespace.get` with one row and keeps what each
+    `namespace.register` sent."""
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        self.row = row
+        self.calls: list[str] = []
+        self.registered: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        self.calls.append(op)
+        if op == "namespace.get":
+            return httpx.Response(200, json=self.row)
+        assert op == "namespace.register", op
+        self.registered.append(json.loads(request.content))
+        return httpx.Response(200, json={"registered": True, "namespace": "support"})
+
+
+def _mode(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = cli.main(["curator", "mode", "--namespace", "support", "--org", "acme", *args])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def _printed_row(out: str) -> tuple[dict[str, Any], str]:
+    """The row the command printed, and the line it ends with."""
+    body, _, last = out.rstrip("\n").rpartition("\n")
+    return json.loads(body), last
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)])
+def test_mode_prints_the_row_and_sends_nothing_without_apply(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flags: tuple[str, ...],
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    code, out, err = _mode(capsys, "findings", *flags)
+    assert (code, err) == (0, "")
+    row, last = _printed_row(out)
+    assert row == {
+        "org": "acme",
+        "namespace": "support",
+        "owner_email": "owner@example.com",
+        "tags": ["billing", "auto-registered"],
+        "curator_mode": "findings",
+    }
+    assert last == "dry run: nothing was sent; re-run with --apply to send it"
+    # The row was read and nothing was written.
+    assert wire.calls == ["namespace.get"]
+
+
+@pytest.mark.parametrize("mode", ["findings", "assist"])
+def test_mode_sends_the_stored_owner_and_tags_back(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    code, out, err = _mode(capsys, mode, "--apply")
+    assert (code, err) == (0, "")
+    row, last = _printed_row(out)
+    assert last == f"sent: the curator mode is {mode}"
+    assert row["curator_mode"] == mode
+    assert wire.calls == ["namespace.get", "namespace.register"]
+    (sent,) = wire.registered
+    # What was sent is the row that was printed: the stored owner and tags, and the mode.
+    assert {k: sent[k] for k in SENT} == row
+    assert (sent["owner_email"], sent["tags"]) == (STORED_ROW["owner_email"], STORED_ROW["tags"])
+    # No other setting of the stored row is sent, so the server keeps each one.
+    assert not {"description", "visibility", "daily_cost_cap_usd", "kind", "active"} & set(sent)
+
+
+def test_mode_refuses_a_word_outside_the_set_and_a_namespace_with_no_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Registry({"found": False, "namespace": "support"}))
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["curator", "mode", "--namespace", "support", "everything", "--apply"])
+    assert refused.value.code == 2
+    with pytest.raises(SystemExit):
+        cli.main(["curator", "mode", "--namespace", "support", "off", "--apply", "--dry-run"])
+    capsys.readouterr()
+    code, out, err = _mode(capsys, "findings", "--apply")
+    assert (code, out) == (1, "")
+    assert err == "loom curator: namespace 'support' is not registered\n"
+    assert wire.calls == ["namespace.get"]

@@ -5,6 +5,8 @@ CH-free — a stub client records the SQL and feeds back counts."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -137,7 +139,7 @@ def test_census_covers_every_substrate_and_uses_final_on_soft_deleted_tables() -
     out = asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
     assert set(out) == set(erasure_census.census_tables("namespace"))
     # every namespace-scoped substrate, entity, cache, chunk-link and code table
-    assert len(out) == 76 and sum(out.values()) == 0
+    assert len(out) == 82 and sum(out.values()) == 0
     by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.query_one_calls}
     assert (
         " FINAL" in by_table["loom.memory"] and "tombstoned_at IS NULL" in by_table["loom.memory"]
@@ -218,7 +220,7 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.task_events",
     } <= set(out)
     assert "loom.memory_answers" not in out
-    assert len(out) == 57
+    assert len(out) == 59
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
@@ -232,6 +234,34 @@ def test_census_propagates_a_read_error() -> None:
 
     with pytest.raises(RuntimeError):
         asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=_BrokenCH([])))
+
+
+def test_the_report_counts_read_every_acknowledged_report(monkeypatch) -> None:
+    # A replica behind an acknowledged report counts zero: the step would send no
+    # mutation and the census would record no residue.
+    from server.core import lease_writes
+    from server.core.ch import sequential_reads_active
+    from server.erasure.store import steps_ledgers
+
+    @asynccontextmanager
+    async def fenced(name: str, **_: Any) -> AsyncIterator[Callable[[bool], None]]:
+        yield lambda _uncertain: None
+
+    monkeypatch.setattr(lease_writes, "fenced", fenced)
+    sequential: list[bool] = []
+
+    class _CH(_StubCH):
+        async def query_one(self, sql, params=None):
+            if "loom.knowledge_reports" in sql:
+                sequential.append(sequential_reads_active())
+            return await super().query_one(sql, params)
+
+    ch = _CH([])
+    asyncio.run(steps_ledgers.delete_knowledge_reports_by_namespace("o", "ns", ch=ch))
+    asyncio.run(steps_ledgers.delete_knowledge_reports_by_user("o", ["alice"], ch=ch))
+    asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
+    asyncio.run(erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"]))
+    assert sequential == [True] * 5
 
 
 def test_verify_step_fails_closed_on_residue_and_fills_the_holder(monkeypatch) -> None:

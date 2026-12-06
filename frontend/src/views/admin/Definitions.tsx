@@ -1,19 +1,38 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
-import { listDefinitions, type DefinitionEntry, type DefinitionList } from "../../api/definitions";
+import { TextField } from "@clickhouse/click-ui/TextField";
+import {
+  declareAppliesTo,
+  listDefinitionDisputes,
+  listDefinitions,
+  NotADefinition,
+  type AppliesTo,
+  type DefinitionClaim,
+  type DefinitionDispute,
+  type DefinitionDisputes,
+  type DefinitionEntry,
+  type DefinitionList,
+} from "../../api/definitions";
 import { useIdentity, useStore } from "../../lib/state";
 import { useAbortableEffect } from "../../lib/hooks";
+import { callReason } from "../../lib/callReason";
+import { ApiError, isPublicationPending } from "../../lib/errors";
+import { errorLine, toastCommitted } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
+import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
-import { SectionHeading } from "../../components/ui";
+import { Alert, fieldError, LoadingSkeleton, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
+import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { RowMenu } from "../../components/ui/RowMenu";
-import { TableSkeleton } from "../../components/Skeleton";
+import { SkeletonCard, TableSkeleton } from "../../components/Skeleton";
+import { toast } from "../../components/Toast";
 
 /** Why a shared definition lapsed and what brings it back, by the server's reason. A reason
  *  this build does not hold shows as lapsed with no line. */
@@ -169,15 +188,373 @@ function Served({ winners, onOpen }: { winners: Winner[]; onOpen: (key: string) 
   );
 }
 
+// A definition's text past this many characters is cut, the rest behind "Show all".
+const LONG_BODY = 600;
+
+/** A claim's text, whole: a long one is cut until the reader asks for all of it. */
+function ClaimBody({ body }: { body: string | null }) {
+  const [all, setAll] = useState(false);
+  const id = useId();
+  if (body === null)
+    return (
+      <p className="m-0 mt-2 text-xs text-text-muted">It has no text field, so it is compared by its whole value.</p>
+    );
+  const long = body.length > LONG_BODY;
+  return (
+    <div className="mt-2 min-w-0">
+      <p id={id} className="m-0 whitespace-pre-wrap text-sm wrap-anywhere">
+        {long && !all ? `${body.slice(0, LONG_BODY).trimEnd()}…` : body}
+      </p>
+      {long && (
+        <Button
+          type="empty"
+          htmlType="button"
+          aria-expanded={all}
+          aria-controls={id}
+          className="mt-0.5"
+          onClick={() => setAll((v) => !v)}
+        >
+          {all ? "Show less" : "Show all"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** The team and product a claim declares, as one line; a server that reads none declares none. */
+const appliesTo = (scope: AppliesTo | undefined) =>
+  [scope?.team && `team ${scope.team}`, scope?.product && `product ${scope.product}`].filter(Boolean).join(" · ") ||
+  "not declared";
+
+/** One definition that holds a disputed name: its key, its names as written, its text, what
+ *  it applies to and the buttons that open it and declare that. No claim is marked as the
+ *  right one. `setReason` is why the caller cannot edit a definition. */
+function Claim({
+  claim,
+  setReason,
+  onOpen,
+  onScope,
+}: {
+  claim: DefinitionClaim;
+  setReason: string | null;
+  onOpen: (key: string) => void;
+  onScope: (claim: DefinitionClaim) => void;
+}) {
+  return (
+    <li className="flex min-w-0 flex-col rounded-sm border border-border p-3">
+      <div className="break-all font-mono text-xs text-text-muted">{claim.memory_key}</div>
+      <div className="mt-1 text-sm wrap-anywhere">
+        {claim.term}
+        {claim.aliases.length > 0 && <span className="text-text-muted"> · {claim.aliases.join(" · ")}</span>}
+      </div>
+      <ClaimBody body={claim.body} />
+      <div className="mt-2 text-xs text-text-muted wrap-anywhere">Applies to: {appliesTo(claim.applies_to)}</div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
+          type="secondary"
+          htmlType="button"
+          aria-label={`Open ${claim.memory_key}`}
+          onClick={() => onOpen(claim.memory_key)}
+        >
+          Open
+        </Button>
+        <Unavailable reason={setReason}>
+          <Button
+            type="secondary"
+            htmlType="button"
+            aria-label={`Applies to… ${claim.memory_key}`}
+            onClick={() => onScope(claim)}
+          >
+            Applies to…
+          </Button>
+        </Unavailable>
+      </div>
+    </li>
+  );
+}
+
+// The longest team or product name the server reads, in characters: a longer one would be
+// saved and then read as not declared.
+const APPLIES_TO_MAX = 64;
+const TOO_LONG = `Use at most ${fmtInt(APPLIES_TO_MAX)} characters.`;
+const MOVED = "This definition changed after the list was read, so nothing was saved. Close this and open it again.";
+const GOVERNED =
+  "This definition is governed. Saving edits it, so it stops being governed until an admin shares it again.";
+const MAY_BE_GOVERNED =
+  "Saving edits this definition. If it is governed, it stops being governed until an admin shares it again.";
+
+/** The definition is not the one the claim was read from: edited since, or no longer an object. */
+const moved = (e: unknown) =>
+  e instanceof NotADefinition || (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED");
+
 /**
- * Definitions: the namespace's shared definitions, the most recently shared first, each with
- * whether it is governed, why a lapsed one lapsed and what brings it back, and the names
- * another definition serves. A row opens its definition in the memory drawer, where an admin
- * edits it, shares it or stops sharing it; the panel writes nothing. A row whose definition
- * is deleted or past its expiry has no drawer to open: its line says what brings it back.
+ * The dialog that declares the team and product a definition applies to. Save writes them
+ * into the definition's stored value under the hash the claim was read with, which is an edit
+ * of the definition: `governed` says before Save whether that ends its governed status (true),
+ * leaves none to end (false) or cannot be told (null: the shared list is not read). A saved
+ * change bumps the store's version, so both sections read again.
+ */
+function AppliesToDialog({
+  claim,
+  governed,
+  onClose,
+}: {
+  claim: DefinitionClaim;
+  governed: boolean | null;
+  onClose: () => void;
+}) {
+  const identity = useIdentity();
+  const bumpMemoriesVersion = useStore((s) => s.bumpMemoriesVersion);
+  const id = useId();
+  const [team, setTeam] = useState(claim.applies_to?.team ?? "");
+  const [product, setProduct] = useState(claim.applies_to?.product ?? "");
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const tooLong = (name: string) => (name.trim().length > APPLIES_TO_MAX ? TOO_LONG : null);
+
+  const save = async () => {
+    if (busy || tooLong(team) || tooLong(product)) return;
+    setBusy(true);
+    setRefusal(null);
+    try {
+      await declareAppliesTo(identity, claim, { team: team.trim(), product: product.trim() });
+      toast("Saved", "ok");
+    } catch (e) {
+      // Saved, with only lists and search behind: closed as after a success, not sent again.
+      if (!isPublicationPending(e)) {
+        setRefusal(moved(e) ? MOVED : `Couldn't save what it applies to: ${errorLine(e)}`);
+        setBusy(false);
+        // The list behind the dialog shows the definition as it was: read it again.
+        if (moved(e)) bumpMemoriesVersion();
+        return;
+      }
+      toastCommitted(e);
+    }
+    bumpMemoriesVersion();
+    onClose();
+  };
+
+  return (
+    <Modal
+      open
+      onOpenChange={(open) => !open && !busy && onClose()}
+      title="What this definition applies to"
+      description="Two definitions of one name are shown as alternatives when both name a different team, or both name a different product. Leave a field empty to name none."
+      className="w-full max-w-[520px]"
+    >
+      <form
+        noValidate
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <div className="break-all font-mono text-xs text-text-muted">{claim.memory_key}</div>
+        <TextField
+          id={`${id}team`}
+          label="Team"
+          value={team}
+          onChange={setTeam}
+          {...fieldError(`${id}team-error`, tooLong(team))}
+        />
+        <TextField
+          id={`${id}product`}
+          label="Product"
+          value={product}
+          onChange={setProduct}
+          {...fieldError(`${id}product-error`, tooLong(product))}
+        />
+        {governed !== false && <Alert state="warning" text={governed ? GOVERNED : MAY_BE_GOVERNED} />}
+        {refusal && <Alert role="alert" state="danger" text={refusal} />}
+        <ModalFooter>
+          <Button type="secondary" htmlType="button" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button type="primary" htmlType="submit" loading={busy}>
+            Save
+          </Button>
+        </ModalFooter>
+      </form>
+    </Modal>
+  );
+}
+
+/** Whether a dispute's definitions are alternatives. Any other state, one this build does not
+ *  hold and none (a server that tells none apart) need review. */
+const isAlternatives = (dispute: DefinitionDispute) => dispute.state === "alternatives";
+
+/** A dispute's badge. A memo over the flag: Click UI's Badge measures its text on every render. */
+const StateBadge = memo(function StateBadge({ alternatives }: { alternatives: boolean }) {
+  return alternatives ? (
+    <Badge text="Alternatives" state="neutral" size="sm" />
+  ) : (
+    <Badge text="Needs review" state="warning" size="sm" />
+  );
+});
+
+const plural = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1 ? one : many}`;
+
+/**
+ * The names whose current definitions differ, above the shared list: one panel per dispute,
+ * those that need review first, its definitions side by side in key order. Read when the
+ * panel opens and after every change the drawer or the Applies to dialog makes. `reason` is
+ * why the caller cannot read it; with one the section shows it and reads nothing. A server
+ * without the read shows no section. `setReason` is why the caller cannot edit a definition,
+ * and `governed` says whether the definition under a key is governed (null: not known).
+ * `onAnswered` gets the store's version each read that answered, or failed, was started at.
+ */
+function DisputesSection({
+  reason,
+  setReason,
+  governed,
+  onOpen,
+  onAnswered,
+}: {
+  reason: string | null;
+  setReason: string | null;
+  governed: (key: string) => boolean | null;
+  onOpen: (key: string) => void;
+  onAnswered: (version: number) => void;
+}) {
+  const identity = useIdentity();
+  const memoriesVersion = useStore((s) => s.memoriesVersion);
+  const [read, setRead] = useState<DefinitionDisputes | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [absent, setAbsent] = useState(false);
+  const [reload, setReload] = useState(0);
+  // The claim whose Applies to dialog is open.
+  const [scoping, setScoping] = useState<DefinitionClaim | null>(null);
+  const heading = useId();
+  // Those that need review first; each group keeps the server's order.
+  const disputes = useMemo(
+    () => [...(read?.disputes ?? [])].sort((a, b) => Number(isAlternatives(a)) - Number(isAlternatives(b))),
+    [read],
+  );
+
+  useAbortableEffect(
+    (signal, live) => {
+      if (reason) {
+        // What is held may be another role's answer.
+        setRead(null);
+        return;
+      }
+      setError(null);
+      listDefinitionDisputes({ org: identity.org, namespace: identity.namespace }, { signal })
+        .then((r) => live() && setRead(r))
+        .catch((e) => live() && (isOpAbsent(e) ? setAbsent(true) : setError(e)))
+        .finally(() => live() && onAnswered(memoriesVersion));
+    },
+    [identity.org, identity.namespace, reload, memoriesVersion, reason],
+  );
+
+  if (absent) return null;
+  const found = read?.disputes.length ?? 0;
+  return (
+    <section aria-labelledby={heading} className="mb-6">
+      <SectionHeading
+        id={heading}
+        label="Names with definitions that differ"
+        level={2}
+        caption={found > 0 ? `${fmtInt(found)} found` : undefined}
+      />
+      {reason ? (
+        <p className="m-0 text-sm text-text-muted">{reason}</p>
+      ) : error ? (
+        <ListState
+          kind="error"
+          things="names with definitions that differ"
+          error={error}
+          onRetry={() => setReload((n) => n + 1)}
+        />
+      ) : read === null ? (
+        <LoadingSkeleton label="Loading names with definitions that differ">
+          <SkeletonCard />
+        </LoadingSkeleton>
+      ) : (
+        <>
+          {found === 0 ? (
+            <p className="m-0 text-sm text-text-muted">
+              No name has definitions that differ, among {fmtInt(read.compared)} compared.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {disputes.map((d) => (
+                <Panel
+                  key={d.names[0]}
+                  as="section"
+                  aria-label={d.names.join(", ")}
+                  header={
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <div className="min-w-0 font-mono text-sm wrap-anywhere">{d.names.join(" · ")}</div>
+                      <StateBadge alternatives={isAlternatives(d)} />
+                    </div>
+                  }
+                >
+                  <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 md:grid-cols-2">
+                    {d.claims.map((c) => (
+                      <Claim key={c.memory_key} claim={c} setReason={setReason} onOpen={onOpen} onScope={setScoping} />
+                    ))}
+                  </ul>
+                </Panel>
+              ))}
+            </div>
+          )}
+          <div className="mt-2 space-y-1 text-xs text-text-muted">
+            <p className="m-0">
+              Compared: definitions saved for the whole namespace under a definition key. A definition an agent saved
+              under its own name is not compared.
+            </p>
+            {found > 0 && (
+              <>
+                <p className="m-0">
+                  A name leaves this list when its definitions say the same: edit or delete one of them.
+                </p>
+                <p className="m-0">
+                  Definitions meant for different teams or products are alternatives once each says which it applies to.
+                </p>
+              </>
+            )}
+            {read.capped && (
+              <p className="m-0">
+                {plural(read.compared, "definition", "definitions")} compared; more exist that were not.
+              </p>
+            )}
+            {read.skipped > 0 && (
+              <p className="m-0">
+                {plural(read.skipped, "definition was", "definitions were")} not compared: no term, aliases that are not
+                a list of names, names too long to compare, or a high sensitivity label.
+              </p>
+            )}
+            {read.unread_names.length > 0 && (
+              <p className="m-0">
+                Too much text to read at once, so these names were not compared:{" "}
+                <span className="font-mono wrap-anywhere">{read.unread_names.join(" · ")}</span>
+              </p>
+            )}
+          </div>
+        </>
+      )}
+      {/* Outside the read's states: a read that fails behind the open dialog keeps it, with what was typed. */}
+      {scoping && (
+        <AppliesToDialog claim={scoping} governed={governed(scoping.memory_key)} onClose={() => setScoping(null)} />
+      )}
+    </section>
+  );
+}
+
+/**
+ * Definitions: the names whose current definitions differ, then the namespace's shared
+ * definitions, the most recently shared first, each with whether it is governed, why a lapsed
+ * one lapsed and what brings it back, and the names another definition serves. A row or a
+ * differing definition opens in the memory drawer, where an admin edits it, shares it or stops
+ * sharing it; the panel's one write is what a differing definition applies to, which a writer
+ * declares in a dialog. A row whose definition is deleted or past its expiry has no drawer to
+ * open: its line says what brings it back.
  *
  * `listReason` is why the caller cannot read the list (the role it needs, or that the role is
- * not known yet); with one the panel shows it and reads nothing.
+ * not known yet); with one the list shows it and reads nothing. The differing names are a
+ * viewer's read with their own reason; when the two reasons are one, one line says it.
  */
 export function DefinitionsPanel({ listReason }: { listReason: string | null }) {
   const identity = useIdentity();
@@ -186,6 +563,12 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
   // Bumped by every write the memory drawer makes, and by the header's New memory and New
   // document: the list is read again.
   const memoriesVersion = useStore((s) => s.memoriesVersion);
+  // The differing names are a viewer's read: gated here, apart from the list's admin read.
+  const whoami = useStore((s) => s.whoami);
+  const roleRead = useNamespaceRoleRead(identity.namespace);
+  const disputesReason = callReason("memory.definitions.disputes", roleRead, whoami, identity.namespace);
+  // Declaring what a definition applies to is an edit of it: a writer's.
+  const setReason = callReason("memory.set", roleRead, whoami, identity.namespace);
   const [list, setList] = useState<DefinitionList | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -194,6 +577,9 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
   const asked = `${reload}/${memoriesVersion}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const reading = !listReason && answered !== asked;
+  // The same for the differing names, whose section reports the version it answered at.
+  const [compared, setCompared] = useState<number | null>(null);
+  const comparing = !disputesReason && compared !== memoriesVersion;
   const panel = useRef<HTMLDivElement>(null);
 
   useAbortableEffect(
@@ -237,10 +623,20 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
     () => definitions.some((d) => winnersOf(d, terms, repeated).length > 1),
     [definitions, terms, repeated],
   );
+  // Whether the definition under a key is governed, as the shared list on screen says; null
+  // when it does not say: the list is not read, or holds the key unchecked or not at all
+  // while more are shared than it lists.
+  const governed = (key: string) => {
+    if (listReason || error || list === null) return null;
+    const entry = definitions.find((d) => d.memory_key === key);
+    if (!entry) return list.count > definitions.length ? null : false;
+    return entry.capped ? null : entry.verdict === "governed";
+  };
 
-  // The row whose control opened the drawer. Once the drawer is closed and the list read, a
-  // control that is gone (a winner's link, the menu, the row itself) left the focus on the
-  // page: it goes to that row's term, or to the panel when the row is not drawn.
+  // The row whose control opened the drawer. Once the drawer is closed and both sections are
+  // read, a control that is gone (a winner's link, the menu, the row itself, a differing
+  // definition's button) left the focus on the page: it goes to that row's term, or to the
+  // panel when the row is not drawn.
   const opener = useRef<string | null>(null);
   const open = (row: string, key: string) => {
     opener.current = row;
@@ -248,31 +644,40 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
   };
   useEffect(() => {
     const row = opener.current;
-    if (row === null || inspectedMemoryKey || reading) return;
+    if (row === null || inspectedMemoryKey || reading || comparing) return;
     opener.current = null;
     if (document.activeElement !== document.body) return;
     (ROWS.rows(box.current).find(([key]) => key === row)?.[1] ?? panel.current)?.focus();
-  }, [inspectedMemoryKey, reading]);
+  }, [inspectedMemoryKey, reading, comparing]);
 
   // One wrapper in every state, so the focus a closed drawer leaves it survives any answer.
   return (
     <div ref={panel} tabIndex={-1} className="outline-none">
-      {listReason ? (
+      {listReason !== null && listReason === disputesReason ? (
         <p className="m-0 text-sm text-text-muted">{listReason}</p>
       ) : (
         <>
+          <DisputesSection
+            reason={disputesReason}
+            setReason={setReason}
+            governed={governed}
+            onOpen={(key) => open(key, key)}
+            onAnswered={setCompared}
+          />
           <SectionHeading
             label="Shared definitions"
             level={2}
             caption={
-              list === null
+              listReason || list === null
                 ? undefined
                 : list.count <= list.ceiling
                   ? `${fmtInt(list.count)} shared`
                   : `${fmtInt(list.ceiling)} of ${fmtInt(list.count)} checked`
             }
           />
-          {error ? (
+          {listReason ? (
+            <p className="m-0 text-sm text-text-muted">{listReason}</p>
+          ) : error ? (
             <ListState kind="error" things="shared definitions" error={error} onRetry={() => setReload((n) => n + 1)} />
           ) : list?.definitions.length === 0 ? (
             <ListState

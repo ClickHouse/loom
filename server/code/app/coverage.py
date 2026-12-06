@@ -575,6 +575,12 @@ METHOD_TEST_NAME = "test_name"
 METHOD_SIBLING = "sibling_file"
 
 
+def unit_control(rows: list[dict[str, Any]]) -> bool:
+    """Whether a test reaches the subject by a call chain or by its name: the control
+    outside the ClickHouse trees, where the probe fails."""
+    return any(m in (METHOD_CALLS_EDGE, METHOD_TEST_NAME) for r in rows for m in r["methods"])
+
+
 def _unit_row(tp: str, method: str, tier: str, confidence: float, evidence: str) -> dict[str, Any]:
     return {
         "test_path": tp,
@@ -842,30 +848,12 @@ async def handle_code_coverage_claim(input: Any) -> Any:
         ordered = merge_test_rows(ordered, units)
     rows_for_epistemic = [{"method": m} for r in ordered for m in r["methods"]]
     control = {"symbol": probe, "ok": control_ok}
-    if not control_ok and any(
-        m in (METHOD_CALLS_EDGE, METHOD_TEST_NAME) for r in units for m in r["methods"]
-    ):
+    if not control_ok and unit_control(units):
         # The ClickHouse probe says nothing about a Go or Python tree; a test unit that
         # reaches the subject is the control.
         control_ok = True
         control = {"symbol": probe, "ok": True, "via": "unit_tests"}
-    verdict = cc.coverage_verdict(
-        ordered,
-        control_ok=control_ok,
-        measured_unexecuted=measured.get("freshness") == "verified"
-        and bool(measured.get("run_current"))
-        and bool(measured.get("measured"))
-        and not measured.get("executed"),
-    )
-    if verdict in {cc.UNCOVERED, cc.WEAK_EVIDENCE} and (
-        (
-            bool(measured)
-            and (measured.get("freshness") != "verified" or not measured.get("run_current"))
-        )
-        or (verdict == cc.UNCOVERED and measured.get("executed"))
-        or any("coverage_history" in r["methods"] for r in ordered)
-    ):
-        verdict = cc.UNKNOWN
+    verdict = cc.claim_verdict(ordered, control_ok=control_ok, measured=measured)
     trace_run_id = new_trace_run_id()
     served = ordered[: input.limit]
     schedule_code_trace(

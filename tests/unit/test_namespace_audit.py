@@ -719,7 +719,9 @@ def test_cli_table_renders_from_a_sample_output() -> None:
             update={"summary": _sample_output().summary.model_copy(update={"inspector_calls": 9})}
         )
     )
-    assert shown.splitlines()[1].endswith("; 9 dashboard and assistant calls not counted")
+    assert shown.splitlines()[1].endswith(
+        "; 9 dashboard, assistant and command-line inspection calls not counted"
+    )
     assert "live 786 rows / 21,500,000 B; versions 1687 rows / 51,400,000 B" in lines[1]
     header = next(line for line in lines if line.strip().startswith("code"))
     assert header.split() == ["code", "severity", "kind", "count", "share", "first", "sample"]
@@ -1226,13 +1228,13 @@ _THRESHOLDS = {
         ),
     ),
     "telemetry_unavailable": (
-        3,
+        4,
         (na.TELEMETRY_LAG_SECONDS, na._REPORT_OPS),
         (
             60,
             "('namespace.audit', 'namespace.validate', 'namespace.summary', "
             "'namespace.inventory', 'namespace.tune', 'memory.inspect', 'knowledge.inspect', "
-            "'mentor.brief')",
+            "'mentor.brief', 'namespace.worklist')",
         ),
     ),
 }
@@ -1267,7 +1269,7 @@ async def test_inspector_calls_are_left_out_of_every_ledger_count(
     assert ledger_sqls
     for sql in ledger_sqls:
         assert "consumer NOT IN {inspectors:Array(String)}" in sql
-    assert ch.params[0]["inspectors"] == ["loom-ui", "loom-assistant"]
+    assert ch.params[0]["inspectors"] == ["loom-ui", "loom-assistant", "loom-cli-inspect"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

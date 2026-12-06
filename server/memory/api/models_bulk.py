@@ -52,7 +52,7 @@ class _BulkSetEntry(BaseModel):
     value: dict[str, Any] | list[Any] | str | int | float | bool
     confidence: float = 1.0
     # Provenance tag of the entry, as memory.set's; may not start with
-    # `memory.delete_version:`.
+    # `memory.delete_version:` or `copy_rule:`.
     source_trace: str = ""
     # `external` / `imported` only — a downgrade the caller may declare; the
     # server decides the rest.

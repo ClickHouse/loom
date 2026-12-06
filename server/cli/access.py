@@ -282,7 +282,7 @@ def _mint_token(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | int:
             "consumer": args.consumer or "",
         }
     else:
-        if args.platform_admin:  # the role reaches every namespace unless told otherwise
+        if args.platform_admin:  # a `*` claim: its own org's repositories, beside the role's reach
             namespaces = namespaces or ["*"]
         if not namespaces:
             print(
@@ -812,8 +812,9 @@ def _add_mint_token_parser(sub: Any) -> None:
         action="store_true",
         help="Mint the platform_admin role, which spans every org, instead of --roles: "
         "for a service account (--subject sa:<name>, never an agent's) and with --ttl-days "
-        "(at most 90); each mint is audited, and the token covers every namespace unless "
-        "--namespaces names some.",
+        "(at most 90); each mint is audited. The token reads, writes and administers every "
+        "standard namespace of every org whatever --namespaces names: that claim (default '*') "
+        "adds only what a claim covers, such as its own org's repositories.",
     )
     p_mint.add_argument(
         "--namespace-role",

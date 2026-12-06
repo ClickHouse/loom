@@ -107,6 +107,46 @@ def mirror_latch_world(monkeypatch):
     yield world
 
 
+class RequestMarkers:
+    """The request markers of document sources, in memory: the latest value per (org,
+    namespace, source name), with every read and write in order."""
+
+    def __init__(self) -> None:
+        self.pending: dict[tuple[str, str, str], bool] = {}
+        self.reads: list[tuple[str, str, str]] = []
+        self.writes: list[tuple[str, str, str, bool]] = []
+        self.scans: list[tuple[str, str, str]] = []
+
+    async def read(self, org: str, namespace: str, name: str, **_: Any) -> bool:
+        self.reads.append((org, namespace, name))
+        return self.pending.get((org, namespace, name), False)
+
+    async def write(self, org: str, namespace: str, name: str, *, pending: bool, **_: Any) -> None:
+        self.writes.append((org, namespace, name, pending))
+        self.pending[(org, namespace, name)] = pending
+
+    async def page(self, after: tuple[str, str, str], **_: Any) -> list[tuple[str, str, str]]:
+        from server.knowledge.store import source_requests
+
+        self.scans.append(after)
+        waiting = sorted(k for k, pending in self.pending.items() if pending and k > after)
+        return waiting[: source_requests.PAGE_SIZE]
+
+
+@pytest.fixture(autouse=True)
+def request_markers(monkeypatch):
+    """A sync request and a sync turn read and write the source's request marker
+    (`server.knowledge.store.source_requests`) beside the registry and the sync state a
+    test's own fake holds: in memory here, so no test reaches a ClickHouse listening on
+    this host. A test of the statements calls the functions it imported itself."""
+    from server.knowledge.store import source_requests
+
+    markers = RequestMarkers()
+    for name in ("read", "write", "page"):
+        monkeypatch.setattr(source_requests, name, getattr(markers, name))
+    yield markers
+
+
 @pytest.fixture
 def stub_model_command(monkeypatch):
     """Isolate native CLI business/connection tests from provider policy/CH.
@@ -470,23 +510,23 @@ def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
-    """An extraction write reads the refusal policy for the values it is about to write
-    (`pipeline.drop_deleted_values`). The unit tests of that write stub `memory.bulk_set`
-    and hold no policy, so the read finds nothing deleted unless a test is marked
-    `deleted_value_check`. No `monkeypatch`: requesting it would set it up ahead of the
-    settings guard."""
+    """An extraction write, and an instance import, read the refusal policy for the
+    values they are about to write (`refusals.without_forgotten`). Their unit tests stub
+    the writer and hold no policy, so the read finds nothing deleted unless a test is
+    marked `deleted_value_check`. No `monkeypatch`: requesting it would set it up ahead of
+    the settings guard."""
     if request.node.get_closest_marker("deleted_value_check"):
         yield
         return
-    from server.memory.app import pipeline
+    from server.memory.store import refusals
 
-    async def _none_deleted(*_a: object) -> bool:
-        return False
+    async def _none_deleted(_ch: object, items: Any, _rows: object) -> tuple[list[Any], list[Any]]:
+        return list(items), []
 
-    before = pipeline._any_deleted
-    pipeline._any_deleted = _none_deleted
+    before = refusals.without_forgotten
+    refusals.without_forgotten = _none_deleted
     yield
-    pipeline._any_deleted = before
+    refusals.without_forgotten = before
 
 
 @pytest.fixture(autouse=True)
@@ -558,6 +598,26 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     grant_cache._read = before  # type: ignore[assignment]
     sharing.load_tree, sharing._load_groups = before_tree, before_groups  # type: ignore[assignment]
     grant_cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Platform authority covers a check at writer or above only where the repository
+    registry holds no active row for the namespace that is not a maintainer's access row
+    (`repo_registry.registered`, read at the check). Unit fakes answer statements by
+    shape, so the registry holds no row beyond the configured entries unless a test is
+    marked `registry_rows`."""
+    from server.code.app.index import repo_registry
+
+    before = repo_registry.registered
+    if not request.node.get_closest_marker("registry_rows"):
+
+        async def _none(org: str, namespace: str) -> bool:
+            return False
+
+        repo_registry.registered = _none  # type: ignore[assignment]
+    yield
+    repo_registry.registered = before  # type: ignore[assignment]
 
 
 @pytest.fixture

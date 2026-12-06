@@ -76,7 +76,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Bounded in-process HTTP schema checks; not installed by the runtime or ordinary unit jobs.
-contract = ["schemathesis==4.34.0"]
+contract = ["schemathesis==4.34.4"]
 # Lemmagen3 English lemmatizer — covers irregular morphology Snowball misses
 # (went/go, mice/mouse, children/child). Matches ClickHouse's
 # lemmatize('en', ...) byte-for-byte: deploy/lemmagen3/en.bin, which ClickHouse
@@ -220,7 +220,8 @@ markers = [
   "copy_head_check: a unit test that runs the post-copy head re-check (off by default in unit)",
   "doctor_tier_read: a unit test that runs loom doctor's read of the failing code-index tiers (off by default in unit)",
   "claim_cap: a unit test that runs the namespace gate's claim cap (off by default in unit)",
-  "deleted_value_check: a unit test that runs an extraction write's read of the refusal policy (off by default in unit)",
+  "registry_rows: a unit test that runs the gate's repository registry read (off by default in unit)",
+  "deleted_value_check: a unit test that runs a write's read of the refusal policy for the values it is about to write (off by default in unit)",
   "code_lead: a unit test that runs the lead block of code.symbol and code.grep (off by default in unit)",
 ]
 

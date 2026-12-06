@@ -146,7 +146,9 @@ async def test_under_postgres_a_newer_deleted_row_hides_the_live_head(
 @pytest.mark.asyncio
 async def test_get_many_by_uris_emits_array_filter() -> None:
     ch = StubCH()
-    ch.query_all_returns.append([_doc_row(), _doc_row()])
+    ch.query_all_returns.append(
+        [{**_doc_row(), "source_uri": "kb://a.md"}, {**_doc_row(), "source_uri": "kb://b.md"}]
+    )
     rows = await get_many_by_uris(
         "clickhouse",
         "ns",
@@ -462,3 +464,71 @@ async def test_a_write_cancelled_after_its_commit_is_marked_as_may_have_committe
     with pytest.raises(asyncio.CancelledError) as raised:
         await insert_one({**_doc_row(), "version": 5}, over=0, ch=_CH())  # type: ignore[arg-type]
     assert pg.may_have_committed(raised.value)
+
+
+def _address_check(monkeypatch: pytest.MonkeyPatch, ch: StubCH, *, owed: bool = False) -> list[str]:
+    """Route a report page's address check to `ch` and one Postgres head; returns the
+    Postgres statements it sends."""
+    from server.core import pg
+    from server.knowledge.app import source_access
+    from server.knowledge.store import documents
+
+    statements: list[str] = []
+    head = {**_doc_row(), "source_uri": "kb://head", "version": 3}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        statements.append(sql)
+        return [{"source_uri": "kb://head", "version": 3, "row": head, "owed": owed}]
+
+    async def execute(sql: str, *args: Any) -> None:
+        raise AssertionError("an address check writes nothing")
+
+    async def prepare(org: str, namespaces: list[str]) -> Any:
+        return source_access.ReadPlan(org)
+
+    monkeypatch.setattr(documents, "_default_client", lambda: ch)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "execute", execute)
+    return statements
+
+
+@pytest.mark.asyncio
+async def test_a_report_page_checks_addresses_without_reading_document_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app.document_reads import known_documents
+
+    gone = {
+        **_doc_row(),
+        "source_uri": "kb://gone",
+        "superseded_at": datetime(2026, 5, 2, tzinfo=UTC),
+    }
+    ch = StubCH()
+    ch.query_all_returns.append([gone])
+    _address_check(monkeypatch, ch)
+    targets = [("kb://gone", ""), ("kb://never", "")]
+    known = await known_documents("clickhouse", "ns", targets, publish=False)
+    assert known == {("kb://gone", "")}
+    sql = ch.query_all_calls[0][0]
+    assert "content" not in sql and "superseded_at IS NULL" not in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owed", [True, False])
+async def test_under_postgres_an_address_check_reads_heads_without_their_rows(
+    monkeypatch: pytest.MonkeyPatch, owed: bool
+) -> None:
+    """A head owed to ClickHouse is a commit not yet published, so its address is known.
+    One owing nothing that ClickHouse no longer holds was erased, as `knowledge.get` finds
+    it, and the check leaves dropping it to a text read."""
+    from server.core import pg
+    from server.knowledge.app.document_reads import known_documents
+
+    ch = StubCH()
+    statements = _address_check(monkeypatch, ch, owed=owed)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    known = await known_documents("clickhouse", "ns", [("kb://head", "")], publish=False)
+    assert (("kb://head", "") in known) is owed
+    assert all("h.row" not in sql for sql in statements)
+    assert all("content" not in sql for sql, _ in ch.query_all_calls)

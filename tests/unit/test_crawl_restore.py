@@ -60,7 +60,10 @@ class _HistoryWorld:
         assert settle_writes is True
         prefix, org, namespace = name.split(":")
         assert prefix == "knowledge-source" and org == "org" and namespace == "namespace"
-        assert self.scope is None and ttl_s == 60.0 and wait_s == 5.0
+        # The process queue comes first and the lease store gets the rest of the caller's
+        # 5 s wait: never more, and more than half of it with nobody queued, a floor that
+        # leaves room for a stalled runner.
+        assert self.scope is None and ttl_s == 60.0 and 2.5 < wait_s <= 5.0
         self.scope = org, namespace
         try:
             yield True
@@ -144,13 +147,13 @@ class _HistoryWorld:
             )
             orgs = sorted({r["org"] for r in self.sources if r["credential_mode"] == "crawl"})
             return [{"org": org} for org in orgs[: params["limit"]]]
-        if compact.startswith("SELECT DISTINCT " + source_store._COLUMNS):
+        if compact.startswith("SELECT DISTINCT " + source_store._HISTORY_COLUMNS):
             assert " FINAL " not in compact and set(params) == {"org", "limit"}
             assert params["limit"] == settings.knowledge_crawl_registry_scan_limit + 1
             assert compact.endswith(
                 "AND credential_mode = 'crawl' ORDER BY namespace, name, source_id, updated_at LIMIT {limit:UInt32}"
             )
-            columns = source_store._COLUMNS.split(", ")
+            columns = source_store._HISTORY_COLUMNS.split(", ")
             unique = {tuple(row[k] for k in columns) for row in self._crawl_rows(params["org"])}
             rows = [dict(zip(columns, values, strict=True)) for values in unique]
             return sorted(
@@ -278,7 +281,7 @@ class _HistoryWorld:
             assert self.scope == ("org", "namespace")
             for row in rows:
                 item = source_retirements.from_row(row)
-                assert (item.org, item.namespace, item.mirror) == ("org", "namespace", _MIRROR)
+                assert (item.org, item.namespace, item.home) == ("org", "namespace", _MIRROR)
                 assert row["state_value"] == "pending"
             self.retirements.extend(copy.deepcopy(rows))
         else:

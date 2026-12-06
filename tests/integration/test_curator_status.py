@@ -6,10 +6,14 @@ follow the queue as proposals are filed and decided. A fact with a harm report o
 failed graded run is flagged, and the write its finding names runs with the person's
 new value and is refused once the fact changed; a high-sensitivity fact is listed with
 no write. A fact whose linked code changed, or that carries the source-changed tag, is
-stale. A namespace with no rows answers zeros.
+stale. A fact served on three of the last seven days is a pin candidate, and the write
+its finding names pins it; a pinned fact with no `used` label in thirty days is an unpin
+candidate once some fact of the namespace has one. A namespace with no rows answers
+zeros.
 
 The stale-link case runs the handler in-process against the same ClickHouse, since a
-code link needs a registered repository; the rest go over HTTP.
+code link needs a registered repository; the rest go over HTTP. Served days and usage
+labels of earlier days are planted in their tables: a read today is one day.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -34,8 +39,24 @@ NO_PROPOSALS = {
     "decided_7d": 0,
     "over_scan_cap": False,
     "unavailable": "",
+    # No pending proposal has a model's opinion: the namespace's mode is not `assist`.
+    "with_opinion": 0,
 }
 NO_FINDINGS: dict[str, Any] = {"items": [], "unavailable": ""}
+NO_PRIMER = {
+    "guide_tokens": 0,
+    "guide_budget_tokens": 200,
+    "pinned": 0,
+    "pinned_tokens": 0,
+    "pinned_budget_tokens": 500,
+    "over": False,
+    "unavailable": "",
+}
+
+
+def _ago(days: int) -> datetime:
+    """This moment `days` days ago, in UTC, as the tables keep time."""
+    return datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=days)
 
 
 class _Namespace:
@@ -86,6 +107,37 @@ class _Namespace:
     async def status(self, *sections: str, **more: Any) -> dict[str, Any]:
         return await self.call("curator.status", {"sections": list(sections), **more})
 
+    async def pin(self, key: str, value: str) -> dict[str, Any]:
+        pinned = await self.call("memory.pin", {"agent": "bot", "memory_key": key, "value": value})
+        assert pinned["pinned"] is True
+        return pinned
+
+    def row(self, key: str) -> dict[str, str]:
+        """The arguments that address the fact `remember` wrote under `key`."""
+        return {**self.scope, "agent": "bot", "user_id": "-", "session_id": "-", "memory_key": key}
+
+    def serve(
+        self, ch: Any, fact: dict[str, Any], *days_ago: int, agents: tuple[str, ...] = ("bot",)
+    ) -> None:
+        """Plant the served rows of `fact` for each of the days, one for each agent label."""
+        ch.insert(
+            "loom.memory_served_daily",
+            [
+                [self.org, self.ns, uuid.UUID(fact["memory_id"]), agent, _ago(d).date(), 1, _ago(d)]
+                for d in days_ago
+                for agent in agents
+            ],
+            column_names=["org", "namespace", "memory_id", "agent", "day", "served", "last_at"],
+        )
+
+    def label_used(self, ch: Any, fact: dict[str, Any], days_ago: int) -> None:
+        """Plant one `used` label of `fact`, written `days_ago` days ago."""
+        ch.insert(
+            "loom.memory_usage_events",
+            [[uuid.UUID(fact["memory_id"]), self.org, self.ns, "used", 1, _ago(days_ago)]],
+            column_names=["memory_id", "org", "namespace", "event_type", "event_count", "ts"],
+        )
+
 
 @pytest.fixture
 async def space(control_plane_url: str, mint_test_token: Any):
@@ -130,7 +182,13 @@ async def test_proposal_counts_follow_the_queue(space: _Namespace) -> None:
 
     decided = await space.call(
         "memory.proposal_decide",
-        {"decision": "reject", "memory_keys": ["lesson-b"], "reason": "restates lesson-a"},
+        {
+            "decision": "reject",
+            "memory_keys": ["lesson-b"],
+            # A rejection names the text it rejects: `filed` is the write of lesson-b.
+            "approved_sha256": {"lesson-b": filed["content_sha256"]},
+            "reason": "restates lesson-a",
+        },
     )
     assert decided["decided"] == 1, decided
 
@@ -217,6 +275,8 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
     printed = capsys.readouterr()
     assert code == 0, printed.err
     assert printed.out.split("\n") == [
+        # The state leads: this namespace set no curator mode.
+        "curator: off; no scheduled pass reads this namespace, and the findings are computed on every call",
         "proposals: 0 pending, oldest 0 days; 0 filed and 0 decided in the last 7 days",
         "flagged: 4",
         "  Reported harmful (3): door-code  no guarded write",
@@ -224,6 +284,9 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
         "  Reported harmful (1): plan-terms  fix with memory.update_by_id",
         "  Relied on by runs graded fail (1): retry-policy  fix with memory.update_by_id",
         "stale: 0",
+        "primer: guide 0 of 200 tokens; 0 pinned, 0 of 500 tokens",
+        "pin: 0",
+        "unpin: 0",
         f"`loom curator status --namespace {space.ns} --json` prints each write's arguments.",
         "",
     ]
@@ -379,13 +442,193 @@ async def test_a_fact_with_a_stale_link_or_the_source_changed_tag_is_stale(
         set_registry_repos([], frozenset())
 
 
+async def test_a_fact_served_on_three_days_is_a_pin_candidate_and_its_apply_pins_it(
+    space: _Namespace, ch_client: Any
+) -> None:
+    await space.call("namespace.register", {"owner_email": "owner@example.com"})
+    often = await space.remember("deploy-checklist", "Run the smoke test before every deploy.")
+    twice = await space.remember("lunch-menu", "The canteen serves soup on Mondays.")
+    pinned = await space.pin("on-call", "The on-call engineer carries the pager.")
+    draft = await space.remember("draft-rule", "Deploys wait for a second review.", proposed=True)
+    assert draft["status"] == "proposed"
+    space.serve(ch_client, often, 1, 2, 3)
+    space.serve(ch_client, twice, 1, 2)
+    # Served more often than the candidate: a pin and a proposal are not listed.
+    space.serve(ch_client, pinned, 0, 1, 2, 3)
+    space.serve(ch_client, draft, 1, 2, 3, 4)
+
+    section = (await space.status("pin"))["pin"]
+    assert _listed(section) == [("deploy-checklist", "served_often", 3)]
+    (item,) = section["items"]
+    apply = item["apply"]
+    assert "the person who pins" in item["title"]
+    assert (apply["op"], apply["via"], apply["args_complete"], apply["required_role"]) == (
+        "memory.pin",
+        "op",
+        False,
+        "writer",
+    )
+    assert apply["args"] == {
+        **space.row("deploy-checklist"),
+        "if_match_sha256": often["content_sha256"],
+    }
+
+    # A writer reads the fact and sends its value back with the named arguments.
+    got = await space.call("memory.get", {"agent": "bot", "memory_key": "deploy-checklist"})
+    done = await space.call(
+        "memory.pin", {**apply["args"], "value": got["value"]}, token=space.writer
+    )
+    assert done["pinned"] is True and done["memory_id"] == often["memory_id"]
+    after = await space.status("pin", "primer")
+    assert after["pin"] == NO_FINDINGS
+    assert (after["primer"]["pinned"], after["primer"]["over"]) == (2, False)
+    assert 0 < after["primer"]["pinned_tokens"] < 40
+    # The same arguments after the fact changed: the pin is refused, not written over it.
+    await space.pin("deploy-checklist", "Run the smoke test and the load test.")
+    late = await space.call(
+        "memory.pin", {**apply["args"], "value": got["value"]}, token=space.writer, expect=409
+    )
+    assert late["detail"]["code"] == "PRECONDITION_FAILED", late
+
+    # The guide spends its own budget, and a long one is over it.
+    saved = await space.call(
+        "namespace.guide_set",
+        {"content": "Keys name the team, then the topic. " * 30, "expected_revision": 0},
+    )
+    assert saved["written"] is True
+    primer = (await space.status("primer"))["primer"]
+    assert primer["guide_tokens"] > primer["guide_budget_tokens"] == 200
+    assert (primer["over"], primer["unavailable"]) == (True, "")
+
+
+async def test_many_agents_on_one_day_do_not_make_a_candidate(
+    space: _Namespace, ch_client: Any
+) -> None:
+    fact = await space.remember("standup-time", "Standup starts at ten.")
+    # Five agent labels read it on one day, and one on another: two days.
+    space.serve(ch_client, fact, 1, agents=tuple(f"bot-{i}" for i in range(5)))
+    space.serve(ch_client, fact, 2)
+    assert (await space.status("pin"))["pin"] == NO_FINDINGS
+    # A third day makes it a candidate, counted in days and not in labels.
+    space.serve(ch_client, fact, 3, agents=("bot-0", "bot-1"))
+    assert _listed((await space.status("pin"))["pin"]) == [("standup-time", "served_often", 3)]
+    # A day before the window does not count: seven days ago is outside it.
+    old = await space.remember("retro-day", "The retro is on Friday.")
+    space.serve(ch_client, old, 1, 2, 7)
+    assert _listed((await space.status("pin"))["pin"]) == [("standup-time", "served_often", 3)]
+
+
+async def test_a_pinned_fact_unused_for_thirty_days_is_an_unpin_candidate(
+    space: _Namespace, ch_client: Any
+) -> None:
+    idle = await space.pin("old-banner", "The spring sale banner is live.")
+    busy = await space.pin("on-call", "The on-call engineer carries the pager.")
+    lapsed = await space.pin("holiday-hours", "Support is closed on public holidays.")
+    await space.remember("office-hours", "Support answers from nine to five.")
+    # No fact of the namespace has a `used` label: a pin without one is not known unused.
+    quiet = await space.status("unpin", "primer")
+    assert quiet["unpin"] == {"items": [], "unavailable": "no_usage_labels"}
+    assert (quiet["primer"]["pinned"], quiet["primer"]["unavailable"]) == (3, "")
+
+    space.label_used(ch_client, busy, 3)
+    space.label_used(ch_client, lapsed, 40)
+    section = (await space.status("unpin"))["unpin"]
+    # In key order: the pin last labelled before the window, and the one never labelled.
+    assert _listed(section) == [("holiday-hours", "unused_pin", 0), ("old-banner", "unused_pin", 0)]
+    by_key = {i["memory_key"]: i["apply"] for i in section["items"]}
+    assert by_key["old-banner"] == {
+        "op": "memory.unpin",
+        "via": "op",
+        "args": space.row("old-banner"),
+        "args_complete": True,
+        "required_role": "admin",
+        "guard": by_key["holiday-hours"]["guard"],
+    }
+
+    # Lifting a pin is an admin's write, and the named arguments are all it needs.
+    await space.call("memory.unpin", by_key["old-banner"]["args"], token=space.writer, expect=403)
+    lifted = await space.call("memory.unpin", by_key["old-banner"]["args"])
+    assert (lifted["unpinned"], lifted["memory_id"]) == (True, idle["memory_id"])
+    after = await space.status("unpin", "primer")
+    assert _listed(after["unpin"]) == [("holiday-hours", "unused_pin", 0)]
+    assert after["primer"]["pinned"] == 2
+
+
+async def test_a_pin_outside_ascii_spends_the_tokens_of_its_text(space: _Namespace) -> None:
+    """The startup context prints a pin's text and budgets its characters. Stored, the
+    text is JSON, where each Cyrillic letter is six bytes."""
+    plain = "The on-call engineer carries the pager."
+    cyrillic = "Поддержка отвечает с девяти до пяти."
+    await space.pin("on-call", plain)
+    await space.pin("support-hours", cyrillic)
+    primer = (await space.status("primer"))["primer"]
+    assert (primer["pinned"], primer["unavailable"]) == (2, "")
+    assert primer["pinned_tokens"] == len(plain) // 4 + len(cyrillic) // 4
+    # The text the estimate counts is the text a session starts with.
+    pack = await space.call(
+        "context.pack", {"agent": "bot", "mode": "startup", "only_sections": ["memories"]}
+    )
+    assert plain in pack["sections"]["memories"] and cyrillic in pack["sections"]["memories"]
+
+
 async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
     out = await space.status()
-    assert (out["proposals"], out["flagged"], out["stale"]) == (
-        NO_PROPOSALS,
-        NO_FINDINGS,
-        NO_FINDINGS,
+    # What the curator needs is listed in every mode, each entry once: the namespace set
+    # no mode and has no guide. The deployment's entries are the server's own.
+    setup = {entry["code"]: entry for entry in out.pop("setup")}
+    assert list(setup) == [
+        "deployment_on",
+        "fleet_ready",
+        "mode",
+        "restricted_serve",
+        "provider",
+        "model_on",
+        "under_cap",
+        "guide",
+        "gaps_on",
+        "capture_on",
+        "shared_documents",
+        "no_mirrored_source",
+    ]
+    assert [setup[code]["met"] for code in ("mode", "guide", "under_cap")] == [False, False, True]
+    # The namespace holds no document and mirrors no source.
+    assert [setup[code]["met"] for code in ("shared_documents", "no_mirrored_source")] == [
+        False,
+        True,
+    ]
+    assert all(
+        entry["title"]
+        and entry["needed_for"] in ("pass", "opinions", "drafts")
+        and entry["changed_by"]
+        for entry in setup.values()
     )
+    # Nothing was spent, and the curator's cap is within the namespace's.
+    budget = out.pop("budget")
+    assert (budget["unavailable"], budget["spent_24h_usd"], budget["curator_spent_24h_usd"]) == (
+        "",
+        0.0,
+        0.0,
+    )
+    assert 0.0 <= budget["curator_cap_usd"] <= budget["cap_usd"]
+    assert out == {
+        # No curator mode is set: no pass runs, none is due and none has run.
+        "mode": "off",
+        "state": "off",
+        "next_due_at": None,
+        "last_pass": None,
+        "proposals": NO_PROPOSALS,
+        "flagged": NO_FINDINGS,
+        "stale": NO_FINDINGS,
+        "primer": NO_PRIMER,
+        "pin": NO_FINDINGS,
+        "unpin": NO_FINDINGS,
+        # The opinions section has the shape of a list section, and is empty here.
+        "opinions": NO_FINDINGS,
+    }
     # Two sections at the smallest limit: empty lists, and no proposal count.
     one = await space.status("flagged", "stale", limit=1)
     assert (one["proposals"], one["flagged"], one["stale"]) == (None, NO_FINDINGS, NO_FINDINGS)
+    assert (one["primer"], one["pin"], one["unpin"]) == (None, None, None)
+    # The budget is a section, left out like any other; the list of what the curator
+    # needs comes with every answer.
+    assert one["budget"] is None and len(one["setup"]) == len(setup)

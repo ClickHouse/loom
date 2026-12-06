@@ -4,10 +4,14 @@ evidence, and accept or reject them.
 A proposal is written with `memory.set(proposed=true)`; the read path serves
 it only under `include_proposed`. `memory.proposals` answers "which facts are
 on trial and how are they doing": each row carries the graded runs that
-relied on it (from `run.grade`), the self-reported usage counters, and what
-the namespace owner's policy thresholds say (`ready`). `memory.proposal_decide`
+relied on it (from `run.grade`), the self-reported usage counters, what the
+namespace owner's policy thresholds say (`ready`), `advice` with the reasons
+for it: advice, not a decision, the state of the checks of the regression suite
+that covers its key (`checks`), and for text a copy rule's run wrote the namespace and
+the rule it came from (`copied_from`, `copy_rule`). `memory.proposal_decide`
 requires an administrator; acceptance requires an authenticated human independent
-of the proposer. An automatic policy may reject, but cannot accept.
+of the proposer, and satisfied checks where the suite that covers the key is required.
+An automatic policy may reject, but cannot accept.
 """
 
 from __future__ import annotations
@@ -34,12 +38,42 @@ class MemoryProposalsInput(BaseModel):
     # `ready` keeps only proposals with enough passes for a person to review
     # (`accept`) or at the fail limit (`reject`); "" lists every proposal.
     only: Literal["", "ready"] = ""
-    # At most this many proposals returned, newest first.
+    # At most this many proposals returned, from the end `order` names.
     limit: int = Field(default=50, ge=1, le=500)
+    # Which end of the queue is listed first, by when each proposal was first written:
+    # `newest` (the default) or `oldest`, the proposals that waited longest. Past the scan
+    # cap the listing reads that end only. `count_only` counts the same rows either way.
+    order: Literal["newest", "oldest"] = "newest"
     # Answer `total`, the exact number of pending proposals that match prefix, tags and
     # memory_keys, and the namespace's `policy`, with no proposal or graded count read;
     # default off.
     count_only: bool = False
+
+
+class ProposalAdviceReason(BaseModel):
+    # What holds for the proposal: `policy_ready`, `policy_reject`, `contradicts_fact`,
+    # `harm_reported`, `usage_unread`, `sensitive`, `checks_required`, `policy_unmet`,
+    # `untested` or `stale`. A client shows a code it does not know by its title.
+    code: str
+    # The words for it, at most 30 characters.
+    title: str
+
+
+class ProposalChecks(BaseModel):
+    # The regression suite that covers the proposal's key, and its current revision.
+    suite: str
+    revision: int
+    # `satisfied`, `failed` and `missing` describe the newest result set for this content
+    # at the current revision; `missing` is also the state when the key has no result
+    # set, and `outdated` when its only sets are for other content or an earlier revision.
+    state: Literal["satisfied", "failed", "missing", "outdated"]
+    # Cases of the deciding set by their outcome with this content; zeros without one.
+    passed: int
+    failed: int
+    unavailable: int
+    # True when the suite is required: `memory.proposal_decide` then accepts the proposal
+    # only in the state `satisfied`.
+    required: bool = False
 
 
 class MemoryProposal(BaseModel):
@@ -73,10 +107,31 @@ class MemoryProposal(BaseModel):
     ready: Literal["", "accept", "reject"] = ""
     # A contradiction recorded on trial (surfaced when accepted).
     conflict_with: list[str] = Field(default_factory=list)
+    # `ready`, with `accept` emptied by a recorded conflict, a harm report, unread usage
+    # counters, a `high` row or required checks that are not satisfied; `reject` only at
+    # the policy's fail limit. Advice, not a decision: it changes nothing
+    # `memory.proposal_decide` allows.
+    advice: Literal["", "accept", "reject"] = ""
+    # Why, in a fixed order: what decides, what blocks an acceptance, what informs. Never
+    # empty on a listed proposal.
+    advice_reasons: list[ProposalAdviceReason] = Field(default_factory=list)
+    # The covering suite's state for this content, as `knowledge.suites.results` answers
+    # it for the row's stored hash; a `high` row lists it too. None when no regression
+    # suite covers the key, when the checks could not be read (`degraded` then names
+    # `checks_unread`), and for a token narrowed below the namespace.
+    checks: ProposalChecks | None = None
+    # The namespace a copy rule's run copied the proposal's text from, as stored on its
+    # row. "" for a proposal no rule's run wrote, and for text proposed again or revised
+    # at the key of a run's proposal.
+    copied_from: str = ""
+    # `<rule_id>@<revision>` of the copy rule whose run wrote the proposal's text. Set
+    # and "" with `copied_from`.
+    copy_rule: str = ""
 
 
 class MemoryProposalsOutput(BaseModel):
-    # The proposals in scope, newest first, with graded counts and `ready`.
+    # The proposals in scope, in the asked `order` (newest first by default), with graded
+    # counts and `ready`.
     proposals: list[MemoryProposal] = Field(default_factory=list)
     # Proposals in scope before `only` and `limit`, up to the scan cap; exact with
     # `count_only`.
@@ -88,13 +143,16 @@ class MemoryProposalsOutput(BaseModel):
 class MemoryProposalDecideInput(BaseModel):
     org: str
     namespace: str
-    # Keys of the proposals to decide; a key that is not a proposal is left as is
-    # and reported.
+    # Keys of the proposals to decide, one pending row per key; a key that is not a
+    # proposal is left as is and reported.
     memory_keys: list[str] = Field(min_length=1, max_length=500)
     # `accept` makes each proposal live (`active`, or `conflicted` when contradicted
     # on trial); `reject` sets it `rejected`.
     decision: Literal["accept", "reject"]
-    # Acceptance binds the content the reviewer saw, one canonical hash per key.
+    # Binds either decision to the text the reviewer read: for each key the
+    # `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from
+    # `memory.proposals` to reject. A key with no hash is left undecided
+    # (`hash_required`); among several pending rows of a key, the hash names the one.
     approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500)
     # Why; stored as the rejection reason on `reject` ("proposal rejected" when empty).
     reason: str = Field(default="", max_length=512)
@@ -105,11 +163,22 @@ class MemoryProposalDecision(BaseModel):
     decided: bool
     # The row's status after the call ('' = no such key).
     status: str = ""
+    # Why the key was left as it is, as a sentence; "" when decided.
     reason: str = ""
+    # The same as a word: "" when decided, else `not_found`, `not_proposed`,
+    # `hash_required`, `changed` (the hash names no pending row of the key), `ambiguous`
+    # (several pending rows match), `not_independent` (the reviewer proposed it),
+    # `proposer_unknown`, `value_refused` (an earlier deletion refuses the text, which
+    # no decision writes) or `checks_required` (the suite that covers the key is required
+    # and its checks are not satisfied for this content). A client shows a code it does
+    # not know by `reason`.
+    code: str = ""
+    # The row decided or judged; "" when the key named none.
+    memory_id: str = ""
 
 
 class MemoryProposalDecideOutput(BaseModel):
     # How many keys were decided.
     decided: int = 0
-    # One entry per key: decided or not, its status after, and why not.
+    # One entry per key: decided or not, its status after, why not, and the row.
     results: list[MemoryProposalDecision] = Field(default_factory=list)

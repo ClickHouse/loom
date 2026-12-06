@@ -12,6 +12,7 @@ import uuid
 from contextvars import ContextVar
 from typing import Any
 
+from server.auth.authz import acts_in_other_orgs
 from server.auth.context import readable_named_claims
 from server.core.naming import slugify
 from server.identity.app.caller_home import (
@@ -156,10 +157,19 @@ async def _caller_defaults(
         "namespace": namespace,
         "agent": _client_name_to_agent(client_name),
     }
+    if auth is not None and acts_in_other_orgs(auth):  # where no default fills it
+        defaults["crosses_orgs"] = True
     if not namespace:
         # What a token with no default names on its calls, and searches.
         defaults["readable"] = readable
     return defaults
+
+
+def other_orgs_note(defaults: dict[str, Any]) -> str:
+    """The default namespace's limit, for a caller that may act in other orgs."""
+    if not defaults.get("crosses_orgs"):
+        return ""
+    return f" A call naming an org other than `{defaults['org']}` gets no default namespace."
 
 
 def no_default_namespace_line(defaults: dict[str, Any]) -> str:
@@ -179,9 +189,9 @@ def no_default_namespace_line(defaults: dict[str, Any]) -> str:
 
 async def _caller_default_context(auth: Any, defaults: dict[str, Any] | None = None) -> str:
     """The "Default Loom workspace: ..." block, delivered once via the
-    `initialize` result's `instructions` field. Surfaces only `namespace`
-    and `agent` — `org` is single-tenant per caller and filled from the JWT
-    automatically, so it'd be noise in the LLM's context. ``defaults`` are
+    `initialize` result's `instructions` field. Surfaces `namespace` and
+    `agent`; `org` is filled from the token, so only a caller that may act in
+    other orgs is told its own (`other_orgs_note`). ``defaults`` are
     resolved here when not passed.
     """
     defaults = defaults or await _caller_defaults(auth)
@@ -198,5 +208,5 @@ async def _caller_default_context(auth: Any, defaults: dict[str, Any] | None = N
         f"The server fills these in automatically when you omit them — "
         f"call this tool with ONLY the action-specific args (e.g. query, "
         f"memory_key, value) and the defaults will be applied. Don't ask "
-        f"the user which namespace; the server knows."
+        f"the user which namespace; the server knows.{other_orgs_note(defaults)}"
     )

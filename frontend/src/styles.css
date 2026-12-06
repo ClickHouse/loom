@@ -103,11 +103,12 @@
      inverse scale to `--canvas-scale` and `.graph-svg text` multiplies. */
   --canvas-label-min: 12px;
 
-  /* Surfaces — the ClickHouse Cloud layout: panes on the page's own
-     background, set off by a 1 px stroke (not a fill), the muted background
-     for hover, selected and header rows, the stroke colour for the deepest
-     fill (skeletons, tracks). */
-  --color-bg: var(--global-color-background-default);
+  /* Surfaces — as Loom's docs pages draw them (`docs/theme.css`), after the ClickHouse
+     site's near-black page: the page is Click UI's background darkened with black,
+     so panes, cards and dialogs on Click UI's own background stand off it; the
+     muted background for hover, selected and header rows, the stroke colour for
+     the deepest fill (skeletons, tracks). */
+  --color-bg: color-mix(in srgb, var(--global-color-background-default) 68%, black);
   --color-surface: var(--global-color-background-default);
   --color-surface-2: var(--global-color-background-muted);
   --color-surface-3: var(--global-color-stroke-default);
@@ -133,7 +134,8 @@
   --color-accent: var(--click-button-basic-color-primary-background-default);
   --color-accent-soft: color-mix(in srgb, var(--click-button-basic-color-primary-background-default) 5%, transparent);
   --color-on-accent: var(--click-button-basic-color-primary-text-default);
-  --color-nav-selected: color-mix(in srgb, var(--color-accent) 9%, var(--color-bg));
+  /* Translucent, so it tints the rail on the page and the phone's More sheet on its dialog alike. */
+  --color-nav-selected: color-mix(in srgb, var(--color-accent) 9%, transparent);
 
   /* Semantic — Click UI's opaque badge text colours, which read as text on the
      page and tint as `bg-x/15`. Info is the solid info badge colour. */
@@ -236,14 +238,12 @@ body {
     height: 100dvh;
   }
 
-  .workspace-rail {
-    background: var(--global-color-background-sidebar);
-  }
-
+  /* The header, the rail's brand cell and the phone's bottom bar take the docs pages' header
+     colour; the rail has no fill and shows the page, set off by its stroke. */
   .workspace-rail-brand,
   .workspace-header,
   .workspace-mobile-nav {
-    background: color-mix(in srgb, var(--color-bg) 55%, var(--color-surface-2));
+    background: color-mix(in srgb, var(--global-color-background-default) 79%, black);
   }
 
   .workspace-rail-brand {
@@ -698,13 +698,15 @@ textarea[aria-invalid="true"]:focus-visible {
 }
 /* A row that spans a box clipping its overflow draws its ring inset: the Explorer outline
    tree's items, a task lane's header and rows, the namespace picker's arrow-key items
-   (options, group buttons, a group's "Show all") and the Library's text preview, which
-   fills its pane. Inbox items stack flush, where an outset ring would cover the next one.
+   (options, group buttons, a group's "Show all"), the Library's text preview, which
+   fills its pane, and a tall diff's lines, which fill the diff's frame. Inbox items stack
+   flush, where an outset ring would cover the next one.
    A clipping box that holds other controls leaves them 4 px of room instead: a lane's
    "Show all" (.tq-more), the picker's withdraw and "Find public namespaces to join" buttons
    (e2e/focus-rings.spec.ts walks every page for a clipped ring). */
 .explorer-outline [role="treeitem"]:focus-visible,
 .doc-preview-text:focus-visible,
+.diff-lines:focus-visible,
 .tq-ghead:focus-visible,
 .tq-row:focus-visible,
 .tq-inbox:focus-visible,
@@ -1376,11 +1378,7 @@ textarea[aria-invalid="true"]:focus-visible {
     padding: var(--click-card-horizontal-space-md-y) var(--click-card-horizontal-space-md-x);
     border: 1px solid var(--click-card-horizontal-default-color-stroke-default);
     border-radius: var(--click-card-horizontal-radii-all);
-    background: color-mix(
-      in srgb,
-      var(--click-card-horizontal-default-color-background-default) 80%,
-      var(--color-surface-2)
-    );
+    background: var(--click-card-horizontal-default-color-background-default);
     scroll-margin-block: var(--spaces-2);
     content-visibility: auto;
     /* Containment estimates content; row and skeleton heights include padding and borders. */
@@ -1474,12 +1472,15 @@ textarea[aria-invalid="true"]:focus-visible {
   }
   /* A row's checkbox under a coarse pointer is a 44 px target (WCAG 2.5.8), so a tap beside
      it selects the row instead of opening it. It reaches into Click UI's checkbox markup
-     (`[role="checkbox"]`): recheck it when Click UI is upgraded. */
+     (`[role="checkbox"]`): recheck it when Click UI is upgraded. `.row-check-cell` is the
+     Click UI Table cell that holds a row's checkbox. */
   @media (pointer: coarse) {
-    .list-row-leading [role="checkbox"] {
+    .list-row-leading [role="checkbox"],
+    .row-check-cell [role="checkbox"] {
       position: relative;
     }
-    .list-row-leading [role="checkbox"]::after {
+    .list-row-leading [role="checkbox"]::after,
+    .row-check-cell [role="checkbox"]::after {
       content: "";
       position: absolute;
       top: 50%;
@@ -1487,6 +1488,12 @@ textarea[aria-invalid="true"]:focus-visible {
       width: var(--spacing-hit);
       height: var(--spacing-hit);
       transform: translate(-50%, -50%);
+    }
+    /* Click UI's cell clips what leaves it, and under 769 px its card clips the cell: the
+       cell is as tall as the target, which reaches over the next cell's padding. */
+    .row-check-cell {
+      overflow: visible;
+      padding-block: calc((var(--spacing-hit) - var(--click-checkbox-size-all)) / 2);
     }
   }
 
@@ -1647,9 +1654,9 @@ textarea[aria-invalid="true"]:focus-visible {
       color: var(--click-global-color-text-default);
     }
   }
-  /* A tag: the opaque default Badge's stroke and text on the page's background. */
+  /* A tag: the opaque default Badge's stroke and text, outlined on whatever it sits on. */
   .chip-outline {
-    background: var(--click-global-color-background-default);
+    background: transparent;
     border-color: var(--click-badge-opaque-color-stroke-default);
     color: var(--click-badge-opaque-color-text-default);
   }
@@ -1689,7 +1696,7 @@ textarea[aria-invalid="true"]:focus-visible {
     padding: var(--click-toast-space-y) var(--click-toast-space-x);
     border: 1px solid var(--click-toast-color-stroke-default);
     border-radius: var(--click-toast-radii-all);
-    background: var(--color-bg);
+    background: var(--color-surface);
     box-shadow: var(--click-toast-shadow);
   }
   .toast-title {
@@ -1709,8 +1716,9 @@ textarea[aria-invalid="true"]:focus-visible {
   }
 }
 
-/* A field of chips (a tracker source's repositories): Click UI's text field frame around
-   the chips and an input, since Click UI has no multi-value field. */
+/* A field of chips (a tracker source's repositories, a regression suite's memory keys and
+   key prefixes): Click UI's text field frame around the chips and an input, since Click UI
+   has no multi-value field. */
 @layer components {
   .chip-field {
     gap: var(--click-field-space-gap);
@@ -1974,7 +1982,7 @@ textarea[aria-invalid="true"]:focus-visible {
 }
 
 /* The assistant panel (layout/AssistantPanel.tsx). Click UI has no docked side panel; it
-   is drawn on the page's surface and stroke tokens. One element in every mode: beside
+   is drawn on Loom's surface and stroke tokens. One element in every mode: beside
    <main> (push), over the page at the right edge, full height (overlay), full screen on a
    phone (sheet), the window over the page anchored at the right, 24 px of the scrim left
    of it (expanded). Its layer sits above the page and below the inspector's overlay (z-20). */

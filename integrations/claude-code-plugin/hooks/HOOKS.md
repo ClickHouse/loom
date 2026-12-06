@@ -163,6 +163,7 @@ receives on stdout.
 | PostToolUse, PostToolUseFailure, detached                     | loom-capture          | tool_*, session_id, cwd            | none                                                | observe.record; code.outcome; the recalled-keys stash; started only for a call it records something of                                                                                                                                                                                                                                                                                                                                                                                   | no token                           |
 | PreCompact, in loom-record                                    | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | no token                           |
 | PreCompact, in loom-record                                    | loom-working-memory   | transcript, cwd                    | none                                                | working_memory.set                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `LOOM_WORKING_MEMORY=off`          |
+| PreCompact, in loom-record                                    | loom-session-memory   | transcript, cwd                    | none                                                | memory.set_from_messages of the turns since the last hand-off, via the flusher                                                                                                                                                                                                                                                                                                                                                                                                           | `LOOM_SESSION_MEMORY=off`          |
 | PreCompact, in loom-record                                    | loom-session-brief    | transcript, cwd                    | none                                                | session.brief_save via the flusher                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `LOOM_SESSION_BRIEF=off`           |
 | PreCompact, in loom-record                                    | loom-file-context     | session_id                         | none                                                | none: forgets which files the session was shown and which records it was handed                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_FILE_CONTEXT=off`            |
 | Stop, detached                                                | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | no token                           |
@@ -172,10 +173,11 @@ receives on stdout.
 | Stop, in loom-record                                          | loom-validate-gate    | transcript                         | JSON block once                                     | namespace.validate                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `LOOM_VALIDATE_GATE=off`           |
 | Stop, in loom-record                                          | loom-namespace-health | cwd, session_id                    | JSON block once                                     | none: tells the stored verdict once (namespace.audit is asked here by a wiring with no detached process, on the first Stop, and when the prompt's ask is overdue)                                                                                                                                                                                                                                                                                                                        | `LOOM_NAMESPACE_HEALTH=off`        |
 | Stop, detached                                                | loom-working-memory   | transcript, cwd                    | none                                                | working_memory.set when the note changed                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `LOOM_WORKING_MEMORY=off`          |
+| Stop, detached                                                | loom-session-memory   | transcript, cwd                    | none                                                | memory.set_from_messages via the flusher, once 40 turns follow the last hand-off or two do and it is 30 minutes old                                                                                                                                                                                                                                                                                                                                                                      | `LOOM_SESSION_MEMORY=off`          |
 | SessionEnd, detached                                          | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | no token                           |
 | SessionEnd, detached                                          | loom-conversation     | transcript                         | none                                                | the turns since the last Stop                                                                                                                                                                                                                                                                                                                                                                                                                                                            | as Stop                            |
 | SessionEnd, detached                                          | loom-run              | transcript, reason                 | none                                                | run.complete, awaited                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `LOOM_RUN_LEDGER=off`              |
-| SessionEnd, detached                                          | loom-session-memory   | transcript, cwd                    | none                                                | memory.set_from_messages and, for a slow whole run of one test file, one memory.set, via the flusher                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_SESSION_MEMORY=off`          |
+| SessionEnd, detached                                          | loom-session-memory   | transcript, cwd                    | none                                                | memory.set_from_messages of the turns since the last hand-off and, for a slow whole run of one test file, one memory.set, via the flusher                                                                                                                                                                                                                                                                                                                                                | `LOOM_SESSION_MEMORY=off`          |
 | SessionEnd, detached                                          | loom-session-brief    | transcript, cwd                    | none                                                | session.brief_save via the flusher                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `LOOM_SESSION_BRIEF=off`           |
 
 A `detached` row runs in the process `loom-record` starts and an
@@ -1475,19 +1477,81 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     follows in its command but `tail`, `head`, `grep` and `echo`, a
     redirect of the run to a file aside (`onlyRuns`): a runner started after
     it (`&& make test`, `; tox`) writes the result file and prints the last
-    line. So is a run that anything stands before in its command but `cd`,
-    `export`, `source` and `.` (`onlySetsUp`): a command before it may
-    start pytest too, and where the run does not start
-    (`make test || pytest <file>`, an interpreter with no pytest) the
-    result file and the last line are that command's. Quotes are not read,
-    so a `|`, `;`, `&`, `<`, backquote or
+    line. So is a run that a command stands before which may start pytest
+    too, after which the run may not start, or beside which it runs
+    (`make test || pytest <file>`, `python edit.py && pytest <file>`,
+    `sleep 600 & pytest <file>`): the result file and the last line may then
+    be that command's. What may stand before the run is `cd`, `export`,
+    `source` and `.` (`onlySetsUp`), or the commands of a session that edits
+    and then checks in one shell call (an inline script, `git diff --stat`,
+    `sed`). After such commands the run is noted as nothing in the seven
+    cases that follow; `startsNoRun` reads the first five.
+    First, the text before the run names a test runner (`startsRunner`),
+    holds `pytest` or `py.test` in any word (`.pytest_cache`,
+    `pytest.ini`), or holds something that ends the shell where a command
+    fails: `exit`, `errexit`, or a `set` with `-e` among its flags, as
+    `set -e` and `set -u -e`. A build tool with `test` after no letter
+    further on in its command counts as a test runner there, inside a
+    word too and whatever stands before it (`BUILDS_TEST`):
+    `make install test` runs the tests, and `npm install test-utils`,
+    `make run-testsuite` and `go build ./internal/testutil/...` count too.
+    Second, `&&`, `||`, `&`, a pipe or a parenthesis stands before the
+    run's own command, not `;` or a line's end. After `&&` or `||` the run
+    waits on what the command before it returned. After `&` or a pipe it
+    always starts, and that command runs beside it: what it prints and
+    writes may come after the run's. One of `&&`, `||`, `&` or a pipe at
+    the end of the last line before the run that is no comment joins the
+    run to that line's command too, a comment after the operator aside
+    (`edit &&`, then `# check`, then the run). So does one at the end of
+    a line that holds `<<`: `git apply <<'P' &&` joins the run after the
+    patch to `git apply`. Where a heredoc ends is not read, so a line of
+    an inline script's text counts too. So does one at the end of a line
+    that starts with `#`, which may be the end of a quoted argument.
+    Third, the shell does not read the `;` before the run: a backslash
+    stands before it, or a `#` that starts a word stands before the run
+    on its line, ahead of the line's first quote
+    (`git diff --stat # then; pytest <file>` holds a comment and no run).
+    Quotes are not read, so a `#` after one may be an argument's, as in
+    `sed -i '5a\  # note' src/parser.py`, and a comment that starts there
+    is not told apart.
+    Fourth, the run and what follows it close a parenthesis they did not
+    open, or hold an odd number of `"` or of `'`: the run is in a group
+    that waits on an earlier command (`edit && (git diff; pytest <file>)`),
+    or it may be the text of a quoted argument
+    (`git commit -m "fix; pytest <file>"`). Quotes are counted, not
+    paired: one apostrophe after the run refuses it
+    (`git diff --stat; pytest <file> -q; echo "it's done"`), and a quoted
+    run is not told where a quote of the same kind stands inside a later one
+    (`git commit -m 'fix; pytest <file>' && echo "it's in"`).
+    Fifth, a `&` puts the run in the background, alone or with what reads
+    its output (`tail -5 out.txt; pytest <file> > out2.txt 2>&1 &`): the
+    call does not wait for the run, so a last line its output shows may
+    be one a command before the run printed (`BACKGROUND`). The `&` of
+    `&&`, `&>` and `|&` puts nothing in the background.
+    Sixth, the word `cd`, `pushd` or `popd` stands before the run anywhere
+    but as the one `cd` that starts the command, outside a group
+    (`MOVE_WORD` in lib/test-gate.mjs). Further on, the word may be the
+    text of a heredoc (`cat > run.sh <<'E'`, `cd pkg`, `E`, then the run)
+    or a move by another spelling (`"cd"; pytest <file>`). A group ends
+    before the run (`(cd pkg && git stash -q); pytest <file>`).
+    Seventh, the text before the run holds the word `ssh`, `docker`,
+    `podman` or `kubectl` with a blank after it, in a set-up command's
+    value too (`ranHere`):
+    what follows one may run elsewhere, so
+    `docker compose up -d db; pytest <file>` is noted as nothing.
+    A list that ended before the run decides nothing:
+    `git stash pop || true; pytest <file>` is a run. The text before the run
+    is not read for an open quote or parenthesis: an inline script holds its
+    own. A script that starts pytest under another name is not told apart,
+    nor is a command put in the background earlier in the call
+    (`./check.sh & sleep 1; pytest <file>`), nor a shell that ends another
+    way (`exec`). Quotes are not read, so a `|`, `;`, `&`, `<`, backquote or
     parenthesis inside one counts as if unquoted: a run piped into
     `grep -E "passed|failed"` and one with
     `-k "parse and (empty or nested)"` are noted as nothing. So is a run
-    with no `-k` among its words whose last line counts deselected cases:
-    a selection the words do not show left cases out, one in
-    `PYTEST_ADDOPTS` or the settings file. A run that outlived its shell
-    call shows no last
+    with no `-k` among its words whose last line counts deselected cases: a
+    selection the words do not show left cases out, one in `PYTEST_ADDOPTS`
+    or the settings file. A run that outlived its shell call shows no last
     line, and such a run is counted as a whole run with the cases it ran. A
     whole run started with xdist workers (`-n`) counts with the seconds it
     took: the row does not say how its run was started, so a session that
@@ -1496,34 +1560,69 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     (`--no-header tests`), so a run with such a word that names a Python
     file or a folder is noted as nothing too. The file is the one the
     command names, from the payload's folder and the command's one `cd`,
-    where it is there. A run after a move the hook does not follow is
-    noted as nothing: a second `cd`, `pushd`, a `cd` in a subshell that
-    closed, or a `cd` to a folder written with anything but letters,
-    digits and `._/-` (a quoted or escaped name, an option, `$`, `~`).
+    where it is there. A run after a move the hook does not follow is noted
+    as nothing: a second `cd`, `pushd`, a `cd` with no folder
+    (`cd; pytest <file>` runs in the home folder), a `cd` in a subshell that
+    closed, or a `cd` to a folder written with anything but letters, digits
+    and `._/-` (a quoted or escaped name, an option, `$`, `~`).
     The report is the command's when the command's visible output shows
-    pytest's summary line with the cases, the failures and the seconds
-    the report holds, the seconds within a second or a twentieth of them,
-    and the report's first case is in the file the command names: a run
-    the option did not reach writes no report, and the one read after it
-    is an earlier run's, which the seconds of two short runs do not tell
-    apart. The summary is pytest's last line, whatever it counts
-    (`8000 deselected in 1.20s` and `no tests ran in 0.01s` too), read
-    without the colours of a pytest told to colour its output. A run
-    whose output shows no such line may not have ended: one that outlives
-    its shell call writes the file after the hook ran. It is kept as the
-    session's pending run, with the time its command returned. Any other
-    report the hook reads is the pending run's when its first case is in
-    the pending run's file and the run that wrote it began by that time,
-    and no run's otherwise: pytest began it at the time the file was
-    written less the seconds of its `testsuite`, and a run that a later
-    command started, by any launcher and whether or not a hook ran for that
-    command, began after it. A run of the file that something else started
-    while the pending run was in its call, such as a script in the
+    pytest's summary line with the cases, the failures and the seconds the
+    report holds, the seconds within a second or a twentieth of them, and
+    the report's first case is in the file the command names: a run the
+    option did not reach writes no report, and the one read after it is an
+    earlier run's, which the seconds of two short runs do not tell apart.
+    Nor does the line where a command before the run printed it:
+    `tail -5 out.txt; pytest <file>` shows the last line of the run that
+    wrote `out.txt`, and where its own run outlives the call, the report
+    read with it is that earlier run's too. That report was written before
+    the command's own run began, and a run that ended in its call wrote the
+    report when it ended (`pytest_sessionfinish`), before pytest printed the
+    summary. So for a run that a command which is no set-up stands before,
+    or a comment line, which is read as one, the report is the command's
+    only when it was written no more than 10 s before the hook read it
+    (`OWN_REPORT_MS` in lib/test-cost.mjs). A command that is the run alone
+    prints no line but its own, and its report has no such bound. Neither
+    has the report of a run with only `cd`, `export`, `source` and `.`
+    before it: it is taken as the command's own, whatever a file that
+    `source` or `.` read printed. The first case is in the file where its
+    `file` attribute names it from pytest's root. A case that a data-driven
+    suite reads from a data file names that file, which is no Python file:
+    it is in the file where its `classname` is under the file's module
+    (`ofFile` in lib/test-cost.mjs). A case pytest collected from a data
+    file itself has that file's path as its `classname`, with `/` turned
+    into `.` (`tests.test_big.cases.yaml` for `tests/test_big/cases.yaml`):
+    it is not in the file. Nor is any such case where a folder of the test
+    file's name, less `.py`, stands beside it. The summary is pytest's last
+    line, whatever it counts (`8000 deselected in 1.20s` and
+    `no tests ran in 0.01s` too), read without the colours of a pytest told
+    to colour its output. A run whose output shows no such line may not have
+    ended: one that outlives its shell call writes the file after the hook
+    ran. It is kept as the session's pending run, with the time its command
+    returned. Any other report the hook reads is the pending run's when its
+    first case is in the pending run's file and the run that wrote it began
+    by that time, and no run's otherwise: pytest began it at the time the
+    file was written less the seconds of its `testsuite`, and a run that a
+    later command started, by any launcher and whether or not a hook ran for
+    that command, began after it. A run of the file that something else
+    started while the pending run was in its call, such as a script in the
     background, began before that time too: its report, read with a command
-    that is not that run, is counted as the pending run's. The launcher
-    reads the report once more at SessionEnd, before it removes the file,
-    without reading a token. A run put in the background at once returns
-    before pytest began, and is not counted.
+    that is not that run, is counted as the pending run's. So is the report
+    of a pytest that a command before the pending run started in the same
+    call and that ended after the call returned
+    (`./check.sh; pytest <file>`, where the call times out while the script
+    runs): the 10 s bound is on a report read with its command, and this one
+    is read later. So is the report of a run that an earlier call left
+    going, in the background or past its timeout, and that is no file run
+    (two paths, a node id, a mark): it left no state and began before that
+    time, and where its first case is in the pending run's file and a hook
+    reads it before the pending run's own, the pending run is counted with
+    the cases and seconds of what it ran. The launcher reads the report once
+    more at SessionEnd, before it removes the file, without reading a token.
+    A run put in the background at once returns before pytest began, and is
+    not counted. Nor is a run that outlives its call after a command that
+    printed an earlier run's last line
+    (`tail -5 out.txt; pytest <file> | tail -5`): its output shows a last
+    line, so the run is not kept as pending.
     A run with no last line in sight is not kept where the report read
     with its command is of its file and no pending run's: the run wrote it
     in its call, and the command cut the line (`| head -30`,
@@ -1632,13 +1731,36 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   ask plus an edit or a dozen events. Recording off skips the window.
 - **loom-session-memory.** Hands the session's user prompts and assistant
   text (the last 8 MB of the transcript, else the turn journal) to
-  memory.set_from_messages(defer=true) once, through the flusher; the server
-  extracts the facts and the summary. A hook's feedback, which the client
+  memory.set_from_messages(defer=true) in windows, through the flusher; the
+  server extracts the facts and the summary. A window is the turns after the
+  session's cursor (a byte offset into the transcript, or a row of the turn
+  journal for a client whose transcript is in a shape of its own), with up to
+  20 turns before it as `last_messages`, which the extractor reads and does
+  not extract again. One goes before every compaction; at a Stop once
+  `LOOM_SESSION_MEMORY_EVERY_TURNS` (40) user and assistant turns follow the
+  cursor, or once two do and the last hand-off (the cursor's last write, or
+  the session's first turn before there is one) is
+  `LOOM_SESSION_MEMORY_IDLE_MINUTES` (30) old, 0 turning that rule off; and
+  at SessionEnd, which sends the rest and removes the cursor and the recalled
+  stash. A session that is never ended, or whose host is killed, has had its
+  turns extracted up to its last window. The cursor moves before the post
+  goes to the flusher, which restores it when the post fails; a hook that
+  reads the cursor after another moved it sends nothing for those turns. No
+  lock is taken: a flusher killed after a failed post and before its restore
+  loses that window, and two hooks of one session that overlap between the
+  read and the move send one window twice, which the write path's duplicate
+  handling absorbs. The server keeps the facts of a session's earlier windows
+  ahead of a later one's in the session summary; one that predates windows
+  writes each window's own, so the summary there holds the last window's
+  facts. A hook's feedback, which the client
   writes into the transcript as a user row, is not a turn: the user did not
   say it. The body of a slash command or a skill the user invoked is a turn.
-  A session with fewer than two turns, no
-  user prompt or under 40 bytes of user and assistant text is not sent. The
-  body also names the files the session changed in its checkout
+  A window with fewer than two turns, no
+  user prompt or under 40 bytes of user and assistant text is not sent and
+  the cursor stays, so its turns join the next window. The
+  body sent at SessionEnd also names the files the session changed in its
+  checkout, which are not known before the session ends, so a session whose
+  last turns went in an earlier window names none
   (`changed_files`: the path, the time each was last written and the names of
   the definitions its changed lines are in, never its content), from which the
   server decides the session's fix record whatever
@@ -1812,7 +1934,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_CAPTURE_CONVERSATIONS` (on), `LOOM_CONV_SETTLE_MS` (350)                                                                                | conversation                  | capture; wait for the last reply to flush                                                       |
 | `LOOM_USAGE` (on)                                                                                                                             | usage                         | usage counters                                                                                  |
 | `LOOM_WORKING_MEMORY` (on), `LOOM_PLUGIN_SCRATCHPAD` (off)                                                                                    | working-memory                | the note; the per-turn scratchpad                                                               |
-| `LOOM_SESSION_MEMORY` (on)                                                                                                                    | session-memory, test-report   | the session hand-off; the test cost note                                                        |
+| `LOOM_SESSION_MEMORY` (on), `LOOM_SESSION_MEMORY_EVERY_TURNS` (40), `LOOM_SESSION_MEMORY_IDLE_MINUTES` (30)                                   | session-memory, test-report   | the session hand-off and when a Stop makes one (0 turns a rule off); the test cost note         |
 | `LOOM_MENTOR_HINTS` (on)                                                                                                                      | mentor-hint                   | mentor hints                                                                                    |
 | `LOOM_NAMESPACE_HEALTH` (on)                                                                                                                  | namespace-health              | the session's namespace audit                                                                   |
 | `LOOM_MCP_CODE_SCOPE` (on)                                                                                                                    | headers helper, session-start | the X-Loom-Code-Scope header                                                                    |

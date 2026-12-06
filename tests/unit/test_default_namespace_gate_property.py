@@ -277,13 +277,21 @@ def _owner_first(names: list[str], subject: str) -> list[str]:
     return sorted(names, key=lambda ns: ns.lower() != login)
 
 
+def _claims(token: AuthInfo) -> list[str]:
+    """The namespaces of ORG the token's claim names: a claim names its own org's (every
+    org's for an org-wide token), so a token of another org names none of ORG's."""
+    if token.org not in ("*", ORG):
+        return []
+    return list(dict.fromkeys(ns for ns in token.namespaces if ns != "*"))
+
+
 def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
     """The names a default may come from, in order, as two passes: (the
     minted home, the saved pick and the claims, the ranked grants and the fallback)."""
     from server.identity.app.caller_home import is_memory_home
 
     home = token.creator or token.subject
-    named = [ns for ns in token.namespaces if ns != "*"]
+    named = _claims(token)
     subjects = [home]
     if not token.creator and token.subject == BOT and WORLD.inherits:
         subjects.append(PERSON)
@@ -295,7 +303,8 @@ def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
         fallback = [_provisioned(token) or derive_personal_slug(token.subject)]
     saved = WORLD.saved if home == PERSON else ""
     star_home = "*" in token.namespaces and token.namespaces[0] != "*"
-    minted = named[0] if token.creator and star_home else ""
+    # The home a delegated `*` token was minted with is read off its claim as sent.
+    minted = token.namespaces[0] if token.creator and star_home else ""
     early = [minted, saved, *_owner_first(named, home)]
     late = _owner_first(ranked, home) + fallback
 
@@ -336,7 +345,7 @@ async def _resolve_violation(token: AuthInfo) -> str:
     if token.creator or token.ns_roles:
         return ""
     subjects = [token.subject, *([PERSON] if token.subject == BOT and WORLD.inherits else [])]
-    reach = [*token.namespaces, *(str(r["namespace"]) for r in _ranked_rows(subjects))]
+    reach = [*_claims(token), *(str(r["namespace"]) for r in _ranked_rows(subjects))]
     missed = [
         ns
         for ns in dict.fromkeys(reach)
@@ -360,8 +369,7 @@ async def _violation(token: AuthInfo) -> str:
         return f"default {default!r}, the gate's first is {expected!r} of {early} + {late}"
     if default:
         return ""
-    named = list(dict.fromkeys(ns for ns in token.namespaces if ns != "*"))
-    admitted = [ns for ns in named if await _admits(token, Role.VIEWER, ns)]
+    admitted = [ns for ns in _claims(token) if await _admits(token, Role.VIEWER, ns)]
     if readable != admitted:
         return f"readable {readable} != admitted {admitted}"
     return ""

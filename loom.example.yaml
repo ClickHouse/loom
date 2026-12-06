@@ -668,10 +668,13 @@ settings:
 
   # ===== Authentication, tokens and identity providers =====
 
-  # Comma-separated login handles and emails promoted to platform_admin (org-wide
-  # visibility). A handle matches a password account's subject; an email matches only an
-  # IdP-verified (OIDC) email, never the unverified self-signup address. Empty names
-  # nobody here; `oidc_platform_admin_group` also confers the role. [restart]
+  # Comma-separated login handles and emails promoted to platform_admin: a person listed
+  # reads, writes and administers every standard namespace of every org (not restricted
+  # namespaces, nor repository writes) with no grant there, and passes the
+  # platform-admin routes (the cell automation routes take only a cell's key-proof bot).
+  # A handle matches a password account's subject; an email matches only an IdP-verified
+  # (OIDC) email, never the unverified self-signup address. Empty names nobody here;
+  # `oidc_platform_admin_group` also confers the role. [restart]
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
@@ -740,9 +743,9 @@ settings:
   # email. [restart]
   # oidc_jit_email_domains: ""
 
-  # An IdP group whose members sign in as platform_admin (an exact `groups` entry in the
-  # verified ID token); a refresh keeps the role while listed, never adds it. Empty =
-  # none. [restart]
+  # IdP group (exact `groups` entry, verified ID token) whose members sign in as
+  # platform_admin, with the reach `platform_admins` describes; a refresh keeps the role
+  # while listed, never adds it. Empty = none. [restart]
   # oidc_platform_admin_group: ""
 
   # Seconds one call to an identity provider may take: OIDC discovery, the token and
@@ -2850,6 +2853,11 @@ settings:
   # in session-date order. At least 1: none would hang the pass. [live]
   # extraction_queue_namespace_concurrency: 4
 
+  # Cache lifetime a replay asks for its system prompt, on the `anthropic` provider
+  # only: `1h` (a write costs 2x input) when the same prompt recurs 5 to 60 minutes
+  # apart, else `5m` (1.25x). [live]
+  # extraction_queue_prompt_cache_ttl: "1h"
+
   # --- operator extraction policy ---
 
   # Most namespaces of one org that may hold their own extraction policy;
@@ -3216,6 +3224,21 @@ settings:
   # that has it. [restart]
   # knowledge_source_worker_copies_enabled: false
 
+  # Let a writer share a live worker source with the collection, and its members link
+  # their own accounts to it and read it; off, every team read is refused at its next
+  # check. Turn it on only once every replica runs a build that has it. [restart]
+  # knowledge_source_worker_team_reads_enabled: false
+
+  # Copies and access checks a process's copy turn sends at once; 1 sends one at a time.
+  # Raise it only with each worker's `concurrent_per_org` at least this times
+  # `knowledge_source_worker_turn_concurrency` plus room for live reads. [restart]
+  # knowledge_source_worker_copy_concurrency: 1
+
+  # Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs
+  # them one at a time. Up to this times the copy concurrency requests reach one worker.
+  # [restart]
+  # knowledge_source_worker_turn_concurrency: 1
+
   # Mirrored reads require a complete listing and group observation within this many
   # seconds; missing or older evidence admits nobody. [restart]
   # knowledge_source_acl_stale_seconds: 3600
@@ -3247,7 +3270,9 @@ settings:
   # windows. [restart]
   # knowledge_source_push_max_pass_seconds: 120.0
 
-  # Seconds between sync passes while there are sources. [restart]
+  # Seconds between sync passes while there are sources. Also the hold: a turn a sync
+  # request started that wrote and retired nothing keeps a change notification from
+  # starting the source's next turn for this long. [restart]
   # knowledge_source_sync_interval_seconds: 900
 
   # Seconds between passes that found no source to sync; one idle sleep plus one pass
@@ -3260,8 +3285,15 @@ settings:
   # knowledge_source_sync_max_pass_seconds: 600
 
   # Documents one pass fetches, writes, retires or mines for decisions across the
-  # namespace sources; the rest wait for the next pass. [live]
+  # namespace sources; the rest wait for the next pass. Also the documents the turns a
+  # sync request starts may fetch, write or retire in one sync interval, all of them
+  # together. [live]
   # knowledge_source_sync_documents_per_pass: 40
+
+  # Seconds after a source's turn finished before a sync request may start its next one;
+  # a request made sooner starts when they have passed. A change notification's request
+  # also waits out a hold (`knowledge_source_sync_interval_seconds`). [live]
+  # knowledge_source_sync_request_gap_seconds: 120
 
   # Documents one pass fetches, writes and retires for the mirrored sources, apart from
   # the namespace sources' per-pass bound, so a mirror's size never takes their share.
@@ -3269,8 +3301,15 @@ settings:
   # knowledge_source_mirror_documents_per_pass: 40
 
   # Documents of stopped mirrored sources retired per cleanup pass, independently of the
-  # content-sync budget. Cleanup continues while syncing is switched off. [live]
+  # content-sync budget. Cleanup continues while syncing is switched off. Also the
+  # documents one commit of a worker's turn may report as removed, 500 at most. [live]
   # knowledge_source_retire_documents_per_pass: 40
+
+  # Seconds a source assigned to a worker subject keeps its copies after its last turn
+  # with no error (`sync.verified_at`). Keep it above
+  # `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep.
+  # Lowering it retires the copies of sources not verified within it. [live]
+  # knowledge_source_worker_copy_max_age_seconds: 604800
 
   # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
   # turn tries no new file, notes how many as `too_many_documents`, and still updates
@@ -3370,6 +3409,12 @@ settings:
   # treats as open. [restart]
   # mcp_session_run_idle_seconds: 1800
 
+  # Seconds without a request naming it after which the mcp_session_run_sweep worker
+  # closes a run a client opened with `run.begin` and never completed (outcome `none`,
+  # its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`:
+  # a closed session run re-opens on its next call, a client's does not. [restart]
+  # run_idle_close_seconds: 14400
+
   # A rate-limited tool call waits out its Retry-After once and re-checks before
   # returning RATE_LIMITED (MCP clients don't retry). This is the longest Retry-After,
   # seconds, that one retry waits out; a longer hint is refused at once, and 0 refuses
@@ -3396,7 +3441,8 @@ settings:
 
   # --- governed definitions ---
 
-  # Most shared definitions a namespace holds; a promotion past it is refused
+  # Most shared definitions a namespace holds; a promotion past it is refused. Also how
+  # many definitions memory.definitions.disputes compares, the first by key
   # (docs/concepts/identities-and-namespaces.md). [live]
   # memory_shared_definitions_max: 500
 
@@ -4047,6 +4093,22 @@ settings:
   # decides. [restart]
   # memory_code_links_mirror_changed_files: 5000
 
+  # --- curator ---
+
+  # The deployment's switch for the curator's scheduled pass, which records what
+  # curator.status counts in each namespace whose curator mode is not `off`. Off, no
+  # namespace's mode runs a pass. [restart]
+  # curator_enabled: false
+
+  # Seconds between two passes of one namespace (at least 3600). The worker checks every
+  # 300 s which namespaces are due. [live]
+  # curator_cadence_seconds: 86400
+
+  # The share of a namespace's daily LLM cost cap the curator may spend on the model
+  # calls of a pass in `assist` mode, counted over its own calls; the rest stays for the
+  # requests. [live]
+  # curator_cap_share: 0.25
+
   # --- memory chunks ---
 
   # Max ~800-char verbatim chunks one set_from_messages call writes (512 ≈ 400K chars;
@@ -4127,7 +4189,8 @@ settings:
 
   # A listing reads at most this many proposals before `only` / `limit` — the graded
   # counts are read for all of them; a namespace holding more on trial than this is a
-  # queue nobody is deciding, not a page. [live]
+  # queue nobody is deciding, not a page. A decision whose keys hold more pending
+  # proposals than this is refused with a 422. [live]
   # memory_proposals_scan_cap: 2000
 
   # Seconds the entity vocabulary of a namespace's summaries is cached for the summary
@@ -4719,10 +4782,10 @@ settings:
   # Carries no user content. [live]
   # memory_exposure_ledger_enabled: true
 
-  # Read receipts in loom.read_receipts: one row per memory row or document chunk a
-  # read's answer carried, with the revision the read held (version and hash, never
-  # content or query text). Off stops new rows; stored ones expire by the table's TTL.
-  # [live]
+  # Read receipts in loom.read_receipts: one row per memory row, document chunk or
+  # namespace's skill a read's answer carried, with the revision the read held (version
+  # and hash, never content or query text). Off stops new rows; stored ones expire by
+  # the table's TTL. [live]
   # read_receipts_enabled: true
 
   # Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The
@@ -5008,14 +5071,15 @@ settings:
   # --- namespace registration and GC ---
 
   # A principal's first write into a namespace with no loom.namespaces row inserts one:
-  # owner = token subject (none on a name already in use), `kind = 'bench'` under a
-  # bench prefix, `retention_days = 0` (never a TTL). No ALTER. [restart]
+  # owner = token subject (none on a name already in use or from a token of another
+  # org), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No
+  # ALTER. [restart]
   # namespace_autoregister_enabled: true
 
   # Op-name prefixes the auto-register hook ignores: ops on a namespace rather than into
   # it, the code plane (registers `kind = 'code'` itself), and the operator planes.
   # [restart]
-  # namespace_autoregister_skip_prefixes: "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure."
+  # namespace_autoregister_skip_prefixes: "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
 
   # Comma-separated name prefixes of throwaway harness namespaces: stamped `kind =
   # 'bench'` by `namespace.register` (when no kind is given) and auto-register, and
@@ -5868,8 +5932,8 @@ settings:
   # Events one notice carries at most. [live]
   # task_webhook_batch_limit: 200
 
-  # Seconds between passes of the always-on sweep that closes the runs of idle MCP
-  # sessions. [restart]
+  # Seconds between passes of the always-on sweep that closes idle runs: an MCP
+  # session's, and a run its client opened and never completed. [restart]
   # mcp_session_run_sweep_interval_seconds: 60
 
   # --- run completion ---
@@ -5878,8 +5942,8 @@ settings:
   # nothing; demote = scale confidence by the expiry demote factor now; expire =
   # expires_at now + memory_run_complete_expire_days with on_expire=demote. Pinned,
   # verified, promoted, locked, episodic and reflection rows are always kept, and so is
-  # everything an MCP session's implicit run wrote when the transport closes it.
-  # [restart]
+  # everything a run wrote when the server closes it: an MCP session's implicit run, and
+  # a run closed as idle. [restart]
   # memory_run_complete_retain: "keep"
 
   # Days until expiry for `memory_run_complete_retain = expire`. [restart]

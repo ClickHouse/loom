@@ -1,14 +1,18 @@
-"""`loom knowledge source list|add|update|worker-*`: a namespace's document sources over
-a running server's `knowledge.source.*` ops, as the token's principal. Items are
-given as pasted links (`--link`) or as JSON objects (`--item-json`); a credential
-is read from a file, never from the command line. The `worker-*` commands call the
-source worker setup ops; a selection and a preview's answer are read from JSON files."""
+"""`loom knowledge source list|add|update|sync-now|assign|remove|worker-*`: a namespace's
+document sources over a running server's `knowledge.source.*` ops, as the token's
+principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
+a credential is read from a file, never from the command line. `sync-now` records a sync
+request and prints when its turn starts. `assign` names the worker subject that
+syncs a source and takes no credential. `remove` retires a source of any kind and sends
+nothing unless the name is typed again. The `worker-*` commands call the source worker
+setup ops; a selection and a preview's answer are read from JSON files."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -34,7 +38,8 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_add = ssub.add_parser(
         "add",
         help="Register a source from links or items, probed with the credential before "
-        "anything is stored (knowledge.source.add).",
+        "anything is stored; a source added with a credential file is read by every reader "
+        "of the namespace (knowledge.source.add).",
     )
     _common(p_add)
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -59,7 +64,88 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _include(p_update)
     _items(p_update, prefix="remove-", verb="remove")
     p_update.set_defaults(func=_cmd_update)
+    p_sync = ssub.add_parser(
+        "sync-now",
+        help="Record a request to sync a source and print when its turn starts; nothing is "
+        "fetched on the request (knowledge.source.sync_now).",
+    )
+    _common(p_sync)
+    p_sync.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_sync.add_argument(
+        "--full",
+        action="store_true",
+        help="List every document, not only those changed since the last sync",
+    )
+    p_sync.set_defaults(func=_cmd_sync_now)
+    p_assign = ssub.add_parser(
+        "assign",
+        help="Assign a source to a worker subject, or change that assignment; every reader "
+        "of the namespace reads the copies (knowledge.source.worker_assign, experimental).",
+    )
+    _common(
+        p_assign,
+        "The namespace the copies live in: the agent's own for an agent's subject, a "
+        "shared one for any other",
+    )
+    p_assign.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_assign.add_argument(
+        "--worker-subject",
+        required=True,
+        help="The subject whose token syncs the source: an agent's, sa:<trust>:<agent>, "
+        "or a service account's",
+    )
+    p_assign.add_argument("--reader", required=True, help="The reader the worker runs")
+    p_assign.add_argument("--ref", required=True, help="The host's id of the connection")
+    p_assign.add_argument(
+        "--generation", required=True, type=int, help="The connection's generation, from 1"
+    )
+    p_assign.add_argument(
+        "--profile-digest", required=True, help="The approved reader profile's SHA-256"
+    )
+    p_assign.add_argument(
+        "--selection",
+        required=True,
+        choices=("selected", "listed"),
+        help="selected: each --item is a document; listed: the one --item is a container",
+    )
+    p_assign.add_argument(
+        "--item", action="append", required=True, help="An id to read; repeatable"
+    )
+    p_assign.add_argument(
+        "--changed-since",
+        action="store_true",
+        help="listed: ask the container only for what changed since the last pass",
+    )
+    p_assign.add_argument(
+        "--max-documents",
+        type=int,
+        default=None,
+        help="The documents kept, at most; default 2000",
+    )
+    p_assign.add_argument(
+        "--paused", action="store_true", help="Keep the assignment and stop its sync"
+    )
+    p_assign.set_defaults(func=_cmd_assign)
+    p_remove = ssub.add_parser(
+        "remove",
+        help="Retire a source: its row goes inactive and its credential is cleared. The "
+        "copies of a mirrored source and of one assigned to a worker subject always go; "
+        "for an assigned source the answer's documents_pending counts those still live "
+        "(knowledge.source.remove).",
+    )
+    _common(p_remove)
+    p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_remove.add_argument(
+        "--confirm", required=True, help="Type the source's name again to confirm"
+    )
+    p_remove.add_argument(
+        "--delete-documents",
+        action="store_true",
+        help="Also retire the documents a namespace source wrote; they stay by default",
+    )
+    p_remove.set_defaults(func=_cmd_remove)
     _register_worker_setup(ssub)
+    _register_worker_links(ssub)
 
 
 # The preview op's client timeout (`client_timeout_s`); the selection proof runs inline.
@@ -78,19 +164,21 @@ def _worker_parser(ssub: Any, name: str, summary: str) -> argparse.ArgumentParse
     return parser
 
 
+def _page_arguments(parser: argparse.ArgumentParser) -> None:
+    _common(parser, _COLLECTION)
+    parser.add_argument(
+        "--limit", type=int, default=None, help="Profiles per page, 1-50; 20 by default"
+    )
+    parser.add_argument("--after-json", default=None, help="The previous page's next_page, as JSON")
+
+
 def _register_worker_setup(ssub: Any) -> None:
     p_profiles = _worker_parser(
         ssub,
         "worker-profiles",
         "List the provisioned source worker profiles and the collection's approval of each",
     )
-    _common(p_profiles, _COLLECTION)
-    p_profiles.add_argument(
-        "--limit", type=int, default=None, help="Profiles per page, 1-50; 20 by default"
-    )
-    p_profiles.add_argument(
-        "--after-json", default=None, help="The previous page's next_page, as JSON"
-    )
+    _page_arguments(p_profiles)
     p_profiles.set_defaults(func=_cmd_worker_profiles)
     p_approve = _worker_parser(
         ssub,
@@ -111,6 +199,13 @@ def _register_worker_setup(ssub: Any) -> None:
         "--expected-generation", required=True, help="The approval_generation last read"
     )
     p_approve.set_defaults(func=_cmd_worker_approve)
+    p_accounts = _worker_parser(
+        ssub,
+        "worker-accounts",
+        "List the worker profiles the collection approves, with your own account on each",
+    )
+    _page_arguments(p_accounts)
+    p_accounts.set_defaults(func=_cmd_worker_accounts)
     p_enroll = _worker_parser(
         ssub,
         "worker-enroll",
@@ -142,6 +237,29 @@ def _register_worker_setup(ssub: Any) -> None:
         help="The file holding worker-preview's answer; - reads it from stdin",
     )
     p_register.set_defaults(func=_cmd_worker_register)
+
+
+def _register_worker_links(ssub: Any) -> None:
+    p_link = _worker_parser(
+        ssub,
+        "worker-link",
+        "Link your own enrolled worker account to a team worker source, to read it live",
+    )
+    _common(p_link, _COLLECTION)
+    p_link.add_argument("--name", required=True, help="The team worker source's name")
+    p_link.add_argument("--connection-id", required=True, help="Your worker account's ID")
+    p_link.set_defaults(func=_cmd_worker_link)
+    p_unlink = _worker_parser(
+        ssub,
+        "worker-unlink",
+        "Unlink your own worker account from a worker source, or, as an administrator, a reader's",
+    )
+    _common(p_unlink, _COLLECTION)
+    p_unlink.add_argument("--name", required=True, help="The worker source's name")
+    p_unlink.add_argument(
+        "--reader", default=None, help="Any verified spelling of the reader; default: yourself"
+    )
+    p_unlink.set_defaults(func=_cmd_worker_unlink)
 
 
 def _common(
@@ -259,7 +377,10 @@ def _call(
     body: dict[str, Any],
     timeout: float | None = None,
     has_status: bool = False,
+    show: Callable[[dict[str, Any]], None] | None = None,
 ) -> int:
+    """Call `op` and print its answer: as JSON, or through `show` for a command that
+    words it."""
     token, source = resolve_token(args.token)
     if refused_for_agent(source):
         return 2
@@ -283,7 +404,10 @@ def _call(
         line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
         print(f"{op} → {line}", file=sys.stderr)
         return 1
-    print(json.dumps(out, indent=2, sort_keys=True))
+    if show is None:
+        print(json.dumps(out, indent=2, sort_keys=True))
+    else:
+        show(out)
     # A worker setup op answers a refusal as a 200 carrying its `status`.
     if has_status and out.get("status") != "ok":
         print(f"{op} → {out.get('status')}", file=sys.stderr)
@@ -324,6 +448,61 @@ def _cmd_add(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.add", body)
 
 
+def _show_sync_request(out: dict[str, Any]) -> None:
+    """A recorded sync request: the source, whether the server runs the sync worker, and
+    when the turn starts. `starts_after` is the earliest time the request worker starts
+    the turn; an empty one, and an older server's answer without the field, is a request
+    that waits for a pass. A deployment with sync off starts nothing, whatever time it
+    answered."""
+    enabled = out.get("enabled") is True
+    if not enabled:
+        starts = (
+            "once sync is enabled on the server; the request is recorded and nothing runs "
+            "until then"
+        )
+    elif out.get("starts_after"):
+        starts = f"after {out['starts_after']}"
+    else:
+        # The answer does not say whether a worker subject syncs the source.
+        starts = (
+            "at the sync worker's next pass (an assigned source: at its worker subject's "
+            "next claim)"
+        )
+    print(f"source: {out.get('name', '')}")
+    print(f"sync enabled on the server: {'yes' if enabled else 'no'}")
+    print(f"starts: {starts}")
+
+
+def _cmd_sync_now(args: argparse.Namespace) -> int:
+    body = {"name": args.name, "full": args.full}
+    return _call(args, "knowledge.source.sync_now", body, show=_show_sync_request)
+
+
+def _cmd_assign(args: argparse.Namespace) -> int:
+    body: dict[str, Any] = {
+        "name": args.name,
+        "worker_subject": args.worker_subject,
+        "reader": args.reader,
+        "ref": args.ref,
+        "generation": args.generation,
+        "profile_digest": args.profile_digest,
+        "selection": args.selection,
+        "changed_since": args.changed_since,
+        "items": [{"id": item} for item in args.item],
+        "paused": args.paused,
+    }
+    if args.max_documents is not None:
+        body["max_documents"] = args.max_documents
+    return _call(args, "knowledge.source.worker_assign", body)
+
+
+def _cmd_remove(args: argparse.Namespace) -> int:
+    # The op compares `confirm` with the name and refuses a mismatch; the answer printed
+    # carries `documents_pending`.
+    body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
+    return _call(args, "knowledge.source.remove", body)
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     added = _item_objects(args.item_json)
     removed = _item_objects(args.remove_item_json, "--remove-item-json")
@@ -341,16 +520,31 @@ def _cmd_update(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.update", body)
 
 
-def _cmd_worker_profiles(args: argparse.Namespace) -> int:
+def _page_body(args: argparse.Namespace) -> dict[str, Any] | None:
+    """A profile page's body, or None when `--after-json` is unreadable."""
     body: dict[str, Any] = {}
     if args.limit is not None:
         body["limit"] = args.limit
     if args.after_json is not None:
         after = _item_objects([args.after_json], "--after-json")
         if after is None:
-            return 2
+            return None
         body["after"] = after[0]
+    return body
+
+
+def _cmd_worker_profiles(args: argparse.Namespace) -> int:
+    body = _page_body(args)
+    if body is None:
+        return 2
     return _call(args, "knowledge.source.worker_profiles", body, has_status=True)
+
+
+def _cmd_worker_accounts(args: argparse.Namespace) -> int:
+    body = _page_body(args)
+    if body is None:
+        return 2
+    return _call(args, "knowledge.source.worker_accounts", body, has_status=True)
 
 
 def _cmd_worker_approve(args: argparse.Namespace) -> int:
@@ -376,6 +570,16 @@ def _cmd_worker_enroll(args: argparse.Namespace) -> int:
         "connection_generation": args.connection_generation,
     }
     return _call(args, "knowledge.source.worker_enroll", body, has_status=True)
+
+
+def _cmd_worker_link(args: argparse.Namespace) -> int:
+    body = {"name": args.name, "connection_id": args.connection_id}
+    return _call(args, "knowledge.source.worker_link", body, has_status=True)
+
+
+def _cmd_worker_unlink(args: argparse.Namespace) -> int:
+    body = {"name": args.name, **({} if args.reader is None else {"reader": args.reader})}
+    return _call(args, "knowledge.source.worker_unlink", body, has_status=True)
 
 
 def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:

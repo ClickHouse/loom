@@ -165,8 +165,9 @@ class DirectBackend:
 
     async def enrollment(
         self, org: str, profile_digest: str, connection_id: UUID
-    ) -> ConnectionBinding:
-        """The current record's binding, once its credential suits the profile a read uses."""
+    ) -> tuple[ConnectionBinding, str | None]:
+        """The current record's binding and resource realm, once its credential suits the
+        profile a read uses."""
         record, profile = await self._resolve(org, profile_digest, connection_id)
         _bearer(record, profile)
-        return record.binding
+        return record.binding, record.resource_realm
