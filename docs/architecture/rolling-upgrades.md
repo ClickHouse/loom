@@ -107,24 +107,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    (`LOOM_PROJECTION_REPAIR_MAX_FAILURES_PER_PASS`); past that many, N-1 replays
    nothing else until an N replica leads.
 4. **Wire formats** (cursors, session and run ids, worker resume cursors, JSON stored in
-   rows): N reads the old and the new format, and only N+1 writes the new one. Exception: a
-   cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming
-   `namespaces`) is new in N, and each build refuses the one the other wrote (rule 12). The
-   `code_ingest` resume cursor names each cut as `org/namespace` in N; the other build finds
-   no entry of that name and serves its entries in configured order for that pass. The
-   `knowledge_source_retire` resume cursor carries the copy age scan's position in N, after
-   the org hash in its second string. N-1 reads that string whole as the queue's position,
-   where it sorts as the hash does, so its page is the same; it writes the cursor back
-   without the scan's position, and N's scan starts over (rule 81). The re-extraction's
-   progress record (the `extractor_stamp` row's detail in `code_index_state`) names in N the
-   last path healed (`through`) and the language families healed (`languages`). N places a
-   file's lines during its re-extraction only by a record N wrote; one N-1 writes names
-   neither field: N holds every file and starts the heal again at the first path, so the
-   path it records covers no file N-1's index skipped. When N-1 and N run the same extractor
-   stamp, N-1 continues N's heal at the index N records; when they do not, each build
-   restarts the heal onto its own stamp, and until N-1 records its restart (and for up to
-   the five minutes N keeps a state read) N places lines on the rows N-1 rewrote in files
-   N's record covers, the same gap as the rows of the commits N-1 ingests.
+   rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
+   a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming
+   `namespaces`) is new in N, and each build refuses the one the other wrote (rule 12).
+   The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
+   build finds no entry of that name and serves its entries in configured order for
+   that pass. The `knowledge_source_retire` resume cursor carries the copy age scan's
+   position in N, after the org hash in its second string. N-1 reads that string whole
+   as the queue's position, where it sorts as the hash does, so its page is the same; it
+   writes the cursor back without the scan's position, and N's scan starts over
+   (rule 81). The re-extraction's progress record (the `extractor_stamp` row's detail in
+   `code_index_state`) names in N the last path healed (`through`) and the language families
+   healed (`languages`). N places a file's lines during its re-extraction only by a record N
+   wrote; one N-1 writes names neither field: N holds every file and starts the heal again
+   at the first path, so the path it records covers no file N-1's index skipped. When N-1
+   and N run the same extractor stamp, N-1 continues N's heal at the index N records; when
+   they do not, each build restarts the heal onto its own stamp, and until N-1 records its
+   restart (and for up to the five minutes N keeps a state read) N places lines on the rows
+   N-1 rewrote in files N's record covers, the same gap as the rows of the commits N-1
+   ingests.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -1730,8 +1731,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `version` is its host's clock: on a host whose clock runs behind the stale row's writer
      by more than the time since that write, the stored rebuild loses to the row, and reads
      build again until the clock passes it. Both builds read the same rows, so a rollback
-     leaves rebuilt briefs as newer rows N-1 serves as they are ([PR
-     history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     leaves rebuilt briefs as newer rows N-1 serves as they are
+     ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
      `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
      gate does not check this rule.
 

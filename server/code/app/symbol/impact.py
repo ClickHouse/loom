@@ -260,17 +260,20 @@ async def placement_held(repo: CodeRepo, org: str, ns: str, paths: list[str] | N
     stage = await _symbol_stage(repo, org, ns)
     if paths is None:
         return not stage.converged
-    return bool(_held(stage, paths, org, ns))
+    return bool(_held(stage, paths, _indexed_prefixes(org, ns)))
 
 
 def _held(
-    stage: SymbolStage, paths: Iterable[str], org: str, ns: str, *, read: Iterable[str] = ()
+    stage: SymbolStage,
+    paths: Iterable[str],
+    prefixes: tuple[str, ...],
+    *,
+    read: Iterable[str] = (),
 ) -> set[str]:
     """The source files of `paths`, and of `read` (those whose rows were read), whose rows
     may not be the running parser's, so no placement reads them now. A test file and one
     outside the call graph hold nothing, nor does a path of `paths` outside the indexed
-    prefixes, as no row of it is read."""
-    prefixes = _indexed_prefixes(org, ns)
+    `prefixes`, as no row of it is read."""
     inside = [p for p in paths if not prefixes or p.startswith(prefixes)]
     return {
         p
@@ -361,7 +364,7 @@ async def _diff_seeds(
     gone = deleted_paths(in_diff) if in_diff else set()
     lent = {str(r["path"]) for r in [*definitions, *parsed]}
     read_paths = [p for p in [*seed_paths, *changes] if p not in gone]
-    held_paths = _held(stage, read_paths, org, ns, read=lent)
+    held_paths = _held(stage, read_paths, prefixes, read=lent)
     structs = [r for r in parsed if str(r.get("kind")) == "struct"]
     signatures = {
         str(r["symbol_id"]): str(r.get("signature") or "")
