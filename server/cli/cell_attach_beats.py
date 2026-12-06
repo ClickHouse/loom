@@ -16,7 +16,8 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
   process and the router's cause;
 - then the fingerprint: each live process's matches `loom.cell_self`'s current or next;
 - and, in the final checks, the mode: a live process still reporting `recording` after the
-  commit is waited on, and one reporting `partial` refuses.
+  commit is waited on, and one reporting `partial` that got this far refuses (a serving
+  one missing the `first` row reports a null router, so it is booting above).
 """
 
 from __future__ import annotations

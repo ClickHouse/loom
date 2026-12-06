@@ -1459,14 +1459,15 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   the tenancy rows; the placements, in `attach/place` batches; the writer, trigger,
   Postgres and standby checks again; and the final checks, under a floor of their own (the
   largest of what `--wait` left, `instances.boot_allowance_s()`, and one mode refresh plus
-  one beat): the heartbeats, read through the rescan every half
-  of the time the leader keeps a stopped row (`instances.PRUNE_AFTER_S`), refusing any
-  process that ran with `LOOM_CELL` unset or another cell during it, or stopped during it
-  before reporting one; every live server process reporting `enforced` after its next mode
-  refresh (`LOOM_TENANCY_MODE_CACHE_S`), where one still reporting `recording` at the end
-  of the floor, or `partial` at once, refuses; `loom.cell_self` equal to the directory's
-  fingerprints; one `keys_fp` equal to the one `begin` wrote; the cell's mode `enforced`;
-  then `attach/serving`.
+  one beat): the heartbeats, read through the rescan every half of the time the leader
+  keeps a stopped row (`instances.PRUNE_AFTER_S`), refusing any process that ran with
+  `LOOM_CELL` unset or another cell during it, or stopped during it before reporting one;
+  every live server process reporting `enforced` after its next mode refresh
+  (`LOOM_TENANCY_MODE_CACHE_S`), where one still reporting `recording` at the end of the
+  floor, or `partial` with its `first` row at once, refuses (one without it that serves
+  reports a null router and is waited on as booting); `loom.cell_self` equal to the
+  directory's fingerprints; one `keys_fp` equal to the one `begin` wrote; the cell's mode
+  `enforced`; then `attach/serving`.
 
 `--wait` (default 10 minutes) is the wall time the bounded waits share, each lock try
 included and never longer than what is left, but for a floor of 100 ms: every try runs once
