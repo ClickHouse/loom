@@ -145,7 +145,8 @@ def test_once_the_mode_is_committed_a_process_still_reading_recording_is_waited_
     assert (after.refusals, after.recording, after.live) == ([], ["a"], 1)
 
 
-def test_once_the_mode_is_committed_a_partial_state_refuses_at_once() -> None:
+@pytest.mark.parametrize("enforced", [False, True])
+def test_a_partial_state_refuses_at_once_before_and_after_the_commit(enforced: bool) -> None:
     drifted = {**_value(), **cell.as_value({**FIELDS, "oidc_client_id": "drifted"})}
     found = [
         _beat("a", mode="partial"),
@@ -154,10 +155,10 @@ def test_once_the_mode_is_committed_a_partial_state_refuses_at_once() -> None:
         _beat("c", mode="partial", value=_value(router=None)),
         _beat("d", mode="partial", value=_value(serves=False, router=None)),
     ]
-    verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=True)
+    verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=enforced)
     refused = (
-        "reports cell state 'partial' after the mode commit: check that its LOOM_PG_DSN is "
-        "this cell's Postgres, then run loom doctor with its settings"
+        "reports cell state 'partial': check that its LOOM_PG_DSN is this cell's Postgres, "
+        "then run loom doctor with its settings"
     )
     assert _reasons(verdict) == [
         f"process a: {refused}",

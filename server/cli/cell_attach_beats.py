@@ -15,9 +15,9 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
   waited on; `marked` false, or `router` false where `serves` is true, refuses, naming the
   process and the router's cause;
 - then the fingerprint: each live process's matches `loom.cell_self`'s current or next;
-- and, in the final checks, the mode: a live process still reporting `recording` after the
-  commit is waited on, and one reporting `partial` that got this far refuses (a serving
-  one missing the `first` row reports a null router, so it is booting above).
+- and the cell state: one reporting `partial` refuses in every check, before the commit
+  included (a serving one missing the `first` row reports a null router, so it is booting
+  above); in the final checks a live process still reporting `recording` is waited on.
 """
 
 from __future__ import annotations
@@ -176,17 +176,18 @@ def judge(
                 Refusal(who, "runs neither loom.cell_self's current nor its next configuration")
             )
             continue
-        if enforced and b.mode == "recording":
-            out.recording.append(b.instance_id)
-            continue
-        if enforced and b.mode != "enforced":
+        # Prepare writes the full set in one transaction: `partial` reads other rows.
+        if b.mode not in cell.MODES:
             out.refusals.append(
                 Refusal(
                     who,
-                    f"reports cell state {b.mode!r} after the mode commit: check that its "
-                    "LOOM_PG_DSN is this cell's Postgres, then run loom doctor with its settings",
+                    f"reports cell state {b.mode!r}: check that its LOOM_PG_DSN is this "
+                    "cell's Postgres, then run loom doctor with its settings",
                 )
             )
+            continue
+        if enforced and b.mode == "recording":
+            out.recording.append(b.instance_id)
             continue
         out.live += 1
         out.keys_fps.add(b.keys_fp)
