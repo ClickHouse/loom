@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
+import os
 import sys
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,43 +16,54 @@ import pytest
 
 from server.cli import main as cli_main
 from server.cli._local_sessions import (
+    SessionFile,
+    build_extraction_messages,
     filter_sessions,
     find_local_sessions,
     format_discovery_table,
+    load_session,
     summarize_projects,
 )
 
+# Session files the tests write are dated well before "now", so none reads as a
+# session still running.
+_OLD_MTIME = datetime(2026, 10, 10, tzinfo=UTC).timestamp()
 
-def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+
+def _write_jsonl(path: Path, rows: list[dict[str, Any]], *, mtime: float = _OLD_MTIME) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    os.utime(path, (mtime, mtime))
+
+
+def _find(base: Path) -> list[SessionFile]:
+    return find_local_sessions(
+        claude_dir=base / ".claude" / "projects", codex_dir=base / ".codex" / "sessions"
+    )
 
 
 def _claude_fixture(base: Path, *, secret: str = "") -> Path:
-    proj = base / ".claude" / "projects" / "-tmp-my-app"
-    session_file = proj / "sess-claude-1.jsonl"
+    session_file = base / ".claude" / "projects" / "-tmp-my-app" / "sess-claude-1.jsonl"
     user_text = f"Debug auth with {secret}" if secret else "How does the cache key work?"
+    common = {"sessionId": "sess-claude-1", "cwd": "/tmp/my-app"}
     rows = [
         {
+            **common,
             "type": "user",
-            "sessionId": "sess-claude-1",
-            "cwd": "/tmp/my-app",
             "uuid": "u-1",
             "timestamp": "2026-10-01T10:00:00Z",
             "message": {"role": "user", "content": "<system-reminder>ignore</system-reminder>"},
         },
         {
+            **common,
             "type": "user",
-            "sessionId": "sess-claude-1",
-            "cwd": "/tmp/my-app",
             "uuid": "u-2",
             "timestamp": "2026-10-01T10:00:05Z",
             "message": {"role": "user", "content": user_text},
         },
         {
+            **common,
             "type": "assistant",
-            "sessionId": "sess-claude-1",
-            "cwd": "/tmp/my-app",
             "uuid": "a-1",
             "timestamp": "2026-10-01T10:00:10Z",
             "message": {
@@ -60,9 +76,8 @@ def _claude_fixture(base: Path, *, secret: str = "") -> Path:
             },
         },
         {
+            **common,
             "type": "user",
-            "sessionId": "sess-claude-1",
-            "cwd": "/tmp/my-app",
             "uuid": "u-3",
             "timestamp": "2026-10-01T10:00:15Z",
             "message": {
@@ -110,7 +125,7 @@ def _codex_fixture(base: Path, sid: str = "sess-codex-1", day: str = "2026/10/02
     return session_file
 
 
-def test_discover_parses_claude_and_codex_readonly(
+def test_discover_lists_projects_without_writing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     c_file = _claude_fixture(tmp_path)
@@ -120,17 +135,31 @@ def test_discover_parses_claude_and_codex_readonly(
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["loom", "ingest-transcript", "--discover"])
-    rc = cli_main()
+    assert cli_main() == 0
 
-    assert rc == 0
     out = capsys.readouterr().out
-    assert "claude-code" in out
-    assert "codex" in out
-    assert "/tmp/my-app" in out
-    assert "/tmp/codex-repo" in out
-    assert "1 session(s)" in out
+    assert "claude-code" in out and "codex" in out
+    assert "/tmp/my-app" in out and "/tmp/codex-repo" in out
+    assert "(1 session(s), 2026-10-01," in out
+    assert "[1]" not in out
     assert c_file.read_bytes() == c_before
     assert x_file.read_bytes() == x_before
+
+
+def test_discover_reads_the_last_timestamp_from_the_tail(tmp_path: Path) -> None:
+    rows: list[dict[str, Any]] = [
+        {"type": "session_meta", "timestamp": "2026-10-01T00:00:00Z", "payload": {"id": "s"}}
+    ]
+    rows += [
+        {"type": "event_msg", "timestamp": "2026-10-01T00:00:01Z", "payload": {"x": "y" * 200}}
+        for _ in range(600)
+    ]
+    rows.append({"type": "event_msg", "timestamp": "2026-10-04T08:00:00Z", "payload": {}})
+    _write_jsonl(tmp_path / ".codex" / "sessions" / "s.jsonl", rows)
+
+    [f] = _find(tmp_path)
+    assert f.started_at == datetime(2026, 10, 1, tzinfo=UTC)
+    assert f.ended_at == datetime(2026, 10, 4, 8, tzinfo=UTC)
 
 
 def test_discover_sanitizes_control_chars(tmp_path: Path) -> None:
@@ -145,31 +174,46 @@ def test_discover_sanitizes_control_chars(tmp_path: Path) -> None:
             },
         ],
     )
-    sessions = find_local_sessions(
-        claude_dir=tmp_path / ".claude" / "projects",
-        codex_dir=tmp_path / ".codex" / "sessions",
-    )
-    table = format_discovery_table(summarize_projects(sessions))
+    table = format_discovery_table(summarize_projects(_find(tmp_path)))
     assert "\x1b" not in table
     assert "\\x1b" in table
     assert "\\nfake" in table
 
 
-def test_filter_sessions_newest(tmp_path: Path) -> None:
+def test_project_matches_a_folder_name_or_full_path_exactly(tmp_path: Path) -> None:
     _codex_fixture(tmp_path, sid="older", day="2026/10/01")
-    _codex_fixture(tmp_path, sid="newer", day="2026/10/05")
-    # Make newer have a later timestamp
-    p_newer = tmp_path / ".codex" / "sessions" / "2026" / "10" / "05" / "rollout-newer.jsonl"
-    p_newer.write_text(
-        p_newer.read_text(encoding="utf-8").replace("2026-10-02", "2026-10-05"),
-        encoding="utf-8",
+    newer = _codex_fixture(tmp_path, sid="newer", day="2026/10/05")
+    _write_jsonl(
+        newer,
+        [
+            json.loads(line)
+            for line in newer.read_text().replace("2026-10-02", "2026-10-05").splitlines()
+        ],
     )
-    all_s = find_local_sessions(
-        claude_dir=tmp_path / ".claude" / "projects",
-        codex_dir=tmp_path / ".codex" / "sessions",
-    )
-    picked = filter_sessions(all_s, projects=["codex-repo"], newest=1)
-    assert [s.session_id for s in picked] == ["newer"]
+    files = _find(tmp_path)
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+
+    def ids(projects: list[str], newest: int = 0) -> list[str]:
+        picked, _ = filter_sessions(files, projects=projects, newest=newest, now=now)
+        return [f.session_id for f in picked]
+
+    assert ids(["codex-repo"]) == ["older", "newer"]
+    assert ids(["CODEX-REPO"], newest=1) == ["newer"]
+    assert ids(["/tmp/codex-repo/"]) == ["older", "newer"]
+    # Neither a part of the name nor a parent directory matches.
+    assert ids(["repo"]) == []
+    assert ids(["/tmp"]) == []
+    assert ids(["tmp"]) == []
+
+
+def test_a_session_written_in_the_last_minutes_is_left_out(tmp_path: Path) -> None:
+    path = _codex_fixture(tmp_path)
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    recent = (now - timedelta(minutes=1)).timestamp()
+    os.utime(path, (recent, recent))
+
+    picked, active = filter_sessions(_find(tmp_path), projects=["codex-repo"], now=now)
+    assert (picked, active) == ([], 1)
 
 
 def test_session_turn_timestamps_are_monotonic(tmp_path: Path) -> None:
@@ -191,181 +235,313 @@ def test_session_turn_timestamps_are_monotonic(tmp_path: Path) -> None:
             },
         ],
     )
-    sessions = find_local_sessions(
-        claude_dir=tmp_path / ".claude" / "projects",
-        codex_dir=tmp_path / ".codex" / "sessions",
-    )
-    assert len(sessions) == 1
-    ts_list = [t.ts for t in sessions[0].turns]
+    [f] = _find(tmp_path)
+    sess = load_session(f)
+    assert sess is not None
+    ts_list = [t.ts for t in sess.turns]
     assert all(ts is not None for ts in ts_list)
     assert ts_list[0] < ts_list[1] < ts_list[2]  # type: ignore[operator]
 
 
-def test_local_import_redacts_dedups_and_respects_retention(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    synthetic_secret = "sk-ant-" + "api03-" + "a" * 24
-    _claude_fixture(tmp_path, secret=synthetic_secret)
-    _codex_fixture(tmp_path)
+def test_turn_text_matches_what_the_plugin_captures(tmp_path: Path) -> None:
+    """The plugin's contentText and toolImageTurn: trimmed blocks, image
+    placeholders, one placeholder per tool turn's images. Client-written rows,
+    subagent turns and tag-opened user text are not the user's conversation."""
+    base = {"sessionId": "s-parity", "cwd": "/tmp/parity", "timestamp": "2026-10-01T10:00:00Z"}
 
-    posted_appends: list[dict[str, Any]] = []
-    posted_extracts: list[dict[str, Any]] = []
-    mode = {"mode": "normal"}
+    def user(uuid: str, content: Any, **extra: Any) -> dict[str, Any]:
+        return {**base, **extra, "type": "user", "uuid": uuid, "message": {"content": content}}
 
-    def fake_urlopen(req: Any, timeout: float = 15) -> Any:
-        url = req.full_url
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "-tmp-parity" / "s-parity.jsonl",
+        [
+            user(
+                "img",
+                [
+                    {"type": "text", "text": "  look at this  "},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png"}},
+                ],
+            ),
+            user(
+                "tool",
+                [
+                    {
+                        "type": "tool_result",
+                        "content": [{"type": "image"}, {"type": "image"}],
+                    }
+                ],
+            ),
+            user("side", "subagent prompt", isSidechain=True),
+            user("meta", "Stop hook feedback: fix lint", isMeta=True),
+            user("caveat", "<local-command-caveat>Caveat: ...</local-command-caveat>"),
+            user("bash", "<bash-stdout>ls output</bash-stdout>"),
+            user("lt", "< 10ms p99 target"),
+        ],
+    )
+    [f] = _find(tmp_path)
+    sess = load_session(f)
+    assert sess is not None
+    assert [(t.msg_id, t.role, t.content) for t in sess.turns] == [
+        ("img", "user", "look at this\n[image: image/png]"),
+        ("tool", "tool", "[image: 2 image results returned by a tool]"),
+        ("lt", "user", "< 10ms p99 target"),
+    ]
+
+
+def test_codex_agents_md_injection_is_not_a_user_turn(tmp_path: Path) -> None:
+    path = _codex_fixture(tmp_path)
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows.insert(
+        1,
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-02T12:00:01Z",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "# AGENTS.md instructions for /tmp"}],
+            },
+        },
+    )
+    _write_jsonl(path, rows)
+    [f] = _find(tmp_path)
+    sess = load_session(f)
+    assert sess is not None
+    assert [t.msg_id for t in sess.turns] == ["cx-1", "cx-2"]
+
+
+class _FakeServer:
+    """The ops a local import calls, with the state that decides what it does."""
+
+    def __init__(self) -> None:
+        self.imports: list[dict[str, Any]] = []
+        self.extracts: list[dict[str, Any]] = []
+        self.thread_counts: dict[str, int] = {}  # agent ("*" for every agent) -> msg_count
+        self.queued: list[dict[str, Any]] = []
+        self.import_reply: dict[str, Any] = {"stored": True, "reason": ""}
+        self.fail_extract = False
+
+    def urlopen(self, req: Any, timeout: float = 15) -> Any:
+        op = req.full_url.rsplit("/v1/", 1)[1]
         body = json.loads(req.data.decode("utf-8")) if req.data else {}
+        if op == "ops.capabilities":
+            return _resp({"ops": [{"name": "conversation.import"}]})
+        if op == "conversation.get":
+            return _resp({"found": True, "msg_count": self.thread_counts.get(body["agent"], 0)})
+        if op == "conversation.import":
+            self.imports.append(body)
+            return _resp({"msg_id": body["msg_id"], **self.import_reply})
+        if op == "memory.extraction_status":
+            return _resp({"batches": self.queued})
+        if op == "memory.set_from_messages":
+            if self.fail_extract:
+                raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
+            self.extracts.append(body)
+            return _resp({"deferred": True, "queue_id": "q-1"})
+        raise AssertionError(f"unexpected op {op}")
 
-        class _Resp:
-            def __init__(self, payload: dict[str, Any]) -> None:
-                self._raw = json.dumps(payload).encode("utf-8")
 
-            def read(self) -> bytes:
-                return self._raw
+def _resp(payload: dict[str, Any]) -> Any:
+    class _Resp:
+        def read(self) -> bytes:
+            return json.dumps(payload).encode("utf-8")
 
-            def __enter__(self) -> _Resp:
-                return self
+        def __enter__(self) -> _Resp:
+            return self
 
-            def __exit__(self, *_: Any) -> None:
-                return None
+        def __exit__(self, *_: Any) -> None:
+            return None
 
-        if url.endswith("/v1/conversation.import"):
-            posted_appends.append(body)
-            if mode["mode"] == "duplicate":
-                return _Resp({"msg_id": body["msg_id"], "stored": True, "reason": "duplicate"})
-            if mode["mode"] == "retention":
-                return _Resp({"msg_id": body["msg_id"], "stored": False, "reason": "deleted"})
-            return _Resp({"msg_id": body["msg_id"], "stored": True, "reason": ""})
-        if url.endswith("/v1/memory.set_from_messages"):
-            posted_extracts.append(body)
-            return _Resp({"deferred": True, "queue_id": "q-1"})
-        if url.endswith("/v1/ops.capabilities"):
-            return _Resp(
-                {
-                    "ops": [
-                        {
-                            "name": "conversation.import",
-                            "request_fields": ["ts", "source_class"],
-                        }
-                    ]
-                }
-            )
-        return _Resp({})
+    return _Resp()
 
-    import urllib.request
 
+@pytest.fixture
+def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _FakeServer:
+    fake = _FakeServer()
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("LOOM_API_KEY", "test-tok-12345678")
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", fake.urlopen)
+    return fake
 
-    # 1. Normal import of my-app: redacts secret, sets source_class="imported", queues extraction
+
+def _run(monkeypatch: pytest.MonkeyPatch, *extra: str) -> int:
+    argv = ["loom", "ingest-transcript", "--namespace", "team/app", "--project", "my-app"]
+    monkeypatch.setattr(sys, "argv", [*argv, *extra])
+    return cli_main()
+
+
+def test_local_import_redacts_and_queues_extraction_once_per_session(
+    tmp_path: Path,
+    server: _FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    secret = "sk-ant-" + "api03-" + "a" * 24
+    _claude_fixture(tmp_path, secret=secret)
+    _codex_fixture(tmp_path)
+
+    assert _run(monkeypatch, "--yes") == 0
+    out = capsys.readouterr().out
+    assert "1 session(s) from 1 project(s):" in out
+    assert "/tmp/my-app" in out and "/tmp/codex-repo" not in out
+    assert "ingested 2 turns from 1 session(s)" in out
+    assert [b["msg_id"] for b in server.imports] == ["u-2", "a-1"]
+    assert all(b["source_class"] == "imported" for b in server.imports)
+    assert all(b["thread_id"] == "sess-claude-1" for b in server.imports)
+    assert all(b["ts"].startswith("2026-10-01T10:00") for b in server.imports)
+    assert all(secret not in b["content"] for b in server.imports)
+    assert "[redacted]" in server.imports[0]["content"]
+    [ext] = server.extracts
+    assert ext["session_id"] == "sess-claude-1"
+    assert ext["defer"] is True
+    assert ext["observation_date"] == "2026-10-01"
+    assert ext["extra_tags"] == ["source:claude-code", "import:local-session", "project:my-app"]
+    assert all(secret not in m["content"] for m in ext["messages"])
+
+    # A rerun: the turns are this agent's already and the batch is queued.
+    server.imports.clear()
+    server.extracts.clear()
+    server.thread_counts = {"*": 2, "ingest-cli": 2}
+    server.import_reply = {"stored": True, "reason": "duplicate"}
+    server.queued = [{"session_id": "sess-claude-1", "status": "done"}]
+    assert _run(monkeypatch, "--yes") == 0
+    assert "ingested 0 turns from 0 session(s)" in capsys.readouterr().out
+    assert server.extracts == []
+
+
+def test_a_rerun_after_a_failed_extraction_queues_it(
+    tmp_path: Path,
+    server: _FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _claude_fixture(tmp_path)
+    server.fail_extract = True
+    assert _run(monkeypatch, "--yes") == 6
+    assert len(server.imports) == 2
+
+    # Every turn is a duplicate now, and no batch is queued for the session.
+    server.fail_extract = False
+    server.thread_counts = {"*": 2, "ingest-cli": 2}
+    server.import_reply = {"stored": True, "reason": "duplicate"}
+    server.queued = [{"session_id": "sess-claude-1", "status": "failed"}]
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
+    assert "1 queued for extraction" in capsys.readouterr().out
+
+
+def test_a_session_another_agent_logged_is_skipped(
+    tmp_path: Path,
+    server: _FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The plugin logged the session under its own agent and extracted it at its
+    end: the import writes no second copy and pays for no second extraction."""
+    _claude_fixture(tmp_path)
+    server.thread_counts = {"*": 5, "ingest-cli": 0}
+    assert _run(monkeypatch, "--yes") == 0
+    assert "1 already captured by another agent" in capsys.readouterr().out
+    assert server.imports == []
+    assert server.extracts == []
+
+
+def test_a_session_past_retention_is_not_extracted(
+    tmp_path: Path,
+    server: _FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _claude_fixture(tmp_path)
+    server.import_reply = {"stored": False, "reason": "deleted"}
+    assert _run(monkeypatch, "--yes") == 0
+    assert "2 turns skipped" in capsys.readouterr().out
+    assert server.extracts == []
+
+
+def test_recording_off_stops_the_import(
+    tmp_path: Path,
+    server: _FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _claude_fixture(tmp_path)
+    server.import_reply = {"stored": False, "reason": "logging_disabled"}
+    assert _run(monkeypatch, "--yes") == 0
+    assert "recording is disabled on team/app" in capsys.readouterr().out
+    assert len(server.imports) == 1
+    assert server.extracts == []
+
+
+def test_the_import_asks_before_sending(
+    tmp_path: Path,
+    server: _FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _claude_fixture(tmp_path)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert _run(monkeypatch) == 4
+    assert "requires --yes" in capsys.readouterr().err
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "n")
+    assert _run(monkeypatch) == 0
+    assert "cancelled; nothing was sent" in capsys.readouterr().out
+    assert server.imports == [] and server.extracts == []
+
+
+def test_dry_run_needs_no_namespace_or_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _claude_fixture(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("LOOM_API_KEY", raising=False)
     monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "loom",
-            "ingest-transcript",
-            "--namespace",
-            "team/app",
-            "--project",
-            "my-app",
-            "--yes",
-        ],
+        sys, "argv", ["loom", "ingest-transcript", "--project", "my-app", "--dry-run"]
     )
     assert cli_main() == 0
     out = capsys.readouterr().out
-    assert "1 of 1 session(s) will go to memory extraction" in out
-    assert "1 new session(s)" in out
-    assert len(posted_appends) == 2
-    assert all(p["source_class"] == "imported" for p in posted_appends)
-    assert all(p["thread_id"] == "sess-claude-1" for p in posted_appends)
-    assert all(synthetic_secret not in p["content"] for p in posted_appends)
-    assert "[redacted]" in posted_appends[0]["content"]
-    assert len(posted_extracts) == 1
-    assert all(synthetic_secret not in m["content"] for m in posted_extracts[0]["messages"])
-
-    # 2. Second run (duplicate): 0 new sessions, no second extraction call
-    posted_appends.clear()
-    posted_extracts.clear()
-    mode["mode"] = "duplicate"
-    assert cli_main() == 0
-    out2 = capsys.readouterr().out
-    assert "0 new session(s)" in out2
-    assert len(posted_extracts) == 0
-
-    # 3. Past retention (deleted): skipped, no extraction call
-    posted_appends.clear()
-    posted_extracts.clear()
-    mode["mode"] = "retention"
-    assert cli_main() == 0
-    out3 = capsys.readouterr().out
-    assert "0 new session(s)" in out3
-    assert "2 turns skipped" in out3
-    assert len(posted_extracts) == 0
+    assert "would ingest 2 turns across 1 session(s) (up to 1 to extraction)" in out
 
 
 def test_security_and_edge_case_hardening(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.cli._local_sessions import build_extraction_messages
     from server.cli._transcript_exports import redact_secrets, sanitize_display_title
 
-    # 1. Suffixed secret assignments and Bidi override chars
+    # Suffixed secret assignments and Bidi override chars.
     suffixed = "api_key_" + "prod=" + "secret_val_12345"
     assert "secret_val_12345" not in redact_secrets(suffixed)
-    assert "\u202e" not in sanitize_display_title("safe\u202eevil")
+    assert "‮" not in sanitize_display_title("safe‮evil")
 
-    # 2. Symlinks in ~/.claude/projects are skipped
-    outside = tmp_path / "outside.jsonl"
-    _write_jsonl(
-        outside,
-        [{"type": "user", "uuid": "1", "message": {"role": "user", "content": "secret file"}}],
-    )
+    # Symlinked files and directories are never followed.
+    outside = tmp_path / "outside" / "s.jsonl"
+    _write_jsonl(outside, [{"type": "user", "uuid": "1", "message": {"content": "secret"}}])
     proj = tmp_path / ".claude" / "projects" / "-tmp-sym"
     proj.mkdir(parents=True)
     (proj / "link.jsonl").symlink_to(outside)
-    assert (
-        find_local_sessions(
-            claude_dir=tmp_path / ".claude" / "projects",
-            codex_dir=tmp_path / ".codex" / "sessions",
-        )
-        == []
-    )
+    codex = tmp_path / ".codex" / "sessions"
+    codex.mkdir(parents=True)
+    (codex / "2026").symlink_to(outside.parent, target_is_directory=True)
+    files = _find(tmp_path)
+    assert files == []
 
-    # 3. Legitimate '<' prompt preserved while harness tags are filtered; 120k extraction cap
-    long_body = "x" * 5000
+    # The extraction payload stays under its 120k character cap.
     rows: list[dict[str, Any]] = [
         {
-            "type": "user",
-            "uuid": "h0",
-            "timestamp": "2026-10-01T10:00:00Z",
-            "message": {"role": "user", "content": "<system-reminder>skip</system-reminder>"},
-        },
-        {
-            "type": "user",
-            "uuid": "u0",
-            "timestamp": "2026-10-01T10:00:01Z",
-            "message": {"role": "user", "content": "< 10ms p99 target"},
-        },
+            "type": "user" if i % 2 == 0 else "assistant",
+            "uuid": f"m{i}",
+            "timestamp": f"2026-10-01T10:01:{i:02d}Z",
+            "message": {"content": "x" * 5000},
+        }
+        for i in range(30)
     ]
-    for i in range(30):
-        rows.append(
-            {
-                "type": "user" if i % 2 == 0 else "assistant",
-                "uuid": f"m{i}",
-                "timestamp": f"2026-10-01T10:01:{i:02d}Z",
-                "message": {"role": "user" if i % 2 == 0 else "assistant", "content": long_body},
-            }
-        )
     _write_jsonl(proj / "real.jsonl", rows)
-    sessions = find_local_sessions(
-        claude_dir=tmp_path / ".claude" / "projects",
-        codex_dir=tmp_path / ".codex" / "sessions",
-    )
-    assert len(sessions) == 1
-    assert sessions[0].turns[0].content == "< 10ms p99 target"
-    msgs = build_extraction_messages(sessions[0])
-    assert sum(len(m["content"]) for m in msgs) <= 120_000
+    [f] = _find(tmp_path)
+    sess = load_session(f)
+    assert sess is not None
+    assert sum(len(m["content"]) for m in build_extraction_messages(sess)) <= 120_000
 
-    # 4. Reject empty --project and conflicting --project + --file
+    # An empty --project, and --project with --file, are refused.
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("LOOM_API_KEY", "test-tok-12345678")
     monkeypatch.setattr(

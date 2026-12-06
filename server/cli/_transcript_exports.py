@@ -140,8 +140,10 @@ def _redact_secret_assignments(s: str) -> str:
 def redact_secrets(text: str, token: str | None = None) -> str:
     """Redact what the JS plugins' `redactSecrets` does: private keys, common
     provider tokens, secret assignments, JWTs, bearer/basic auth, URL credentials,
-    and the caller's own token. Unlike the JS version, a quoted assignment honours
-    backslash escapes and spans at most one continuation line."""
+    and the caller's own token. It errs wider than the JS version: a key name may
+    carry a suffix (`api_key_prod=`), a private-key label may hold digits and
+    hyphens, a quoted assignment honours backslash escapes, and it spans at most
+    one continuation line."""
     s = str(text or "")
     if token and len(token) >= 8:
         s = s.replace(token, "[redacted]")
@@ -164,7 +166,7 @@ def redact_head(text: str, max_chars: int | None = None, token: str | None = Non
     return redact_secrets(text, token=token)[:max_chars]
 
 
-def _parse_iso_ts(raw: Any) -> datetime | None:
+def parse_iso_ts(raw: Any) -> datetime | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     s = raw.strip()
@@ -178,7 +180,7 @@ def _parse_iso_ts(raw: Any) -> datetime | None:
     return dt if dt.year >= 1900 else None
 
 
-def _parse_epoch_ts(raw: Any) -> datetime | None:
+def parse_epoch_ts(raw: Any) -> datetime | None:
     if not isinstance(raw, (int, float)) or isinstance(raw, bool):
         return None
     try:
@@ -204,7 +206,7 @@ def _floor_ms(dt: datetime) -> datetime:
     return dt.replace(microsecond=(dt.microsecond // 1000) * 1000)
 
 
-def _normalize_turn_timestamps(
+def normalize_turn_timestamps(
     turns: list[ExportTurn], conv_ts: datetime | None
 ) -> list[ExportTurn]:
     """Fill missing turn timestamps deterministically at millisecond precision
@@ -274,7 +276,7 @@ def _parse_claude_conversation(conv: dict[str, Any], index: int) -> ExportConver
     if not conv_id:
         conv_id = hashlib.sha256(f"claude-{index}-{conv.get('name', '')}".encode()).hexdigest()[:16]
     title = str(conv.get("name") or "").strip() or "(untitled)"
-    conv_ts = _parse_iso_ts(conv.get("created_at"))
+    conv_ts = parse_iso_ts(conv.get("created_at"))
     turns: list[ExportTurn] = []
     raw_messages = conv.get("chat_messages")
     for i, msg in enumerate(raw_messages if isinstance(raw_messages, list) else []):
@@ -288,7 +290,7 @@ def _parse_claude_conversation(conv: dict[str, Any], index: int) -> ExportConver
         if not content:
             continue
         msg_id = str(msg.get("uuid") or "").strip() or _fallback_msg_id(conv_id, i, role, content)
-        msg_ts = _parse_iso_ts(msg.get("created_at"))
+        msg_ts = parse_iso_ts(msg.get("created_at"))
         turns.append(ExportTurn(role=role, content=content, msg_id=msg_id, ts=msg_ts))
     if not turns:
         return None
@@ -296,7 +298,7 @@ def _parse_claude_conversation(conv: dict[str, Any], index: int) -> ExportConver
         conv_id=conv_id,
         title=title,
         created_at=conv_ts,
-        turns=_normalize_turn_timestamps(turns, conv_ts),
+        turns=normalize_turn_timestamps(turns, conv_ts),
     )
 
 
@@ -304,7 +306,7 @@ def _node_create_time(node: dict[str, Any]) -> float | None:
     msg = node.get("message")
     if not isinstance(msg, dict):
         return None
-    parsed = _parse_epoch_ts(msg.get("create_time"))
+    parsed = parse_epoch_ts(msg.get("create_time"))
     return parsed.timestamp() if parsed is not None else None
 
 
@@ -416,7 +418,7 @@ def _parse_chatgpt_conversation(conv: dict[str, Any], index: int) -> ExportConve
             :16
         ]
     title = str(conv.get("title") or "").strip() or "(untitled)"
-    conv_ts = _parse_epoch_ts(conv.get("create_time"))
+    conv_ts = parse_epoch_ts(conv.get("create_time"))
     mapping = conv.get("mapping")
     if not isinstance(mapping, dict):
         return None
@@ -438,7 +440,7 @@ def _parse_chatgpt_conversation(conv: dict[str, Any], index: int) -> ExportConve
         msg_id = str(msg.get("id") or nid or "").strip() or _fallback_msg_id(
             conv_id, i, role, content
         )
-        msg_ts = _parse_epoch_ts(msg.get("create_time"))
+        msg_ts = parse_epoch_ts(msg.get("create_time"))
         turns.append(ExportTurn(role=role, content=content, msg_id=msg_id, ts=msg_ts))
     if not turns:
         return None
@@ -446,7 +448,7 @@ def _parse_chatgpt_conversation(conv: dict[str, Any], index: int) -> ExportConve
         conv_id=conv_id,
         title=title,
         created_at=conv_ts,
-        turns=_normalize_turn_timestamps(turns, conv_ts),
+        turns=normalize_turn_timestamps(turns, conv_ts),
     )
 
 
@@ -535,7 +537,7 @@ def parse_date_bound(raw: str, *, end_of_day: bool = False) -> datetime:
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         dt = datetime.fromisoformat(s).replace(tzinfo=UTC)
         return dt.replace(hour=23, minute=59, second=59, microsecond=999999) if end_of_day else dt
-    parsed = _parse_iso_ts(s)
+    parsed = parse_iso_ts(s)
     if parsed is None:
         raise ValueError(f"invalid date {raw!r}; expected YYYY-MM-DD or ISO-8601")
     return parsed

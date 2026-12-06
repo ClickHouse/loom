@@ -19088,7 +19088,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Namespace to ingest the thread into (required unless --discover).",
+       "help": "Namespace to ingest the thread into (required unless --discover or --dry-run).",
        "metavar": null
       },
       {
@@ -19163,7 +19163,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Import local Claude Code / Codex sessions matching this project name or path (repeatable).",
+       "help": "Import the local Claude Code / Codex sessions of this project: its folder name, or its full path as --discover prints it (repeatable). Sessions another agent already logged, and files written in the last few minutes, are skipped.",
        "metavar": null
       },
       {
@@ -20251,7 +20251,7 @@
     },
     {
      "dest": "ingest-transcript",
-     "help": "Ingest a chat-history file (markdown / JSON into one thread, or Claude / ChatGPT account export .zip archives into per-conversation threads). Generic ingest for tools without an MCP integration (Aider, Continue.dev, JetBrains AI, anything else): export the chat → run this command → the thread shows in the dashboard's Conversations.",
+     "help": "Ingest a chat-history file (markdown / JSON into one thread, or Claude / ChatGPT account export .zip archives into per-conversation threads), or this machine's Claude Code and Codex sessions (--discover, --project). Generic ingest for tools without an MCP integration (Aider, Continue.dev, JetBrains AI, anything else): export the chat → run this command → the thread shows in the dashboard's Conversations.",
      "metavar": "ingest-transcript"
     },
     {

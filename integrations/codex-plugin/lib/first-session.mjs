@@ -209,15 +209,10 @@ async function _signUp({ base, client, host, user, fetchImpl, now, configPath, d
 /** The one line the primer prints about the credential — no secrets. */
 export function renderFirstSessionNotice(result, serverUrl) {
   const base = String(serverUrl || "").replace(/\/+$/, "");
-  const importOffer =
-    "\nTo import past Claude Code or Codex sessions on this machine, run `loom ingest-transcript --discover`.";
   switch (result && result.status) {
     case "created":
       if (result.claimed) {
-        return (
-          `Loom: connected this machine to ${base}; memory goes to namespace \`${result.namespace}\`.` +
-          importOffer
-        );
+        return `Loom: connected this machine to ${base}; memory goes to namespace \`${result.namespace}\`.`;
       }
       return (
         `Loom: no credential was found, so this machine signed itself up as memory namespace ` +
@@ -226,8 +221,7 @@ export function renderFirstSessionNotice(result, serverUrl) {
           ? `open ${result.claimUrl} and enter namespace \`${result.namespace}\` and the code saved in ` +
             `${result.claimPath} where it asks; `
           : `follow the steps saved in ${result.claimPath}; `) +
-        `until then memory is per-machine.` +
-        importOffer
+        `until then memory is per-machine.`
       );
     case "unavailable":
       return (

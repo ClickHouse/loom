@@ -156,7 +156,6 @@ test("created: token to config.json (0600, merged), claim code to claim file (06
   const notice = renderFirstSessionNotice(r, "https://loom.example");
   assert.match(notice, /agent-alice-box-claude-code/);
   assert.match(notice, /claim-agent-alice-box-claude-code\.txt/);
-  assert.match(notice, /loom ingest-transcript --discover/);
   assert.doesNotMatch(notice, /SECRET-CODE/);
   assert.doesNotMatch(notice, /tok\.en/);
 });
