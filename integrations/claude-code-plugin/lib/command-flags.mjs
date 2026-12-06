@@ -21,17 +21,18 @@
 // The reader refuses a shape it does not know: a missed convention costs
 // nothing, and a wrong line is read by every later session.
 //
-// A call is not read (`runs`) where it holds a backquote, `$(` or `$'`
-// outside single quotes, a backslash outside quotes, before a double quote
-// inside them or at a line's end, a quote left open, a parenthesis or a brace
-// outside quotes, a `[` outside quotes that is joined to unquoted text before
-// it (`[[`, `$[`, `a[1]`: the `||` and `&&` inside a test, an arithmetic form
-// or a subscript join no commands), a `|` at a line's end, a shell keyword as
-// a word of a simple command, or a here-document whose word is not a plain
-// one, whose body has no end line, whose opener stands after a `#` that
-// starts a word on its line or inside quotes, or whose opener's line ends
-// inside quotes. A here-document's body and a comment are left out before the
-// other shapes are looked for, but for the backslash at a line's end.
+// A call is not read (`runs`) where it holds a backquote, `$(` or `$'` outside
+// single quotes, a backslash outside quotes, before a double quote inside them
+// or at a line's end, a quote left open, a parenthesis or a brace outside
+// quotes, a `${` or a `$[` inside quotes too (the quotes inside one nest), a
+// `[` outside quotes that is joined to unquoted text before it (`[[`, `$[`,
+// `a[1]`: the `||` and `&&` inside a test, an arithmetic form or a subscript
+// join no commands), a `|` at a line's end, a shell keyword as a word of a
+// simple command, or a here-document whose word is not a plain one, whose body
+// has no end line, whose opener stands after a `#` that starts a word on its
+// line or inside quotes, or whose opener's line ends inside quotes. A
+// here-document's body and a comment are left out before the other shapes are
+// looked for, but for the backslash at a line's end.
 //
 // Only the `cd` that starts a call is followed: `cd` and one plain path,
 // ended by `&&`, `;` or a line end. Its runs are that folder's (`dir`). A
@@ -315,7 +316,7 @@ function commandWords(part) {
  *  changed to (`cwd`); null for a call that is not read. */
 function simpleCommands(text) {
   const open = unquotedText(text);
-  if (open === null || /[(){}]|[^ \t\n]\[/.test(open) || OPEN_PIPE.test(open)) return null;
+  if (open === null || /\$[{[]/.test(text) || /[(){}]|[^ \t\n]\[/.test(open) || OPEN_PIPE.test(open)) return null;
   // Only the `cd` that starts the call is one that ran before every run.
   const lead = LEAD.exec(text);
   const cwd = lead ? lead[1] : "";
@@ -334,8 +335,8 @@ function simpleCommands(text) {
 }
 
 /** The run of the words of one simple command after its variable
- *  assignments, `{ program, words, flags }` with the words after the program and its
- *  distinct flags; null for none. */
+ *  assignments, `{ program, words, flags }` with the words after the program
+ *  and its distinct flags; null for none. */
 function runOf(all) {
   if (!all.length || all.length > MAX_WORDS) return null;
   let [program, ...words] = all;

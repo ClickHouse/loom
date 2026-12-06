@@ -96,7 +96,7 @@ test("a run is a simple command that starts a program by its bare name, or a mod
     run("mytool", ["--pre'tty", "--pretty", "x"], ["--pretty"]),
   ]);
   // A `[` that starts a word, stands in quotes or follows a quoted piece joins nothing to it.
-  assert.deepEqual(runs('[ -n "$T" ] && mytool "$[1+1]" \'a[1]\' "b"[2]'), [run("mytool", ["$[1+1]", "a[1]", "b[2]"])]);
+  assert.deepEqual(runs('[ -n "$T" ] && mytool \'a[1]\' "b"[2]'), [run("mytool", ["a[1]", "b[2]"])]);
   // The 24 words of a run count after its variable assignments, an interpreter and its `-m` among them.
   assert.deepEqual(runs(`A=1 B=2 mytool ${"x ".repeat(23)}`), [run("mytool", Array(23).fill("x"))]);
   assert.deepEqual(runs(`python -m mypy ${"x ".repeat(22)}`), []);
@@ -271,6 +271,11 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "{ mytool b; }",
     "check() {\n  mytool --pretty b\n}",
     "mytool ${FILE}",
+    // A `${` or a `$[` inside quotes too: the quotes inside one nest, and the shell runs `echo` alone here.
+    'echo "${X:-"; mytool --pretty b; "}"',
+    'echo "$[ "1"; mytool --pretty b; "1" ]"',
+    'mytool "${FILE}"',
+    "mytool '$[1+1]'",
     // A pipeline that goes on in the next line: its later stage is no run.
     "cat log.txt |\n  mytool --pretty x",
     "cat log.txt | sort |  \n\nmytool --pretty x",

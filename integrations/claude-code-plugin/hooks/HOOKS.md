@@ -1756,7 +1756,8 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     backquote, `$(` or `$'` outside single quotes, a backslash outside
     quotes or before a double quote inside double quotes, a quote left open
     (`unquotedText` in lib/shell-command.mjs), a backslash at a line's end
-    anywhere, a parenthesis or a brace outside quotes, a `[` outside quotes
+    anywhere, a parenthesis or a brace outside quotes, a `${` or a `$[`
+    inside quotes too (the quotes inside one nest), a `[` outside quotes
     that is joined to unquoted text before it (`[[`, `$[`, `a[1]`: the `||`
     and `&&` inside a test, an arithmetic form or a subscript join no
     commands), or a `|` at a line's end, whose pipeline goes on in the next

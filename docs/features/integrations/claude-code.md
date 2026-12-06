@@ -2067,6 +2067,7 @@ here-documents:
   line's end anywhere;
 - a quote left open;
 - a parenthesis or a brace outside quotes;
+- a `${` or a `$[`, inside quotes too: the quotes inside one nest;
 - a `|` at a line's end. The pipeline goes on in the next line;
 - the word `if`, `then`, `else`, `elif`, `fi`, `for`, `while`, `until`, `do`, `done`,
   `case`, `esac`, `select` or `function` in a simple command, wherever it stands. The
