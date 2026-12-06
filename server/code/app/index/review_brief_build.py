@@ -894,37 +894,27 @@ def _history_name(name: str, path: str) -> str:
     return form if carried else name
 
 
-async def _restricted_trackers(org: str, results: list[Any]) -> set[str]:
-    """The tracker namespaces among the history answers that are restricted, or whose
-    classification could not be read: as the brief's `qa` section, none of their rows
-    enter a brief, which every viewer of the code namespace reads once stored."""
+async def _tracker_closed(org: str, results: list[Any]) -> bool:
+    """Whether the tracker namespace the history records read from is restricted, or its
+    classification could not be read. A stored brief is read by every viewer of the code
+    namespace, so as for the `qa` section, none of that tracker's rows may enter it."""
     from server.auth.directory import ClassificationUnavailable
     from server.identity.app.namespace_classification import is_restricted
 
-    names = {
-        str(r.get("tracker_namespace") or "")
-        for r in results
-        if not isinstance(r, BaseException) and r.get("regression_prs")
-    } - {""}
-    closed: set[str] = set()
-    for ns in names:
-        try:
-            if await is_restricted(org, ns):
-                closed.add(ns)
-        except ClassificationUnavailable:
-            closed.add(ns)
-    return closed
-
-
-def _without_tracker_kinds(prs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The entries less what only the tracker says: the issues traced back to a PR. An
-    entry left with no kind is dropped."""
-    out: list[dict[str, Any]] = []
-    for e in prs:
-        kinds = [k for k in e.get("kinds") or [] if k != "caused_issue"]
-        if kinds:
-            out.append({**{k: v for k, v in e.items() if k != "caused_issues"}, "kinds": kinds})
-    return out
+    tracker = next(
+        (
+            str(r.get("tracker_namespace") or "")
+            for r in results
+            if not isinstance(r, BaseException) and r.get("regression_prs")
+        ),
+        "",
+    )
+    if not tracker:
+        return False
+    try:
+        return await is_restricted(org, tracker)
+    except ClassificationUnavailable:
+        return True
 
 
 async def _history_section(
@@ -955,7 +945,8 @@ async def _history_section(
     causes: list[str] = []
     unavailable = 0
     left = 0  # functions an op refused to read: a cap
-    closed = await _restricted_trackers(inp.org, results)
+    # every record reads the one tracker bound to the code namespace
+    closed = await _tracker_closed(inp.org, results)
     for (name, path), res in zip(defs, results, strict=True):
         if isinstance(res, BaseException):
             if refused(res):
@@ -982,9 +973,7 @@ async def _history_section(
             "tracker": not bool(res.get("tracker_unavailable"))
             and bool(res.get("tracker_namespace")),
         }
-        prs = list(res.get("regression_prs") or [])
-        if prs and str(res.get("tracker_namespace") or "") in closed:
-            prs = _without_tracker_kinds(prs)
+        prs = [] if closed else list(res.get("regression_prs") or [])
         if prs:
             # the PRs behind the counts that make `regressions` (the op names none on a
             # row without them), each with its title and the test files it changed

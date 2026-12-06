@@ -3621,12 +3621,12 @@ async def test_a_mirror_built_brief_whose_tracker_read_failed_names_it_and_is_se
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("binding", ["open", "restricted", "unclassified"])
-async def test_history_rows_name_a_restricted_trackers_culprits_to_no_one(
+async def test_history_rows_name_no_pr_a_restricted_tracker_read(
     monkeypatch: pytest.MonkeyPatch, binding: str
 ) -> None:
-    """A stored brief is read by every viewer of the code namespace, so the issues a
-    restricted tracker (or one whose classification is unread) traces back to a PR stay
-    out of its rows, as out of its `qa` section; the ledger's fixes and reverts stay."""
+    """A stored brief is read by every viewer of the code namespace, so a record read
+    through a restricted tracker (or one whose classification is unread) names no PR in
+    it, as that tracker stays out of its `qa` section."""
     import server.identity.app.namespace_classification as nc
     from server.auth.directory import ClassificationUnavailable
 
@@ -3654,9 +3654,10 @@ async def test_history_rows_name_a_restricted_trackers_culprits_to_no_one(
     hist = await review_brief_build._history_section(
         call, _inputs(), [("app.counter::bump", "app/counter.py")]
     )
-    assert hist["verdict"] == "regressions"
-    served = hist["rows"][0]["regression_prs"]
+    # the counts and the verdict stand either way
+    assert hist["verdict"] == "regressions" and hist["rows"][0]["named_fix_prs"] == 1
     if binding == "open":
-        assert served == evidence
+        assert hist["rows"][0]["regression_prs"] == evidence
     else:
-        assert served == [{"pr_number": 3, "kinds": ["fix"]}, {"pr_number": 2, "kinds": ["revert"]}]
+        # a tracker match or link may be all a fix entry rests on: none is copied
+        assert "regression_prs" not in hist["rows"][0]

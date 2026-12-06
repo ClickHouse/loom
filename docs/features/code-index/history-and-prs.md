@@ -182,8 +182,9 @@ PR issues trace back to, then the newest. When the PR changed test files, `test_
 the `code.test_gate` arguments (`org`, `namespace`, `files`) that list how to run up to
 four of them in the namespace the history was read from: first those `code.test_gate` has
 a run recipe for (its built-in ones and `code_test_gate_run_templates`), then files named
-as tests, then fixtures that are tests only by their directory. The record is the PR
-ledger's, so it holds for every language the index reads.
+as tests, then fixtures that are tests only by their directory. They are the paths the
+ledger lists for the PR, so one it deleted or a later PR renamed may be gone. The record
+is the PR ledger's, so it holds for every language the index reads.
 
 `code.blame_range` takes a `path`, a line range (at most 400 lines) and a window as
 release versions (`from_version`, `to_version`) or commit shas. It combines the PR
@@ -218,10 +219,9 @@ name such as `(anonymous namespace)::f`, reads the bare name, as does a form pas
 op's 300-character name bound; a record of another file's definition is `unknown`.
 A row whose counts make the section `regressions` carries that record's `regression_prs`,
 so the brief names the earlier fixes, reverts and culprit PRs with their test files; a
-brief stored by an earlier build has the counts without it. When the record's tracker
-namespace is restricted, or its classification cannot be read, the brief leaves out the
-issues that tracker traces back to a PR, as it leaves out its `qa` section, and an entry
-that only names such a PR.
+brief stored by an earlier build has the counts without it. When the records' tracker
+namespace is restricted, or its classification cannot be read, the brief carries the
+counts without `regression_prs`, as it leaves that tracker out of its `qa` section.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
