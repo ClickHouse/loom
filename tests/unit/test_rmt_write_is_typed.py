@@ -500,6 +500,29 @@ def test_a_copy_carries_the_facets_and_attestation_and_resets_the_lifecycle() ->
         now=now,
     )
     assert row2["cross_promoted_from_memory_id"] is None
+    # A copy a rule's run proposes is a full row too: a proposal under the run's trace,
+    # with every other reset as a copy by hand has it.
+    row3 = copied_memory_row(
+        src,
+        org="src-org",
+        namespace="dst-ns",
+        agent="-",
+        memory_key="k2",
+        memory_id="33333333-3333-3333-3333-333333333333",
+        version=8,
+        value='{"x": 1}',
+        from_memory_id=src.memory_id,
+        from_namespace="src-ns",
+        actor="human:carol",
+        now=now,
+        proposed=True,
+        origin="copy_rule:runbooks@2",
+    )
+    mr.check_memory_rows([row3])
+    assert (row3["status"], row3["requires_review"]) == ("proposed", 1)
+    assert row3["source_trace"] == "copy_rule:runbooks@2"
+    differs = {"status", "requires_review", "source_trace", "agent", "memory_id", "version"}
+    assert {c for c in row if row[c] != row3[c]} == differs
 
 
 def test_a_version_row_built_from_a_read_carries_every_column_the_read_returned() -> None:

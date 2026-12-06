@@ -79,12 +79,14 @@ are on `agent.account` and `agent.deployment`.
 | Approve join requests             | `grants.pending_for_me`, then `grants.approve namespace=… subject=… decision=approve` (or `reject`)                                                  | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                              |
 | Members and grants                | `grants.list`, `grants.create`, `grants.revoke`                                                                                                      | `agent.grants.*`                                                                                                                        |
 | Who maintains what                | `stewardship.list namespace=<ns>`, `stewardship.assign`, `stewardship.get` ([stewardship](../features/memory/history-and-provenance.md#stewardship)) | `agent.client.stewardship.list(...)`, `.assign(...)`, `.get(...)`                                                                       |
+| Review what you answer for        | `stewardship.list mine:=true`, `memory.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))      | `agent.client.stewardship.review(...)`, as a signed-in person                                                                           |
 | Review queue (what waits)         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))                                    | `agent.client.namespace.worklist(...)`                                                                                                  |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                               |
 | Review queue (proposals)          | `memory.proposals`, `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                                  | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                           |
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`                                                                                             | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                     |
 | Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules))          | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)` |
-| Copy rule preview                 | `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule))                                                      | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`    |
+| Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule))                        | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`    |
+| Copy rule run                     | `loom copy-rule run <id> --apply --revision <n>` ([run a rule](../features/namespaces-and-sharing.md#run-a-rule))                                    | `agent.client.memory.copy_rule_run({"rule_id": ..., "dry_run": False, "revision": ...})`                                                |
 | Activity, audit log               | `profile.activity`, `audit.list`, `agents.connected`, `mentor.brief`, `memory.exposure_summary`, `memory.owner_report`                               | `agent.audit.list(...)`, `agent.profile.*`                                                                                              |
 | Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                                                 | `agent.cost.summary(...)`                                                                                                               |
 | Runs                              | `run.list`, `run.get`, `run.reliance`                                                                                                                | `agent.run.*`                                                                                                                           |
@@ -207,6 +209,76 @@ The row is the namespace's stored owner and tags with the new mode, so every oth
 setting keeps its stored value. A person's own namespace takes only `off`, and a pass
 also needs the deployment's own switch
 ([the namespace's mode](../architecture/curator.md#the-namespaces-mode)).
+
+## Remind a team of reviews that are due
+
+Loom notifies nobody when a
+[review](../features/memory/history-and-provenance.md#stewardship) falls due: the item's
+`state` reads `due`, then `overdue`, to whoever lists it. A scheduled job can post the
+reminder as a [task](../features/tasks-and-decisions.md#task-inbox) in an inbox a person
+reads.
+
+An admin of the inbox's namespace registers the inbox and sets the policy of the
+reminder's kind to `review` for every poster. A reminder then lands in `triage`, and
+`task.pull` claims `todo` tasks only, so no agent takes it:
+
+```console
+$ loom call inbox.register --namespace ops inbox=review-reminders owner_agent=stewards
+$ loom call inbox.policy_set --namespace ops inbox=review-reminders poster='*' kind=stewardship_reminder mode=review
+```
+
+The job's token names the inbox's namespace first, with `writer`: a call that names no
+namespace is made under it, and a writer there may post to the inbox and list its tasks.
+Each namespace the job reminds follows, with `viewer`. The token
+[expires](tokens-and-grants.md#delegated-tokens) after 90 days unless `--ttl-days` says
+otherwise (`0` for never), and a job whose token expired posts nothing:
+
+```console
+$ loom token create --name review-reminder --namespace-role ops=writer --namespace-role support=viewer
+```
+
+The job runs this script with the inbox as its one argument, the token in `LOOM_API_KEY`
+and the server's address in `LOOM_BASE_URL`. The script reminds the namespaces the token
+names: it leaves out the rows `namespace.list_mine` marks `inherited`, which are grants of
+the token's maker:
+
+```bash
+#!/usr/bin/env bash
+# remind.sh <inbox>: one reminder task for each namespace with a review due or overdue.
+set -euo pipefail
+inbox=$1
+week=$(date -u +%G-W%V)
+open=$(loom call task.list inbox="$inbox" kinds:='["stewardship_reminder"]' \
+  statuses:='["triage","todo","in_progress","blocked","deferred"]' limit:=500)
+namespaces=$(loom call namespace.list_mine |
+  jq -r '.rows[] | select(.status == "active" and (.inherited | not)) | .namespace')
+for ns in $namespaces; do
+  url="${LOOM_BASE_URL%/}/admin/review_queue?namespace=$ns&tab=stewardship"
+  brief=$(loom call stewardship.list --namespace "$ns" limit:=1 |
+    jq -c --arg url "$url" '.counts.by_state | {due: (.due // 0), overdue: (.overdue // 0), url: $url}')
+  jq -e '.due + .overdue > 0' <<<"$brief" >/dev/null || continue # no review is due
+  jq -e --arg url "$url" 'any(.tasks[]; .brief.url == $url)' <<<"$open" >/dev/null && continue # one is open
+  loom call task.create inbox="$inbox" kind=stewardship_reminder title="Reviews are due in $ns" \
+    brief:="$brief" idempotency_key="stewardship:$ns:$week" | jq -c '{created, task_id: .task.task_id}'
+done
+```
+
+- **Counts only.** `counts.by_state` of `stewardship.list` counts every item of the
+  namespace by `state`, whatever `limit` says, and no answer of the op carries a memory's
+  content. The task holds the two counts and the address of the namespace's Stewardship
+  tab: no memory key, no content, no steward and no reviewer. An item's `state` is the
+  first rule that holds, and `never_reviewed`, `out_of_date`, `correction_requested` and
+  `needs_evidence` come before `overdue` and `due`: an item in one of those states is in
+  neither count at any age and raises no reminder.
+- **One open reminder a namespace.** A task's `namespace` is its inbox's, not the one the
+  reminder is about, so the script reads the inbox's open tasks of the kind and skips a
+  namespace when one of them holds its tab's address.
+- **One a week.** A create that repeats an `idempotency_key` of the same poster answers
+  the first task with `created: false`, so a reminder closed in the ISO week it was posted
+  in is not posted again before the next week.
+
+A writer on the inbox's namespace closes a reminder on the dashboard's **Tasks** page, or
+with `task.wont_do`, once the reviews are recorded.
 
 ## Regression suites
 

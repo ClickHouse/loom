@@ -158,6 +158,29 @@ def test_a_hash_that_is_not_set_equals_none() -> None:
         assert outcome(held(content_sha256=unset, tombstoned_at=NOW)).status == "would_apply"
 
 
+@pytest.mark.parametrize("unset", ["", "0"])
+def test_a_source_with_no_hash_is_not_proposed_over_its_decided_or_undecided_copy(
+    unset: str,
+) -> None:
+    """A source row stored without a hash is not known to hold another text than the
+    copy a person removed or rejected, or the one that waits for review: a run writes
+    none of them again, whatever hash the copy carries."""
+    src = source(content_sha256=unset)
+    for sha256 in (unset, SAME):
+        row = held(content_sha256=sha256)
+        assert outcome({**row, "tombstoned_at": NOW}, src=src) == Outcome(
+            "refused", "removed", COPY_ID
+        )
+        assert outcome({**row, "status": "rejected"}, src=src) == Outcome(
+            "refused", "rejected", COPY_ID
+        )
+        assert outcome({**row, "status": "proposed"}, src=src) == Outcome(
+            "noop", "pending", COPY_ID
+        )
+    # A key the destination does not hold this source's copy at is still new.
+    assert outcome(src=src) == Outcome("would_apply", "", "")
+
+
 def test_a_copy_that_needs_no_write_answers_before_a_collision() -> None:
     """With this source's copy and another live row at the key: a copy a run leaves as
     it is answers for itself, and a run that would write is refused."""

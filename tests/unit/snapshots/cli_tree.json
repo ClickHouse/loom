@@ -19221,6 +19221,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "copy-rule": {
+     "prog": "loom copy-rule",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -19295,7 +19319,8 @@
     "connect": "loom connect",
     "pointers": "loom pointers",
     "curator": "loom curator",
-    "skill": "loom skill"
+    "skill": "loom skill",
+    "copy-rule": "loom copy-rule"
    },
    "choices_help": [
     {
@@ -19657,6 +19682,11 @@
      "dest": "skill",
      "help": "List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, and write a published skill to a folder (`loom skill --help`).",
      "metavar": "skill"
+    },
+    {
+     "dest": "copy-rule",
+     "help": "Preview a namespace's copy rule, or run it to propose each new match (`loom copy-rule --help`).",
+     "metavar": "copy-rule"
     }
    ]
   }

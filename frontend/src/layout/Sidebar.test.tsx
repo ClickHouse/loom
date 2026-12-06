@@ -531,6 +531,14 @@ describe("Sidebar collapsed rail", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null, sidebarCollapsed: false });
   });
 
+  // Fails if a route of the Memories section leaves the rail with no current entry.
+  it.each(["recall", "copy-rules"] as const)("keeps Memories current on its %s tab", (view) => {
+    seed(viewer, [row("team-a", "viewer")]);
+    useStore.setState({ view });
+    render(<Sidebar />);
+    expect(screen.getByRole("link", { name: "Memories" })).toHaveAttribute("aria-current", "page");
+  });
+
   // The rail shows icons only, so each entry names itself in the shared tooltip, reachable
   // from the keyboard as well as on hover.
   it("names a rail entry in a tooltip on keyboard focus", async () => {

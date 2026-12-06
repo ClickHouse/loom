@@ -1,4 +1,5 @@
-"""`loom login | logout | whoami | call | token | connect | pointers | curator | skill`:
+"""`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
+copy-rule`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -24,6 +25,9 @@ second look (`loom curator --help`).
 a revision or a whole skill, `loom skill pull` writes a published skill to a folder and
 `loom skill status` compares such folders with the server (`loom skill --help`).
 
+`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`
+proposes each new match (`loom copy-rule --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
 given: GET without a body, POST with one. `key=value` sends text as it is;
@@ -43,7 +47,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
-from loom import cli_curator, cli_skill, credentials
+from loom import cli_copy_rule, cli_curator, cli_skill, credentials
 from loom.errors import BackendUnavailable, LoomError
 from loom.ops import OPS
 
@@ -57,6 +61,7 @@ COMMANDS = (
     "pointers",
     "curator",
     "skill",
+    "copy-rule",
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
@@ -390,6 +395,8 @@ def run(args: argparse.Namespace) -> int:
             print(cli_curator.run(args, _server(args)))
         elif args.cmd == "skill":
             return cli_skill.run(args, _server(args))
+        elif args.cmd == "copy-rule":
+            print(cli_copy_rule.run(args, _server(args)))
         elif args.list:
             _list_ops()
         else:
@@ -460,6 +467,7 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
     _pointers_parser(sub)
     cli_curator.add_parser(sub)
     cli_skill.add_parser(sub)
+    cli_copy_rule.add_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse
     # leaves over; anything else left over is a mistake.
     args, extra = parser.parse_known_args(argv)

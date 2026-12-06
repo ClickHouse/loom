@@ -94,20 +94,27 @@ class MemoryCopyRuleDeleteOutput(BaseModel):
 class CopyRuleRow(BaseModel):
     # The source memory's key.
     memory_key: str
-    # The agent label the source memory is filed under.
+    # The agent label the source memory is filed under; blank for a
+    # `stopped_matching` row.
     agent: str
-    # The session the source memory is filed under; `-` for none.
+    # The session the source memory is filed under; `-` for none, blank for a
+    # `stopped_matching` row.
     session_id: str
     # The source memory's id in the source namespace.
     memory_id: str
-    # The source memory's content hash; blank for a memory graded `high`.
+    # The source memory's content hash; blank for a memory graded `high` and for a
+    # `stopped_matching` row, whose source was not read.
     content_sha256: str
-    # `would_apply`: a run would propose the memory; `noop`: the destination holds this
-    # memory's copy and a run leaves it as it is; `refused`: a run does not copy it.
-    status: Literal["would_apply", "noop", "refused"]
-    # Why the memory is `noop` (`pending`, `diverged`) or `refused` (`collision`,
-    # `removed`, `rejected`, `pending_review`, `not_served`, `sensitive`, `redacted`,
-    # `type_not_copied`, `is_a_copy`); blank for `would_apply`.
+    # `would_apply`: a run would propose the memory; `applied`: this run proposed it;
+    # `noop`: the destination holds this memory's copy, or the rule holds its bound of
+    # undecided proposals, and the run leaves it as it is; `refused`: a run does not
+    # copy it; `failed`: the write failed and the next run tries it again.
+    status: Literal["would_apply", "applied", "noop", "refused", "failed"]
+    # Why the memory is `noop` (`pending`, `diverged`, `deferred`, `stopped_matching`),
+    # `refused` (`collision`, `removed`, `rejected`, `pending_review`, `not_served`,
+    # `sensitive`, `redacted`, `type_not_copied`, `is_a_copy`, `changed`, `blacklisted`,
+    # `held`) or `failed` (the error's code in lower case); blank for `would_apply` and
+    # `applied`.
     reason: str = ""
     # The id of this memory's copy in the destination, a deleted one included; blank
     # when the destination holds none.
@@ -115,7 +122,7 @@ class CopyRuleRow(BaseModel):
 
 
 class MemoryCopyRuleRunInput(BaseModel):
-    """Preview what a copy rule would propose, memory by memory; nothing is written."""
+    """Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."""
 
     org: str
     # The destination: the namespace that keeps the rule.
@@ -126,6 +133,12 @@ class MemoryCopyRuleRunInput(BaseModel):
     # The most rows in the answer, 1 to 1000, default 100; the counts cover every
     # memory evaluated, whatever the limit.
     limit: int = Field(default=100, ge=1, le=1000)
+    # True, the default, previews and writes nothing; false writes each new match as a
+    # proposal, and needs the owner's token, an enabled rule and `revision`.
+    dry_run: bool = True
+    # The rule's revision the caller previewed, required when `dry_run` is false: a run
+    # of a rule that changed since answers 409. A preview does not read it.
+    revision: int | None = Field(default=None, ge=1)
 
 
 class MemoryCopyRuleRunOutput(BaseModel):
@@ -137,12 +150,14 @@ class MemoryCopyRuleRunOutput(BaseModel):
     from_namespace: str
     # The sha256 of the stored conditions that were evaluated.
     conditions_sha256: str
-    # Source memories the conditions select that the caller reads, at most 1000; the
-    # four counts below add up to it.
+    # Source memories the conditions select that the caller reads, at most 1000.
+    # `would_apply`, `applied`, `failed`, `noop`, `refused` and `already_copied` add up
+    # to it plus the copies that `reasons` counts as `stopped_matching`.
     matched: int
-    # Memories a run would propose.
+    # Memories a run would propose; 0 in the answer of a run that wrote.
     would_apply: int
-    # Memories whose copy the destination holds and a run leaves as it is.
+    # Memories whose copy the destination holds, or that wait for room under the
+    # rule's bound of 25 undecided proposals, and that a run leaves as they are.
     noop: int
     # Memories a run does not copy.
     refused: int
@@ -150,10 +165,19 @@ class MemoryCopyRuleRunOutput(BaseModel):
     # status but `proposed` or `rejected`; counted here and left out of `rows`.
     already_copied: int
     # True when more than 1000 memories matched: the first 1000 by key, agent and
-    # session were evaluated.
+    # session were evaluated. A run that writes answers 422 instead.
     truncated: bool
     # How many memories each `reason` names.
     reasons: dict[str, int] = Field(default_factory=dict)
     # The evaluated memories that are not already copied, ordered by key, agent and
-    # session, at most `limit`.
+    # session, then the copies whose source stopped matching, by key; at most `limit`.
     rows: list[CopyRuleRow] = Field(default_factory=list)
+    # False when the call wrote proposals; true for a preview.
+    dry_run: bool = True
+    # Proposals this call wrote.
+    applied: int = 0
+    # Memories whose write failed; the next run tries them again.
+    failed: int = 0
+    # The rule's undecided proposals the destination held when the call read it; a
+    # run's `applied` are not among them.
+    pending: int = 0

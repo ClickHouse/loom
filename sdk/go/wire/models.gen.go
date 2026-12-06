@@ -6216,6 +6216,7 @@ type KnowledgeSourceSync struct {
 	Status             *string           `json:"status,omitempty"`
 	Reason             *string           `json:"reason,omitempty"`
 	VerifiedAt         *string           `json:"verified_at,omitempty"`
+	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
 	NextDueAt          *string           `json:"next_due_at,omitempty"`
 	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
 	Changed            *int64            `json:"changed,omitempty"`
@@ -7359,10 +7360,12 @@ type MemoryCopyRuleListOutput struct {
 
 // MemoryCopyRuleRunInput is the request to memory.copy_rule.run.
 type MemoryCopyRuleRunInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	RuleID    string `json:"rule_id"`
-	Limit     *int64 `json:"limit,omitempty"`
+	Org       string          `json:"org"`
+	Namespace string          `json:"namespace"`
+	RuleID    string          `json:"rule_id"`
+	Limit     *int64          `json:"limit,omitempty"`
+	DryRun    *bool           `json:"dry_run,omitempty"`
+	Revision  Optional[int64] `json:"revision,omitempty"`
 }
 
 // MemoryCopyRuleRunOutput is the response from memory.copy_rule.run.
@@ -7383,6 +7386,10 @@ type MemoryCopyRuleRunOutput struct {
 	Truncated        bool               `json:"truncated"`
 	Reasons          *map[string]int64  `json:"reasons,omitempty"`
 	Rows             *[]CopyRuleRow     `json:"rows,omitempty"`
+	DryRun           *bool              `json:"dry_run,omitempty"`
+	Applied          *int64             `json:"applied,omitempty"`
+	Failed           *int64             `json:"failed,omitempty"`
+	Pending          *int64             `json:"pending,omitempty"`
 }
 
 // MemoryCopyRuleSetInput is the request to memory.copy_rule.set.
@@ -8640,25 +8647,26 @@ type MemoryPromoteOutput struct {
 
 // MemoryProposal is a model used by Loom operations.
 type MemoryProposal struct {
-	MemoryKey     string                  `json:"memory_key"`
-	MemoryID      string                  `json:"memory_id"`
-	ContentSHA256 *string                 `json:"content_sha256,omitempty"`
-	Agent         *string                 `json:"agent,omitempty"`
-	Actor         *string                 `json:"actor,omitempty"`
-	MemoryType    *string                 `json:"memory_type,omitempty"`
-	ValuePreview  *string                 `json:"value_preview,omitempty"`
-	Sensitivity   *string                 `json:"sensitivity,omitempty"`
-	Tags          *[]string               `json:"tags,omitempty"`
-	CreatedAt     *string                 `json:"created_at,omitempty"`
-	GradedPasses  *int64                  `json:"graded_passes,omitempty"`
-	GradedFails   *int64                  `json:"graded_fails,omitempty"`
-	LastGradedAt  *string                 `json:"last_graded_at,omitempty"`
-	UsedCount     *int64                  `json:"used_count,omitempty"`
-	HarmCount     *int64                  `json:"harm_count,omitempty"`
-	Ready         *string                 `json:"ready,omitempty"`
-	ConflictWith  *[]string               `json:"conflict_with,omitempty"`
-	Advice        *string                 `json:"advice,omitempty"`
-	AdviceReasons *[]ProposalAdviceReason `json:"advice_reasons,omitempty"`
+	MemoryKey     string                   `json:"memory_key"`
+	MemoryID      string                   `json:"memory_id"`
+	ContentSHA256 *string                  `json:"content_sha256,omitempty"`
+	Agent         *string                  `json:"agent,omitempty"`
+	Actor         *string                  `json:"actor,omitempty"`
+	MemoryType    *string                  `json:"memory_type,omitempty"`
+	ValuePreview  *string                  `json:"value_preview,omitempty"`
+	Sensitivity   *string                  `json:"sensitivity,omitempty"`
+	Tags          *[]string                `json:"tags,omitempty"`
+	CreatedAt     *string                  `json:"created_at,omitempty"`
+	GradedPasses  *int64                   `json:"graded_passes,omitempty"`
+	GradedFails   *int64                   `json:"graded_fails,omitempty"`
+	LastGradedAt  *string                  `json:"last_graded_at,omitempty"`
+	UsedCount     *int64                   `json:"used_count,omitempty"`
+	HarmCount     *int64                   `json:"harm_count,omitempty"`
+	Ready         *string                  `json:"ready,omitempty"`
+	ConflictWith  *[]string                `json:"conflict_with,omitempty"`
+	Advice        *string                  `json:"advice,omitempty"`
+	AdviceReasons *[]ProposalAdviceReason  `json:"advice_reasons,omitempty"`
+	Checks        Optional[ProposalChecks] `json:"checks,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -11838,6 +11846,16 @@ type ProposalAdviceReason struct {
 	Title string `json:"title"`
 }
 
+// ProposalChecks is a model used by Loom operations.
+type ProposalChecks struct {
+	Suite       string `json:"suite"`
+	Revision    int64  `json:"revision"`
+	State       string `json:"state"`
+	Passed      int64  `json:"passed"`
+	Failed      int64  `json:"failed"`
+	Unavailable int64  `json:"unavailable"`
+}
+
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy struct {
 	Mode             *string `json:"mode,omitempty"`
@@ -13186,6 +13204,26 @@ type StewardshipReview struct {
 	Result            string `json:"result"`
 	TargetVersion     int64  `json:"target_version"`
 	TargetVersionText string `json:"target_version_text"`
+}
+
+// StewardshipReviewInput is the request to stewardship.review.
+type StewardshipReviewInput struct {
+	Org           string  `json:"org"`
+	Namespace     string  `json:"namespace"`
+	TargetKind    string  `json:"target_kind"`
+	TargetKey     *string `json:"target_key,omitempty"`
+	Agent         *string `json:"agent,omitempty"`
+	Result        string  `json:"result"`
+	IfMatchSHA256 string  `json:"if_match_sha256"`
+}
+
+// StewardshipReviewOutput is the response from stewardship.review.
+type StewardshipReviewOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Item        StewardshipItem    `json:"item"`
 }
 
 // StewardshipReviewRow is a model used by Loom operations.

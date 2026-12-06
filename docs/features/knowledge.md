@@ -583,6 +583,62 @@ An assigned source's `sync.status` says who acts next:
 `sync.next_due_at` when its next turn is due, empty while the source waits for a person
 or is paused.
 
+#### How long an unverified source's copies are served
+
+An assigned source's copies are served for a bounded time after `sync.verified_at`, or
+after the source was created when no turn ever ended without an error:
+`LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS`, seven days (604,800 seconds) at the
+default and never under one hour. Past it the retirement worker
+(`knowledge_source_retire`) retires the copies the source wrote, and only those: a
+document a member of the namespace wrote is never retired, whatever its address or tags.
+The source stays in the namespace with its name and status, and `sync.copies_expired_at`
+says when its copies went. The dashboard's row says "Copies removed" with how long the
+connection went unchecked, until a turn ends after it.
+
+The bound covers three cases:
+
+- A worker that stopped: nothing ends a turn, so nothing renews `verified_at`.
+- A connection that waits for a person (`needs_reconnect`). An upstream that withdraws
+  the account's access reaches Loom as `needs_reconnect`, so the bound is how long those
+  copies are served.
+- A source blocked by a changed mapping (`blocked`, `mapping_changed`): every source of
+  that connection expires together when the mapping is not approved within the bound.
+
+An agent that is parked, or a source that is paused, for longer than the bound loses its
+copies the same way. A source at its document limit whose turns end without an error
+keeps them: `over_cap` and `over_budget` are counts, not errors.
+
+What an expiry costs is one import: the worker subject's next turn lists everything, and
+each document is converted and embedded again. Nothing else is lost, and nobody has to
+act in Loom. No turn starts while the retirement worker still holds the expiry, which it
+clears as it does a removal: once no copy is live and the expiry is older than one sync
+turn's bound plus 60 seconds. After that the next turn starts as soon as the worker runs
+and the connection works. The retirement worker queues a source's expiry within the
+bound plus one sweep of the assigned sources, which reads up to 1,000 of them a pass. It
+retires the copies when its queue reaches the source, at most 40 sources a pass, so
+sources that expire together lose their copies over several passes,
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` apart.
+
+Seven days means that access withdrawn upstream, which the worker never observes as
+such, is served for about a week, and that an agent parked over a weekend keeps its
+copies. Lowering the setting expires, on the retirement worker's next sweep, every
+source not verified within the new value, and each of them is imported again.
+
+Keep the bound above `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` (one day at its
+default) plus one turn's bound (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) and one
+sweep. A source with `selection: listed` and `changed_since: false` lists its container
+whole in one turn per full interval, and only a turn that ends without an error renews
+`verified_at`. At a bound equal to that interval or under it, such a source expires
+although nothing is wrong, and it holds no copy until its next turn imports everything
+again. So a bound of one day suits a deployment whose workers never stop only with the
+full interval set under it, and a full interval raised to the bound needs the bound
+raised first.
+
+Change the value on the deployment's own counts, which the worker logs each pass:
+`expired_silent` (the worker stopped), `expired_waiting` (a person must act) and
+`silent_over_day` (sources inside the bound that nobody verified for a day)
+([how the scan works](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
+
 #### Removing an assigned source
 
 `knowledge.source.remove` (`loom knowledge source remove`) takes an assigned source and

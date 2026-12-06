@@ -462,6 +462,10 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The copy age scan: every org's active assigned sources, from the start and from a
+    # cursor.
+    await sources.assigned_sources_page(("", "", ""), ch=ch)
+    await sources.assigned_sources_page(("AB" * 32, NS, "decks"), ch=ch)
     # The copies behind a page of search hits, by their addresses.
     await sources.uploaded_copies(ORG, [(NS, f"source-doc:{item.source_id}:" + "a" * 64)], ch=ch)
 

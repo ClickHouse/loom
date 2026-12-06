@@ -73,4 +73,24 @@ The namespace's items under stewardship: who maintains what, and what needs atte
 | `fallback_steward` | `str` | The namespace's fallback steward; '' when none is named. |
 | `fallback_problem` | `Literal['unassigned', 'steward_revoked', 'steward_no_grant', 'group_inactive'] \| None` | What keeps the fallback steward from acting; null when nothing does or none is named. |
 
+## `stewardship.review`
+
+Record a person's review of the content they read: that it is still right, that it needs a correction, or that it needs evidence.
+
+`POST /v1/stewardship.review` · MCP `loom_stewardship_review` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `target_kind` | `Literal['memory', 'namespace']` | required | 'memory': a shared memory of the namespace. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
+| `target_key` | `str` | `''` | The memory key; leave it empty for the namespace. |
+| `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for the namespace, which is one row whatever agent the call carries. |
+| `result` | `Literal['confirmed', 'correction_requested', 'needs_evidence']` | required | 'confirmed' also attests the memory, as memory.verify does. |
+| `if_match_sha256` | `str` | required | The `content_sha256` memory.get served with the text that was read. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `item` | `StewardshipItem` | The target as it reads after the review. |
+
 <!-- prettier-ignore-end -->

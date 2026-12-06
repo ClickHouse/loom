@@ -656,10 +656,19 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.copy_rule.delete": ("sdk_method",),
-    "memory.copy_rule.list": ("sdk_method",),
+    "memory.copy_rule.delete": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.copy_rule.list": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.copy_rule.run": ("sdk_method",),
-    "memory.copy_rule.set": ("sdk_method",),
+    "memory.copy_rule.set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.copy_to": (
         "sdk_method",
         "dashboard",
@@ -1176,6 +1185,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "stewardship.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "stewardship.review": (
         "sdk_method",
         "dashboard",
     ),

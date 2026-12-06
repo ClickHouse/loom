@@ -1,8 +1,12 @@
 """memory.cross_promote and memory.copy_to: a memory copied into another
-namespace as a fresh row that names its source."""
+namespace as a fresh row that names its source. `copy_one` is the write of a copy
+rule's run: one source memory proposed as the destination's copy of it."""
 
 from __future__ import annotations
 
+import json
+import uuid
+from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -16,8 +20,10 @@ from server.memory.api.models_lifecycle import (
     MemoryCrossPromoteOutput,
 )
 from server.memory.app.provenance import writer_actor
-from server.memory.domain.delete_marks import carried_trace
-from server.memory.store.rows import next_version
+from server.memory.domain import lock
+from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
+from server.memory.domain.delete_marks import COPY_RULE_TRACE, copied_trace
+from server.memory.store.rows import next_version, version_over
 
 if TYPE_CHECKING:
     from server.memory.store import MemoryRow
@@ -70,13 +76,20 @@ def copied_memory_row(
     from_namespace: str,
     actor: str,
     now: datetime | None = None,
+    proposed: bool = False,
+    origin: str | None = None,
 ) -> dict[str, Any]:
     """The loom.memory row memory.copy_to / memory.cross_promote write: every persisted
     column through the builder, so a copy keeps the source's `sensitivity`, validity
-    anchors, grounding and attestation."""
+    anchors, grounding and attestation. `proposed` stores the copy as a proposal, which
+    is served only once a review accepts it. `origin` is stored as the copy's
+    `source_trace`; without it the source's trace is carried, less a marker only the
+    server writes (`copied_trace`)."""
     from server.memory.store import build_memory_version_row, uuid_or_none
 
     stamp = now or naive_utc_now()
+    review = {"status": "proposed", "requires_review": 1} if proposed else {}
+    trace = copied_trace(getattr(src, "source_trace", "")) if origin is None else origin
     return build_memory_version_row(
         src,
         org=org,
@@ -86,15 +99,109 @@ def copied_memory_row(
         memory_id=memory_id,
         version=version,
         value=value,
-        source_trace=carried_trace(getattr(src, "source_trace", "")),
+        source_trace=trace,
         actor=actor,
         created_at=stamp,
         updated_at=stamp,
         last_reinforced_at=stamp,
         cross_promoted_from_memory_id=uuid_or_none(from_memory_id),
         cross_promoted_from_namespace=from_namespace,
-        **_COPY_RESETS,
+        **{**_COPY_RESETS, **review},
     )
+
+
+async def copy_one(
+    read: MemoryRow,
+    *,
+    namespace: str,
+    origin: str,
+    selects: Callable[[MemoryRow], bool],
+    now: datetime,
+    ch: Any,
+) -> Outcome:
+    """Propose `read`, a source memory an evaluation judged new, as `namespace`'s copy of
+    it under the trace `origin`: `applied` with the copy's id, or the outcome that wrote
+    nothing.
+
+    The source is read again in the caller's scope: one that is gone, holds another
+    text, is excluded or that `selects` no longer selects is `refused: changed`. The
+    head at the copy's identity is read with sequential consistency and judged again
+    (`destination_outcome`), and the insert holds the key to that head, so two runs at
+    once write one copy. The destination's blacklist, a lock on a row the copy would
+    replace and the fences of the insert funnel refuse by raising."""
+    import server.memory.store as memory_repo
+    from server.memory.app.blacklist_guard import enforce_on_insert
+    from server.observability import audit
+
+    at = memory_repo.Identity(
+        org=read.org,
+        namespace=read.namespace,
+        agent=read.agent,
+        user_id=read.user_id,
+        session_id=read.session_id,
+    )
+    src = await memory_repo.get_by_key(at, read.memory_key, fresh=True, scope=request_scope())
+    if (
+        src is None
+        or (src.memory_id, src.content_sha256) != (read.memory_id, read.content_sha256)
+        or source_exclusion(src, now=now) is not None
+        or not selects(src)
+    ):
+        return Outcome("refused", "changed", "")
+    key = (src.org, namespace, "-", "-", "-", src.memory_key)
+    heads = await memory_repo.memory_rows_by_identity_keys(
+        [key], ch=ch, sequential=True, include_tombstoned=True
+    )
+    head = heads.get(key)
+    outcome = destination_outcome(src, [head.model_dump()] if head is not None else [])
+    if outcome.status != "would_apply":
+        return outcome
+    value = json.dumps(src.value)
+    await enforce_on_insert(org=src.org, namespace=namespace, value=value)
+    # A live head the copy replaces is this source's undecided or rejected copy: the
+    # new row keeps its id, as a write to a held key does. The copy resets the lock
+    # columns, so it never lands over a locked row.
+    replaced = head if head is not None and head.tombstoned_at is None else None
+    lock.assert_unlocked(replaced, "value", op="memory.copy_rule.run")
+    memory_id = str(replaced.memory_id) if replaced is not None else str(uuid.uuid4())
+    row = copied_memory_row(
+        src,
+        org=src.org,
+        namespace=namespace,
+        agent="-",
+        memory_key=src.memory_key,
+        memory_id=memory_id,
+        version=version_over(head) if head is not None else next_version(),
+        value=value,
+        from_memory_id=src.memory_id,
+        from_namespace=src.namespace,
+        actor=writer_actor(),
+        now=now,
+        proposed=True,
+        origin=origin,
+    )
+    # `exact`: the key is held to the head read, under the fences every memory insert
+    # takes (a deleted value's refusal, an unfinished erasure, the review fence).
+    await memory_repo.insert_versions_over_heads([row], [head], ch=ch, exact=True)
+    await audit.emit(
+        event_type="memory.copy_to",
+        org=src.org,
+        namespace=namespace,
+        actor=_resolve_subject_local(),
+        subject={
+            "from_namespace": src.namespace,
+            "from_memory_key": src.memory_key,
+            "to_namespace": namespace,
+            "to_memory_id": memory_id,
+            "memory_key": src.memory_key,
+            "memory_type": src.memory_type,
+            "rationale": "",
+            "proposed": True,
+            "copy_rule": origin.removeprefix(COPY_RULE_TRACE),
+        },
+        request_id=memory_id,
+    )
+    return Outcome("applied", "", memory_id)
 
 
 async def handle_memory_cross_promote(

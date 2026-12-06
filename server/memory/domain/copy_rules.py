@@ -28,6 +28,14 @@ MAX_RULES = 100
 # read more.
 # not a setting: a rule that selects more is narrowed by its owner
 MAX_CANDIDATES = 1000
+# Undecided proposals one rule holds in its destination, at most: a run writes up to
+# the room left and defers the rest, so the review queue a rule feeds stays one a
+# person can read, and a run stays inside its latency budget.
+# not a setting: the owner narrows a rule that proposes more than its reviewers decide
+MAX_PENDING = 25
+# Copies whose source stopped matching that one answer lists; all of them are counted.
+# not a setting: the list is a sample for the reader, the count is exact
+STOPPED_LISTED = 100
 # Types whose rows are not copied one by one: a profile is one person's, and a
 # definition is published through its own review.
 UNCOPIED_TYPES = frozenset({"profile", "definition"})

@@ -26,6 +26,9 @@ REMOVED = "removed"
 # The upstream revoked the connection's access: the source's row stays active and its
 # copies go.
 REVOKED = "revoked"
+# Nobody verified an assigned source's connection within the copy age bound: the row
+# stays active, its copies go and its worker's next turn imports them again.
+EXPIRED = "expired"
 
 
 @dataclass(frozen=True)

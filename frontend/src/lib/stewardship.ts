@@ -25,6 +25,33 @@ export const PROBLEM_LABEL: Record<string, string> = {
   group_inactive: "Group inactive",
 };
 
+/** One label per result a review records. */
+export const RESULT_LABEL: Record<string, string> = {
+  confirmed: "Confirmed",
+  correction_requested: "Correction requested",
+  needs_evidence: "Needs evidence",
+};
+export const resultLabel = (result: string) => RESULT_LABEL[result] ?? result;
+
+/** How a state is drawn. A state is about attention, never about truth: what waits on a
+ *  person warns, what is coming is information, and nothing reads as failed or as passed. */
+const STATE_TONE: Record<string, "neutral" | "info" | "warning"> = {
+  missing: "neutral",
+  never_reviewed: "neutral",
+  out_of_date: "warning",
+  correction_requested: "warning",
+  needs_evidence: "warning",
+  overdue: "warning",
+  due: "info",
+  current: "neutral",
+};
+export const stateTone = (state: string) => STATE_TONE[state] ?? "neutral";
+
+/** The states the register filters by, in the order the server lists them. */
+export const FILTER_STATES = ["out_of_date", "overdue", "due", "current"] as const;
+
+export const NEEDS_PERSON = "A review needs an authenticated person.";
+
 /** A value this build has no words for is shown as the server sends it. */
 export const stateLabel = (state: string) => STATE_LABEL[state] ?? state;
 export const problemLabel = (problem: string) => PROBLEM_LABEL[problem] ?? problem;

@@ -36,6 +36,7 @@ PAGE_SEGMENTS = frozenset(
         "admin",
         "assistant",
         "conversations",
+        "copy-rules",
         "flow",
         "graph",
         "help",

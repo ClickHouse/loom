@@ -7473,6 +7473,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::StewardshipAssignOutput>, crate::CallFailure> {
         self.call("stewardship.assign", &request, options).await
     }
+    /// Call `stewardship.review`.
+    pub async fn stewardship_review(
+        &self,
+        request: crate::StewardshipReviewInput,
+    ) -> Result<crate::StewardshipReviewOutput, crate::Error> {
+        self.stewardship_review_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `stewardship.review` with per-request options and metadata.
+    pub async fn stewardship_review_with_options(
+        &self,
+        request: crate::StewardshipReviewInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::StewardshipReviewOutput>, crate::CallFailure> {
+        self.call("stewardship.review", &request, options).await
+    }
     /// Call `stewardship.list`.
     pub async fn stewardship_list(
         &self,
