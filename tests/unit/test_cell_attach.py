@@ -190,7 +190,8 @@ async def test_a_process_that_never_reads_enforced_is_refused_by_its_mode(clock:
         )
     assert [str(r) for r in e.value.refusals] == [
         "process a: still reports cell state 'recording' at the end of the final checks: "
-        "check its log for 'cell state: read failed'"
+        "check its log for 'cell state: read failed' and that its LOOM_PG_DSN is this cell's "
+        "Postgres"
     ]
     assert clock.now == 3  # only a booting process extends the wait
 

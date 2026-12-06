@@ -273,7 +273,8 @@ async def _settle(
                 Refusal(
                     f"process {i}",
                     f"still reports cell state 'recording' at the end of {until}: check its "
-                    "log for 'cell state: read failed'",
+                    "log for 'cell state: read failed' and that its LOOM_PG_DSN is this "
+                    "cell's Postgres",
                 )
                 for i in verdict.recording
             ]
