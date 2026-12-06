@@ -624,8 +624,9 @@ rests on: a read of the gate that raised keeps the brief unstored, and a refused
 gate that lists and counts no test, leaves the row out. A gate that names no `must_run`
 test, or only deleted ones, but counts other tests or the leads it cut gives a row with no
 tests, their count in `others_left_out` and a `note` that no test is tied to the change
-itself. A brief stored with no `run_first` row says nothing of the tests to run first:
-`code.test_gate` lists them.
+itself, or, when it counts `must_run` files past the rows the brief reads, how many are left
+out with none listed. A brief stored with no `run_first` row says nothing of the tests to
+run first: `code.test_gate` lists them.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier

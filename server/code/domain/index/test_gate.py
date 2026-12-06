@@ -339,6 +339,8 @@ def run_first(
     if listed:
         note = f"{len(listed)} test(s) tied to the change"
         note += f", {left} more tied file(s) left out" if left else ""
+    elif left:
+        note = f"{left} tied file(s) left out, none listed"
     else:
         note = "no test is tied to the change itself"
     if others:
@@ -523,7 +525,8 @@ def _test_rows(
     chains = {f["path"]: f for f in static}
     must = {str(f["path"]) for f in static if f["must"]}  # their rows are no leads
     # a lead whose test uses the change through a helper comes before a longer chain or a
-    # teardown
+    # teardown the parser tier confirms at one hop; a teardown that reaches the change
+    # through a helper is never confirmed, and ranks with the helper users
     helped = {str(f["path"]) for f in static if f["uses"] and not f["node"].get("teardown")}
 
     # 2. tests a coverage run measured executing a touched definition. A file a call chain

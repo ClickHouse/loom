@@ -1263,6 +1263,10 @@ async def test_a_test_file_the_pr_deletes_is_neither_listed_nor_counted() -> Non
     )
     row = await _run_first_of(only_deleted, dataclasses.replace(_OPEN, diff=_DELETING))
     assert row["tests"] == [] and (row["must_run_left_out"], row["others_left_out"]) == (1, 2)
+    assert row["note"] == (
+        "1 tied file(s) left out, none listed; 2 other test file(s) left out: code.test_gate"
+        " lists or counts them"
+    )
 
 
 @pytest.mark.asyncio

@@ -290,3 +290,25 @@ async def test_a_teardowns_call_of_a_helper_leaves_it_a_teardown(intel) -> None:
     rows = {t["test_path"]: t for t in out.tests}
     assert rows[path]["must_run"] is False
     assert out.must_run_total == 0
+
+
+async def test_a_teardowns_override_of_the_change_places_no_line(intel) -> None:
+    """A use that sets no `direct` (an override of a touched definition) is no use the
+    parser tier checks: a test macro's destructor that only overrides the change names no
+    definition its line falls in."""
+    repo = _TeardownRepo()
+    path = "src/tests/gtest_ov.cpp"
+    repo.callers = {
+        "sA": [
+            _at(_edge("d1", "sA", "Ov_x_Test::~Ov_x_Test", path, kind="overrides"), 14),
+            _at(_edge("t1", "sA", "Ov::y", path), 30),
+        ]
+    }
+    repo.parser = [
+        _parser("p1", "Ov::x", path, 12, 20, "test"),
+        _parser("p2", "Ov::y", path, 28, 34, "test"),
+    ]
+    out = await _gate(intel, repo, diff=_DIFF, depth=1)
+    assert repo.parser_reads == []
+    [row] = out.tests
+    assert row["evidence"].startswith("Ov::y ")

@@ -800,11 +800,12 @@ run or a changed test file makes a row `true` whatever the call chains say.
 The compiler tier gives a C++ call to the nearest definition before its line, so a test
 macro that declares a class, its destructor and its test body on one line, as GoogleTest's
 `TEST` does, has the body's calls given to the destructor. For a test named as a teardown,
-the gate reads where the parser tier holds each of its calls. The test is a teardown only
-when a parser-tier teardown is the innermost definition holding every call. A call inside a
-definition that is no teardown (the test body) is that definition's, and the row's
-`evidence` names it; a call no parser-tier row holds keeps the compiler tier's attribution,
-and the test stays a test.
+the gate reads where the parser tier holds each of its direct uses of a touched definition
+(a call, a fixture use, a read or a write). The test is a teardown only when a parser-tier
+teardown is the innermost definition holding every such use. A use inside a definition
+that is no teardown (the test body) is that definition's, and the row's `evidence` names
+it; a use no parser-tier row holds keeps the compiler tier's attribution, and the test
+stays a test.
 
 A review brief names the first five `must_run` tests of this list, one per test, in its
 `tests` section's `run_first` row, and counts the `must_run` and the other test files it
@@ -825,6 +826,10 @@ they look like:
   the hop's row limit, which the `truncated` cause says.
 - A test that another test calls reads as a helper, and its file's `static_call` row says
   `false` unless another of its tests uses the change itself.
+- A teardown that reaches the change only through a helper reads as a test that uses it
+  through one, and its row comes first among the leads: the gate checks a teardown against
+  the parser tier at one hop only, where a test macro's body calls can be given to its
+  destructor.
 
 The touched definitions land in two lists with different meanings:
 

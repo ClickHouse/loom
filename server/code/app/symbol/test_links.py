@@ -219,18 +219,14 @@ async def _walk(
                 elif to in stands:
                     impacted[sid]["via"] = stands[to]
                 nxt.append(sid)
-            if hop == 0 and kind in _USE_EDGE_KINDS and stands.get(to) != "enclosing":
-                impacted[sid]["direct"] = True
-                if impacted[sid].get("via") == "enclosing":
-                    del impacted[sid]["via"]  # it uses a touched definition itself too
             node = impacted[sid]
-            if (  # the direct uses only, the ones that set `direct` above
-                hop == 0
-                and kind in _USE_EDGE_KINDS
-                and stands.get(to) != "enclosing"
-                and is_test_path(node["path"])
-                and is_teardown(node["qualified_name"])
-            ):
+            direct = hop == 0 and kind in _USE_EDGE_KINDS and stands.get(to) != "enclosing"
+            if direct:
+                node["direct"] = True
+                if node.get("via") == "enclosing":
+                    del node["via"]  # it uses a touched definition itself too
+            # a teardown is decided by the direct uses alone, as `must_run` is
+            if direct and is_test_path(node["path"]) and is_teardown(node["qualified_name"]):
                 teardown_lines.setdefault(sid, set()).add(int(r.get("line") or 0))
             if kind in _CALL_EDGE_KINDS and to in impacted and to != sid:
                 callees = impacted[sid].setdefault("callees", [])
