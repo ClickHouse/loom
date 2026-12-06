@@ -256,9 +256,15 @@ test("a run that follows commands which name no test runner is a file run", () =
     `python - <<'E'\n# set the per-file limit\nE\npytest ${FILE}`,
     // An inline script piped into a reader: the pipe ends on the script's own line.
     `python - <<'E' 2>&1 | tail -2\nprint(1 << 4 | 1)\nE\npytest ${FILE}`,
+    // `&>` and `|&` send the run's output on and `&&` waits on the run: none puts it in the background.
+    `git diff --stat; pytest ${FILE} -q &> /tmp/out.txt; tail -5 /tmp/out.txt`,
+    `git diff --stat; python -m pytest -q ${FILE} |& tail -5`,
+    `git diff --stat; pytest ${FILE} -q && echo passed`,
   ]) {
     assert.deepEqual(fileRun(command), whole, command);
   }
+  // A run put in the background after set-up alone is a file run: no command before it prints a last line.
+  assert.deepEqual(fileRun(`export A=1; pytest ${FILE} > /tmp/out.txt 2>&1 &`), { ...whole, afterSetUpOnly: true });
   // The folder of the one `cd`, and a run filtered with -k.
   assert.deepEqual(fileRun(`cd pkg && git stash -q; pytest ${FILE} -k parse`), { ...whole, dir: "pkg", whole: false });
   // A `cd` that starts the command is the shell's own, whatever stands between it and the run, and
@@ -412,6 +418,12 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `sleep 600 & pytest ${FILE}`,
     `git stash -q; ( pytest ${FILE})`,
     `git stash -q; (\npytest ${FILE})`,
+    // A run put in the background after a command that is no set-up, alone or with what reads its
+    // output: its call returns before it ends, so a last line the output shows is another run's.
+    `tail -5 /tmp/out.txt; python -m pytest -q ${FILE} > /tmp/out2.txt 2>&1 &`,
+    `./check.sh; pytest ${FILE} &`,
+    `git diff --stat; pytest ${FILE} 2>&1 | tail -5 &`,
+    `git diff --stat; pytest ${FILE} > /tmp/out.txt 2>&1 & echo started`,
     // A set-up command after another command joins the run like any other: the run may not start.
     `sed -i 's/a/b/' src/parser.py; cd pkg && pytest ${FILE}`,
     `tail -5 /tmp/out.txt; source .venv/bin/activate && pytest ${FILE}`,
@@ -860,6 +872,18 @@ test("a report written before a command's own run could end is not the command's
     note(again, "9000 passed in 300.12s", report({ tests: 9000, time: "300.1" }), -125000);
     assert.deepEqual(runs(), {});
     fs.rmSync(sessionStatePath("test-cost", SESSION));
+
+    // The command puts its own run in the background and returns at once: the
+    // last line it shows and the report read with it are the earlier run's,
+    // however shortly before the hook that run wrote it. A script's suite
+    // leaves both the same way.
+    for (const command of [
+      `tail -5 /tmp/out.txt; python -m pytest -q ${FILE} > /tmp/out2.txt 2>&1 &`,
+      `./check.sh; pytest ${FILE} &`,
+    ]) {
+      note(command, "8145 passed in 152.44s (0:02:32)", report({ tests: 8145, time: "152.4" }), -3000);
+      assert.equal(runs(), null, command);
+    }
 
     // A command that is the run alone prints no line but its own: its report
     // counts however long before the hook it was written, and whatever shell
