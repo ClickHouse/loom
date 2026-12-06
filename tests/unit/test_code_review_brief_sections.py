@@ -1403,15 +1403,26 @@ class _WiringCalls(_Calls):
         if side is None:
             side = self.repo.parent_side if "new_side_sha" in body else self.repo.head_side
         side = self._paired(side, fns)
-        touched, _, unmapped = touched_by_diff(fns, changes, new_side=side)
+        new = [f for f in fns if f["path"] in _NEW_FILES and f["kind"] != "class"]
+        added = (
+            [{**f, "tier": "overlay", "via": "added"} for f in self.added or new]
+            if self.overlay
+            else []
+        )
+        # as impact: a prototype may be placed on a function the PR adds, which is listed
+        # once
+        touched, _, unmapped = touched_by_diff(fns, changes, new_side=side, added=added)
         keys = ("qualified_name", "path", "start_line", "tier")
-        rows = [{k: t[k] for k in keys} for t in touched]
-        if self.overlay:
-            new = [f for f in fns if f["path"] in _NEW_FILES and f["kind"] != "class"]
-            rows += [
-                {**{k: f[k] for k in keys}, "tier": "overlay", "via": "added"}
-                for f in self.added or new
-            ]
+        held = {(t["path"], t["symbol_id"]) for t in touched}
+        rows = [
+            {k: t[k] for k in keys} | ({"via": "added"} if t.get("via") == "added" else {})
+            for t in touched
+        ]
+        rows += [
+            {**{k: f[k] for k in keys}, "via": "added"}
+            for f in added
+            if (f["path"], f["symbol_id"]) not in held
+        ]
         return {
             "touched_symbols": rows,
             "by_hop_counts": {1: 7},

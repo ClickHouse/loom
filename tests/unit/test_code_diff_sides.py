@@ -782,7 +782,12 @@ def _widget_rows() -> list[dict[str, Any]]:
 
 
 def _place_header(
-    tmp: Path, path: str, before: str, after: str, rows: list[dict[str, Any]] | None = None
+    tmp: Path,
+    path: str,
+    before: str,
+    after: str,
+    rows: list[dict[str, Any]] | None = None,
+    added: list[dict[str, Any]] | None = None,
 ) -> tuple[list[tuple[int, int, str]] | None, list[str]]:
     """(the lines git's diff of `path` from `before` to `after` leaves unmapped, the
     qualified names of the rows its other lines are placed on), the index holding the
@@ -800,7 +805,7 @@ def _place_header(
     ]
     here = [r for r in rows if r["path"] == path]
     side = {path: paired_extents(functions, [r for r in here if r["kind"] != "class"], here)}
-    placement = place_lines(rows, changes, new_side=side)
+    placement = place_lines(rows, changes, new_side=side, added_functions=added)
     return placement.unmapped.get(path), sorted(r["qualified_name"] for r in placement.rows)
 
 
@@ -810,10 +815,15 @@ def _place_header(
         # a member and a changed default
         ("    int w = 0;\n", "    int w = 0;\n    int h = 0;\n", ["ui::Widget"]),
         ("    int w = 0;\n", "    int w = 1;\n", ["ui::Widget"]),
-        # a prototype of a function the index holds
+        # a prototype of a function the index holds, with a trailing comment too
         (
             "    void resize(int w);\n",
             "    void resize(int w, int h);\n",
+            ["ui::Widget", "ui::Widget::resize"],
+        ),
+        (
+            "    void resize(int w);\n",
+            "    void resize(int w = 1); // in px\n",
             ["ui::Widget", "ui::Widget::resize"],
         ),
         # a prototype at file scope, of the function the file of the same stem defines
@@ -879,6 +889,9 @@ def test_a_member_line_or_a_prototype_is_placed_on_what_it_declares(
         # (its defaults, its parameters) reaches its callers, which no claim on the
         # class decides
         ("    int w = 0;\n", "    int w = 0;\n    bool empty() const;\n"),
+        ("    int w = 0;\n", "    int w = 0;\n    bool empty() const; // cheap\n"),
+        # a prototype the name read refuses (a braced default) may declare one all the same
+        ("    void resize(int w);\n", "    void resize(Size s = {});\n"),
         # a prototype made virtual, which changes which function a call through a base
         # reaches, the lines of a prototype spread over lines (its head may be virtual),
         # a template head's parameter lines, a non-type one among them
@@ -964,12 +977,45 @@ def test_a_file_scope_prototype_is_not_placed_on_a_method(tmp_path: Path) -> Non
     """A free prototype whose only definition of its name in the diff's files is a method
     of a class they hold declares that method no more than any other: it stays a change."""
     path = "src/ui/widget.h"
-    method = _rows("src/ui/widget.cpp", "namespace ui\n{\nvoid Widget::draw(int s)\n{\n}\n}\n")
-    rows = [*_rows(path, WIDGET_H), *method]
     before = WIDGET_H.replace("int area(", "void draw(int scale = 1);\nint area(")
     after = before.replace("scale = 1", "scale = 2")
-    unmapped, placed = _place_header(tmp_path, path, before, after, [*rows, *_rows(path, before)])
-    assert (unmapped, placed) == ([(16, 16, "removed"), (16, 16, "added")], [])
+    # a method of a class, of a struct, and of a struct nested in a class, which the
+    # parser holds no row of
+    source = "namespace ui\n{\nstruct Calc\n{\n    void draw(int s);\n};\nvoid Calc::draw(int s)\n{\n}\n}\n"
+    for sub, (cpp, structs) in enumerate(
+        (
+            ("namespace ui\n{\nvoid Widget::draw(int s)\n{\n}\n}\n", []),
+            (source, _structs("src/ui/widget.cpp", source)),
+            ("namespace ui\n{\nvoid Widget::Options::draw(int s)\n{\n}\n}\n", []),
+        )
+    ):
+        rows = [*_rows(path, before), *_rows("src/ui/widget.cpp", cpp), *structs]
+        (tmp_path / str(sub)).mkdir()
+        got = _place_header(tmp_path / str(sub), path, before, after, rows)
+        assert got == ([(16, 16, "removed"), (16, 16, "added")], []), sub
+
+
+def test_a_prototype_an_open_pr_adds_is_placed_on_the_function_it_adds(tmp_path: Path) -> None:
+    """An open PR that adds a method adds its prototype to the class and its body to the
+    source: the body is the overlay's added function, which the prototype declares, so
+    the prototype is placed on the class and on it. Without it the line stays a change."""
+    path = "src/ui/widget.h"
+    after = WIDGET_H.replace("    int w = 0;\n", "    int w = 0;\n    void clear();\n")
+    clear = {
+        "symbol_id": "o-clear",
+        "path": "src/ui/widget.cpp",
+        "qualified_name": "ui::Widget::clear",
+        "kind": "function",
+        "start_line": 30,
+        "end_line": 32,
+        "tier": "overlay",
+        "via": "added",
+    }
+    (tmp_path / "a").mkdir()
+    got = _place_header(tmp_path / "a", path, WIDGET_H, after, added=[clear])
+    assert got == (None, ["ui::Widget", "ui::Widget::clear"])
+    (tmp_path / "n").mkdir()
+    assert _place_header(tmp_path / "n", path, WIDGET_H, after) == ([(14, 14, "added")], [])
 
 
 def test_a_line_of_a_struct_body_stays_unmapped(tmp_path: Path) -> None:

@@ -86,6 +86,13 @@ def member_line(text: str, *, owner: str = "") -> bool:
     return True
 
 
+def names_call(text: str) -> bool:
+    """Whether a C++ line names something right before a `(` the way a prototype, a call
+    or a constructor does (`_HEAD`): a line of a class body that does is a function's
+    declaration or nothing of the class's own."""
+    return _HEAD.match(text.split("//", 1)[0]) is not None
+
+
 def declared_name(text: str, *, in_class: bool) -> str:
     """The name a C++ line declares as a function, '' when it declares none: a prototype on
     one line (`bool isEmpty(const Rows & rows) const;`, `static T f(X x);`), and in a
@@ -93,8 +100,9 @@ def declared_name(text: str, *, in_class: bool) -> str:
     name a return type, and what follows the `(` must not start with a literal, which
     makes the line a constant built by a constructor (`static const std::regex
     re("a+");`). A name spelled in capitals is a macro (`DECLARE(...)`), and one after a
-    word that opens a statement (`return f(x);`) is a call."""
-    m = _HEAD.match(text)
+    word that opens a statement (`return f(x);`) is a call. A trailing `//` comment is
+    not read."""
+    m = _HEAD.match(text.split("//", 1)[0])
     if m is None:
         return ""
     name, words, rest = m["name"], m["type"].split(), m["rest"].rstrip()

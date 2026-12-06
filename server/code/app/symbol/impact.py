@@ -189,20 +189,14 @@ async def _diff_seeds(
     # Only the files the index reads: a path outside its prefixes holds no function
     prefixes = _indexed_prefixes(org, ns)
     changes = {p: h for p, h in changes.items() if not prefixes or p.startswith(prefixes)}
-    new_side, unread, failed = await _new_side(
-        repo, org, ns, changes, definitions, overlay, new_side_sha
-    )
-    # A C++ struct is no definition impact reads, but a line of its body declares in it,
-    # not in the class or the file around it: `place_lines` reads its rows for that alone
-    cpp = [p for p in changes if lang_for_path(p) == "cpp"]
-    read = (
-        await repo.functions_for_paths(org, ns, cpp, limit=2000, kinds=("struct",)) if cpp else []
-    )
-    structs = [r for r in read if str(r.get("kind")) == "struct"]
-    touched_rows, gate_touched, unmapped = touched_by_diff(
-        [*definitions, *structs], changes, new_side=new_side
+    (new_side, unread, failed), structs = await asyncio.gather(
+        _new_side(repo, org, ns, changes, definitions, overlay, new_side_sha),
+        _struct_rows(repo, org, ns, changes),
     )
     added_rows = _overlay_added_rows(overlay)
+    touched_rows, gate_touched, unmapped = touched_by_diff(
+        [*definitions, *structs], changes, new_side=new_side, added=added_rows
+    )
     causes = [CAUSE_NEW_SIDE_UNREAD] if unread else []
     if failed:
         causes.append(CAUSE_NEW_SIDE_FAILED)
@@ -219,10 +213,30 @@ async def _diff_seeds(
     seed_ids = list(dict.fromkeys(sid for r in touched_rows for sid in r["tier_ids"]))
     symbol_rows = [r for r in definitions if str(r.get("kind")) != "class"]
     if added_rows:
-        touched_rows = [*touched_rows, *added_rows]
+        # a prototype placed on an added function names it already
+        held = {(str(r["path"]), str(r["symbol_id"])) for r in touched_rows}
+        touched_rows = [
+            *touched_rows,
+            *(r for r in added_rows if (str(r["path"]), str(r["symbol_id"])) not in held),
+        ]
         seed_ids = list(dict.fromkeys([*seed_ids, *(str(r["symbol_id"]) for r in added_rows)]))
         symbol_rows = [*symbol_rows, *(s.row() for s in overlay.symbols)]
     return seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, causes
+
+
+async def _struct_rows(
+    repo: CodeRepo, org: str, ns: str, changes: dict[str, list[Any]]
+) -> list[dict[str, Any]]:
+    """The struct rows of the diff's C++ files. A struct is no definition impact reads,
+    but a line of its body declares in it, not in the class or the file around it:
+    `place_lines` reads these rows for that alone."""
+    cpp = [p for p in changes if lang_for_path(p) == "cpp"]
+    if not cpp:
+        return []
+    with code_span("impact.struct_rows", seeds=len(cpp)) as sp:
+        rows = await repo.functions_for_paths(org, ns, cpp, limit=2000, kinds=("struct",))
+        span_attrs(sp, results=len(rows))
+    return list(rows)
 
 
 async def _new_side(

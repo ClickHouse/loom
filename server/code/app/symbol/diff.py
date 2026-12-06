@@ -10,7 +10,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
-from server.code.app.symbol.cpp_members import declared_name, member_line
+from server.code.app.symbol.cpp_members import declared_name, member_line, names_call
 from server.code.domain.extract.registration import is_registration_caller
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index import coverage_runs as cr
@@ -704,8 +704,13 @@ def _touched_rows_for_diff(
 
 
 def _touched_rank(r: dict[str, Any]) -> tuple[int, str, int]:
-    """A touched row's place in the order `_touched_rows_for_diff` returns."""
-    return {"hunk": 0, "header": 1, "file": 2}[r["via"]], str(r["path"]), int(r["start_line"] or 0)
+    """A touched row's place in the order `_touched_rows_for_diff` returns, with the
+    functions an open PR adds (`added`) last, as code.impact lists them."""
+    return (
+        {"hunk": 0, "header": 1, "file": 2, "added": 3}[r["via"]],
+        str(r["path"]),
+        int(r["start_line"] or 0),
+    )
 
 
 def touched_by_diff(
@@ -713,6 +718,7 @@ def touched_by_diff(
     changes: dict[str, list[Hunk]],
     *,
     new_side: NewSide | None = None,
+    added: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     """(the definitions a diff touches, which seed code.impact's walk and are the subjects
     of its claims; the ones code.test_gate reads, every class a changed line of a body
@@ -721,10 +727,10 @@ def touched_by_diff(
     (`_touched_rows_for_diff`), a class or a function by a member line or a C++
     prototype placed on it (`place_lines`); a class that holds only lines that stay
     changes in no definition is the test gate's alone. A `struct` row is read by
-    `place_lines` alone."""
+    `place_lines` alone, and so are the functions an open PR adds (`added`)."""
     rows = [r for r in definitions if str(r.get("kind")) != "struct"]
     gate, _, _ = _touched_rows_for_diff(rows, changes, new_side=new_side)
-    placement = place_lines(definitions, changes, new_side=new_side)
+    placement = place_lines(definitions, changes, new_side=new_side, added_functions=added)
     placed = {(str(r["path"]), str(r["symbol_id"])) for r in placement.rows}
     seeds = [
         r
@@ -733,7 +739,7 @@ def touched_by_diff(
     ]
     held = {(str(r["path"]), str(r["symbol_id"])) for r in gate}
     seeds += [
-        {**r, "via": "hunk", "tier_ids": list(r.get("tier_ids") or [r["symbol_id"]])}
+        {**r, "via": r.get("via", "hunk"), "tier_ids": list(r.get("tier_ids") or [r["symbol_id"]])}
         for r in placement.rows
         if (str(r["path"]), str(r["symbol_id"])) not in held
     ]
@@ -755,6 +761,7 @@ def place_lines(
     changes: dict[str, list[Hunk]],
     *,
     new_side: NewSide | None = None,
+    added_functions: list[dict[str, Any]] | None = None,
 ) -> Placement:
     """Per source file, the changed lines that are not inert (`inert_lines`) and sit in no
     function, each placed on its own side: a line the diff removes or replaces against
@@ -785,13 +792,18 @@ def place_lines(
     hunk headers claim.
 
     A C++ `struct` row in `definitions` is read only here, as a scope no claim is read
-    for: a line its body holds, at file scope or in a class, is placed on nothing."""
+    for: a line its body holds, at file scope or in a class, is placed on nothing. The
+    functions an open PR adds (`added_functions`, its overlay's) are what a prototype the PR adds
+    with them declares: one is placed on them as on a definition the index holds."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
         into = structs if str(r.get("kind")) == "struct" else by_path
         into.setdefault(str(r["path"]), []).append(r)
-    functions = _Functions([r for rs in by_path.values() for r in rs])
+    functions = _Functions(
+        [*(r for rs in by_path.values() for r in rs), *(added_functions or [])],
+        [r for rs in structs.values() for r in rs],
+    )
     out: dict[str, list[tuple[int, int, Side]]] = {}
     placed: dict[str, dict[str, Any]] = {}
     for p, hunks in changes.items():
@@ -943,7 +955,9 @@ def _place_member(
             return []
         name = declared_name(t, in_class=True)
         if not name:
-            return [holder]
+            # a line naming a function it is not read as the prototype of (`f(Size s =
+            # {});`) may declare one: the class's claim alone does not decide it
+            return [] if names_call(t) else [holder]
         # a prototype changes what calls of its function do (a default, a parameter):
         # the class's claim decides it only with the function's
         declared = functions.named([*owner, name])
@@ -1025,10 +1039,13 @@ class _Functions:
     header declares a function of one), by the last part of their qualified name, built
     once for a diff: a prototype is placed on one of them."""
 
-    def __init__(self, definitions: list[dict[str, Any]]) -> None:
+    def __init__(self, definitions: list[dict[str, Any]], scopes: list[dict[str, Any]]) -> None:
         self.by_name: dict[str, list[dict[str, Any]]] = {}
+        # the classes and structs a function may be a method of
         self.classes = {
-            str(r["qualified_name"]) for r in definitions if str(r.get("kind")) == "class"
+            str(r["qualified_name"])
+            for r in [*definitions, *scopes]
+            if str(r.get("kind")) in ("class", "struct")
         }
         for r in definitions:
             if (
@@ -1037,6 +1054,13 @@ class _Functions:
                 and "$anonymous_namespace" not in str(r["qualified_name"])
             ):
                 self.by_name.setdefault(_parts(str(r["qualified_name"]))[-1], []).append(r)
+
+    def _free(self, r: dict[str, Any]) -> bool:
+        """Whether a function row is a free function: no class or struct the index holds
+        names a scope around it (`ui::Pool::Options::reset` is a method of `ui::Pool`'s
+        even when the parser holds no row of `Options`)."""
+        q = _parts(str(r["qualified_name"]))[:-1]
+        return not any("::".join(q[:k]) in self.classes for k in range(1, len(q) + 1))
 
     def nested(self, owner: list[str], name: str) -> bool:
         """Whether a function `name` sits in a scope inside class `owner` (a struct or a
@@ -1055,17 +1079,13 @@ class _Functions:
         whole: bool = True,
     ) -> list[dict[str, Any]]:
         """The rows whose qualified name is `parts` (with `whole`), or else ends with its
-        one part and names no class of the definitions above it (a free function's), in
+        one part and is a free function's (`_free`), in
         files `path_ok` accepts, when they share one qualified name (overloads are one
         subject of a claim), else none."""
         rows = [
             r
             for r in self.by_name.get(parts[-1], [])
-            if (
-                _parts(str(r["qualified_name"])) == parts
-                if whole
-                else "::".join(_parts(str(r["qualified_name"]))[:-1]) not in self.classes
-            )
+            if (_parts(str(r["qualified_name"])) == parts if whole else self._free(r))
             and (path_ok is None or path_ok(str(r["path"])))
         ]
         return rows if len({str(r["qualified_name"]) for r in rows}) == 1 else []
