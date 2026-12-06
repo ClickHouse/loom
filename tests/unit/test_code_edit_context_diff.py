@@ -149,6 +149,7 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     skipped = ["docs/a.md", "docs/b.mdx", "web/a.html", "notes.txt", "deploy/values.yaml"]
     skipped += ["vendor/lib/x.go", "web/app.min.js"]  # files the ingest's denylist refuses
     read = ["pkg/a/x.py", "cmake/x.cmake", "CMakeLists.txt", "web/a.ts", template]
+    read += ["web/api.generated.ts"]  # refused only as generated: the ingest declares it
     names = changed_line_names("".join(changed(p) for p in skipped + read))
     repo = EditRepo([GET_IN_X], langs={template: lang})
     assert asyncio.run(h._source_lines(repo, "o", "n", names)) == [f"{p}:3" for p in read]
