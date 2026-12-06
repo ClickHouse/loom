@@ -134,9 +134,8 @@ MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's cap
 # The changed files the brief's impact read seeds from.
 # not a setting: CodeImpactInput.files' max_length
 IMPACT_SEED_FILES = 50
-# The rows of code.test_gate the tests to run first are picked from, and the changed
-# paths it reads.
-# not a setting: CodeTestGateInput.limit's maximum, and the gate's own path cut
+# The rows of code.test_gate the tests to run first are picked from.
+# not a setting: CodeTestGateInput.limit's maximum
 GATE_ROWS = 200
 # The paths section stores the first this many changed paths as rows (impact's
 # `paths_seen` cut); `rows_total` counts them all, and its verdict and causes read all.

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
@@ -616,6 +617,16 @@ class _Calls:
                 "must_run_total": 1,
                 "tests_unnamed": 6,
                 "tests_capped": False,
+                # as the gate reads them: the files sent, then the files the diff changes
+                # on its new side (a deleted file has none)
+                "changed_files": list(
+                    dict.fromkeys(
+                        [
+                            *body["files"],
+                            *re.findall(r"^\+\+\+ b/(\S+)$", body["diff"], flags=re.M),
+                        ]
+                    )
+                )[:200],
             }
         if op == "code.test_home":
             return {
@@ -1116,19 +1127,29 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     body = next(b for op, b in calls.calls if op == "code.test_gate")
     assert body["diff"] == diff and body["limit"] == 200
     assert "cut" not in out["rows"][0]
-    # a changed file past the gate's file cap and outside the diff, a diff past its cap and
-    # a gate that held more rows than it returned each say the counts are of a cut read
+    # a changed file the gate did not read (past its file cap and outside the diff, a file
+    # the diff deletes there, or past the 200 paths it reads), a diff past its cap, a gate that cut its own walk and
+    # one that held more rows than it returned each say the counts are of a cut read
     wide = [f"tests/unit/test_{i}.py" for i in range(51)]
+    gone = "--- a/src/a.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
     long_diff = diff + "+" * rb.MAX_DIFF_CHARS
-    for kw in ({"paths": wide, "diff": diff}, {"paths": [], "diff": long_diff}):
+    many = [f"tests/unit/test_{i}.py" for i in range(201)]
+    every = "".join(f"--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-a\n+b\n" for p in many)
+    for kw in (
+        {"paths": wide, "diff": diff},
+        {"paths": many, "diff": every},
+        {"paths": [*wide[:50], "src/a.py"], "diff": diff + gone},
+        {"paths": [], "diff": long_diff},
+    ):
         sec = await review_brief_build._tests_section(calls, inp, [], [], [], **kw)
         assert sec["rows"][0]["cut"] is True
+    for extra in ({"tests_capped": True}, {"causes": ["truncated"]}):
 
-    async def capped(op: str, body: dict[str, Any]) -> dict[str, Any]:
-        return {**await calls(op, body), "tests_capped": True}
+        async def answer(op: str, body: dict[str, Any], extra: dict[str, Any] = extra) -> Any:
+            return {**await calls(op, body), **extra}
 
-    sec = await review_brief_build._tests_section(capped, inp, [], [], [], paths=[], diff=diff)
-    assert sec["rows"][0]["cut"] is True
+        sec = await review_brief_build._tests_section(answer, inp, [], [], [], paths=[], diff=diff)
+        assert sec["rows"][0]["cut"] is True
     # a file past the cap whose hunks the diff carries is read
     covered = await review_brief_build._tests_section(
         calls, inp, [], [], [], paths=[*wide[:50], "tests/unit/test_x.py"], diff=diff

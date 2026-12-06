@@ -64,7 +64,11 @@ from server.code.app.index.review_brief import (
 )
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
-from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
+from server.code.domain.index.epistemic import (
+    CAUSE_NEW_SIDE_FAILED,
+    CAUSE_TRUNCATED,
+    CAUSE_UNMAPPED,
+)
 from server.code.domain.index.test_gate import is_test_path, run_first
 from server.observability import degradations
 
@@ -814,11 +818,12 @@ async def _tests_section(
                     "next_free_stateless_number": int(res.get("next_free_stateless_number") or 0),
                 }
             )
-    # the advice rows say nothing of what the claims read: a section of the home alone is
-    # exact, one of the tests to run first alone is not
+    # the tests to run first say nothing of what the claims read: a section of the home
+    # alone is exact, one of the tests to run first alone is not
     claims = [r for r in rows if r.get("kind") in ("symbol", "setting")]
-    others = [r for r in rows if r.get("kind") != "run_first"]
-    if others and all(r.get("epistemic") == "exact" for r in claims):
+    if any(r.get("kind") != "run_first" for r in rows) and all(
+        r.get("epistemic") == "exact" for r in claims
+    ):
         epistemic = "exact"
     out = section(
         SERVED,
@@ -868,14 +873,12 @@ async def _run_first_row(
         must_run_total=int(gate.get("must_run_total") or 0),
         tests_unnamed=int(gate.get("tests_unnamed") or 0),
     )
-    # the gate read a cut change (a changed file in neither the files it was sent nor the
-    # diff it read, or past the 200 changed paths it reads), or held more rows than it
-    # returned: the counts are of what it read
-    read = {*paths[:IMPACT_SEED_FILES], *parse_diff(diff[:MAX_DIFF_CHARS]).paths}
+    # the gate read a cut change (a changed file it did not read), cut its own walk or
+    # coverage read, or held more rows than it returned: the counts are of what it read
     cut = (
-        bool(set(paths) - read)
-        or len(read) > GATE_ROWS
+        bool(set(paths) - set(gate.get("changed_files") or []))
         or len(diff) > MAX_DIFF_CHARS
+        or CAUSE_TRUNCATED in (gate.get("causes") or [])
         or bool(gate.get("tests_capped"))
     )
     return {"kind": "run_first", **picked, **({"cut": True} if cut else {})}, []
