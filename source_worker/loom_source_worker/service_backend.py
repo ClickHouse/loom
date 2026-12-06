@@ -25,6 +25,7 @@ import httpx
 from ._startup import read_file, read_token, unique_pairs
 from ._syntax import https_origin
 from .mapping import canonical
+from .readers.sitemap import SitemapSite
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader
 
@@ -55,6 +56,11 @@ class Upstream:
         self._client = httpx.AsyncClient(
             base_url=origin, transport=transport, follow_redirects=False, trust_env=False
         )
+
+    @property
+    def sends_credential(self) -> bool:
+        """Whether the profile names a credential file."""
+        return self._credential_file is not None
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -118,7 +124,7 @@ class ProfileReader(Protocol):
 # raises `ValueError` for a profile it does not admit.
 ReaderClass = Callable[[Profile], ProfileReader]
 # The readers a service runs, by the name a profile and an assignment give them.
-READERS: dict[str, ReaderClass] = {}
+READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite}
 
 
 def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:

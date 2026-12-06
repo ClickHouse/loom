@@ -1,0 +1,118 @@
+"""`to_markdown`: what of an HTML page is its text."""
+
+from __future__ import annotations
+
+from loom_source_worker.readers.html_text import to_markdown
+
+_PAGE = """<!DOCTYPE html>
+<html>
+<head>
+  <title>  Install the
+    agent </title>
+  <style>main { color: red; }</style>
+  <script>window.tracker = "head script";</script>
+</head>
+<body>
+  <header><h1>Site banner</h1></header>
+  <nav><ul><li><a href="/">Home menu entry</a></li></ul></nav>
+  <main>
+    <h1>Install the agent</h1>
+    <p>Download the <a href="/files/agent.tar.gz">release archive</a> &amp; unpack it.</p>
+    <script>document.write("inline script")</script>
+    <aside>Related reading box</aside>
+    <h2>Steps</h2>
+    <ul>
+      <li>Open a shell</li>
+      <li>Run the installer
+        <ol><li>as root</li><li>with <code>--yes</code></li></ol>
+      </li>
+    </ul>
+    <pre><code>agent install \\
+  --yes
+
+agent status</code></pre>
+    <table>
+      <tr><th>Flag</th><th>Meaning</th></tr>
+      <tr><td>--yes</td><td>No prompt</td></tr>
+    </table>
+    <form action="/search"><label>Search the docs</label><input name="q"></form>
+  </main>
+  <footer>Copyright footer line</footer>
+</body>
+</html>"""
+
+
+def test_navigation_scripts_and_forms_leave_no_text() -> None:
+    """Fails when the text of a script, a style, a navigation block, a page header or
+    footer, an aside or a form reaches the page's text, or a link's address does."""
+    title, text = to_markdown(_PAGE)
+
+    assert title == "Install the agent"
+    for dropped in (
+        "head script",
+        "inline script",
+        "color: red",
+        "Home menu entry",
+        "Site banner",
+        "Related reading box",
+        "Search the docs",
+        "Copyright footer line",
+        "/files/agent.tar.gz",
+    ):
+        assert dropped not in text
+    # An element the page never closes drops what follows it, and nothing before it.
+    assert to_markdown("<body><p>Kept line</p><nav>menu <p>lost line</p></body>").text == (
+        "Kept line"
+    )
+
+
+def test_headings_lists_code_and_tables_survive() -> None:
+    """Fails when a heading loses its level, a list its items or their order, a code
+    block its line breaks and indentation, a table its rows, or a link its text."""
+    assert to_markdown(_PAGE).text == "\n".join(
+        [
+            "# Install the agent",
+            "",
+            "Download the release archive & unpack it.",
+            "",
+            "## Steps",
+            "",
+            "- Open a shell",
+            "- Run the installer",
+            "  1. as root",
+            "  2. with --yes",
+            "",
+            "```",
+            "agent install \\",
+            "  --yes",
+            "",
+            "agent status",
+            "```",
+            "",
+            "Flag | Meaning",
+            "--yes | No prompt",
+        ]
+    )
+    # A fence is longer than any run of backticks in the code it holds.
+    fenced = to_markdown("<pre>```\nnested\n```</pre>").text
+    assert fenced == "````\n```\nnested\n```\n````"
+
+
+def test_a_page_without_main_falls_back_to_body() -> None:
+    """Fails when a page with no `<main>` loses its text, when `<article>` is not
+    preferred to the body around it, or when text outside `<main>` is kept beside it."""
+    plain = "<html><head><title>Notes</title></head><body><h1>Notes</h1><p>Body text.</p>"
+    assert to_markdown(plain) == ("Notes", "# Notes\n\nBody text.")
+
+    article = (
+        "<body><div>Cookie banner</div>"
+        "<article><h2>First post</h2><p>One.</p></article>"
+        "<article><h2>Second post</h2><p>Two.</p></article>"
+        "<div>Share buttons</div></body>"
+    )
+    assert to_markdown(article).text == "## First post\n\nOne.\n\n## Second post\n\nTwo."
+
+    both = "<body><p>Outside.</p><main><p>Inside.</p><article><p>Nested.</p></article></main>"
+    assert to_markdown(both).text == "Inside.\n\nNested."
+    # A page that names no title has none, and a fragment with no body is all text.
+    assert to_markdown("<p>Only a fragment.</p>") == ("", "Only a fragment.")
