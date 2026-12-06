@@ -799,11 +799,11 @@ async def _parse_post_image(
     names: set[str] = set()
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
     timed_out = failed = oversized = 0
-    placed = _placed_paths(ov.diff)
+    placed = functools.cache(lambda: _placed_paths(ov.diff))  # parsed for an over-cap file
     calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:
         source, over_cap = await _capped_read(read, p)
-        oversized += over_cap and p in placed
+        oversized += over_cap and p in placed()
         if source is None:
             continue
         digest = _digest(source)

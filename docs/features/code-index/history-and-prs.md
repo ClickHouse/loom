@@ -264,9 +264,9 @@ values are tried in this order:
     `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and
     `overlay:partial` for one that did not read every changed file (its parse time was
     spent, or a parse could not run here), whose parse of a file raised or ran past its
-    limits, that left a changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES`
-    unparsed, or that parsed another head than the one the brief's diff is read at (a push
-    between the two reads, `head moved` in `overlay_note`);
+    limits, that left unparsed a changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES`
+    whose added lines the brief places, or that parsed another head than the one the
+    brief's diff is read at (a push between the two reads, `head moved` in `overlay_note`);
   - `brief:v<n>` for a brief stored at an older payload version, built by rules that
     have changed since, when the read cannot rebuild it (see below).
 - `no_source_change`: every changed path is a test, a document, configuration, a file
