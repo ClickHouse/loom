@@ -2426,3 +2426,26 @@ def test_a_location_rows_ids_are_walked_from_its_location():
         picked = lead.lead_definition(rows)
         assert picked is not None and "location" not in picked
         assert callers(picked, None)["symbol_id"] == rows[0]["symbol_id"]
+
+
+def test_a_location_that_now_holds_another_definition_answers_no_callers(monkeypatch) -> None:
+    """The callers leg asks a row by its location; a file re-read in between can put
+    another definition there, whose callers are not the picked row's."""
+    rows = [
+        {
+            "qualified_name": "A::f",
+            "path": "src/a.cpp",
+            "start_line": 3,
+            "end_line": 9,
+            "symbol_id": "c1",
+            "tier_ids": ["c1", "p1"],
+            "extent_commit": "head",
+        }
+    ]
+    moved = _Ops(**{"code.callers": lambda q: CodeCallersOutput(edges=[], seed_symbols=["B::g"])})
+    entries, _ = _run_leads(monkeypatch, moved, rows=rows)
+    assert moved.queries["code.callers"].name == "src/a.cpp:3"
+    assert entries[0]["callers"] == {"unread": "unresolved"}
+    same = _Ops(**{"code.callers": lambda q: CodeCallersOutput(edges=[], seed_symbols=["A::f"])})
+    entries, _ = _run_leads(monkeypatch, same, rows=rows)
+    assert entries[0]["callers"] != {"unread": "unresolved"}

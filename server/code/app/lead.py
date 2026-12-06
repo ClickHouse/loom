@@ -557,6 +557,10 @@ async def _leg(
     # callers, untested), so its answer is not shown.
     if claim.refused:
         return {"unread": "busy"}
+    if d.get("location") and set(getattr(out, "seed_symbols", [])) - {d["symbol"]}:
+        # the file was re-read between the two reads: its location holds another
+        # definition now, whose answer is not this one's
+        return {"unread": "unresolved"}
     view = None
     if pin is not None and pin.past:
         files, merges = await asyncio.gather(

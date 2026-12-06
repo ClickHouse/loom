@@ -187,9 +187,7 @@ async def _dispatch_seeds(
         #    relationships). When present they are authoritative and the
         #    hierarchy walk below is skipped for this seed.
         try:
-            # every id the seed's walk seeds: an overload row of `definitions_at_head`
-            # carries its file's compiler ids, which hold the compiler tier's `overrides`
-            # edges
+            # an overload's lent compiler ids hold the compiler tier's overrides edges
             ids = walk_ids(s)
             ov = await repo.edges_for_symbols(
                 org, ns, ids, direction="callees", edge_kinds=["overrides"], limit=10 * len(ids)

@@ -314,7 +314,7 @@ def test_a_stale_compiler_row_of_another_scope_lends_nothing_to_a_new_one(new, s
     the new one keeps its own name and ids."""
     rows = [
         _scoped("p1", new, "treesitter", 10, 20, "new"),
-        _scoped("c1", stale, "scip", 10, 18, "old"),
+        _scoped("c1", stale, "scip", 10, 10, "old"),
     ]
 
     class _Rows:
@@ -749,7 +749,7 @@ def test_a_static_functions_compiler_row_scoped_by_its_file_joins_its_parser_twi
     (`src/jobs.cc::DB::flush`); the parser names it `DB::flush`."""
     rows = [
         {**_scoped("p1", "DB::flush", "treesitter", 10, 20, "new"), "path": "src/jobs.cc"},
-        {**_scoped("c1", "src/jobs.cc::DB::flush", "scip", 10, 18, "old"), "path": "src/jobs.cc"},
+        {**_scoped("c1", "src/jobs.cc::DB::flush", "scip", 10, 10, "old"), "path": "src/jobs.cc"},
     ]
 
     class _Rows:
