@@ -56,8 +56,10 @@
 //
 // A program has no first run the session knows where a call names it before
 // the first run that is noted (`names`): the name is a word of the call's
-// text, or the last part of a path there, and no program of a run noted from
-// that call. Every call is read for its names, whether or not its runs are.
+// text, the last part of a path there, or what follows the first `m` of a
+// word of one dash and letters (`python -mmypy`), and no program of a run
+// noted from that call. Every call is read for its names, whether or not its
+// runs are.
 // The run may have been in a shape this does not read, with the flag. Such a
 // program is not counted.
 //
@@ -163,6 +165,8 @@ const INTERPRETER = /^(?:python|pypy)(?:\d(?:\.\d+)?)?$/;
 const OPENER = /(?<!<)<<(?!<)(-?)[ \t]*([^\s;&|<>()]*)/g;
 // The word of a here-document this reads, without its quotes.
 const BODY_WORD = /^[A-Za-z_][\w.-]*$/;
+// The option letters a module can follow in one word: `-mmypy`, `-Bmmypy`.
+const MODULE_OPTION = /^-[A-Za-z]*?m/;
 // The one operand of a `cd` whose folder is read.
 const PLAIN_PATH = /^[\w./][\w./+@-]*$/;
 const MAX_CALL = 64 * 1024;
@@ -287,8 +291,7 @@ function runOf(all) {
  *  run after a `cd` names the folder it changed to as `dir`, as the call
  *  wrote it. */
 export function runs(command) {
-  const joined = String(command || "").replace(/\\\n/g, "");
-  const text = joined.length <= MAX_CALL ? withoutBodies(joined) : null;
+  const text = withoutBodies(String(command || "").replace(/\\\n/g, ""));
   const commands = text === null ? null : simpleCommands(withoutComments(text.replace(NO_FILE_REDIRECT, " ")));
   const found = [];
   let dir = "";
@@ -317,11 +320,12 @@ export function runs(command) {
  *  a word of letters, digits and `_+-`, alone or as the last part of a path,
  *  that could be a counted program. The text is cut at every other
  *  character, so a name in quotes, in a substitution, after a wrapper or in
- *  a here-document's body is one too. */
+ *  a here-document's body is one too. So is the module an interpreter is
+ *  given in the word of its `-m` (`MODULE_OPTION`). */
 export function names(command) {
   const found = new Map();
   for (const word of String(command || "").split(/[^\w.+/-]+/)) {
-    const name = word.slice(word.lastIndexOf("/") + 1);
+    const name = word.slice(word.lastIndexOf("/") + 1).replace(MODULE_OPTION, "");
     if (counted(name)) found.set(name, (found.get(name) || 0) + 1);
   }
   return found;
@@ -337,7 +341,7 @@ const hidden = (program, flag) => `flag:${digest([program, flag])}`;
 const HIDDEN = /^flag:[0-9a-f]{12}$/;
 
 /** `state` after a shell call whose runs to note are `found` (`runs`) and
- *  whose text holds the names `held` (`names`), or `state` itself for no
+ *  whose text holds the names `nameCounts` (`names`), or `state` itself for no
  *  change. A program with no run yet that the call names more often than
  *  `found` runs it has no first run the session knows: its name is kept, and
  *  no run of it is noted from then on. A program's first `MAX_RUNS` runs and
@@ -346,11 +350,11 @@ const HIDDEN = /^flag:[0-9a-f]{12}$/;
  *  that stands where it is not counted as added has no hash. A run's hashes
  *  are of its folder (`at`, the two parts `place` gives) and its words: the
  *  same words in another folder are another command. */
-export function noted(state, found, held) {
+export function noted(state, found, nameCounts) {
   const programs = { ...state.programs };
   const named = new Set(state.named);
   const before = named.size;
-  for (const [name, times] of held) {
+  for (const [name, times] of nameCounts) {
     const ran = found.filter((run) => run.program === name).length;
     if (!programs[name] && times > ran && named.size < MAX_NAMES) named.add(digest([name]));
   }
@@ -545,20 +549,20 @@ export function revised(counts, pairs) {
       ran: add(pair.ran, true),
     };
   });
-  const held = (program, flag) =>
+  const inRow = (program, flag) =>
     pairs.some((pair) => pair.program === program && [flag, hidden(program, flag)].includes(pair.flag));
   const spent = (pair) => pair.converged === 1 || (pair.ran >= MAX_RAN && !handed(next).includes(pair));
   // The place a full row gives a new pair, -1 for none.
-  const place = () =>
+  const freeSlot = () =>
     next.reduce(
       (top, pair, at) =>
-        spent(pair) && held(pair.program, pair.flag) && (top < 0 || pair.ran > next[top].ran) ? at : top,
+        spent(pair) && inRow(pair.program, pair.flag) && (top < 0 || pair.ran > next[top].ran) ? at : top,
       -1,
     );
   for (const [program, seen] of Object.entries(counts)) {
     for (const flag of Object.keys(seen)) {
-      if (seen[flag] !== "converged" || held(program, flag)) continue;
-      const at = next.length < MAX_PAIRS ? next.length : place();
+      if (seen[flag] !== "converged" || inRow(program, flag)) continue;
+      const at = next.length < MAX_PAIRS ? next.length : freeSlot();
       if (at < 0) continue;
       next[at] = { program, flag, converged: 1, first: 0, ran: 1 };
       changed = true;

@@ -195,8 +195,6 @@ test("a call that holds a shape the reader does not know is not read at all", ()
   ]) {
     assert.deepEqual(runs(`mytool a; ${rest}\nmytool z`), [], rest);
   }
-  // A call over 64 KiB.
-  assert.deepEqual(runs(`mytool a # ${"x".repeat(64 * 1024)}`), []);
 });
 
 test("a refused program is never a run", () => {
@@ -587,6 +585,9 @@ test("a program a command names before its first noted run is not counted", () =
     `bash -c "mypy ${FLAG} src"`,
     `cat <<EOF | sh\nmypy ${FLAG} src\nEOF`,
     `python -W error -m mypy ${FLAG} src`,
+    // The module in the word of the interpreter's `-m`, alone or after other option letters.
+    `python -mmypy ${FLAG} src`,
+    `python3 -Bmmypy ${FLAG} src`,
     // A run in a folder this does not follow, and a name that is no run at all.
     `cd ~/other; mypy ${FLAG} src`,
     "pip install mypy",
@@ -622,6 +623,17 @@ test("the names of a call are its words and the last parts of its paths that cou
     ],
   );
   assert.deepEqual([...names("ls -la src/ t.py 123 --pretty")], []);
+  // A word of one dash and letters names what follows its first `m`.
+  assert.deepEqual(
+    [...names("python -mmypy t.py; python3 -Bmpylint t.py; mytool --mypy -m")],
+    [
+      ["python", 1],
+      ["mypy", 1],
+      ["python3", 1],
+      ["pylint", 1],
+      ["mytool", 1],
+    ],
+  );
 });
 
 test("a flag with a value, a short flag, a script, a refused flag and a refused program are never counted", () => {

@@ -1757,9 +1757,9 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     (`unquotedText` in lib/shell-command.mjs), a parenthesis or a brace
     outside quotes, or a `|` at a line's end, whose pipeline goes on in the
     next line (`OPEN_PIPE`). Nor is one with a simple command that starts
-    with a shell keyword (`KEYWORDS`), one with a here-document whose word
-    is not a plain word, alone or in one pair of quotes, or whose body has
-    no end line, or one over 64 KiB.
+    with a shell keyword (`KEYWORDS`), or one with a here-document whose
+    word is not a plain word, alone or in one pair of quotes, or whose body
+    has no end line.
   - **A run.** The lines of a here-document's body and comments are left
     out. A run is a simple command of the call, which is cut at `;`, `&&`,
     `||`, `|` and line ends (`splitOutsideQuotes`). A later stage of a
@@ -1829,7 +1829,9 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     its output in a file, inside a `$(`. So every shell command is read for
     the names it holds, whether or not its runs are read (`names`). A name
     is a word of letters, digits and `_+-`, alone or as the last part of a
-    path, in any place of the command's text. A program is not counted when
+    path, in any place of the command's text. A word of one dash and
+    letters also names what follows its first `m` (`MODULE_OPTION`):
+    `python -mmypy` names `mypy`. A program is not counted when
     a command names it before its first noted run, or names it more often
     than it runs it in the command of that run: a run in a folder outside
     the checkout only names its program. The state holds a hash of each

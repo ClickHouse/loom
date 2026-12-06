@@ -2069,8 +2069,7 @@ read where the call holds one of these:
 - a simple command that starts with `if`, `then`, `else`, `elif`, `fi`, `for`, `while`,
   `until`, `do`, `done`, `case`, `esac`, `select` or `function`;
 - a here-document whose word is not a plain word, alone or in one pair of quotes, or
-  whose body has no end line;
-- more than 64 KiB.
+  whose body has no end line.
 
 In a call that is read:
 
@@ -2210,7 +2209,8 @@ A program is not counted where its first run may be unknown:
   its path, with its output in a file or inside a `$(`. So every shell command is read
   for the names it holds, whether or not its runs are read. A name is a word of letters,
   digits and `_+-`, alone or as the last part of a path, in any place of the command's
-  text: in quotes, in a here-document's body or after another command;
+  text: in quotes, in a here-document's body or after another command. A word of one
+  dash and letters also names what follows its first `m`: `python -mmypy` names `mypy`;
 - a program is not counted when a command names it before its first noted run, or names
   it more often than it runs it in the command of that run. `pip install mypy`,
   `grep -rn Final mypy` and a `mypy` run in a folder outside the checkout each end the
