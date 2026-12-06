@@ -204,6 +204,8 @@ async def _granted(
 
 
 async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
+    if not invite_mail.can_send():
+        return False
     try:
         return await _may_mail(input.org, maker, to) and await invite_mail.send_notice(
             to,
@@ -315,11 +317,9 @@ def _mailbox(email: str) -> str:
 
 
 async def _may_mail(org: str, maker: str, email: str) -> bool:
-    """Whether an invitation or notice may be emailed: the server sends mail, and neither
+    """Whether an invitation or notice may be emailed on a server that sends mail: neither
     the org, the maker (keyed by subject, not by the name the mail shows) nor the mailbox
     is past its limit."""
-    if not invite_mail.can_send():
-        return False
     mailbox = _mailbox(email)
     # A mailbox or org at its limit is refused before the inviter's attempt is counted,
     # and each limit before the next one's is.

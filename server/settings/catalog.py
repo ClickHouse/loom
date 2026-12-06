@@ -506,13 +506,11 @@ class AuthSettings(BaseModel):
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
 
-    # The mail server invitation and notice emails go through:
-    # `smtps://user:password@host:465`, or `smtp://` on 587, which must offer STARTTLS. Empty:
-    # no email, and the inviter passes the link on.
+    # The mail server invitation and notice emails go through: `smtps://user:password@host:465`,
+    # or `smtp://` on 587 with STARTTLS. Empty: no email, and the inviter passes the link on.
     smtp_url: Annotated[str, AfterValidator(_mail_server)] = ""
-    # The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one
-    # ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends
-    # none.
+    # The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one ASCII
+    # address (quote a display name with `,` or `;`), else refused at load. Empty sends none.
     mail_from: Annotated[str, AfterValidator(_one_mailbox)] = ""
     # Seconds one email's whole send may take, at most 30; past it the email is reported not
     # sent (an invitation's link is shown to pass on), inside the dashboard's 60 s request.

@@ -480,10 +480,14 @@ async def test_a_grant_stands_when_its_notice_cannot_be_sent(
 
 @pytest.mark.asyncio
 async def test_a_server_that_sends_no_mail_reads_no_membership(world: World) -> None:
+    """Nor counts a mail limit, for a link or for a grant's notice."""
     world.can_send = False
     out = await invite("robin@example.com")
     assert (out.outcome, out.emailed, out.invite_id in world.invites) == ("invited", False, True)
-    assert world.login_reads == [] and world.mail == []
+    out = await invite("sso@example.com")
+    assert (out.outcome, out.emailed) == ("granted", False)
+    assert world.login_reads == [] and world.mail_asked == []
+    assert world.mail == [] and world.notices == []
 
 
 @pytest.mark.asyncio
@@ -512,15 +516,6 @@ async def test_past_the_mail_limits_the_link_is_still_made_and_not_emailed(world
     assert out.invite_id in world.invites
 
 
-@pytest.mark.asyncio
-async def test_mail_waits_for_the_settings_counting_nothing(
-    auth_attempts: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(invite_mail, "can_send", lambda: False)
-    assert await mod._may_mail("o", "ann", "m@example.com") is False
-    assert auth_attempts.rows == []
-
-
 @pytest.mark.parametrize(
     ("base", "sends"), [("/", False), (" ", False), ("https://loom.example/", True)]
 )
@@ -535,9 +530,8 @@ def test_mail_is_sent_only_with_a_link_to_put_in_it(
 
 @pytest.mark.asyncio
 async def test_mail_stops_at_twenty_an_hour_per_inviter_and_three_a_day_per_address(
-    auth_attempts: Any, monkeypatch: pytest.MonkeyPatch
+    auth_attempts: Any,
 ) -> None:
-    monkeypatch.setattr(invite_mail, "can_send", lambda: True)
     to_one = [await mod._may_mail("o", f"ann-{i}", "m@example.com") for i in range(4)]
     assert to_one == [True, True, True, False]
     by_one = [await mod._may_mail("o", "bea", f"p{i}@example.com") for i in range(21)]
@@ -564,9 +558,8 @@ async def test_mail_stops_at_twenty_an_hour_per_inviter_and_three_a_day_per_addr
 
 @pytest.mark.asyncio
 async def test_mail_stops_at_a_hundred_an_hour_per_org_however_many_inviters_sign_up(
-    auth_attempts: Any, monkeypatch: pytest.MonkeyPatch
+    auth_attempts: Any,
 ) -> None:
-    monkeypatch.setattr(invite_mail, "can_send", lambda: True)
     sent = [await mod._may_mail("o", f"new-{i}", f"p{i}@example.com") for i in range(101)]
     assert sent == [True] * 100 + [False]
     # An org at its limit spends none of an inviter's.

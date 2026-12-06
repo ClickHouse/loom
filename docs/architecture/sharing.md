@@ -243,8 +243,8 @@ password server with sign-up off infers it too, and there a grant by email would
 nobody.
 
 The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set, and
-only to someone in the inviter's org, whatever their domain. An invitation goes to an
-address a password account of the org signs in with (its `contact_email`,
+only to an address an account of the inviter's org signs in with, whatever its domain.
+An invitation goes to a password account's address (its `contact_email`,
 `namespaces.holds_login_email`); a person granted at once by a verified email is sent a
 notice that links to the namespace (`/memories?namespace=…`, or the Library for a
 collection). Any other address gets no email: Loom knows no one there, and the inviter

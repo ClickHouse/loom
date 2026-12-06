@@ -100,8 +100,8 @@ revoked. An admin only by token (a platform admin, or an operator's token) makes
 link: on a password server, `grants.invite` refuses them an email no account has
 verified.
 
-The server emails only people in the org, whatever their domain: the link goes to an
-address a password account of the org signs in with, and a person granted at once by a
+The server emails only an address an account of the org signs in with, whatever its
+domain: the link goes to a password account's address, and a person granted at once by a
 verified email is told where the role is. Anyone else gets no email, and the dashboard
 shows the link for the admin to send. A password account's address is not checked, so
 where sign-up is open, anyone can make an address count by signing up under it; the
