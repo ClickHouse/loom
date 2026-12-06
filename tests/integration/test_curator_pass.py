@@ -29,6 +29,7 @@ for every namespace that is on without it.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from datetime import UTC, datetime
@@ -43,6 +44,7 @@ from server.knowledge.domain.gaps import gap_id, normalize_query
 from server.knowledge.workers import knowledge_gaps
 from server.memory.api.models_curator import CuratorStatusInput
 from server.memory.app import (
+    curator_draft_review,
     curator_gates,
     curator_opinions,
     curator_questions,
@@ -734,7 +736,7 @@ async def test_a_repeated_question_with_a_shared_document_is_draftable(
     assert list(questions["by_hash"].values()) == ["draftable"]
     assert _written(ch_client, org, team) == (0, 0)
     stored = await curator_questions.memory_repo.get_by_key(
-        curator_questions.memory_repo.Identity(org=org.org, namespace=team, agent="-"),
+        curator_questions.memory_repo.Identity(org=org.org, namespace=team, agent=PASS_AGENT),
         curator_questions.draft_key(gap),
         scope=curator_questions.WHOLE_NAMESPACE,
         strong=True,
@@ -796,3 +798,28 @@ async def test_a_question_with_a_definition_draft_is_left_to_it(
 
     questions = await _walked(org, team, gap)
     assert questions["counts"] == {"draftable": 0, "definition_draft_exists": 1}
+
+
+async def test_a_question_whose_accepted_draft_left_only_its_fact_is_already_drafted(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the walk reads the gap's draft key under another identity than the
+    one a promotion writes its fact under: with no candidate row, the fact is the one
+    record of the accepted draft, and the question would be drafted a second time."""
+    team = await org.namespace("assist")
+    await _document(org, team, "kb://refunds.md", ANSWERS)
+    gap = await _asked(org, team, monkeypatch)
+    # The write a promotion sends for a draft of the gap, and no candidate row.
+    draft = {
+        "candidate_id": str(uuid.uuid4()),
+        "memory_key": curator_questions.draft_key(gap),
+        "proposed_value": json.dumps("Annual plans are refunded within thirty days."),
+        "evidence": json.dumps({"kind": "document", "key": "kb://refunds.md"}),
+    }
+    write = curator_draft_review.fact(org.org, team, draft)
+    assert (write.agent, write.user_id, write.session_id) == (PASS_AGENT, "-", "-")
+    await org.call("memory.set", **write.model_dump(exclude_unset=True, exclude={"org"}))
+    assert _written(ch_client, org, team) == (1, 0)
+
+    questions = await _walked(org, team, gap)
+    assert questions["counts"] == {"draftable": 0, "already_drafted": 1}

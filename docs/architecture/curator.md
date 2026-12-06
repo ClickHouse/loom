@@ -408,7 +408,7 @@ The walk reads the mode and the pass's 120 s before each question. A mode that i
 
 #### The draft key
 
-The draft key of a gap is `curator/gap/<k>`, where `k` is the first 12 hex digits of a hash of the gap's id, keyed with the deployment's root secret under a label of its own. A gap's id is derived from its question, and a key must not reveal the question. The walk reads the key under the namespace's shared identity (agent, user and session `-`), as of every write that landed.
+The draft key of a gap is `curator/gap/<k>`, where `k` is the first 12 hex digits of a hash of the gap's id, keyed with the deployment's root secret under a label of its own. A gap's id is derived from its question, and a key must not reveal the question. The walk reads the key under the curator's namespace-wide identity `(org, namespace, loom-curator, -, -)`, the one [a promotion writes](#the-fact), as of every write that landed.
 
 ### The pass row
 

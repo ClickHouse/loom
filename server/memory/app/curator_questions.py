@@ -145,8 +145,9 @@ async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
     kind = CURATOR_DRAFT_KIND
     if await definition_drafts.already_claimed(org, namespace, kind, gap.gap_id):
         return codes.QUESTION_ALREADY_DRAFTED
+    # The identity a promotion writes the fact under (`curator_draft_review.fact`).
     stored = await memory_repo.get_by_key(
-        memory_repo.Identity(org=org, namespace=namespace, agent="-"),
+        memory_repo.Identity(org=org, namespace=namespace, agent=PASS_AGENT),
         draft_key(gap.gap_id),
         scope=WHOLE_NAMESPACE,
         fresh=True,
