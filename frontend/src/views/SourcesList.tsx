@@ -293,8 +293,8 @@ function ScopedSourcesList({
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
     // The server serves only removal for a worker source; the dashboard offers none. An
-    // assigned one is changed and removed where it was assigned, never here: a writer of
-    // its namespace may only ask for its next turn.
+    // assigned one is changed where it was assigned, never here: a writer of its
+    // namespace may ask for its next turn, and the subject that assigned it may retire it.
     const assigned = isAssignedSource(s);
     if (isWorkerSource(s) && !assigned) return [];
     const connected = s.credential_mode === "connected";
@@ -315,10 +315,15 @@ function ScopedSourcesList({
         reason: item.reason ?? (expired ? "Sign in again to use this." : null),
       }));
     if (assigned) {
-      if (closed || !(manageable || connectedManageable)) return [];
       // A request starts no turn on a source whose access the provider withdrew.
       const withdrawn = "Access was withdrawn at the provider. Assign the source again to sync it.";
-      return disable([{ ...sync, reason: s.sync.status === "revoked" ? withdrawn : null }]);
+      const asks = !closed && (manageable || connectedManageable);
+      // The server takes an assigned source's removal only from the subject that assigned it.
+      const removes = !!subject && s.managed_by === subject;
+      return disable([
+        ...(asks ? [{ ...sync, reason: s.sync.status === "revoked" ? withdrawn : null }] : []),
+        ...(removes ? [retire] : []),
+      ]);
     }
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
@@ -563,6 +568,7 @@ function ScopedSourcesList({
               name={acting.source.name}
               enabled={state.kind === "ready" && state.enabled}
               access={acting.source.access}
+              assigned={isAssignedSource(acting.source)}
               onOpenChange={close}
               onRetired={reload}
             />

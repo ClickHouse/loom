@@ -639,6 +639,39 @@ describe("RetireSourceDialog", () => {
     return onRetired;
   }
 
+  it.each([
+    { pending: 0, said: "Retired design-docs; its copies are removed" },
+    { pending: 1, said: "Retired design-docs; 1 copy is still being removed" },
+    { pending: 40, said: "Retired design-docs; 40 copies are still being removed" },
+  ])("retires an assigned source with its copies, $pending left", async ({ pending, said }) => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: pending });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        assigned
+        onRetired={onRetired}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then.",
+      ),
+    ).toBeInTheDocument();
+    // The copies always go: there is nothing to choose.
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", true);
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(said);
+  });
+
   it.each([true, false])("explains mandatory mirrored-copy retirement with sync enabled=%s", async (enabled) => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: 0 });
     const onRetired = renderRetire(enabled, vi.fn(), "mirrored");

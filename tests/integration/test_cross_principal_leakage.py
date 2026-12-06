@@ -108,12 +108,13 @@ _SKIP_OPS = {
     "knowledge.source.rotate",
     "knowledge.source.remove",
     "knowledge.source.sync_now",
-    # ADMIN on the worker subject's own namespace; its gate is driven as tenant B in
-    # test_a_viewer_of_another_namespace_sees_no_assigned_source.
+    # ADMIN on the namespace the source is assigned in; its gate is driven as tenant B
+    # in test_a_viewer_of_another_namespace_sees_no_assigned_source.
     "knowledge.source.worker_assign",
     # Writes: a claim is answered by assignment alone, a commit needs the writer role
     # and then the assignment; their gates are driven in
-    # tests/integration/test_source_worker_turn_ch.py.
+    # tests/integration/test_source_worker_turn_ch.py, and as tenant B in
+    # test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy.
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
@@ -2953,6 +2954,134 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
     # The refused assignments changed nothing.
     after = _post(control_plane_url, reader, "knowledge.source.inspect", named)
     assert after.status_code == 200 and after.json()["managed_by"] == f"host-{nonce}"
+
+
+def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
+    control_plane_url, seed, tokens, mint_test_token, worker_source_org
+) -> None:
+    """A source a service account syncs into a shared namespace, and the copy its turn
+    uploaded, are shown to the readers of that namespace and to nobody else. Tenant B's
+    viewer, writer and admin and a principal of another org get the gate's refusal for
+    `list`, `inspect`, a search, a read and the turn's ops on namespace A, find nothing
+    of it in their own namespace, and are answered a claim as a subject with no source
+    is: the org-wide claim answers only rows that name the caller's own subject."""
+    import hashlib
+
+    worker_source_org(seed.org)
+    nonce = _canary()
+    service, name = f"sa:leak-sync-{nonce[-6:]}", f"s{nonce[-12:]}"
+    at = {"org": seed.org, "namespace": seed.ns_a}
+    named = {**at, "name": name}
+    host = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a], roles=["admin"], subject=f"host-{nonce}"
+    )
+    made = _post(
+        control_plane_url,
+        host,
+        "knowledge.source.worker_assign",
+        {
+            **named,
+            "worker_subject": service,
+            "reader": "pages",
+            "ref": "docs-1",
+            "generation": 1,
+            "profile_digest": "ab" * 32,
+            "selection": "selected",
+            "items": [{"id": f"page-{nonce}"}],
+        },
+    )
+    assert made.status_code == 200, made.text[:300]
+    worker = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a], roles=["writer"], subject=service
+    )
+    poll = {"org": seed.org, "readers": ["pages"], "profile_digests": ["ab" * 32]}
+    turn = _post(control_plane_url, worker, "knowledge.source.worker.claim", poll)
+    assert turn.status_code == 200 and turn.json()["status"] == "claimed", turn.text[:300]
+    mine = {**named, "claim": turn.json()["claim"]}
+    text = f"The {nonce} ledger is kept in the north vault."
+    put = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.put",
+        {
+            **mine,
+            "document_id": f"page-{nonce}",
+            "revision": "r1",
+            "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "title": f"Ledger {nonce}",
+            "mime_type": "text/plain",
+            "payload": text,
+        },
+    )
+    assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
+    uri = put.json()["source_uri"]
+    done = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.commit",
+        {**mine, "seq": 1, "done": True, "listing": "complete", "counts": {"listed": 1}},
+    )
+    assert done.status_code == 200, done.text[:300]
+
+    # Positive control: a reader of the namespace is shown the source and finds the copy.
+    reader = mint_test_token(org=seed.org, namespaces=[seed.ns_a], roles=["viewer"], subject="rita")
+    search = {"query": f"{nonce} ledger north vault", "top_k": 5}
+    shown = _post(control_plane_url, reader, "knowledge.source.list", at)
+    assert shown.status_code == 200 and nonce in shown.text, shown.text[:300]
+    found = _post(control_plane_url, reader, "knowledge.search", {**at, **search})
+    assert found.status_code == 200, found.text[:300]
+    assert uri in [h["source_uri"] for h in found.json()["results"]]
+
+    secrets = (nonce, name, service, uri)
+    none = _post(
+        control_plane_url,
+        mint_test_token(org=seed.org, namespaces=[seed.ns_b], roles=["writer"], subject="sa:x"),
+        "knowledge.source.worker.claim",
+        poll,
+    )
+    assert none.status_code == 200 and none.json()["status"] == "none", none.text[:300]
+    for who in ("b_viewer", "b_writer", "b_admin", "other_org"):
+        for op, body in (
+            ("knowledge.source.list", at),
+            ("knowledge.source.inspect", named),
+            ("knowledge.search", {**at, **search}),
+            ("knowledge.get", {**at, "source_uri": uri}),
+            ("knowledge.source.worker.stored", mine),
+            ("knowledge.source.worker.commit", {**mine, "seq": 2}),
+        ):
+            r = _post(control_plane_url, tokens[who], op, body)
+            assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
+            # The body echoes the namespace the caller named; nothing of the row.
+            assert not any(s in r.text for s in secrets), f"{who} {op}"
+        # A claim names no namespace: the caller's own subject names no source, and the
+        # answer is the one any subject with no source gets.
+        org = seed.org if who != "other_org" else f"{seed.org}-other"
+        r = _post(
+            control_plane_url, tokens[who], "knowledge.source.worker.claim", {**poll, "org": org}
+        )
+        if who == "b_viewer":
+            assert r.status_code == 403, r.text[:200]  # the op's role
+        else:
+            assert (r.status_code, r.json()) == (none.status_code, none.json()), who
+        assert not any(s in r.text for s in secrets), who
+        # Its own namespace lists and finds nothing of it.
+        if who != "other_org":
+            own = {"org": seed.org, "namespace": seed.ns_b}
+            for op, body in (
+                ("knowledge.source.list", own),
+                ("knowledge.search", {**own, **search}),
+            ):
+                r = _post(control_plane_url, tokens[who], op, body)
+                assert r.status_code == 200, f"{who} {op}: {r.text[:200]}"
+                assert not any(s in r.text for s in secrets), f"{who} {op}"
+    # A writer of namespace A who is not the worker subject is offered nothing either:
+    # the assignment is the grant, never the role.
+    r = _post(control_plane_url, tokens["a_writer"], "knowledge.source.worker.claim", poll)
+    assert (r.status_code, r.json()) == (none.status_code, none.json())
+    # The source and its copy are as they were.
+    after = _post(control_plane_url, reader, "knowledge.source.inspect", named)
+    assert after.status_code == 200 and after.json()["managed_by"] == f"host-{nonce}"
+    assert after.json()["sync"]["status"] == "ok"
 
 
 def test_a_draft_skill_is_read_only_by_the_writers_of_its_namespace(

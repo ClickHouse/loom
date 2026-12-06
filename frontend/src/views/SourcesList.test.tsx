@@ -346,6 +346,72 @@ describe("SourcesList", () => {
     expect(items[0]).not.toHaveAttribute("aria-disabled");
   });
 
+  it("offers Retire on a service account's source to the subject that assigned it", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const assigned = {
+      ...LISTED.sources[0]!,
+      kind: "mcp",
+      credential_mode: "worker",
+      items: [{ id: "space-1" }],
+      worker_subject: "sa:docs-sync",
+    };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...assigned, name: "handbook", managed_by: "alice" },
+        { ...assigned, name: "wiki", managed_by: "bob" },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    // One sentence, whoever syncs and whoever manages: a service account and a person here.
+    const row = (await screen.findByRole("button", { name: "handbook" })).closest("li")!;
+    expect(row).toHaveTextContent("Synced by sa:docs-sync. Managed by alice.");
+    // The server takes its removal only from the subject that assigned it.
+    await userEvent.click(screen.getByRole("button", { name: "Actions for wiki" }));
+    const theirs = await screen.findByRole("menu", { name: "Actions for wiki" });
+    expect(
+      within(theirs)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Sync now"]);
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("button", { name: "Actions for handbook" }));
+    const mine = await screen.findByRole("menu", { name: "Actions for handbook" });
+    expect(
+      within(mine)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Sync now", "Retire"]);
+    // Its copies always go with it: the dialog says so and offers no choice.
+    await userEvent.click(within(mine).getByRole("menuitem", { name: "Retire" }));
+    expect(await screen.findByText(/removes the copies it wrote/)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  });
+
+  it("offers the subject that assigned a source its Retire where it cannot ask for a sync", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["viewer"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...LISTED.sources[0]!,
+          kind: "mcp",
+          credential_mode: "worker",
+          worker_subject: "sa:docs-sync",
+          managed_by: "alice",
+        },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Retire"]);
+  });
+
   it("says what a blocked assigned source waits for, and why a withdrawn one cannot be synced", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     const assigned = {
