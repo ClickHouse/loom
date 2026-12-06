@@ -341,7 +341,7 @@ def run_first(
     else:
         note = "no test is tied to the change itself"
     if leads:
-        note += f"; {leads} lead(s) left out: code.test_gate lists or counts them"
+        note += f"; {leads} other test file(s) left out: code.test_gate lists or counts them"
     return {
         "tests": [
             {

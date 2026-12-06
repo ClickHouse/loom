@@ -866,7 +866,7 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     }
     assert (first["must_run_left_out"], first["leads_left_out"]) == (0, 9)
     assert first["note"] == (
-        "1 test(s) tied to the change; 9 lead(s) left out: code.test_gate lists or counts them"
+        "1 test(s) tied to the change; 9 other test file(s) left out: code.test_gate lists or counts them"
     )
     gate_body = next(b for op, b in calls.calls if op == "code.test_gate")
     # read from the merge commit, which the index holds, as impact reads it
@@ -1286,7 +1286,7 @@ async def test_a_gate_that_names_no_test_but_counts_cut_leads_gives_a_row_of_the
         _answering(tests=[], tests_total=0, must_run_total=0, tests_unnamed=7)
     )
     assert row["tests"] == [] and row["leads_left_out"] == 7
-    assert row["note"].startswith("no test is tied to the change itself; 7 lead(s)")
+    assert row["note"].startswith("no test is tied to the change itself; 7 other test file(s)")
 
 
 @pytest.mark.asyncio

@@ -120,6 +120,15 @@ async def test_a_call_the_compiler_gives_to_a_destructor_is_the_test_bodys(intel
             _at(_edge("d1", "sA", "Parts_x_Test::~Parts_x_Test", "src/tests/gtest_parts.cpp"), 14),
             _at(_edge("d2", "sA", "Env::~Env", "src/tests/gtest_env.cpp"), 33),
             _at(_edge("d3", "sA", "Bare_y_Test::~Bare_y_Test", "src/tests/gtest_bare.cpp"), 9),
+            _at(
+                _edge(
+                    "d4",
+                    "sA",
+                    "Pool_TearDown_Test::~Pool_TearDown_Test",
+                    "src/tests/gtest_pool.cpp",
+                ),
+                5,
+            ),
         ]
     }
     repo.parser = [
@@ -128,6 +137,8 @@ async def test_a_call_the_compiler_gives_to_a_destructor_is_the_test_bodys(intel
         _parser("p3", "Env::reset", "src/tests/gtest_env.cpp", 37, 40, "function"),
         # a file the parser tier holds, though no row of it holds the call's line
         _parser("p4", "Bare::~Bare", "src/tests/gtest_bare.cpp", 20, 25, "function"),
+        # a test named as a teardown hook is a test
+        _parser("p5", "Pool::TearDown", "src/tests/gtest_pool.cpp", 3, 9, "test"),
     ]
     out = await _gate(intel, repo, diff=_DIFF, depth=1)
     rows = {t["test_path"]: t for t in out.tests}
@@ -138,10 +149,17 @@ async def test_a_call_the_compiler_gives_to_a_destructor_is_the_test_bodys(intel
     assert rows["src/tests/gtest_env.cpp"]["must_run"] is False
     assert rows["src/tests/gtest_bare.cpp"]["must_run"] is True
     assert rows["src/tests/gtest_bare.cpp"]["evidence"].startswith("Bare_y_Test::~Bare_y_Test ")
-    assert out.must_run_total == 2
+    assert rows["src/tests/gtest_pool.cpp"]["must_run"] is True
+    assert rows["src/tests/gtest_pool.cpp"]["evidence"].startswith("Pool::TearDown ")
+    assert out.must_run_total == 3
     # one read of the parser tier, for the files of the nodes named as a teardown
     assert repo.parser_reads == [
-        ["src/tests/gtest_bare.cpp", "src/tests/gtest_env.cpp", "src/tests/gtest_parts.cpp"]
+        [
+            "src/tests/gtest_bare.cpp",
+            "src/tests/gtest_env.cpp",
+            "src/tests/gtest_parts.cpp",
+            "src/tests/gtest_pool.cpp",
+        ]
     ]
 
 
