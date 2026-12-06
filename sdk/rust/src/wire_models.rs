@@ -28246,6 +28246,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents: Vec<KnowledgeSourceDocument>,
     #[serde(default = "default_knowledge_source_inspect_output_access_rule")]
     pub access_rule: Option<KnowledgeSourceAccessRule>,
+    #[serde(default = "default_knowledge_source_inspect_output_permission_evidence")]
+    pub permission_evidence: String,
     #[serde(default = "default_knowledge_source_inspect_output_worker_subject")]
     pub worker_subject: String,
     #[serde(default = "default_knowledge_source_inspect_output_reader")]
@@ -28597,6 +28599,8 @@ pub struct PushStatusOutput {
     pub channels: Integer,
     #[serde(default = "default_push_status_output_expires_at")]
     pub expires_at: f64,
+    #[serde(default = "default_push_status_output_last_delivery_at")]
+    pub last_delivery_at: String,
 }
 impl std::fmt::Debug for PushStatusOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -28610,6 +28614,7 @@ impl std::fmt::Debug for PushStatusOutput {
             .field("challenge_fingerprint", &self.challenge_fingerprint)
             .field("channels", &self.channels)
             .field("expires_at", &self.expires_at)
+            .field("last_delivery_at", &self.last_delivery_at)
             .finish_non_exhaustive()
     }
 }
@@ -42810,6 +42815,10 @@ pub struct MemoryProposal {
     pub advice_reasons: Vec<ProposalAdviceReason>,
     #[serde(default = "default_memory_proposal_checks")]
     pub checks: Option<ProposalChecks>,
+    #[serde(default = "default_memory_proposal_copied_from")]
+    pub copied_from: String,
+    #[serde(default = "default_memory_proposal_copy_rule")]
+    pub copy_rule: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45977,6 +45986,8 @@ pub struct SearchTraceLogRow {
 #[non_exhaustive]
 pub struct SearchTraceLogOutput {
     pub rows: Vec<SearchTraceLogRow>,
+    #[serde(default = "default_search_trace_log_output_empty_reason")]
+    pub empty_reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71001,6 +71012,9 @@ fn default_knowledge_source_inspect_output_documents() -> Vec<KnowledgeSourceDoc
 fn default_knowledge_source_inspect_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_permission_evidence() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_worker_subject() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -71141,6 +71155,9 @@ fn default_push_status_output_channels() -> Integer {
 }
 fn default_push_status_output_expires_at() -> f64 {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_push_status_output_last_delivery_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_remove_output_documents_pending() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -72896,6 +72913,12 @@ fn default_memory_proposal_advice_reasons() -> Vec<ProposalAdviceReason> {
 fn default_memory_proposal_checks() -> Option<ProposalChecks> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_proposal_copied_from() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_proposal_copy_rule() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -73150,6 +73173,9 @@ fn default_memory_search_trace_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_search_trace_log_row_operation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_search_trace_log_output_empty_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_set_from_messages_output_written() -> Vec<BulkSetResult> {

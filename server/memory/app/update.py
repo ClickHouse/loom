@@ -47,6 +47,7 @@ from server.memory.app.projection_errors import ProjectionScope
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.domain import lock as _lock
+from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import is_embedded
@@ -613,6 +614,15 @@ def _authorship(existing: MemoryRow, pipeline: bool) -> dict[str, str]:
     return {"actor": str(existing.actor or ""), "source_class": str(source_class or "")}
 
 
+def _revised_trace(existing: MemoryRow, new_value: Any) -> dict[str, str]:
+    """The `source_trace` of a revision that holds another text than `existing`: the
+    row's, less a copy rule's marker, which says the rule's run wrote the text. A
+    revision that keeps the text carries the row's trace, as the builder does."""
+    if new_value == existing.value:
+        return {}
+    return {"source_trace": copied_trace(existing.source_trace)}
+
+
 def _refuse_stood_behind(head: MemoryRow) -> None:
     """A pipeline's revision is refused over the head read under the key's lock when
     someone stands behind its text or the row is not `active`. Pinning, memory.verify
@@ -1066,6 +1076,7 @@ async def _write_revision(
         updated_at=memory_repo.written_now(),
         run_id=revision_run_id,
         **_authorship(existing, pipeline),
+        **_revised_trace(existing, new_value),
         tombstoned_at=None,
         char_limit=input.char_limit,
         content_sha256=new_sha,

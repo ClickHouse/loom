@@ -1057,5 +1057,9 @@ class _SearchTraceLogRow(BaseModel):
 
 class SearchTraceLogOutput(BaseModel):
     # Recorded searches, newest first. A non-admin sees only its own principal's rows;
-    # empty when trace logging is off.
+    # rows recorded while the log was on are served after it is turned off.
     rows: list[_SearchTraceLogRow]
+    # Why `rows` is empty: `log_off` (this deployment does not record searches),
+    # `own_rows_only` (you are not an admin of the namespace, so only your own searches
+    # are listed), or empty. A plain string, so a later reason is not a wire break.
+    empty_reason: str = ""

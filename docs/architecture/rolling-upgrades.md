@@ -1554,12 +1554,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     leaves the marker for N's worker, which clears it once the request is gone. N-1's
     `knowledge.source.sync_now` answers without `starts_after`, which a client reads as
     empty, and its `/v1/admin/workers.status` rows carry no `max_pass_seconds`, where the
-    dashboard keeps three intervals as the bound. A namespace erasure of either build
+    dashboard keeps three intervals as the bound. A verified change notification writes
+    the same marker on N, and N keeps two more keys in the sync state,
+    `push_delivered_at` and `request_idle_at`. N-1 reads neither and keeps both: its
+    request writes merge into the state they read and its turn rewrites that state. A
+    notification that lands on an N-1 replica records its request with no marker, a turn
+    N-1 runs does not renew a request asked for again while it ran and does not move
+    `request_idle_at`, whose older value only ages, and N-1's push status answers without
+    `last_delivery_at`, which a client reads as empty. Each costs latency up to the next
+    pass, never a sync. A namespace erasure of either build
     purges the markers with the table's other rows. A rollback leaves markers no build
     reads; they cost nothing and N settles them when it serves again. No gate holds the
-    rollout. `tests/unit/test_knowledge_source_requests.py` and
-    `tests/unit/test_knowledge_source_sync.py` check N's side, and the mixed-version gate
-    does not check this rule.
+    rollout. `tests/unit/test_knowledge_source_requests.py`,
+    `tests/unit/test_knowledge_source_sync.py` and `tests/unit/test_source_push.py` check
+    N's side, and the mixed-version gate does not check this rule.
 
 97. **Team worker sources** (`knowledge_source_worker_team_reads_enabled`, no migration):
     with the setting on, N registers a `live` worker source with the
@@ -1605,6 +1613,49 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     writes nothing, so a rollback leaves nothing behind. No gate holds the rollout.
     `tests/unit/test_context_pack_skills.py` and `tests/unit/test_skill_listing.py`
     check N's side, and the mixed-version gate does not check this rule.
+
+99. **An MCP worker copy's `synced_from` keys** (no migration): N's copy turn writes
+    `source_document_id` and `source_link` in a copy's metadata, and N's search reads them
+    for a hit's `synced_from`. N decides from the stored row whether a copy has them, so a
+    copy N-1 writes or rewrites without them reads `synced_from: null` until N's next turn
+    of its source, which reads it through the worker once more and writes it with the keys.
+    A snapshot copy whose resource changed upstream since it was copied takes the current
+    text on that read, and its copy time moves. N-1's search serves `null` for every MCP
+    worker copy. That rewrite chunks and embeds each such copy again and spends the pass's
+    document bound, so a source with more such copies than the bound takes several passes
+    and its turns mark `pass bound reached` (shown as Incomplete) meanwhile. N also records
+    `refused_at` on the entry of a copy whose rewrite the store refused, or whose read for
+    the keys the worker answered `unsupported`, and `retry_at` on one whose read for the
+    keys timed out (tried again half the stale window later), so the copy goes back to its
+    access checks meanwhile. N-1 ignores both but keeps them in the entry. N honours
+    `refused_at` only while it is newer than `copied_at`, so a copy N-1 rewrote without the
+    keys after the refusal is read again on N's next turn, not a full interval later; a
+    `retry_at` holds until it passes, whatever N-1 does meanwhile. N-1 sets `copied_at`
+    after every read of a stored copy, a refused or skipped write included, so in the mixed
+    window N can serve a `synced_at` newer than the copy's text, until N's next write of
+    that copy. A rollback leaves the keys, `refused_at` and `retry_at` in place, and N-1
+    reads none of them. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
+    and `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the
+    mixed-version gate does not check this rule.
+
+100. **A Worklist card in a saved Ask AI chat** (browser storage, no migration): the
+     dashboard keeps a signed-in person's chats, with the cards read in them, in the
+     browser's storage for 30 days from their last use, and every tab the browser has on
+     the deployment reads them, whichever build's bundle the tab runs. N's panel reads
+     `namespace.worklist` into a card and saves it with its chat. N-1's bundle knows no
+     such card: a tab on it that shows the chat (chosen under **History**, or open there
+     when a tab on N adds the card) looks the card's operation up in a role table that
+     does not hold it. Where the dashboard has read the person's role on the namespace,
+     that fails while the card is drawn and the tab shows the dashboard's error page;
+     **Reload** there starts with no chat open, and every other chat opens. With a `roles`
+     claim that reaches admin, or a role the dashboard cannot read, the card is drawn
+     under the title "Inventory" without the rows it read, and its **Read again** reads
+     nothing. This lasts for a tab on N-1's bundle during the rollout, and for every tab
+     after a rollback, until the chat is deleted under **History** (**Delete** in its
+     row's menu, which does not open it) or its 30 days end. N cannot change what N-1's
+     bundle does with a card it does not know. No gate holds the rollout.
+     `frontend/src/views/assistant/cards/WorklistCard.test.tsx` checks N's card, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

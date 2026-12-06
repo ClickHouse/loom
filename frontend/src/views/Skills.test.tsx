@@ -1045,6 +1045,40 @@ describe("Skills", () => {
     expect(params.get("revision")).toBe("3");
   });
 
+  // Fails if a draft that waits opens anywhere but Changes at its revision for a caller who
+  // decides on it, if the role read is the header's namespace's and not the row's, or if a
+  // writer's row, or a row with no draft, names the tab.
+  it("opens a waiting draft on Changes for an administrator of the row's namespace", async () => {
+    const elsewhere: SkillRow = {
+      ...TEAM[1],
+      open_draft: {
+        revision: 1,
+        content_sha256: "e".repeat(64),
+        author: "human:carol",
+        saved_at: "2026-01-01 00:00:00",
+      },
+    };
+    const served: SkillRow = { ...TEAM[1], name: "release-checks", state: "published", published_revision: 1 };
+    listed([TEAM[0], elsewhere, served]);
+    // The header's namespace is `ns`, where the caller writes; they administer `other`.
+    grants([grant("ns", "writer"), grant("other", "admin")]);
+    const opened = async (name: string) => {
+      cleanup();
+      at("/skills");
+      render(<Skills />);
+      await userEvent.click(await screen.findByRole("button", { name }));
+      return Object.fromEntries(new URLSearchParams(window.location.search));
+    };
+    expect(await opened("oncall-handover")).toMatchObject({
+      skill: "other/oncall-handover",
+      revision: "1",
+      tab: "changes",
+    });
+    // A writer decides on no draft, and a skill with no draft has none to review.
+    expect(await opened("deploy-notes")).not.toHaveProperty("tab");
+    expect(await opened("release-checks")).not.toHaveProperty("tab");
+  });
+
   /** Revision 2 of `ns/deploy-notes`, the published one, with every file's text. */
   const SERVED: SkillDetail = {
     ...DRAFT,

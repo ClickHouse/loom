@@ -331,7 +331,10 @@ copies and never deletes one.
 
 Every copy a rule proposed carries the origin `copy_rule:<rule_id>@<revision>` in
 `source_trace`, which only the server writes: a request whose `source_trace` starts with
-`copy_rule:` is refused. To remove the copies one revision made, an administrator deletes
+`copy_rule:` is refused. A copy keeps the origin until a member writes at its key:
+`memory.set` stores its caller's trace in its place, and `memory.update` drops it when it
+stores other text. Such a copy, and a row restored from a snapshot, are the destination's
+own and carry no origin. To remove the copies one revision made, an administrator deletes
 by that origin. The call previews by default and deletes with `dry_run:=false`:
 
 ```console
@@ -605,7 +608,9 @@ the operation and role that settle one (`settle_op`, `settle_role`). An item nam
 row by its key, id, version and identity columns, with `source_class`, `sensitivity` and
 `updated_at`, and never carries its value. Under every kind it also carries who verified
 the row and when (`verified_by`, `verified_at`): empty and null when nobody did. A key
-with several live copies lists each copy.
+with several live copies lists each copy. In the dashboard, the Ask AI panel's starter
+"What waits for a decision here?" shows the answer as its
+[Worklist card](dashboard.md#ask-ai).
 
 An admin settles a conflict or a proposal. A writer settles a stale verification with
 [`memory.verify`](memory/history-and-provenance.md#attestation-memoryverify): verifying

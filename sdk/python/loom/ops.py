@@ -12820,7 +12820,7 @@ class SearchHit(TypedDict, total=False):
 
 
 class SyncedFrom(TypedDict, total=False):
-    "Where the copy a hit reads came from: a document a source's worker uploaded."
+    "Where a hit's copy came from: an assigned source's upload or an MCP worker copy."
 
     name: NotRequired[str]
     title: NotRequired[str]
@@ -12980,6 +12980,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     sync: NotRequired["KnowledgeSourceSync"]
     documents: NotRequired[list["KnowledgeSourceDocument"]]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
+    permission_evidence: NotRequired[str]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
     managed_by: NotRequired[str]
@@ -13177,6 +13178,7 @@ class PushStatusOutput(TypedDict, total=False):
     verification_token: NotRequired[str]
     channels: NotRequired[int]
     expires_at: NotRequired[float]
+    last_delivery_at: NotRequired[str]
 
 
 class KnowledgeSourcePushConfirmInput(TypedDict, total=False):
@@ -17337,6 +17339,8 @@ class MemoryProposal(TypedDict, total=False):
     advice: NotRequired[Literal["", "accept", "reject"]]
     advice_reasons: NotRequired[list["ProposalAdviceReason"]]
     checks: NotRequired[Optional["ProposalChecks"]]
+    copied_from: NotRequired[str]
+    copy_rule: NotRequired[str]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -18283,6 +18287,7 @@ class MemorySearchTraceLogBody(TypedDict, total=False):
 
 class MemorySearchTraceLogOutput(TypedDict, total=False):
     rows: Required[list["SearchTraceLogRow"]]
+    empty_reason: NotRequired[str]
 
 
 class SearchTraceLogRow(TypedDict, total=False):

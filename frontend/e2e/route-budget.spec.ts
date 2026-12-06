@@ -11,10 +11,10 @@ test.beforeAll(({ browser }, testInfo) => warmUp(browser, testInfo));
 
 const LCP_BUDGET_MS = 2000;
 const LONG_TASK_BUDGET_MS = 1500;
-// Every route reads at most 12 times, the sidebar's Auto-resolved audit.list included
-// (Settings, Conversations, Tasks, Review queue and Usage). The budget is that ceiling
-// plus one read of headroom, so a second new read on any route fails here.
-const CALL_BUDGET = 13;
+// The most a route reads is 14 times, the sidebar's Auto-resolved probe and its count of the
+// skill drafts that wait included: Library, Review queue, Guardrails and Usage read that
+// many. The budget is that ceiling, so one more read on any of those routes fails here.
+const CALL_BUDGET = 14;
 
 // A read a route makes exactly once on load: none means the page did not read what it
 // shows, and a second is a duplicate read.

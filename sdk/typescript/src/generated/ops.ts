@@ -4846,6 +4846,7 @@ export interface KnowledgeSourceInspectOutput {
   sync?: KnowledgeSourceSync;
   documents?: KnowledgeSourceDocument[];
   access_rule?: KnowledgeSourceAccessRule | null;
+  permission_evidence?: string;
   worker_subject?: string;
   reader?: string;
   managed_by?: string;
@@ -4974,6 +4975,8 @@ export interface PushStatusOutput {
   verification_token?: string;
   channels?: number;
   expires_at?: number;
+  /** When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty  */
+  last_delivery_at?: string;
 }
 
 export interface KnowledgeSourcePushConfirmInput {
@@ -7946,6 +7949,8 @@ export interface MemoryProposal {
   advice?: "" | "accept" | "reject";
   advice_reasons?: ProposalAdviceReason[];
   checks?: ProposalChecks | null;
+  copied_from?: string;
+  copy_rule?: string;
 }
 
 export interface ProposalAdviceReason {
@@ -8535,6 +8540,7 @@ export interface SearchTraceLogRow {
 
 export interface MemorySearchTraceLogOutput {
   rows: SearchTraceLogRow[];
+  empty_reason?: string;
 }
 
 export interface Message {

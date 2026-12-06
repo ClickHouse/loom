@@ -715,6 +715,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
 | `documents` | `list[KnowledgeSourceDocument]` | The source's live documents, most recently ingested first, at most 200. |
 | `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
+| `permission_evidence` | `str` | To a connected source's owner whose standing holds, whether the read check holds a current listing of the provider's permissions: `fresh`, `stale` (none, so nobody reads the copies) or `unknown` (it could not be read); '' to anyone else. |
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
@@ -801,6 +802,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `verification_token` | `str` |  |
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
+| `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
 
 ## `knowledge.source.push_confirm`
 
@@ -829,6 +831,7 @@ Activate the exact pending setup.
 | `verification_token` | `str` |  |
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
+| `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
 
 ## `knowledge.source.push_status`
 
@@ -855,6 +858,7 @@ Read push setup as a namespace admin.
 | `verification_token` | `str` |  |
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
+| `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
 
 ## `knowledge.source.remove`
 
