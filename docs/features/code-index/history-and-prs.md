@@ -304,9 +304,10 @@ names `code.review_brief: stale_brief_served` with the reason. That happens when
 - the host has no mirror of the repository;
 - an open PR's brief is found by its number on a merged read;
 - the build raised, found nothing, was not stored, or was stored under another merge
-  commit the mirror names for the PR. The stored row then records the version that
-  tried and the cause, and a later read by a build of the same or a lower version
-  serves it without a build.
+  commit the mirror names for the PR (`rebuild failed`, after the build's own notes in
+  `degraded`). The stored row then records the version that tried and those notes, and
+  a later read by a build of the same or a lower version serves it, with the same
+  notes, without a build.
 
 A brief stored at a newer version than the serving build's, during a rolling upgrade,
 is served as it is.

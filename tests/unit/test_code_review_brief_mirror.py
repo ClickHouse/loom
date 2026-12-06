@@ -622,6 +622,9 @@ def demo(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     return wired
 
 
+STALE = f"code.review_brief: stale_brief_served ({h.REBUILD_FAILED})"
+
+
 async def _stale_row(state: dict[str, Any], **extra: Any) -> dict[str, Any]:
     """The stored row of the PR's brief as an older build wrote it: payload version 2."""
     out = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=42, tier="full"))
@@ -711,7 +714,7 @@ async def test_a_read_that_may_not_store_or_has_no_mirror_serves_the_stale_brief
 
 
 def _diff_fails(monkeypatch: pytest.MonkeyPatch) -> str:
-    """Make the mirror's diff reads fail; the notes a build then records, as one cause."""
+    """Make the mirror's diff reads fail; the notes a build then records."""
     import server.code.app.index.gitrepo as gitrepo_mod
 
     async def _run(git_dir: str, *args: str, **kw: Any) -> str:
@@ -720,7 +723,7 @@ def _diff_fails(monkeypatch: pytest.MonkeyPatch) -> str:
         raise RuntimeError("git diff failed")
 
     monkeypatch.setattr(gitrepo_mod, "run", _run)
-    return "git_mirror: diff_unread (RuntimeError); git_mirror: drift_unread (RuntimeError)"
+    return ["git_mirror: diff_unread (RuntimeError)", "git_mirror: drift_unread (RuntimeError)"]
 
 
 @pytest.mark.asyncio
@@ -732,23 +735,23 @@ async def test_a_rebuild_that_is_not_stored_is_tried_once_per_version(
     version builds nothing; a newer build's version tries again."""
     repo = demo["repo"]
     repo.stored = stale = await _stale_row(demo)
-    cause = _diff_fails(monkeypatch)
+    built = _diff_fails(monkeypatch)
     out, notes = await _read()
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-    assert notes == [f"code.review_brief: stale_brief_served ({cause})"]
+    assert notes == [*built, STALE]
     assert len(demo["mirror"]) == 1
     [(_table, [row])] = repo.inserted
     assert json.loads(row["payload"]) == {
         **json.loads(stale["payload"]),
         h.REBUILT_FOR: rb.PAYLOAD_VERSION,
-        h.REBUILD_CAUSE: cause,
+        h.REBUILD_NOTES: built,
     }
     # one above the row it replaces, so a rebuild stored by another replica still wins
     assert row["version"] == stale["version"] + 1
     repo.stored = row
     again, notes = await _read()
     assert again.source == "precomputed" and again.sections == out.sections
-    assert notes == [f"code.review_brief: stale_brief_served ({cause})"]
+    assert notes == [*built, STALE]
     assert len(demo["mirror"]) == 1 and len(repo.inserted) == 1
 
     monkeypatch.setattr(rb, "PAYLOAD_VERSION", rb.PAYLOAD_VERSION + 1)
@@ -760,14 +763,17 @@ async def test_a_rebuild_that_is_not_stored_is_tried_once_per_version(
 async def test_a_failed_rebuild_writes_nothing_over_a_newer_or_a_deleted_row(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Read again after the build: a brief another replica stored meanwhile is served, and
-    a row deleted meanwhile is not brought back."""
+    """Read again after the build: a brief another replica stored meanwhile is served, a
+    marker a build of this or a newer version wrote meanwhile is kept, and a row deleted
+    meanwhile is not brought back."""
     repo = demo["repo"]
     stale = await _stale_row(demo)
     fresh_payload = {**json.loads(stale["payload"]), "v": rb.PAYLOAD_VERSION}
     fresh = {**stale, "payload": json.dumps(fresh_payload)}
-    cause = _diff_fails(monkeypatch)
-    for after, served in ((fresh, "fresh"), (None, "stale")):
+    newer = {h.REBUILT_FOR: rb.PAYLOAD_VERSION + 1, h.REBUILD_NOTES: ["git_mirror: x"]}
+    marked = {**stale, "payload": json.dumps({**json.loads(stale["payload"]), **newer})}
+    built = _diff_fails(monkeypatch)
+    for after, served in ((fresh, "fresh"), (marked, "marked"), (None, "stale")):
         reads = iter([stale, after])
 
         async def _point_read(
@@ -780,8 +786,10 @@ async def test_a_failed_rebuild_writes_nothing_over_a_newer_or_a_deleted_row(
         assert out.source == "precomputed" and repo.inserted == []
         if served == "fresh":
             assert notes == [] and "brief:v2" not in out.verdict_causes
+        elif served == "marked":
+            assert notes == ["git_mirror: x", STALE]
         else:
-            assert notes == [f"code.review_brief: stale_brief_served ({cause})"]
+            assert notes == [*built, STALE]
             assert "brief:v2" in out.verdict_causes
 
 
@@ -798,8 +806,7 @@ async def test_a_rebuild_whose_ledger_read_raises_serves_the_stored_brief(
     monkeypatch.setattr(repo, "pr_merge_facts", _ledger_down)
     out, notes = await _read()
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-    [note] = notes
-    assert note.startswith("code.review_brief: stale_brief_served (code.review_brief: brief_")
+    assert notes == ["code.review_brief: brief_missing (TimeoutError)", STALE]
     [(_table, [row])] = repo.inserted
     assert json.loads(row["payload"])[h.REBUILT_FOR] == rb.PAYLOAD_VERSION
 
@@ -810,7 +817,7 @@ async def test_a_marker_that_cannot_be_written_serves_the_stored_brief_and_tries
 ) -> None:
     repo = demo["repo"]
     repo.stored = await _stale_row(demo)
-    cause = _diff_fails(monkeypatch)
+    built = _diff_fails(monkeypatch)
 
     async def _store_down(table: str, rows: list[dict[str, Any]]) -> None:
         raise TimeoutError("insert timed out")
@@ -819,7 +826,7 @@ async def test_a_marker_that_cannot_be_written_serves_the_stored_brief_and_tries
     for builds in (1, 2):
         out, notes = await _read()
         assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-        assert notes == [f"code.review_brief: stale_brief_served ({cause})"]
+        assert notes == [*built, STALE]
         assert len(demo["mirror"]) == builds  # unmarked, the next read builds again
 
 
@@ -840,7 +847,7 @@ async def test_a_rebuild_the_mirror_places_at_another_merge_commit_marks_the_sta
     monkeypatch.setattr(review_brief_sources, "mirror_merge_facts", _moved)
     out, notes = await _read()
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-    assert notes == [f"code.review_brief: stale_brief_served (built at {other[:12]})"]
+    assert notes == [f"code.review_brief: rebuilt_at_another_commit ({other[:12]})", STALE]
     assert [r["merge_sha"] for _t, [r] in repo.inserted] == [other, DEMO_SHA]
     marker = repo.inserted[1][1][0]
     assert marker["version"] == stale["version"] + 1
@@ -872,13 +879,13 @@ async def test_an_older_build_reads_a_newer_builds_marker_without_building(
     """A row below both builds' versions that the newer build marked: the older build,
     whose version is lower than the marker's, builds nothing either."""
     repo = demo["repo"]
-    marked = {h.REBUILT_FOR: rb.PAYLOAD_VERSION, h.REBUILD_CAUSE: "git_mirror: diff_unread"}
+    marked = {h.REBUILT_FOR: rb.PAYLOAD_VERSION, h.REBUILD_NOTES: ["git_mirror: diff_unread"]}
     repo.stored = await _stale_row(demo, v=rb.PAYLOAD_VERSION - 2, **marked)
     monkeypatch.setattr(rb, "PAYLOAD_VERSION", rb.PAYLOAD_VERSION - 1)
     monkeypatch.setattr(review_brief_build, "PAYLOAD_VERSION", rb.PAYLOAD_VERSION)
     out, notes = await _read()
     assert out.source == "precomputed" and demo["mirror"] == [] and repo.inserted == []
-    assert notes == ["code.review_brief: stale_brief_served (git_mirror: diff_unread)"]
+    assert notes == ["git_mirror: diff_unread", STALE]
 
 
 DEMO_HEAD = "c3" * 20
@@ -923,7 +930,7 @@ async def test_an_open_prs_brief_of_an_older_version_is_rebuilt_at_its_head(
     monkeypatch.setattr(h, "_build_open", _unbuilt)
     out, notes = await _read(open=True)
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-    assert notes == ["code.review_brief: stale_brief_served (missing)"]
+    assert notes == ["code.review_brief: brief_missing", STALE]
     [(_table, [row])] = repo.inserted
     assert (row["pr_number"], row["merge_sha"]) == (42, DEMO_HEAD)
     assert row["built_at"] == repo.stored["built_at"]

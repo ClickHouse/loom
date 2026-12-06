@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from server.code.api.models_conventions import CodeSettingFactsInput
@@ -267,40 +266,48 @@ async def _payload_for(
             if not await _stored_inside_head(repo, org, ns, payload):
                 payload = None  # stored while the head held the merge; it no longer does
 
-    async def build(sha: str) -> tuple[dict[str, Any] | None, Source]:
-        """The brief built afresh at `sha`: the open PR's head, or the merge commit."""
-        if not is_open:
-            return await _build_on_miss(
-                repo, org, ns, pr_number=pr_number, merge_sha=sha, store=store
-            )
-        built = (
-            await _build_open(repo, org, ns, pr_number=pr_number, head_sha=sha, store=store)
-            if sha
-            else None
-        )
-        return built, "built" if built is not None else "missing"
-
     if payload is not None and int(payload.get("v") or 0) < rb.PAYLOAD_VERSION:
-        if bool(payload.get("overlay")) != is_open:
+        if not is_open and payload.get("overlay"):
             # an open PR's brief the merged read found by its number: only the open read
             # builds it
             return _stale_served(payload, "an open PR's brief read as merged")
-        # the stored row's key: a read by merge commit alone names no number
-        pr_number = int(payload.get("pr_number") or pr_number)
         sha = head_sha if is_open else str(payload.get("merge_sha") or "")
-        return await _rebuild(repo, org, ns, payload, sha, store=store, build=build)
+        return await _rebuild(repo, org, ns, payload, sha, is_open=is_open, store=store)
     if payload is not None:
         return payload, "precomputed"
     with code_span("review_brief.build") as sp:
-        payload, source = await build(head_sha if is_open else merge_sha)
+        payload, source = await _build_at(
+            repo,
+            org,
+            ns,
+            is_open=is_open,
+            pr_number=pr_number,
+            sha=head_sha if is_open else merge_sha,
+            store=store,
+        )
         span_attrs(sp, results=int(payload is not None))
     return payload, source
 
 
+async def _build_at(
+    repo: CodeRepo, org: str, ns: str, *, is_open: bool, pr_number: int, sha: str, store: bool
+) -> tuple[dict[str, Any] | None, Source]:
+    """The brief built afresh at `sha`: an open PR's head, or the merge commit."""
+    if not is_open:
+        return await _build_on_miss(repo, org, ns, pr_number=pr_number, merge_sha=sha, store=store)
+    built = (
+        await _build_open(repo, org, ns, pr_number=pr_number, head_sha=sha, store=store)
+        if sha
+        else None
+    )
+    return built, "built" if built is not None else "missing"
+
+
 # What a stored brief of an older payload version records of the one build that tried to
-# replace it: the version that build was of, and why its brief was not stored.
+# replace it: the version that build was of, and the notes of why its brief was not stored.
 REBUILT_FOR = "rebuilt_for"
-REBUILD_CAUSE = "rebuild_cause"
+REBUILD_NOTES = "rebuild_notes"
+REBUILD_FAILED = "rebuild failed"
 
 
 async def _rebuild(
@@ -310,47 +317,54 @@ async def _rebuild(
     stale: dict[str, Any],
     sha: str,
     *,
+    is_open: bool,
     store: bool,
-    build: Callable[[str], Awaitable[tuple[dict[str, Any] | None, Source]]],
 ) -> tuple[dict[str, Any], Source]:
-    """A stored brief of an older payload version, built again at `sha` and stored in its
-    place, at most once per row and version; when it is served instead is in
+    """A stored brief of an older payload version, built again at `sha`, its row's key with
+    its PR number (an open PR's head, or the merge commit), and stored in its place, at
+    most once per row and version; when it is served instead is in
     docs/features/code-index/history-and-prs.md."""
     from server.code.domain.index.repos import repo_for_namespace
 
+    pr_number = int(stale.get("pr_number") or 0)
     if int(stale.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION:
-        return _stale_served(stale, str(stale.get(REBUILD_CAUSE) or ""))
+        return _stale_served(stale, REBUILD_FAILED, stale.get(REBUILD_NOTES))
     if not store:
         return _stale_served(stale, "not stored by this read")
     if not await present_dir(repo_for_namespace(org, ns)):
         return _stale_served(stale, "no mirror on this host")
     with code_span("review_brief.rebuild") as sp, degradations.scoped():
         try:
-            fresh, source = await build(sha)
+            fresh, _source = await _build_at(
+                repo, org, ns, is_open=is_open, pr_number=pr_number, sha=sha, store=True
+            )
         except Exception as e:  # noqa: BLE001 — a rebuild that raises serves the stored brief
             logger.warning("code.review_brief: rebuild at %s raised: %s", sha[:12], e)
             degradations.partial("code.review_brief", "brief_missing", e)
-            fresh, source = None, "missing"
-        notes = degradations.current()
+            fresh, _source = None, "missing"
+        if fresh is not None:
+            at = str(fresh.get("head_sha" if is_open else "merge_sha") or "")
+            if at != sha:  # another key than the stored row's
+                degradations.partial("code.review_brief", "rebuilt_at_another_commit", at[:12])
+            elif fresh.get("stored", True):
+                return fresh, _source
+        notes = degradations.current() or [
+            "code.review_brief: " + ("brief_unstored" if fresh is not None else "brief_missing")
+        ]
         span_attrs(sp, results=int(fresh is not None))
-    if fresh is not None:
-        at = str(fresh.get("head_sha" if fresh.get("overlay") else "merge_sha") or "")
-        if at != sha:
-            notes.append(f"built at {at[:12]}")  # another key than the stored row's
-        elif fresh.get("stored", True):
-            return fresh, source
-    cause = "; ".join(notes) or ("unstored" if fresh is not None else "missing")
-    pr_number = int(stale.get("pr_number") or 0)
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:
-            return _stale_served(stale, cause)  # deleted while the build ran
+            return _stale_served(stale, REBUILD_FAILED, notes)  # deleted while the build ran
         latest = json.loads(str(row.get("payload") or "{}"))
         if int(latest.get("v") or 0) >= rb.PAYLOAD_VERSION:
             return latest, "precomputed"  # another replica stored the rebuilt brief
+        if int(latest.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION:
+            # a build of this or a newer version marked it meanwhile
+            return _stale_served(latest, REBUILD_FAILED, latest.get(REBUILD_NOTES))
         stale = latest
         marked = review_brief_build.brief_row(
-            org, ns, {**latest, REBUILT_FOR: rb.PAYLOAD_VERSION, REBUILD_CAUSE: cause}
+            org, ns, {**latest, REBUILT_FOR: rb.PAYLOAD_VERSION, REBUILD_NOTES: notes}
         )
         # The row it replaces keeps its key and build time (an open PR's payload names no
         # merge commit), and its version plus one, below any build's, which is stamped with
@@ -361,10 +375,15 @@ async def _rebuild(
         await repo.insert_rows("code_review_briefs", [marked])
     except Exception as e:  # noqa: BLE001 — unmarked, the next read builds it again
         logger.warning("code.review_brief: rebuild of PR %s not recorded: %s", pr_number, e)
-    return _stale_served(stale, cause)
+    return _stale_served(stale, REBUILD_FAILED, notes)
 
 
-def _stale_served(stale: dict[str, Any], cause: str) -> tuple[dict[str, Any], Source]:
+def _stale_served(
+    stale: dict[str, Any], cause: str, notes: Any = None
+) -> tuple[dict[str, Any], Source]:
+    """The stored brief, served with why it was not rebuilt and the notes of the build that
+    tried, each listed as it was."""
+    degradations.restore(list(notes or []))
     degradations.partial("code.review_brief", "stale_brief_served", cause)
     return stale, "precomputed"
 
