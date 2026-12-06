@@ -1713,7 +1713,7 @@ describe("the review's suite checks", () => {
           memory_key: P.memory_key,
           decided: false,
           status: "proposed",
-          reason: "suite finance (revision 5) is required: 1 case(s) failed for this content",
+          reason: "suite finance (revision 5) is required: 1 case failed for this content",
           code: "checks_required",
           memory_id: P.memory_id,
         },
@@ -1727,6 +1727,26 @@ describe("the review's suite checks", () => {
     await userEvent.click(accept);
     await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.decideProposals).mock.calls[0][2]).toBe("accept");
+  });
+
+  it("a review that draws no panel is not held by what the review before it read", async () => {
+    // Fails when the failed checks one review read under a required suite keep Accept
+    // unavailable in the next review, of the same text under a key no suite covers.
+    vi.mocked(readSuiteResults).mockResolvedValueOnce(REQUIRED);
+    const uncovered: MemoryProposal = { ...SECOND, content_sha256: P.content_sha256 };
+    await show([HELD, uncovered]);
+    const first = await open();
+    const held = within(first).getByRole("button", { name: "Accept reviewed fact" });
+    await waitFor(() => expect(held).toHaveAttribute("aria-disabled", "true"));
+    await userEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const second = await open(uncovered.memory_key);
+    expect(within(second).queryByRole("region", { name: "Suite checks" })).toBeNull();
+    const accept = within(second).getByRole("button", { name: "Accept reviewed fact" });
+    expect(accept).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(accept);
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.decideProposals).mock.calls[0].slice(1, 3)).toEqual([[uncovered.memory_key], "accept"]);
   });
 
   it("are not read for a proposal the review could not show", async () => {

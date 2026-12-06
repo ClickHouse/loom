@@ -156,6 +156,9 @@ export function ProposalsPanel() {
     focusPanel.current = fromAddress;
     setNotice(null);
     setReason("");
+    // What the review before this one read holds no accept here: this review's own panel
+    // reports again when it is drawn.
+    setChecksRead(null);
     setReview({ proposal });
     setViewParam("key", proposal.memory_key);
     const read = await readProposal(scope, proposal);

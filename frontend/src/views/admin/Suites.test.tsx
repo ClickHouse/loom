@@ -1223,6 +1223,30 @@ describe("Suites", () => {
     expect(screen.getByRole("switch", { name: "Require passing results to accept a proposal" })).not.toBeChecked();
   });
 
+  // Fails if a server that ignored `required: false` is said to hold no proposal, or the
+  // page shows the suite as no longer required.
+  it("says the suite is still required when the server did not turn the requirement off", async () => {
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, required: true });
+    // A server a release behind: no `required` in the answer.
+    vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
+    const user = userEvent.setup();
+    await openSuite(user);
+    const toggle = screen.getByRole("switch", { name: "Require passing results to accept a proposal" });
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    // The read after the publish answers the requirement that is still stored.
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, revision: 4, required: true });
+    await publishNow(user, "Publish (1)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(publishSuite).mock.calls[0][3]).toMatchObject({ required: false });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "This server did not turn the requirement off: it runs a release that does not read it. The suite is still required, and a server on the newer release still holds proposals on these keys. Turn it off again once the server is upgraded.",
+    );
+    expect(alert).not.toHaveTextContent("needs no results");
+    expect(screen.getByRole("switch", { name: "Require passing results to accept a proposal" })).toBeChecked();
+  });
+
   // Fails if a draft is sent before Publish, goes out under another id, stays listed as a
   // draft once it is one of the cases, or can be given another id (its origin follows it).
   it("Add to suite adds the draft as an unpublished case under its id", async () => {

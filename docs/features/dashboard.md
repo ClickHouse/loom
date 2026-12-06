@@ -985,7 +985,7 @@ one of those changes: under it the page says **Holds proposals on these keys. A 
 write, a definition draft approved in the review queue and a promotion are not
 checked.**, the confirmation of a publish that changes it adds that proposals on these
 keys wait for new results, and after the publish the page says when a server a release
-behind did not take the requirement. After **Publish**:
+behind did not turn the requirement on, or off. After **Publish**:
 
 - When the suite was published after the page read it, nothing is written. The page reads
   the newer revision, applies the unpublished changes to it, names the cases changed on

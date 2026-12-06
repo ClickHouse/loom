@@ -384,8 +384,8 @@ function SuitePage({ name }: { name: string }) {
   const [gone, setGone] = useState(false);
   // Why the last Publish wrote nothing, in the server's words.
   const [refusal, setRefusal] = useState<string | null>(null);
-  // The last Publish sent a requirement and the answer does not hold it.
-  const [untaken, setUntaken] = useState(false);
+  // The requirement the last Publish sent, when the answer does not hold it.
+  const [untaken, setUntaken] = useState<boolean | null>(null);
   // The case form holds text that is not one of the changes yet.
   const [drafting, setDrafting] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -433,7 +433,7 @@ function SuitePage({ name }: { name: string }) {
     if (!detail || !next) return;
     setBusy(true);
     setRefusal(null);
-    setUntaken(false);
+    setUntaken(null);
     try {
       const answer = await publishSuite(identity, name, detail.revision, next);
       if (answer.conflict) {
@@ -457,7 +457,7 @@ function SuitePage({ name }: { name: string }) {
         setMoved(null);
         setChanges(NO_CHANGES);
         // A server a release behind ignores the requirement and answers without one.
-        setUntaken(next.required !== undefined && answer.required !== next.required);
+        setUntaken(next.required !== undefined && answer.required !== next.required ? next.required : null);
         // What was sent is the suite now, with the requirement the answer holds; the read
         // after it brings who wrote it and when.
         const required = answer.required ?? detail.required;
@@ -557,12 +557,16 @@ function SuitePage({ name }: { name: string }) {
           text={`Couldn't publish, and your changes are kept. ${refusal}`}
         />
       )}
-      {detail && untaken && (
+      {detail && untaken !== null && (
         <Alert
           role="alert"
           state="warning"
           className="mb-3"
-          text="This server did not take the requirement: it runs a release that does not check a required suite. Accepting a proposal on these keys needs no results. Turn it on again once the server is upgraded."
+          text={
+            untaken
+              ? "This server did not take the requirement: it runs a release that does not check a required suite. Accepting a proposal on these keys needs no results. Turn it on again once the server is upgraded."
+              : "This server did not turn the requirement off: it runs a release that does not read it. The suite is still required, and a server on the newer release still holds proposals on these keys. Turn it off again once the server is upgraded."
+          }
         />
       )}
       {detail && next && (
