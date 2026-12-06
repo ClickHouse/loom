@@ -1,4 +1,4 @@
-"""Bounded read-only API calls for a team's tracker feed."""
+"""Bounded API calls for a team's tracker feed: reads, and the POST that mints its token."""
 
 from __future__ import annotations
 

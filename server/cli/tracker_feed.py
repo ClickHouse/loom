@@ -83,8 +83,10 @@ def _configured_token(args: argparse.Namespace, application: Application | None)
         if not args.read_only_token:
             raise FeedInputError("token permission attestation requires --read-only-token")
         return _environment(_token_variable(args))
-    if args.token_env:
-        _say("application key in use: --token-env is not read and no token is sealed")
+    variable = _token_variable(args)
+    # A token was given too, by a flag or in the variable: say which credential won.
+    if args.token_env or args.read_only_token or os.environ.get(variable):
+        _say(f"application key in use: {variable} is not read and no token is sealed")
     return ""
 
 

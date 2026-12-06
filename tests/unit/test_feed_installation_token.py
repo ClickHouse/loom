@@ -179,6 +179,8 @@ def env(monkeypatch, keys, tmp_path, caplog):
         app, "unseal", lambda purpose, enc: enc.removeprefix("sealed(").removesuffix(")")
     )
     caplog.set_level(logging.DEBUG)
+    # The server's logging setup holds this logger at WARNING once its entry module is imported.
+    caplog.set_level(logging.DEBUG, logger="httpx")
     return state
 
 
@@ -547,3 +549,27 @@ def test_the_application_values_are_flags_or_environment_values(env, monkeypatch
     application = cli._application(_parse(*base, *flags))
     assert (application.app_id, application.installation_id) == ("app-7", 42)
     assert not hasattr(_parse("init", *base[1:5], "--host", "h", "--database", "d"), "app_id")
+
+
+def test_configure_says_that_a_token_given_beside_the_application_values_is_not_sealed(
+    env, monkeypatch, capsys
+):
+    """Fails when `configure` given a token and the application values seals no token
+    without a line that names the variable, quotes the token, or says the line when no
+    token was given."""
+    base = ["configure", "--org", "team", "--writer-user", "w", "--source", "s", "--repo", "w/r"]
+    application = _application(env)
+    default = "LOOM_TRACKER_FEED_GITHUB_TOKEN"
+    monkeypatch.delenv(default, raising=False)
+    monkeypatch.setenv("OTHER_TOKEN", SEALED)
+
+    def said(*flags):
+        assert cli._configured_token(_parse(*base, *flags), application) == ""
+        return capsys.readouterr().err
+
+    line = "tracker feed: application key in use: {} is not read and no token is sealed\n"
+    assert said() == ""
+    assert said("--read-only-token") == line.format(default)
+    assert said("--token-env", "OTHER_TOKEN") == line.format("OTHER_TOKEN")
+    monkeypatch.setenv(default, SEALED)
+    assert said() == line.format(default)

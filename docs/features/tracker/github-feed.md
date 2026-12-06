@@ -96,7 +96,9 @@ sealed token.
   the interrupted stream again from its stored cursor. A second refusal fails the run.
 - Given the three values, a run ignores a token sealed for the repository and says so in
   one line on standard error. Run `configure` with the three values to remove the
-  sealed token.
+  sealed token. `configure` given a token as well, by `--read-only-token`, `--token-env`
+  or a set token variable, seals none and names the variable it did not read in one
+  line on standard error.
 - A repository with no sealed token needs a record of schema version 3. Run the same
   `init` command again to upgrade an older record, after every scheduled feed job runs
   a build that reads version 3: an older job refuses the upgraded record.
