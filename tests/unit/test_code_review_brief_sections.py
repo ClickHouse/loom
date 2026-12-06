@@ -1874,7 +1874,7 @@ async def test_an_open_brief_maps_the_lines_of_a_function_its_overlay_adds() -> 
 async def test_a_pr_whose_source_changes_are_blank_or_comment_lines_has_nothing_to_check(
     open_pr: bool,
 ) -> None:
-    """Blank lines and a line comment above the class, in no function, merged or open:
+    """Blank lines and line comments above the class, in no function, merged or open:
     no function is touched, no cause is left, and there is nothing to check."""
     diff = _file_diff(_SHIFT, "@@ -0,0 +1,4 @@\n+\n+    \n+/// Shifts.\n+// By one step.\n")
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT], open=open_pr)
@@ -1962,10 +1962,9 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
 @pytest.mark.asyncio
 async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: str) -> None:
     """A line in no function that is neither blank nor a C++ `//`, prose or doxygen
-    comment line
-    stays `unmapped_changes`, and the brief cannot settle: a comment in another language
-    can be one the compiler reads or sit inside a string, and a prototype or a call in a
-    class body can change what the class holds."""
+    comment line stays `unmapped_changes`, and the brief cannot settle: a comment in
+    another language can be one the compiler reads or sit inside a string, and a
+    prototype or a call in a class body can change what the class holds."""
     sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert sym["causes"] == ["unmapped_changes"]
 
@@ -1978,9 +1977,11 @@ async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: st
         _file_diff(_CONF, "@@ -2 +2,3 @@\n import os\n+\n+\t\n"),
         _file_diff(_RUN, "@@ -1,2 +1,2 @@\n #!/bin/sh\n-\n+  \n"),
         _file_diff(_GO, "@@ -1 +1,2 @@\n package main\n+\n"),
-        # a C++ line comment, and a line inside a block comment the diff leaves open
+        # a C++ line comment, and a prose and a doxygen line inside a block comment the
+        # diff leaves open
         _file_diff(_SHIFT, "@@ -17 +27,2 @@\n \n+    // the step\n"),
         _file_diff(_SHIFT, "@@ -17,2 +27,3 @@\n /* the step\n+ * per call\n */\n"),
+        _file_diff(_SHIFT, "@@ -17,2 +27,3 @@\n /** Doc.\n+ * @param step the step\n */\n"),
     ],
 )
 @pytest.mark.asyncio
