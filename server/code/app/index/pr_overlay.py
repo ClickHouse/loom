@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, cast
 
 from server.code.app.ttl_cache import TtlCache
+from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.index.verdicts import is_graphed_path
 from server.observability import degradations
 from server.settings import settings
@@ -791,7 +792,7 @@ async def _parse_post_image(
     `table_at` names (`_table_at`; None: its answers are read, not kept). An overlay
     starts no parse once `code_pr_overlay_parse_window_s` have passed since it began. A
     file over `code_ingest_max_file_bytes` is not parsed, as the ingest parses none; the
-    note counts it when its language is graphed."""
+    note counts it when a brief would place its lines."""
     paths = parsable_paths(ov.changed_paths, path_prefixes, ov.hunks)
     if not paths:
         return
@@ -803,8 +804,9 @@ async def _parse_post_image(
     calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:
         source, over_cap = await _capped_read(read, p)
-        # only a graphed file's lines are placed: a large lockfile or fixture is no gap
-        oversized += over_cap and is_graphed_path(p)
+        # the files whose added lines a brief places (`impact._new_side`): a test or a
+        # file of another language left unparsed is no gap
+        oversized += over_cap and is_graphed_path(p) and not is_test_path(p)
         if source is None:
             continue
         digest = _digest(source)

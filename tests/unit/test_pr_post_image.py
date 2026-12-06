@@ -201,15 +201,16 @@ def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
 def test_a_large_file_the_brief_places_no_lines_of_adds_no_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A lockfile over the cap beside a small source change: nothing of it would be placed,
-    so it leaves the note empty and the brief free to settle."""
-    lock = "uv.lock"
+    """A lockfile or a test over the cap beside a small source change: no line of it would
+    be placed, so it leaves the note empty and the brief free to settle."""
     text = "".join(f'name = "pkg{i}"\n' for i in range(200))
-    lock_diff = f"diff --git a/{lock} b/{lock}\n--- a/{lock}\n+++ b/{lock}\n@@ -1,0 +2 @@\n+x\n"
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(text) - 1)
-    img = po.PostImage(pr_number=7, files={PATH: POST, lock: text}, diff=DIFF + lock_diff)
-    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
-    assert ov.ok and ov.parsed == [PATH] and ov.note == ""
+    for big in ("uv.lock", "tests/data/test_big_case.py"):
+        po.reset_cache_for_tests()
+        big_diff = f"diff --git a/{big} b/{big}\n--- a/{big}\n+++ b/{big}\n@@ -1,0 +2 @@\n+x\n"
+        img = po.PostImage(pr_number=7, files={PATH: POST, big: text}, diff=DIFF + big_diff)
+        ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+        assert ov.ok and ov.parsed == [PATH] and ov.note == "", big
 
 
 def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
