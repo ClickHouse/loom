@@ -1,0 +1,265 @@
+"""Handlers of the `instance.*` operations. They queue exports and imports, which the
+`instance_transfers` worker runs (`server.cli.instance_jobs`), and move a stored bundle's
+parts in and out. Only a platform admin's own token reaches them, with auth on: a bundle
+holds whole orgs."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+from typing import Any
+
+from server.auth import machines, tenancy
+from server.auth.authz import is_own_platform_admin
+from server.auth.context import current_auth
+from server.core import ch, leases
+from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.errors import (
+    AuthInsufficientError,
+    NotFoundError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.identity.api.models_instance import (
+    BUNDLE_PART_BYTES,
+    BundleGetPartInput,
+    BundlePart,
+    BundlePutPartInput,
+    InstanceExportInput,
+    InstanceImportInput,
+    Transfer,
+    TransferDeleteInput,
+    TransferGetInput,
+    TransferListInput,
+    TransferListOutput,
+)
+from server.identity.domain.instance_map import load_map, named_orgs
+from server.identity.store import instance_transfers as store
+from server.memory.app.provenance import writer_actor
+from server.settings import settings
+
+# The kinds of transfer that store a bundle.
+BUNDLES = ("export", "upload")
+# The migration that adds the transfer tables; an older replica's erasure saga has no step
+# for them, so no bundle is stored while one serves in any deployment kind.
+TRANSFERS_MIGRATION = 141  # tests/unit/test_instance_transfers.py ties it to the file
+
+
+def lease_name(transfer_id: str) -> str:
+    """The claim the worker holds while it runs the transfer, and a delete while it ends it."""
+    return f"instance-transfer:{transfer_id}"
+
+
+def _admin() -> str:
+    """The requesting platform admin's actor; refused for anyone else, and with auth off."""
+    auth = current_auth()
+    if not settings.auth_actually_required() or auth is None or not is_own_platform_admin(auth):
+        raise AuthInsufficientError(
+            "instance transfers need a platform admin's own token, on a server with auth on"
+        )
+    return writer_actor()
+
+
+def status_of(row: dict[str, Any]) -> str:
+    """The row's status, `expired` for a stored bundle past its `expires_at`: its parts are
+    gone, or going, by TTL."""
+    if row["status"] == "ready" and to_naive_utc(row["expires_at"]) <= naive_utc_now():
+        return "expired"
+    return str(row["status"])
+
+
+def transfer(row: dict[str, Any]) -> Transfer:
+    result = json.loads(row["result"] or "{}")
+    return Transfer.model_validate({**row, "status": status_of(row), "result": result})
+
+
+async def _get(transfer_id: str) -> dict[str, Any]:
+    row = await store.get(transfer_id)
+    if row is None or row["status"] == "deleted":
+        raise NotFoundError(f"no transfer {transfer_id!r}")
+    return row
+
+
+async def _stored(transfer_id: str) -> dict[str, Any]:
+    """A transfer whose bundle is stored: a ready export or upload, not expired."""
+    row = await _get(transfer_id)
+    status = status_of(row)
+    if row["kind"] not in BUNDLES or status != "ready":
+        again = "; export or upload it again" if status == "expired" else ""
+        raise PreconditionFailedError(
+            f"transfer {transfer_id} is a {status} {row['kind']}, not a stored bundle{again}"
+        )
+    return row
+
+
+async def refuse_erased(row: dict[str, Any]) -> None:
+    """Drop a stored bundle when an erasure of its orgs was requested since the transfer
+    began: it may hold what the erasure deletes. A build that predates the erasure step
+    that drops bundles, or an upload whose orgs were not read yet, leaves one behind."""
+    if not row["orgs"] or not (erased := await store.erased_since(row["orgs"], row["created_at"])):
+        return
+    await store.drop_parts(row["id"])
+    error = f"erasures of its orgs were requested since it was stored ({', '.join(erased)})"
+    await store.write(store.next_row(row, status="failed", error=error))
+    raise PreconditionFailedError(f"transfer {row['id']}: {error}; export it again")
+
+
+async def fleet_ready() -> bool:
+    """Whether every live replica runs the migration whose erasure step drops bundles."""
+    return await machines.fleet_at(ch.get_client(), TRANSFERS_MIGRATION)
+
+
+async def require_rollout() -> None:
+    if not await fleet_ready():
+        raise OverloadedError(
+            "not every replica serves instance transfers yet; retry once the rollout is done",
+            retry_after_s=30,
+        )
+
+
+def _new_row(kind: str, status: str, actor: str, **fields: Any) -> dict[str, Any]:
+    return store.new_row(kind, status, actor, settings.instance_bundle_retention_hours, **fields)
+
+
+async def handle_export(inp: InstanceExportInput) -> Transfer:
+    """Queue an export of whole orgs, or of some of their namespaces, into a stored bundle."""
+    actor = _admin()
+    await require_rollout()
+    orgs = sorted(set(inp.orgs))
+    if missing := [o for o in orgs if not await tenancy.is_held(o)]:
+        raise ValidationError(f"this cell does not hold {', '.join(missing)}")
+    # A bundle stored now must hold none of what a recent erasure deleted, and the export
+    # fails at its end for one requested within the clock margin before it: wait it out.
+    if erased := await store.erased_since(orgs, naive_utc_now()):
+        raise OverloadedError(
+            f"erasures of {', '.join(orgs)} were just requested ({', '.join(erased)}); "
+            "export once they are a few minutes old",
+            retry_after_s=300,
+        )
+    row = _new_row(
+        "export", "queued", actor, orgs=orgs, namespaces=sorted(set(inp.namespaces or ()))
+    )
+    await store.write(row)
+    return transfer(row)
+
+
+async def handle_import(inp: InstanceImportInput) -> Transfer:
+    """Queue an import of a stored bundle: a plan, or with `apply` the plan `expect_plan` names."""
+    actor = _admin()
+    rules = load_map(inp.map_yaml)  # a map that does not parse is refused here (422)
+    await require_rollout()  # a replica on N-1 has no erasure step for its map and plan
+    bundle = await _stored(inp.bundle_id)
+    await refuse_erased(bundle)
+    row = _new_row(
+        "import",
+        "queued",
+        actor,
+        orgs=bundle["orgs"],
+        bundle_id=inp.bundle_id,
+        map_yaml=inp.map_yaml,
+        apply=inp.apply,
+        expect_plan=inp.expect_plan,
+    )
+    # The row, then the orgs the map names (the source orgs, those its entries name and the
+    # target orgs they land in), whose subjects the map and the plan name: an erasure of one
+    # ends every transfer the org index names, or fails its census on one named after its read.
+    await store.write(row)
+    await store.index_orgs(row["id"], named_orgs(row["orgs"], rules), row["expires_at"])
+    return transfer(row)
+
+
+async def handle_get(inp: TransferGetInput) -> Transfer:
+    """One transfer, with its map and its result."""
+    _admin()
+    return transfer(await _get(inp.transfer_id))
+
+
+async def handle_list(inp: TransferListInput) -> TransferListOutput:
+    """The newest transfers first, without their maps and results (`instance.transfer.get`)."""
+    _admin()
+    rows = await store.recent(inp.limit)
+    return TransferListOutput(transfers=[transfer(r) for r in rows])
+
+
+async def handle_delete(inp: TransferDeleteInput) -> Transfer:
+    """Drop a transfer's stored bundle, map and result; its row stays, as `deleted`, until
+    its TTL."""
+    _admin()
+    running = PreconditionFailedError(
+        f"transfer {inp.transfer_id} is running: delete it once it ends"
+    )
+    # Under the worker's claim: no run starts between the read and the write, so a queued
+    # import deleted is never applied.
+    async with leases.holding(lease_name(inp.transfer_id), ttl_s=120.0, wait_s=2.0) as held:
+        if not held:
+            raise running
+        row = await store.get(inp.transfer_id)
+        if row is None:
+            raise NotFoundError(f"no transfer {inp.transfer_id!r}")
+        if row["status"] == "running":
+            raise running  # a run cut off, which the worker runs again
+        if row["status"] != "deleted":  # deleted already: a retry finishes the drops
+            # Deleted first: a part stored after the drop finds it and drops itself.
+            row = store.next_row(row, status="deleted", map_yaml="", result="", error="")
+            await store.write(row)
+        await store.drop_older_versions(row["id"])
+        await store.drop_parts(row["id"])
+    return transfer(row)
+
+
+async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
+    """Store one part of a bundle's tar; part 0 with no `transfer_id` starts an upload, and
+    the last part queues it for the worker's check."""
+    actor = _admin()
+    try:
+        data = base64.b64decode(inp.data_b64, validate=True)
+    except binascii.Error:
+        raise ValidationError("data_b64 is not base64") from None
+    if not data or len(data) > BUNDLE_PART_BYTES:
+        raise ValidationError(f"a part holds 1 to {BUNDLE_PART_BYTES} bytes, not {len(data)}")
+    if not inp.transfer_id:
+        if inp.seq != 0:
+            raise ValidationError("a new upload starts at part 0")
+        await require_rollout()
+        row = _new_row("upload", "receiving", actor)
+        await store.write(row)  # first: the parts of an upload are found through its row
+    else:
+        row = await _get(inp.transfer_id)
+        ended = row["kind"] == "upload" and row["status"] != "receiving"
+        if ended and inp.last and inp.seq == row["parts"] - 1:
+            return transfer(row)  # the last part again, its answer lost
+        if row["kind"] != "upload" or row["status"] != "receiving":
+            raise PreconditionFailedError(
+                f"transfer {inp.transfer_id} is a {row['status']} {row['kind']}, "
+                "not an upload taking parts"
+            )
+        if inp.seq > row["parts"]:
+            raise ValidationError(f"part {inp.seq} skips part {row['parts']}")
+    await store.put_part(row["id"], inp.seq, data, row["expires_at"])
+    # The last part queues the upload for the worker's check, once every part is stored.
+    last = {"status": "queued", "sha256": inp.sha256} if inp.last else {}
+    row = store.next_row(row, parts=max(int(row["parts"]), inp.seq + 1), **last)
+    await store.write(row)
+    if (now := await store.get(row["id"])) is None or now["status"] == "deleted":
+        await store.drop_parts(row["id"])  # deleted while this part was stored
+        raise NotFoundError(f"no transfer {row['id']!r}")
+    return transfer(row)
+
+
+async def handle_get_part(inp: BundleGetPartInput) -> BundlePart:
+    """One part of a stored bundle's tar, base64."""
+    _admin()
+    row = await _stored(inp.transfer_id)
+    if inp.seq >= row["parts"]:
+        raise NotFoundError(f"transfer {inp.transfer_id} has parts 0 to {row['parts'] - 1}")
+    await refuse_erased(row)
+    if not (data := await store.part(row["id"], inp.seq)):
+        raise NotFoundError(f"part {inp.seq} of transfer {inp.transfer_id} is gone")
+    return BundlePart(
+        transfer_id=row["id"],
+        seq=inp.seq,
+        parts=row["parts"],
+        data_b64=base64.b64encode(data).decode("ascii"),
+    )

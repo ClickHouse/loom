@@ -188,6 +188,86 @@ async def delete_idempotency_by_namespace(
     return n
 
 
+# A deleted instance transfer's version, as server.identity.store.instance_transfers writes
+# it: the largest UInt64, which no later write of the transfer reaches.
+_TRANSFER_DELETED = 2**64 - 1
+
+
+async def drop_instance_transfers(
+    org: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every instance transfer that names the org, whatever the scope: a bundle is one tar
+    of many namespaces' and users' rows, none of which can be taken out of it, and an
+    import's map and plan name its subjects, so any erasure in the org ends the transfer
+    whole. Its parts are deleted, and its ledger row is left as `instance.transfer.delete`
+    leaves it: `deleted`, at the version no later write replaces (a run still under way
+    ends without an outcome), with no map, result or error, and no older version. The rows
+    naming the transfers' orgs, which the census counts, go last: a step cut off part way
+    finds the transfers again. A transfer's ledger row is written before its org rows, and
+    the statements name the transfers read here as parameters (a mutation with a subquery
+    is refused on a replicated table), so a transfer named after the read keeps its org
+    row and fails the census. Every read is sequential: the rows were written on any
+    replica. Returns the org rows deleted."""
+    del scope  # a bundle is dropped whole
+    ch = ch or _default_client()
+    total = 0
+    with sequential_reads():
+        found = await ch.query_all(
+            "SELECT DISTINCT transfer_id FROM loom.instance_transfer_orgs WHERE org = {org:String}",
+            params={"org": org},
+        )
+        for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
+            params = {"ids": ids, "deleted": _TRANSFER_DELETED}
+            named = "transfer_id IN {ids:Array(String)}"
+            await count_then_mutate(
+                "loom.instance_transfer_parts",
+                count_where=named,
+                mutation="DELETE",
+                mutation_where=named,
+                params=params,
+                final=False,
+                lightweight=True,
+                ch=ch,
+            )
+            await ch.execute(
+                "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
+                "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "
+                "'' AS result, '' AS error) FROM (SELECT * FROM loom.instance_transfers FINAL "
+                "WHERE id IN {ids:Array(String)})",
+                params=params,
+            )
+            # The org rows are the only way back to a transfer: keep them until every
+            # transfer reads as deleted.
+            live = await ch.query_one(
+                "SELECT count() AS n FROM loom.instance_transfers FINAL "
+                "WHERE id IN {ids:Array(String)} AND status != 'deleted'",
+                params=params,
+            )
+            if live and live["n"]:
+                raise BackendUnavailableError(
+                    f"{live['n']} instance transfers are not deleted yet; retry erasure"
+                )
+            older = "id IN {ids:Array(String)} AND version < {deleted:UInt64}"
+            await count_then_mutate(
+                "loom.instance_transfers",
+                count_where=older,
+                mutation="DELETE",
+                mutation_where=older,
+                params=params,
+                final=False,
+                lightweight=True,
+                ch=ch,
+            )
+            total += await delete_scoped(
+                "loom.instance_transfer_orgs",
+                org=org,
+                scope_where=named,
+                params=params,
+                ch=ch,
+            )
+    return total
+
+
 async def delete_idempotency_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Every cached replay body in the user's org, not only the rows whose
     stamped subject is `user_id`: a replay a service account stored while

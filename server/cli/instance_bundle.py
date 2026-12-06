@@ -16,14 +16,16 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
+import tarfile
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import UUID
 
 from server.cli._paths import write_private
@@ -35,7 +37,12 @@ ORIGINALS = "originals"
 _CHUNK = 1 << 20
 
 
-class BundleError(ValueError):
+class TransferRefused(ValueError):
+    """An export or import refused before it is done; the message says what settles it.
+    The CLI exits with it, the transfer worker records it on the transfer."""
+
+
+class BundleError(TransferRefused):
     """The bundle cannot be read as a complete export: missing, altered or of another
     format. The message names the file."""
 
@@ -181,6 +188,45 @@ SECTIONS = frozenset(
         "revoked",
     }
 )
+
+
+def pack(src: Path, out: BinaryIO) -> None:
+    """Write the bundle at `src` to `out` as one tar stream, uncompressed (its sections are
+    gzip already), so a bundle travels as one file; `unpack` reads it back."""
+    with tarfile.open(fileobj=out, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+        for path in sorted(p for p in src.rglob("*") if p.is_file()):
+            tar.add(path, arcname=path.relative_to(src).as_posix())
+
+
+_ORIGINAL = re.compile(ORIGINALS + r"/[0-9a-f]{64}")
+
+
+def unpack(stream: BinaryIO, dest: Path) -> None:
+    """Unpack a bundle's tar (`pack`'s, or `tar -C <bundle> -cf <file> .`) into `dest`, an
+    absent or empty directory, writing only a bundle's own files, each once and 0600: a
+    member of another name or kind refuses the tar. `Bundle.open` then checks them."""
+    files = {MANIFEST} | {f"{s}.jsonl.gz" for s in SECTIONS}
+    BundleWriter(dest)  # `dest` absent or empty, 0700, with its originals directory
+    try:
+        with tarfile.open(fileobj=stream, mode="r|") as tar:
+            for m in tar:
+                name = m.name.removeprefix("./")
+                if m.isdir() and name in ("", ".", ORIGINALS):
+                    continue
+                # macOS tar stores a file's extended attributes as an AppleDouble member
+                # `._<name>` beside it; no file of a bundle is named so, and none is written.
+                if m.isfile() and name.rpartition("/")[2].startswith("._"):
+                    continue
+                if not m.isfile() or not (name in files or _ORIGINAL.fullmatch(name)):
+                    raise BundleError(f"{m.name!r} is not a file of a bundle")
+                src = tar.extractfile(m)
+                assert src is not None  # a regular file's member has a body
+                with src, open(dest / name, "xb", opener=_private) as fh:
+                    shutil.copyfileobj(src, fh, _CHUNK)
+    except FileExistsError as e:
+        raise BundleError(f"{e.filename} appears twice in the tar") from None
+    except tarfile.TarError as e:
+        raise BundleError(f"the bundle is not a readable tar: {e}") from None
 
 
 @dataclass(frozen=True)

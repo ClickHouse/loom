@@ -3747,6 +3747,116 @@ export interface InsightsQueryOutput {
   sql_digest?: string;
 }
 
+export interface InstanceBundleGetPartInput {
+  /** The transfer's id. */
+  transfer_id: string;
+  /** The part's number: parts 0 to `parts` - 1 make the bundle's tar. */
+  seq: number;
+}
+
+export interface InstanceBundleGetPartOutput {
+  /** The transfer's id. */
+  transfer_id: string;
+  /** The part's number: parts 0 to `parts` - 1 make the bundle's tar. */
+  seq: number;
+  /** The bundle's part count. */
+  parts: number;
+  /** The part's bytes, base64. */
+  data_b64: string;
+}
+
+export interface InstanceBundlePutPartInput {
+  /** The upload to add the part to; empty with `seq` 0 starts a new upload. */
+  transfer_id?: string;
+  /** The part's number: parts 0 to `parts` - 1 make the bundle's tar. Sent in order; resend one freely. */
+  seq: number;
+  /** The part's bytes, base64; 1 byte to 4 MiB before encoding. */
+  data_b64: string;
+  /** The last part: the server then checks and stores the bundle. */
+  last?: boolean;
+  /** With `last`, optional: the SHA-256 (hex) of the whole tar, checked. */
+  sha256?: string;
+}
+
+export interface Transfer {
+  /** The transfer's id. */
+  id: string;
+  /** `export`: the server writes a bundle of `orgs`; `upload`: a bundle sent in parts; `import`: a stored bundle (`bundle_id`) planned, and written with `apply`, her */
+  kind: "export" | "upload" | "import";
+  /** `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download or import it), `expired` (its retention ran out), `done` (an im */
+  status: "receiving" | "queued" | "running" | "ready" | "expired" | "done" | "failed" | "deleted";
+  /** The platform admin who asked; an import writes as them. */
+  requested_by: string;
+  /** The orgs the bundle carries; an import's are its bundle's. */
+  orgs: string[];
+  /** The namespaces an export selected; empty selects every one of `orgs`. */
+  namespaces: string[];
+  /** An import's bundle: the export or upload that stored it. */
+  bundle_id: string;
+  /** An import's map file (YAML): how source orgs, namespaces and subjects land. Empty in a list. */
+  map_yaml: string;
+  /** An import that writes once its plan is `expect_plan`. */
+  apply: boolean;
+  /** The plan digest an applying import was reviewed as. */
+  expect_plan: string;
+  /** The stored bundle's part count, once stored or received. */
+  parts: number;
+  /** The stored bundle's tar size in bytes, once `ready`. */
+  size: number;
+  /** The SHA-256 (hex) of the stored bundle's tar, once `ready`. */
+  sha256: string;
+  /** An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. Empty in a list. */
+  result: Record<string, unknown>;
+  /** Why it failed, or why its last run stopped. */
+  error: string;
+  /** How many runs it took; the third that stops fails it. */
+  attempts: number;
+  /** When it was asked for (UTC). */
+  created_at: string; // date-time
+  /** When it last changed (UTC). */
+  updated_at: string; // date-time
+  /** When a stored bundle's parts expire (UTC): the retention from when an export stored them, or from an upload's first part. */
+  expires_at: string; // date-time
+}
+
+export interface InstanceExportInput {
+  /** The orgs to export. */
+  orgs: string[];
+  /** Only these namespaces of `orgs` carry content; unset carries every one. */
+  namespaces?: string[] | null;
+}
+
+export interface InstanceImportInput {
+  /** The export or upload whose bundle to import. */
+  bundle_id: string;
+  /** The map file (YAML) the plan follows; empty lands every name as it is. */
+  map_yaml?: string;
+  /** Write the plan; false (the default) only plans, and the result names its digest. */
+  apply?: boolean;
+  /** The digest of the plan reviewed; an apply of another plan is refused. */
+  expect_plan?: string;
+}
+
+export interface InstanceTransferDeleteInput {
+  /** The transfer's id. */
+  transfer_id: string;
+}
+
+export interface InstanceTransferGetInput {
+  /** The transfer's id. */
+  transfer_id: string;
+}
+
+export interface InstanceTransferListInput {
+  /** At most this many; 1 to 200. */
+  limit?: number;
+}
+
+export interface InstanceTransferListOutput {
+  /** Newest first, without maps or results. */
+  transfers: Transfer[];
+}
+
 export interface KnowledgeAddInput {
   org: string;
   namespace: string;
@@ -12602,6 +12712,13 @@ export type OpName =
   | "inbox.register"
   | "insights.catalog"
   | "insights.query"
+  | "instance.bundle.get_part"
+  | "instance.bundle.put_part"
+  | "instance.export"
+  | "instance.import"
+  | "instance.transfer.delete"
+  | "instance.transfer.get"
+  | "instance.transfer.list"
   | "knowledge.add"
   | "knowledge.bulk_add"
   | "knowledge.bulk_delete"
@@ -13032,6 +13149,13 @@ export interface OpMap {
   "inbox.register": { input: InboxRegisterInput; output: InboxRegisterOutput };
   "insights.catalog": { input: InsightsCatalogInput; output: InsightsCatalogOutput };
   "insights.query": { input: InsightsQueryInput; output: InsightsQueryOutput };
+  "instance.bundle.get_part": { input: InstanceBundleGetPartInput; output: InstanceBundleGetPartOutput };
+  "instance.bundle.put_part": { input: InstanceBundlePutPartInput; output: Transfer };
+  "instance.export": { input: InstanceExportInput; output: Transfer };
+  "instance.import": { input: InstanceImportInput; output: Transfer };
+  "instance.transfer.delete": { input: InstanceTransferDeleteInput; output: Transfer };
+  "instance.transfer.get": { input: InstanceTransferGetInput; output: Transfer };
+  "instance.transfer.list": { input: InstanceTransferListInput; output: InstanceTransferListOutput };
   "knowledge.add": { input: KnowledgeAddInput; output: KnowledgeAddOutput };
   "knowledge.bulk_add": { input: KnowledgeBulkAddInput; output: KnowledgeBulkAddOutput };
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
@@ -13462,6 +13586,13 @@ export const OPS: readonly OpSpec[] = [
   { name: "inbox.register", group: "inbox", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "insights.catalog", group: "insights", method: "catalog", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true },
   { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
+  { name: "instance.bundle.get_part", group: "instance", method: "bundleGetPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false },
+  { name: "instance.bundle.put_part", group: "instance", method: "bundlePutPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false },
+  { name: "instance.export", group: "instance", method: "export", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "instance.import", group: "instance", method: "import", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "instance.transfer.delete", group: "instance", method: "transferDelete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "instance.transfer.get", group: "instance", method: "transferGet", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "instance.transfer.list", group: "instance", method: "transferList", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
@@ -13764,4 +13895,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 427;
+export const GENERATED_OP_COUNT = 434;

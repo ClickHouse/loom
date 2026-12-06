@@ -43,6 +43,7 @@ from loom.erasure import ErasureClient
 from loom.errors import AuthInvalid
 from loom.facts import FactsClient
 from loom.grants import GrantsClient
+from loom.instance import InstanceClient
 from loom.knowledge import KnowledgeClient
 from loom.learnings import LearningsClient
 from loom.machine import MachineLogin, machine_login
@@ -225,6 +226,8 @@ class Agent:
         self.profile = ProfileClient(self)
         self.grants = GrantsClient(self)
         self.erasure = ErasureClient(self)
+        # A platform admin's transfers of whole orgs: a.instance.upload / download / wait.
+        self.instance = InstanceClient(self)
         self.cost = CostClient(self)
         self.audit = AuditClient(self)
         self.facts = FactsClient(self)

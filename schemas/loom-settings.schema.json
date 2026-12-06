@@ -3312,11 +3312,30 @@
           "type": "number",
           "description": "Seconds one agents.connected answer per (org, namespace, window, caller) is reused: the sidebar badge asks every 30 s per tab and the answer is a 24 h scan of agent_events."
         },
+        "instance_bundle_retention_hours": {
+          "default": 72,
+          "maximum": 8760,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Hours a bundle stored for an instance transfer (an export, an upload) is kept before it expires, 1 to 8760 (a year); its ledger row stays 30 days longer."
+        },
         "instance_heartbeat_seconds": {
           "default": 10.0,
           "minimum": 1.0,
           "type": "number",
           "description": "Seconds between this process's loom.instances heartbeats, each of which also compares it with the deployment's published configuration. A row not renewed for three intervals is not live."
+        },
+        "instance_transfer_interval_seconds": {
+          "default": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between instance-transfer passes. A pass runs one queued transfer."
+        },
+        "instance_transfer_max_pass_seconds": {
+          "default": 21600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds one export or import may run before its pass is cancelled; a cancelled transfer is run again, at most three times."
         },
         "jwt_audience": {
           "default": "loom-platform",

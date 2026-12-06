@@ -15,11 +15,19 @@ from typing import Any
 
 import pytest
 
-from server.cli.instance_bundle import ORIGINALS, SECTIONS, Bundle, BundleError, BundleWriter
+from server.cli.instance_bundle import (
+    ORIGINALS,
+    SECTIONS,
+    Bundle,
+    BundleError,
+    BundleWriter,
+    TransferRefused,
+)
 from server.cli.instance_export import select_namespaces
 from server.cli.instance_import import merge_patterns
-from server.cli.instance_plan import MapError, NsDecision, TargetOrg, parse_map, plan
+from server.cli.instance_plan import NsDecision, TargetOrg, plan
 from server.core.naming import new_mirror_name
+from server.identity.domain.instance_map import MapError, parse_map
 from server.memory.app.blacklist_guard import match_value
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -316,18 +324,18 @@ def test_a_merge_needs_its_end_users_decided_and_its_grant_subjects_when_it_carr
     assert p.proposals == {"subjects": {"acme/group:eng": "drop", "acme/user:42": "drop"}}
 
 
-def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land() -> None:
+    """The import owns a namespace no one of the bundle lands to own, whoever runs it: the
+    plan reads the same under the CLI and under the transfer worker's requester."""
     from dataclasses import replace
     from types import SimpleNamespace
 
-    from server.cli import instance
-    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.cli.instance_import import plan_lines
+    from server.memory.domain.provenance import pipeline_actor
 
     rows = [_ns("acme", "team", "sa:ci"), _ns("acme", "notes", "bob@x")]
     p = _plan(rows, subjects={"sa:ci", "bob@x"})
-    bundle = SimpleNamespace(
+    bundle: Any = SimpleNamespace(
         manifest={
             "content": {"acme": ["team", "notes"]},
             "source": {"deployment_id": SOURCE},
@@ -336,32 +344,90 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
         records=lambda name: rows if name == "namespaces" else [],
         rows=lambda name: 0,
     )
-    with pipeline_actor(cli_actor("instance")):  # as the CLI's dispatch runs it
-        instance._print_plan(bundle, p, {"acme": EMPTY})
-        lines = {
-            ln.split()[1]: ln for ln in capsys.readouterr().out.splitlines() if " namespace " in ln
-        }
-        assert lines["acme/team"].endswith("(owned by the import: no owner lands)"), lines
-        assert "owned by the import" not in lines["acme/notes"]
-        for owner, ownerless in (("process:cli:instance", True), ("carol", False)):
-            resumed = TargetOrg({"team": {"owner_email": owner}}, frozenset())  # its earlier row
-            instance._print_plan(bundle, p, {"acme": resumed})
-            assert ("owned by the import" in capsys.readouterr().out) is ownerless, owner
-        finished = TargetOrg({}, frozenset(), done=frozenset({("team", f"{SOURCE}/acme/team")}))
-        p.namespaces = [replace(d, approval=True) for d in p.namespaces]
-        instance._print_plan(bundle, p, {"acme": finished})
-        out = capsys.readouterr().out
-        assert "finished it: skipped)\n" in out and "owned by the import" not in out, out
-        assert [ln.split()[1] for ln in out.splitlines() if "self-join" in ln] == ["acme/notes"]
-        # A resumed row takes approval only where it is open, not where its admins closed it.
-        for policy, joins in (
-            ({"join_policy": "closed"}, {"acme/notes"}),
-            ({"visibility": "public"}, {"acme/team", "acme/notes"}),
-        ):
-            resumed = TargetOrg({"team": {"owner_email": "carol", **policy}}, frozenset())
-            instance._print_plan(bundle, p, {"acme": resumed})
-            shown = capsys.readouterr().out.splitlines()
-            assert {ln.split()[1] for ln in shown if "self-join" in ln} == joins, policy
+
+    def shown(target: TargetOrg) -> str:
+        return "\n".join(plan_lines(bundle, p, {"acme": target})) + "\n"
+
+    with pipeline_actor("human:ops"):  # as the transfer worker runs a requester's import
+        lines = {ln.split()[1]: ln for ln in shown(EMPTY).splitlines() if " namespace " in ln}
+    assert lines["acme/team"].endswith("(owned by the import: no owner lands)"), lines
+    assert "owned by the import" not in lines["acme/notes"]
+    for owner, ownerless in (("process:cli:instance", True), ("carol", False)):
+        resumed = TargetOrg({"team": {"owner_email": owner}}, frozenset())  # its earlier row
+        assert ("owned by the import" in shown(resumed)) is ownerless, owner
+    finished = TargetOrg({}, frozenset(), done=frozenset({("team", f"{SOURCE}/acme/team")}))
+    p.namespaces = [replace(d, approval=True) for d in p.namespaces]
+    out = shown(finished)
+    assert "finished it: skipped)\n" in out and "owned by the import" not in out, out
+    assert [ln.split()[1] for ln in out.splitlines() if "self-join" in ln] == ["acme/notes"]
+    # A resumed row takes approval only where it is open, not where its admins closed it.
+    for policy, joins in (
+        ({"join_policy": "closed"}, {"acme/notes"}),
+        ({"visibility": "public"}, {"acme/team", "acme/notes"}),
+    ):
+        resumed = TargetOrg({"team": {"owner_email": "carol", **policy}}, frozenset())
+        lines_shown = shown(resumed).splitlines()
+        assert {ln.split()[1] for ln in lines_shown if "self-join" in ln} == joins, policy
+
+
+def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Path) -> None:
+    """`pack` writes a bundle as one tar, which `unpack` reads back into the same bundle, its
+    files 0600; so does a tar `tar -C <bundle> -cf` made, on macOS with its AppleDouble
+    members. A member that is no file of a bundle (another name, a link, a path out of the
+    directory) or one that appears twice refuses the tar."""
+    import io
+    import tarfile
+
+    from server.cli.instance_bundle import pack, unpack
+
+    w = BundleWriter(tmp_path / "b")
+    sha = w.original(b"# Runbook\n")
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    written = Bundle.open(tmp_path / "b")
+    packed = io.BytesIO()
+    pack(tmp_path / "b", packed)
+    by_tar = io.BytesIO()
+    with tarfile.open(fileobj=by_tar, mode="w") as tar:
+        tar.add(tmp_path / "b", arcname=".")  # ./, ./manifest.json, ./originals/, ...
+    # macOS tar adds an AppleDouble member of each file's extended attributes, unwritten.
+    by_mac_tar = io.BytesIO()
+    with tarfile.open(fileobj=by_mac_tar, mode="w") as tar:
+        for name in ("._.", "./._manifest.json", f"./{ORIGINALS}/._{sha}"):
+            apple = tarfile.TarInfo(name)
+            apple.size = 4
+            tar.addfile(apple, io.BytesIO(b"\x00\x05\x16\x07"))
+        tar.add(tmp_path / "b", arcname=".")
+    for n, stream in enumerate((packed, by_tar, by_mac_tar)):
+        stream.seek(0)
+        unpack(stream, tmp_path / f"u{n}")
+        got = Bundle.open(tmp_path / f"u{n}")
+        assert got.digest == written.digest and got.original(sha) == b"# Runbook\n"
+        assert stat.S_IMODE((tmp_path / f"u{n}" / "manifest.json").stat().st_mode) == 0o600
+
+    def tarred(*members: tarfile.TarInfo) -> io.BytesIO:
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            for m in members:
+                tar.addfile(m, io.BytesIO(b"x" * m.size) if m.isfile() else None)
+        out.seek(0)
+        return out
+
+    def file(name: str) -> tarfile.TarInfo:
+        m = tarfile.TarInfo(name)
+        m.size = 1
+        return m
+
+    link = tarfile.TarInfo("memories.jsonl.gz")
+    link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+    for n, bad in enumerate(
+        (file("../memories.jsonl.gz"), file("notes.txt"), file(f"{ORIGINALS}/ab12"), link)
+    ):
+        with pytest.raises(BundleError, match="is not a file of a bundle"):
+            unpack(tarred(bad), tmp_path / f"bad{n}")
+    with pytest.raises(BundleError, match="appears twice"):
+        unpack(tarred(file("manifest.json"), file("./manifest.json")), tmp_path / "twice")
+    with pytest.raises(BundleError, match="not a readable tar"):
+        unpack(io.BytesIO(b"not a tar"), tmp_path / "junk")
 
 
 def test_an_email_subject_is_no_principal_or_end_user_key() -> None:
@@ -1310,18 +1376,18 @@ async def test_the_export_refuses_before_it_writes(
 
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     out = tmp_path / "bundle"
-    with pytest.raises(SystemExit, match="erasures that have not completed") as refused:
+    with pytest.raises(TransferRefused, match="erasures that have not completed") as refused:
         await exp.export(Local(), orgs=["held", "acme"], namespaces=None, out=out)
     assert "queued" in str(refused.value) and "failed" in str(refused.value)
     assert "acme" not in str(refused.value)  # its erasure completed
-    with pytest.raises(SystemExit, match="no memory namespace to export: ghost$"):
+    with pytest.raises(TransferRefused, match="no memory namespace to export: ghost$"):
         await exp.export(Local(), orgs=["acme", "ghost"], namespaces=None, out=out)
-    with pytest.raises(SystemExit, match="no memory namespace to export: nope$"):
+    with pytest.raises(TransferRefused, match="no memory namespace to export: nope$"):
         await exp.export(Local(), orgs=["acme"], namespaces=["team", "nope"], out=out)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "unpublished", unpublished)
     owed = r"document publications have not finished: acme/team \(2 owed, 1 parked\)"
-    with pytest.raises(SystemExit, match=owed):
+    with pytest.raises(TransferRefused, match=owed):
         await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
     assert not out.exists()
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -1365,7 +1431,7 @@ async def test_the_export_refuses_before_it_writes(
         ("_left_behind", erased_meanwhile),
     ):
         monkeypatch.setattr(exp, name, fake)
-    with pytest.raises(SystemExit, match="erasures requested while the export read"):
+    with pytest.raises(TransferRefused, match="erasures requested while the export read"):
         await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
     assert list(out.iterdir()) == []
 
@@ -1943,14 +2009,14 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     for name, fake in (("load_target", load), ("check", nothing), ("apply", changed)):
         monkeypatch.setattr(imp, name, fake)
     monkeypatch.setattr(imp, "build_plan", lambda *_: plan)
-    monkeypatch.setattr(instance, "_print_plan", lambda *_: None)
+    monkeypatch.setattr(imp, "plan_lines", lambda *_: ["plan d1"])
     stale = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d0")
     assert instance._cmd_import(stale) == 2 and accepted == []  # `apply` would raise
     assert loaded == [["a", "b"]]
     # Outside the run the value is refused as too long to check, without the regex run.
     assert asyncio.run(blacklist_guard.find_match(org="t", namespace="n", value=over))
     said = capsys.readouterr()
-    assert not said.out and "--expect-plan 'd0' is not this plan (d1)" in said.err
+    assert said.out == "plan d1\n" and "--expect-plan 'd0' is not this plan (d1)" in said.err
     args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
     with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
         instance._cmd_import(args)
@@ -2016,7 +2082,7 @@ async def test_a_landing_holds_to_its_recorded_created_at_and_its_resume_to_the_
     await imp._land(run, d, again)  # the row it wrote
     assert len(written) == 1
     held[0] = {**LANDED, "created_at": datetime(2026, 1, 1)}
-    with pytest.raises(SystemExit, match="in use on the target"):
+    with pytest.raises(TransferRefused, match="in use on the target"):
         await imp._land(run, d, again)  # a row someone registered since
     # The target org serves others since, and the map names the owner now. The new
     # version is later than the row it replaces, even one written after this host's now.
