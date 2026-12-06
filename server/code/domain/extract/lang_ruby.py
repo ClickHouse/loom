@@ -81,6 +81,8 @@ RUBY_CLIENT_METHODS: dict[str, str] = {
 _MAX_DOC = 2000  # not a setting: the cut every doc_comment of this lane takes
 _DEF_NODES = frozenset({"class", "module", "method", "singleton_method"})
 _PARAMETER_NODES = frozenset({"method_parameters", "block_parameters", "lambda_parameters"})
+# a block or lambda body sees the locals around it and keeps its own
+_BLOCK_NODES = frozenset({"block", "do_block", "lambda"})
 _PATTERN_NODES = frozenset({"in_clause", "match_pattern", "test_pattern"})
 _MIXINS = frozenset({"include", "extend", "prepend"})
 _REQUIRES = frozenset({"require", "require_relative"})
@@ -478,12 +480,15 @@ def parse_ruby(path: str, source: bytes) -> ParsedFile:
 
 class _Sites:
     """The reference sites of one file, read from its tree without recursion. A bare word
-    is kept only when the method (or class body) holds no local variable of that name."""
+    is kept only when no scope around it holds a local variable of that name: its method
+    or class body, and the blocks and lambdas it sits in."""
 
     def __init__(self, pf: ParsedFile) -> None:
         self.source = pf.source
         self.found: list[tuple[int, str, str, int]] = []  # line, name, kind, scope node id
         self.locals: dict[int, set[str]] = {}
+        self.parent: dict[int, int] = {}  # a block's or rescue clause's enclosing scope
+        self.clauses: set[int] = set()  # rescue scopes: only the exception variable is theirs
         self.skip: set[int] = set()  # nodes that are a definition, not a read
 
     def run(self, root: Any) -> list[Site]:
@@ -496,8 +501,21 @@ class _Sites:
         return [
             (line, name, kind)
             for line, name, kind, scope in self.found
-            if kind != SITE_BARE or name not in self.locals.get(scope, ())
+            if kind != SITE_BARE or not self._local(scope, name)
         ]
+
+    def _local(self, scope: int | None, name: str) -> bool:
+        while scope is not None:
+            if name in self.locals.get(scope, ()):
+                return True
+            scope = self.parent.get(scope)
+        return False
+
+    def _home(self, scope: int) -> set[str]:
+        """The names a write binds: those of the nearest scope that is not a rescue clause."""
+        while scope in self.clauses:
+            scope = self.parent[scope]
+        return self.locals.setdefault(scope, set())
 
     def _add(self, line: int, name: str, kind: str, scope: int) -> None:
         self.found.append((line, name, kind, scope))
@@ -512,8 +530,15 @@ class _Sites:
             self._assignment(node, scope)
         elif t in _PARAMETER_NODES:
             self._parameters(node, scope)
+        elif t in _BLOCK_NODES:
+            self.parent[node.id] = scope
+            return node.id, owner
+        elif t == "rescue":
+            self.parent[node.id] = scope
+            self.clauses.add(node.id)
+            return node.id, owner
         elif t == "exception_variable":
-            self._collect(node, scope)
+            self._collect(node, scope, self.locals.setdefault(scope, set()))
         elif t in _PATTERN_NODES:
             self._collect(node.child_by_field_name("pattern"), scope)
         elif t == "for":
@@ -531,12 +556,12 @@ class _Sites:
             return node.id, owner
         return scope, owner
 
-    def _collect(self, node: Any, scope: int) -> None:
+    def _collect(self, node: Any, scope: int, names: set[str] | None = None) -> None:
         """Every identifier under `node` is a local variable of the scope, and so is the key
         of a pattern's `key:` with no pattern of its own; a pinned `^(expr)` is read."""
         if node is None:
             return
-        names = self.locals.setdefault(scope, set())
+        names = self._home(scope) if names is None else names
         stack = [node]
         while stack:
             n = stack.pop()
@@ -551,7 +576,7 @@ class _Sites:
 
     def _parameters(self, node: Any, scope: int) -> None:
         """The names a parameter list binds are local variables; a default value is read."""
-        names = self.locals.setdefault(scope, set())
+        names = self._home(scope)
         stack = [node]
         while stack:
             for kid in stack.pop().named_children:
@@ -576,7 +601,7 @@ class _Sites:
     def _targets(self, node: Any, scope: int) -> None:
         """The names a multiple assignment binds; an attribute or element target
         (`a.b, c = …`, `a[0], c = …`) writes it and reads its receiver."""
-        names = self.locals.setdefault(scope, set())
+        names = self._home(scope)
         stack = [node]
         while stack:
             for kid in stack.pop().named_children:

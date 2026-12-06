@@ -474,6 +474,69 @@ def name; end
     ]
 
 
+def test_a_block_or_lambda_parameter_shadows_only_inside_its_block() -> None:
+    src = b"""def run(items)
+  items.each { |helper| helper }
+  helper
+  items.map do |name, (first, *rest)|
+    name + first + rest.size
+    items.each { name }
+  end
+  name
+  seek = ->(token) { token }
+  token
+  items.each { |n; scratch| scratch + n }
+  scratch
+end
+"""
+    assert reference_sites(parse_ruby("a.rb", src)) == [
+        (3, "helper", "bare"),
+        (8, "name", "bare"),
+        (10, "token", "bare"),
+        (12, "scratch", "bare"),
+    ]
+
+
+def test_a_name_a_block_assigns_is_local_to_the_block_and_an_outer_one_shadows_it() -> None:
+    src = b"""def run(items)
+  seen = 1
+  items.each do
+    total = seen
+    total + made
+  end
+  total
+  made = 2
+end
+"""
+    assert reference_sites(parse_ruby("a.rb", src)) == [(7, "total", "bare")]
+
+
+def test_a_rescue_variable_shadows_only_inside_its_clause() -> None:
+    src = b"""def run
+  recover
+  work
+rescue Boom => recover
+  recover
+  made = recover
+  cleanup
+ensure
+  made
+end
+
+def other
+  recover
+  made
+end
+"""
+    assert reference_sites(parse_ruby("a.rb", src)) == [
+        (2, "recover", "bare"),
+        (3, "work", "bare"),
+        (7, "cleanup", "bare"),
+        (13, "recover", "bare"),
+        (14, "made", "bare"),
+    ]
+
+
 def test_a_multiple_assignment_binds_its_names_and_reads_an_attribute_targets_receiver() -> None:
     src = b"""def run
   helper.value, rest = 1, 2
