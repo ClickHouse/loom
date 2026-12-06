@@ -336,6 +336,7 @@ class StoredEmbedding(BaseModel):
     # whose ORDER BY (org, namespace, embedding_model, thread_id, msg_id) omits agent.
     key_current: int = 0
     key_foreign: int = 0
+    key_other_agent: int = 0
 
 
 async def embedding_state(
@@ -363,8 +364,9 @@ async def embedding_state(
                    countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
                            AND embedding_dim > 0) AS key_current,
                    countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
-                           AND embedding_dim > 0
                            AND user_id NOT IN ('-', '', {uid:String})) AS key_foreign,
+                   countIf(agent != {agent:String} AND tombstoned_at IS NULL
+                           AND embedding_model = {model:String}) AS key_other_agent,
                    maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts
             FROM loom.conversation_embeddings FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
@@ -389,6 +391,7 @@ async def embedding_state(
         version_ts=row.get("version_ts"),
         key_current=int(row.get("key_current") or 0),
         key_foreign=int(row.get("key_foreign") or 0),
+        key_other_agent=int(row.get("key_other_agent") or 0),
     )
 
 

@@ -1322,6 +1322,7 @@ async def test_cross_agent_import_does_not_overwrite_foreign_saved_embedding(
             foreign=0,
             key_current=1,
             key_foreign=1 if uid != "alice" else 0,
+            key_other_agent=1,
             version_ts=datetime.now(UTC).replace(tzinfo=None),
         )
 
@@ -1365,8 +1366,11 @@ async def test_cross_agent_import_does_not_overwrite_foreign_saved_embedding(
         user_id="bob",
         ts=datetime.now(UTC) - timedelta(minutes=1),
     )
-    out = await h.handle_conversation_import(req)
-    assert out.stored is True
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc_info:
+        await h.handle_conversation_import(req)
+    assert exc_info.value.status_code == 409
     assert stored_embs == []
 
 
@@ -1392,6 +1396,79 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
 
     s5 = redact_secrets("token='secret\\'")
     assert "secret" not in s5
+
+    s6 = redact_secrets('password="prefix remaining-secret')
+    assert "remaining-secret" not in s6
+
+    s7 = redact_secrets('password="secret\\" trailing-secret')
+    assert "trailing-secret" not in s7
+
+    s8 = redact_secrets("password=abc Bearer tok_1234567890")
+    assert "abc" not in s8
+    assert "tok_1234567890" not in s8
+
+
+def test_max_timestamp_followed_by_undated_reply_in_zip_and_large_tree_perf(
+    tmp_path: Path,
+) -> None:
+    """9999-12-31T23:59:59.999Z followed by an undated reply must not raise OverflowError,
+    and a 400-node regenerated ChatGPT tree without current_node completes quickly."""
+    payload = [
+        {
+            "uuid": "conv-max-ts",
+            "name": "Max TS",
+            "created_at": "2026-01-01T00:00:00Z",
+            "chat_messages": [
+                {
+                    "uuid": "m1",
+                    "sender": "human",
+                    "text": "first",
+                    "created_at": "9999-12-31T23:59:59.999Z",
+                },
+                {"uuid": "m2", "sender": "assistant", "text": "reply"},
+            ],
+        }
+    ]
+    src = tmp_path / "max_ts.zip"
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr("conversations.json", json.dumps(payload))
+    fmt, convs = read_export_zip(src)
+    assert fmt == "claude"
+    assert len(convs) == 1
+    assert convs[0].turns[0].ts is not None
+    assert convs[0].turns[1].ts is not None
+    assert convs[0].turns[0].ts < convs[0].turns[1].ts <= datetime.now(UTC)
+
+    # 400-node tree with one side branch per exchange and missing current_node.
+    mapping: dict[str, Any] = {
+        "root": {"id": "root", "parent": None, "children": ["n0"], "message": None}
+    }
+    prev = "root"
+    for i in range(200):
+        main_id = f"n{i}"
+        side_id = f"s{i}"
+        mapping[main_id] = {
+            "id": main_id,
+            "parent": prev,
+            "children": [side_id],
+            "message": {
+                "id": main_id,
+                "author": {"role": "user" if i % 2 == 0 else "assistant"},
+                "create_time": 1700000000 + i,
+                "content": {"parts": [f"msg {i}"]},
+            },
+        }
+        mapping[side_id] = {
+            "id": side_id,
+            "parent": main_id,
+            "children": [],
+            "message": None,
+        }
+        prev = main_id
+    from server.cli import _transcript_exports as _exports
+
+    chain = _exports._chatgpt_active_nodes(mapping, None)
+    assert len(chain) == 202  # root + n0..n199 + s199
 
 
 @pytest.mark.asyncio

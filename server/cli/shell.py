@@ -648,11 +648,11 @@ def _add_shell_client_parsers(sub: Any) -> None:
     p_ingest = sub.add_parser(
         "ingest-transcript",
         help=(
-            "Pipe a chat-history file (markdown / JSON) into Loom's "
-            "conversation table as one thread. Generic ingest for tools "
-            "without an MCP integration (Aider, Continue.dev, JetBrains "
-            "AI, anything else): export the chat → run this command → "
-            "the thread shows in the dashboard's Conversations."
+            "Ingest a chat-history file (markdown / JSON into one thread, or "
+            "Claude / ChatGPT account export .zip archives into per-conversation "
+            "threads). Generic ingest for tools without an MCP integration "
+            "(Aider, Continue.dev, JetBrains AI, anything else): export the chat "
+            "→ run this command → the thread shows in the dashboard's Conversations."
         ),
     )
     p_ingest.add_argument(

@@ -168,6 +168,21 @@ async def _insert_message_row(
             await conversation_repo.append(msg_row, once_per_identity=False)
 
 
+def _raise_embedding_key_conflict(thread_id: str, msg_id: str) -> Any:
+    from fastapi import HTTPException
+
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "code": "EMBEDDING_KEY_CONFLICT",
+            "message": (
+                f"thread {thread_id!r} msg_id {msg_id!r} is already indexed by another agent; "
+                "use a distinct thread_id or msg_id"
+            ),
+        },
+    )
+
+
 async def _store_turn_embedding(
     conversation_repo: Any,
     msg_row: Any,
@@ -205,6 +220,8 @@ async def _store_turn_embedding(
                     user_id=msg_row.user_id,
                     embedding_model=embedded.model,
                 )
+            if existing.key_other_agent > 0:
+                _raise_embedding_key_conflict(input.thread_id, msg_id)
             should_store = (
                 existing.current == 0 and existing.key_current == 0 and existing.key_foreign == 0
             )
@@ -270,6 +287,8 @@ async def _replay_import_turn(
             user_id=stored.user_id,
             embedding_model=get_embedder().model_name,
         )
+    if emb.key_other_agent > 0:
+        _raise_embedding_key_conflict(input.thread_id, msg_id)
     if emb.current > 0 or emb.key_current > 0 or emb.key_foreign > 0:
         return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
 
@@ -378,6 +397,19 @@ async def _append_turn(
                     input.org, input.namespace, input.agent, input.thread_id, msg_id
                 )
             if not already and not expired:
+                if not skip_embed:
+                    with traced("ch.query.conversation_embedding_state"):
+                        existing_emb = await conversation_repo.embedding_state(
+                            input.org,
+                            input.namespace,
+                            input.agent,
+                            input.thread_id,
+                            msg_id,
+                            user_id=input.user_id,
+                            embedding_model=get_embedder().model_name,
+                        )
+                    if existing_emb.key_other_agent > 0:
+                        _raise_embedding_key_conflict(input.thread_id, msg_id)
                 await _insert_message_row(
                     conversation_repo, msg_row, input, msg_id, once_per_identity=True
                 )

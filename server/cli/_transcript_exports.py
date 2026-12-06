@@ -25,7 +25,7 @@ _TOKEN_SHAPES_RE = re.compile(
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?a:\b)([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
     r"""|access[_-]?key|private[_-]?key)(?a:\b)["']?[\s\ufeff]*[=:][\s\ufeff]*)"""
-    r"""("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^\s\ufeff,;}]+)""",
+    r"""("(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|[^\s\ufeff"'\\,;}]+)""",
     re.IGNORECASE,
 )
 _JWT_RE = re.compile(r"\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}", re.ASCII)
@@ -121,7 +121,9 @@ def _fallback_msg_id(conv_id: str, idx: int, role: str, content: str) -> str:
 
 
 _MIN_CH_TS = datetime(1900, 1, 1, tzinfo=UTC)
-_MAX_EXPORT_JSON_BYTES = 512 * 1024 * 1024
+_MAX_EXPORT_JSON_BYTES = (
+    512 * 1024 * 1024  # not a setting: fixed zip-bomb memory guard for client-side export parsing
+)
 
 
 def _floor_ms(dt: datetime) -> datetime:
@@ -137,17 +139,22 @@ def _normalize_turn_timestamps(
     if not turns:
         return turns
     first_known_ms = next((_floor_ms(t.ts) for t in turns if t.ts is not None), None)
+    now_ms = _floor_ms(datetime.now(UTC))
+    if first_known_ms is not None and first_known_ms > now_ms:
+        first_known_ms = now_ms
     one_ms = timedelta(milliseconds=1)
 
     raw_ts: list[datetime | None] = []
     prev_ts: datetime | None = None
     for turn in turns:
         ts = _floor_ms(turn.ts) if turn.ts is not None else None
+        if ts is not None and ts > now_ms:
+            ts = now_ms
         if ts is None:
             if prev_ts is not None:
                 ts = prev_ts + one_ms
             elif conv_ts is not None:
-                conv_ms = _floor_ms(conv_ts)
+                conv_ms = min(_floor_ms(conv_ts), now_ms)
                 ts = (
                     min(conv_ms, first_known_ms - one_ms) if first_known_ms is not None else conv_ms
                 )
@@ -161,7 +168,6 @@ def _normalize_turn_timestamps(
             prev_ts = ts
         raw_ts.append(ts)
 
-    now_ms = _floor_ms(datetime.now(UTC))
     if raw_ts[-1] is not None and raw_ts[-1] > now_ms:
         raw_ts[-1] = now_ms
         for i in range(len(raw_ts) - 2, -1, -1):
@@ -234,29 +240,48 @@ def _has_mapped_child(node: dict[str, Any], mapping: dict[str, Any]) -> bool:
     return isinstance(children, list) and any(isinstance(c, str) and c in mapping for c in children)
 
 
-def _branch_score(nid: str, mapping: dict[str, Any]) -> tuple[bool, float, bool, int, str]:
+def _branch_score(
+    nid: str,
+    mapping: dict[str, Any],
+    cache: dict[str, tuple[bool, float, bool, int]],
+) -> tuple[bool, float, bool, int, str]:
     """Rank a candidate leaf by the latest timestamp and message presence in its ancestry."""
-    best_ts: float | None = None
-    has_msg = False
-    depth = 0
+    path: list[str] = []
     seen: set[str] = set()
     cur: str | None = nid
-    while cur is not None and cur not in seen and cur in mapping:
+    has_ts = False
+    best_ts = 0.0
+    has_msg = False
+    depth = 0
+    hit_cycle = False
+    while cur is not None and cur in mapping:
+        if cur in cache:
+            has_ts, best_ts, has_msg, depth = cache[cur]
+            break
+        if cur in seen:
+            hit_cycle = True
+            break
         seen.add(cur)
         node = mapping[cur]
         if not isinstance(node, dict):
             break
+        path.append(cur)
+        parent = node.get("parent")
+        cur = parent if isinstance(parent, str) else None
+    for node_id in reversed(path):
+        node = mapping[node_id]
         ts = _node_create_time(node)
-        if ts is not None and (best_ts is None or ts > best_ts):
+        if ts is not None and (not has_ts or ts > best_ts):
+            has_ts = True
             best_ts = ts
         if not has_msg:
             msg = node.get("message")
             if isinstance(msg, dict) and _chatgpt_msg_text(msg):
                 has_msg = True
         depth += 1
-        parent = node.get("parent")
-        cur = parent if isinstance(parent, str) else None
-    return (best_ts is not None, best_ts if best_ts is not None else 0.0, has_msg, depth, nid)
+        if not hit_cycle:
+            cache[node_id] = (has_ts, best_ts, has_msg, depth)
+    return (has_ts, best_ts, has_msg, depth, nid)
 
 
 def _chatgpt_active_nodes(
@@ -274,7 +299,8 @@ def _chatgpt_active_nodes(
         ]
         candidates = leaves or [nid for nid, n in mapping.items() if isinstance(n, dict)]
         if candidates:
-            target = max(candidates, key=lambda nid: _branch_score(nid, mapping))
+            score_cache: dict[str, tuple[bool, float, bool, int]] = {}
+            target = max(candidates, key=lambda nid: _branch_score(nid, mapping, score_cache))
     if target is None:
         return []
     chain: list[tuple[str, dict[str, Any]]] = []
