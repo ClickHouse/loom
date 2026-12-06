@@ -21,8 +21,9 @@ second look (`loom curator --help`).
 
 `loom skill list` and `loom skill show` read the skills the server holds,
 `loom skill check <dir>` checks a skill folder against the server's package rules,
-`loom skill save <dir>` saves one as a namespace's draft, and `loom skill delete`
-deletes a revision or a whole skill (`loom skill --help`).
+`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes
+a revision or a whole skill, `loom skill pull` writes a published skill to a folder and
+`loom skill status` compares such folders with the server (`loom skill --help`).
 
 `loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`
 proposes each new match (`loom copy-rule --help`).
