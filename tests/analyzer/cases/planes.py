@@ -725,10 +725,11 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
     await memory_reads.derived_sources(ORG, NS, _UUID, "k1", limit=65, ch=ch)
-    await C.lookup_keys_for_ids(ORG, [_UUID], ch=ch, namespace=NS)
     await C.lookup_target(ORG, NS, _UUID, ch=ch)
     await C.mark_active_by_ids(ORG, [_UUID], ch=ch, namespace=NS)
-    await C.tombstone_ids(ORG, [_UUID], "note", _DT, ch=ch, namespace=NS)
+    await C.settle(
+        ORG, namespace=NS, tombstone=[_UUID], activate=[], audit_note="note", when=_DT, ch=ch
+    )
     await B.find_active_pattern(_UUID, org=ORG if f else None, ch=ch)
     await B.list_for_scope(ORG, NS, scope="namespace" if f else None, ch=ch)
     await B.tombstone_pattern(_UUID, _DT, ch=ch)
@@ -789,6 +790,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import conflict_candidates as conflict_candidates
     from server.memory.store import shared as SH
     from server.memory.store.definition_claims import definition_claims
+    from server.memory.store.definition_exceptions import definition_exceptions
 
     f = c["filters"]
     await PF.list_projection_failures(
@@ -890,6 +892,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await SH.shared_definitions(ORG, NS, 10, ch=ch)
     await SH.definition_rows(ORG, NS, 10, ch=ch)
     await definition_claims(ORG, NS, scope=WHOLE_NAMESPACE, limit=11, names_max=16384, ch=ch)
+    await definition_exceptions(ORG, NS, ["definition/arr", "definition/revenue"], ch=ch)
     await SH.fetch_shared(ORG, NS, "definition/arr", strong=True, ch=ch)
     await SH.newest_shared_vector_version(ORG, NS, "definition/arr", ch=ch)
     RD.clear_cache()

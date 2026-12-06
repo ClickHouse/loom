@@ -479,6 +479,7 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     `source_class` LowCardinality(String) DEFAULT '',
     `keys` Array(String) DEFAULT [],
     `embed_input_sha256` String DEFAULT '',
+    `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') < toDateTime64('1970-01-01 00:00:00', 0, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 0, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC'))),
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX content_text content_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
     INDEX context_text context_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
@@ -1308,7 +1309,9 @@ CREATE TABLE IF NOT EXISTS loom.conflict_allowlist
     `allowed_at` DateTime DEFAULT now(),
     `allowed_by` String DEFAULT '',
     `reason` String DEFAULT '',
-    `tombstoned_at` Nullable(DateTime)
+    `tombstoned_at` Nullable(DateTime),
+    `content_sha256_a` String DEFAULT '',
+    `content_sha256_b` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(allowed_at)
 ORDER BY (org, namespace, memory_key_a, memory_key_b)
@@ -1706,6 +1709,8 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `ingestion_id` String DEFAULT '',
     `access_json` String DEFAULT '',
     `access_keys` Array(String) MATERIALIZED arrayDistinct(arrayConcat(arrayMap(x -> concat('e:', lowerUTF8(trimBoth(x, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32)))), JSONExtract(access_json, 'emails', 'Array(String)')), arrayMap(x -> concat('d:', lowerUTF8(trimBoth(x, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32)))), JSONExtract(access_json, 'domains', 'Array(String)')), if(JSONExtractString(access_json, 'owner') != '', ['owner'], []), if(notEmpty(JSONExtract(access_json, 'groups', 'Array(String)')), ['group'], []), if(JSONExtractBool(access_json, 'anyone'), ['anyone'], []), if(arrayExists(x -> (NOT isASCII(x)), JSONExtract(access_json, 'emails', 'Array(String)')), ['email_unicode'], []), if(arrayExists(x -> (NOT isASCII(x)), JSONExtract(access_json, 'domains', 'Array(String)')), ['domain_unicode'], []))),
+    `source_link` String MATERIALIZED JSONExtractString(metadata, 'source_link'),
+    `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') < toDateTime64('1970-01-01 00:00:00', 0, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 0, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC'))),
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )

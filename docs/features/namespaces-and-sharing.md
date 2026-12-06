@@ -612,7 +612,10 @@ with several live copies lists each copy. In the dashboard, the Ask AI panel's s
 "What waits for a decision here?" shows the answer as its
 [Worklist card](dashboard.md#ask-ai).
 
-An admin settles a conflict or a proposal. A writer settles a stale verification with
+An admin settles a conflict or a proposal; an agent of a workload trust also settles the
+conflicts of its own namespace
+([resolving conflicts](memory/conflicts-and-refusal.md#resolving-conflicts)). A writer
+settles a stale verification with
 [`memory.verify`](memory/history-and-provenance.md#attestation-memoryverify): verifying
 again stands behind the content as it is, `revoke=true` withdraws the verification, and
 either way the row leaves the kind. One row stays listed after it is verified again: a
@@ -878,6 +881,14 @@ prompt hook sends under the session's agent; the ladder below counts it, as a ro
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
+
+A response's hint never waits for a read. A call that finds no profile cached starts the
+profile read in the background, and a later call carries the profile's hints. Each server
+process runs at most an eighth of `LOOM_CH_POOL_MAXSIZE` of these background reads at once
+(8 at the default of 64, at least 1, and 8 when the pool is unbounded), so the reads of a
+burst of new namespaces do not queue ahead of requests. A call that finds that many in
+flight starts none; a later call of the same agent starts it, and its profile hints arrive
+later.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The

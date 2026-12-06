@@ -58,7 +58,6 @@ from server.knowledge.app.mcp_worker_authority import (
     ReaderStanding,
     RequestedResource,
 )
-from server.knowledge.app.mcp_worker_live import display_link
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory
 from server.knowledge.app.mcp_worker_read import (
     WorkerAccess,
@@ -74,6 +73,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     worker_copied,
 )
+from server.knowledge.domain.source_fields import display_link
 from server.knowledge.domain.sources import (
     KnowledgeSource,
     json_object,

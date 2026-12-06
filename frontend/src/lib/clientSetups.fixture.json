@@ -112,6 +112,22 @@
         "command": "",
         "env": {}
       },
+      "devin": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "url": "http://x/mcp",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
       "zed": {
         "config_key": "context_servers",
         "config": {
@@ -263,6 +279,22 @@
         "env": {}
       },
       "windsurf": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "url": "http://x/mcp?a=1",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "devin": {
         "config_key": "mcpServers",
         "config": {
           "mcpServers": {
@@ -443,6 +475,22 @@
         "env": {}
       },
       "windsurf": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "url": "http://x/mcp?mytoolset=x",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "devin": {
         "config_key": "mcpServers",
         "config": {
           "mcpServers": {

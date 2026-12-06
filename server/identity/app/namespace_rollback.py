@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 
 from server.core.ch import get_client
 from server.core.errors import ValidationError
+from server.core.past_time import record_bound_ns
 from server.identity.api.models import (
     NamespaceRollbackInput,
     NamespaceRollbackOutput,
@@ -48,7 +49,8 @@ async def handle_namespace_rollback(
     as_of = input.as_of if input.as_of.tzinfo else input.as_of.replace(tzinfo=UTC)
     if as_of > now:
         raise ValidationError("as_of is in the future; a rollback targets a past instant")
-    version_at = svc.version_at(as_of)
+    # Inclusive to the microsecond: a version recorded inside `as_of`'s microsecond is kept.
+    version_at = record_bound_ns(as_of)
 
     # A key written just before is planned too.
     await memory_rollback.wait_published(input.org, input.namespace)

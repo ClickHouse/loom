@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import json
 import sys
 from collections.abc import Callable
@@ -74,7 +75,12 @@ def _reasons(verdict: beats.Verdict) -> list[str]:
 def test_a_healthy_cell_passes_and_reports_its_keys() -> None:
     nxt = {**_value(), **NEXT}
     verdict = _judge([_beat("a"), _beat("b", value=nxt)])
-    assert (verdict.refusals, verdict.booting, verdict.live, verdict.keys_fps) == ([], [], 2, {"k"})
+    assert (verdict.refusals, list(verdict.booting), verdict.live, verdict.keys_fps) == (
+        [],
+        [],
+        2,
+        {"k"},
+    )
 
 
 def test_a_live_process_with_loom_cell_unset_or_another_cell_refuses_at_once() -> None:
@@ -94,12 +100,18 @@ def test_a_stopped_unset_process_refuses_or_is_waited_on_as_asked() -> None:
     assert [r.subject for r in refused.refusals] == ["process a", "process b"]
     assert "may still be writing" in refused.refusals[0].reason
     waited = _judge(stopped, "wait")
-    assert (waited.refusals, waited.aging) == ([], ["a", "b"])
+    assert (waited.refusals, waited.aging) == (
+        [],
+        {
+            "a": "runs with LOOM_CELL unset and stopped",
+            "b": "stopped before reporting its LOOM_CELL",
+        },
+    )
 
 
 def test_a_live_instance_with_no_cell_row_is_booting() -> None:
     verdict = _judge([_beat("a", cell_name=None)])
-    assert (verdict.refusals, verdict.booting) == ([], ["a"])
+    assert (verdict.refusals, list(verdict.booting)) == ([], ["a"])
 
 
 def test_a_cell_row_without_the_current_keys_refuses_even_while_booting() -> None:
@@ -126,14 +138,84 @@ def test_marked_and_router_refuse_or_wait(
     keys: dict[str, Any], booting: list[str], refused: str
 ) -> None:
     verdict = _judge([_beat("a", value=_value(**keys))])
-    assert verdict.booting == booting
+    assert list(verdict.booting) == booting
     assert (refused in " ".join(_reasons(verdict))) and bool(verdict.refusals) == bool(refused)
 
 
 def test_no_tenancy_mode_yet_is_booting() -> None:
     # A pod whose first cell-state read failed: mode '', marked and router null.
     verdict = _judge([_beat("a", mode="", value=_value(marked=None, router=None))])
-    assert (verdict.refusals, verdict.booting) == ([], ["a"])
+    assert (verdict.refusals, list(verdict.booting)) == ([], ["a"])
+
+
+def test_once_the_mode_is_committed_a_process_still_reading_recording_is_waited_on() -> None:
+    found = [_beat("a", mode="recording"), _beat("b", mode="enforced")]
+    before = beats.judge(found, "first", (CURRENT, NEXT), "refuse")
+    after = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=True)
+    assert (before.refusals, before.recording, before.live) == ([], [], 2)
+    assert (after.refusals, after.recording, after.live) == ([], ["a"], 1)
+
+
+@pytest.mark.parametrize("enforced", [False, True])
+def test_a_partial_state_refuses_at_once_before_and_after_the_commit(enforced: bool) -> None:
+    drifted = {**_value(), **cell.as_value({**FIELDS, "oidc_client_id": "drifted"})}
+    found = [
+        _beat("a", mode="partial"),
+        _beat("b", mode="partial", value=drifted),
+        # Without its `first` row a process reports a null router, but its read has landed.
+        _beat("c", mode="partial", value=_value(router=None)),
+        _beat("d", mode="partial", value=_value(serves=False, router=None)),
+    ]
+    verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=enforced)
+    refused = (
+        "reports cell state 'partial': right after a loom cell prepare that wrote missing "
+        "rows back, rerun attach once it rereads them; otherwise check that its LOOM_PG_DSN "
+        "is this cell's Postgres, then run loom doctor with its settings"
+    )
+    assert _reasons(verdict) == [
+        f"process a: {refused}",
+        "process b: runs neither loom.cell_self's current nor its next configuration",
+        f"process c: {refused}",
+        f"process d: {refused}",
+    ]
+    assert list(verdict.booting) == []
+
+
+@pytest.mark.parametrize("enforced", [False, True])
+def test_a_process_still_reporting_open_is_waited_on(enforced: bool) -> None:
+    # Its read is from before prepare, its router null; a drifted fingerprint refuses first.
+    drift = cell.as_value({**FIELDS, "oidc_client_id": "x"})
+    found = [
+        _beat("a", mode="open", value=_value(serves=False, router=None)),
+        _beat("b", mode="open", value=_value(router=None)),
+        _beat("c", mode="open", value={**_value(serves=False, router=None), **drift}),
+        _beat("d", mode="open", value={**_value(router=None), **drift}),
+    ]
+    verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=enforced)
+    drifted = "runs neither loom.cell_self's current nor its next configuration"
+    assert _reasons(verdict) == [f"process c: {drifted}", f"process d: {drifted}"]
+    assert (verdict.live, verdict.booting) == (0, {"a": beats.STALE_OPEN, "b": beats.STALE_OPEN})
+
+
+@pytest.mark.asyncio
+async def test_a_process_that_never_reads_enforced_is_refused_by_its_mode(clock: _Clock) -> None:
+    async def read() -> list[beats.Beat]:
+        return [_beat("a", mode="recording")]
+
+    with pytest.raises(Refused) as e:
+        await beats.settle(
+            read,
+            lambda f: beats.judge(f, "first", (CURRENT, NEXT), "refuse", enforced=True),
+            apg.Wait(3, clock),
+            extend_s=10,
+            until="the final checks",
+        )
+    assert [str(r) for r in e.value.refusals] == [
+        "process a: still reports cell state 'recording' at the end of the final checks: "
+        "check its log for 'cell state: read failed' or 'cell heartbeat failed', that its "
+        "LOOM_PG_DSN is this cell's Postgres and that its LOOM_TENANCY_MODE_CACHE_S is attach's"
+    ]
+    assert clock.now == 3  # only a booting process extends the wait
 
 
 def test_a_fingerprint_on_neither_current_nor_next_refuses() -> None:
@@ -195,7 +277,22 @@ async def test_settle_refuses_at_the_end_of_wait_naming_what_it_waited_on(clock:
         await beats.settle(read, lambda f: _judge(f, "wait"), apg.Wait(3, clock))
     assert [str(r) for r in e.value.refusals] == [
         "process a: still booting at the end of --wait",
-        "process b: stopped with LOOM_CELL unset, not aged out within --wait",
+        "process b: runs with LOOM_CELL unset and stopped, and not aged out within --wait",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_settle_names_its_deadline_in_a_booting_refusal(clock: _Clock) -> None:
+    async def read() -> list[beats.Beat]:
+        return [_beat("a", cell_name=None), _beat("b", mode="open", value=_value(router=None))]
+
+    with pytest.raises(Refused) as e:
+        await beats.settle(read, _judge, apg.Wait(0, clock), until="the final checks")
+    assert [str(r) for r in e.value.refusals] == [
+        "process a: still booting at the end of the final checks",
+        "process b: still reports cell state 'open', a read from before prepare, at the end "
+        "of the final checks: check its log for 'cell state: read failed' or 'cell heartbeat "
+        "failed' and that its LOOM_PG_DSN is this cell's Postgres",
     ]
 
 
@@ -248,7 +345,7 @@ async def test_wait_is_wall_time_lock_tries_included_and_no_scan(clock: _Clock) 
     async def nothing() -> None:
         pass
 
-    async def ready() -> list[str]:
+    async def ready() -> list[Refusal]:
         return []
 
     wait = apg.Wait(4, clock)
@@ -715,7 +812,7 @@ async def test_the_mode_commit_retries_a_busy_lock_without_ending_other_backends
     async def confirm() -> None:
         confirmed.append(True)
 
-    async def ready() -> list[str]:
+    async def ready() -> list[Refusal]:
         return []
 
     logged: list[str] = []
@@ -754,7 +851,7 @@ async def test_the_mode_commit_refuses_past_wait_and_skips_a_try_while_booting(
     run.own_fp = (CURRENT, NEXT)
 
     async def read(_ch: Any) -> list[beats.Beat]:
-        return [_beat("a", cell_name=None), _beat("b", cell_name=None)]
+        return [_beat("a", cell_name=None), _beat("b", mode="open", value=_value(router=None))]
 
     monkeypatch.setattr(beats, "read_beats", read)
 
@@ -774,7 +871,7 @@ async def test_the_mode_commit_refuses_past_wait_and_skips_a_try_while_booting(
         )
     assert [str(r) for r in error.value.refusals] == [
         "process a: still booting at the end of --wait",
-        "process b: still booting at the end of --wait",
+        f"process b: {beats.STALE_OPEN.format(until='--wait')}",
     ]
     assert not any("LOCK TABLE" in s for s in conn.executed)
 
@@ -799,7 +896,7 @@ async def test_the_mode_try_bounds_a_commit_that_never_answers(
     async def confirm() -> None:
         pass
 
-    async def ready() -> list[str]:
+    async def ready() -> list[Refusal]:
         return []
 
     with pytest.raises(TimeoutError):
@@ -908,7 +1005,7 @@ async def test_an_interrupt_waiting_for_the_mode_lock_leaves_recording(clock: _C
     async def confirm() -> None:
         pass
 
-    async def ready() -> list[str]:
+    async def ready() -> list[Refusal]:
         return []
 
     with pytest.raises(cell_control.ForwardFatal) as fatal:
@@ -1014,6 +1111,92 @@ async def test_a_root_secret_change_during_attach_refuses_at_the_end(
         await run.final_checks(beats.Watch(None, "", "first"))
     run.begun_keys_fp = "after"
     await run.final_checks(beats.Watch(None, "", "first"))
+
+
+def _final_run() -> Any:
+    run = cell_attach.Run(None, _args(), None, lambda _t: None)  # type: ignore[arg-type]
+    run.begun_keys_fp = "k"
+    run.own_fp = (CURRENT, NEXT)
+    return run
+
+
+@pytest.mark.asyncio
+async def test_the_final_checks_wait_for_every_live_process_to_read_enforced(
+    monkeypatch: pytest.MonkeyPatch, clock: _Clock
+) -> None:
+    # The last SCIM check runs only once every process requires provisioning.
+    events: list[str] = []
+    reads = ["recording", "enforced"]
+
+    async def read(*_a: Any, **_kw: Any) -> list[beats.Beat]:
+        events.append(reads[0])
+        return [_beat("a", mode=reads.pop(0))]
+
+    async def scim_precondition() -> None:
+        events.append("scim")
+
+    run = _final_run()
+    run.scim_precondition = scim_precondition
+    monkeypatch.setattr(beats, "read_beats", read)
+    await run.final_checks(beats.Watch(None, "", "first"))
+    assert events == ["recording", "enforced", "scim"]
+
+
+def _long_cache_run(monkeypatch: pytest.MonkeyPatch, clock: _Clock, enforced_at: float) -> Any:
+    # The boot allowance is 2 * 10 + 5 = 25 s; one refresh and one beat, 70 s.
+    for name, value in (
+        ("tenancy_mode_cache_s", 60.0),
+        ("instance_heartbeat_seconds", 10.0),
+        ("cell_router_timeout_s", 5.0),
+    ):
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(apg, "Wait", functools.partial(apg.Wait, clock=clock))
+    run = _final_run()
+    run.wait = apg.Wait(0)
+
+    async def read(*_a: Any, **_kw: Any) -> list[beats.Beat]:
+        return [_beat("a", mode="enforced" if clock.now >= enforced_at else "recording")]
+
+    monkeypatch.setattr(beats, "read_beats", read)
+    return run
+
+
+@pytest.mark.asyncio
+async def test_the_final_checks_outwait_a_long_mode_cache(
+    monkeypatch: pytest.MonkeyPatch, clock: _Clock
+) -> None:
+    run = _long_cache_run(monkeypatch, clock, enforced_at=65)
+    await run.final_checks(beats.Watch(None, "", "first"))
+    assert 65 <= clock.now <= 70
+
+
+@pytest.mark.asyncio
+async def test_the_final_checks_refuse_a_process_still_on_recording_at_the_floor(
+    monkeypatch: pytest.MonkeyPatch, clock: _Clock
+) -> None:
+    run = _long_cache_run(monkeypatch, clock, enforced_at=float("inf"))
+    with pytest.raises(Refused) as e:
+        await run.final_checks(beats.Watch(None, "", "first"))
+    assert [str(r) for r in e.value.refusals] == [
+        f"process a: {beats.STALE_RECORDING.format(until='the final checks')}"
+    ]
+    assert clock.now == 70
+
+
+@pytest.mark.asyncio
+async def test_the_checks_before_the_commit_accept_a_process_reading_recording(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only the commit makes a process read `enforced`: waiting for it here would spend --wait.
+    run = cell_attach.Run(None, _args(), None, lambda _t: None)  # type: ignore[arg-type]
+    run.own_fp = (CURRENT, NEXT)
+
+    async def read(*_a: Any, **_kw: Any) -> list[beats.Beat]:
+        return [_beat("a", mode="recording")]
+
+    monkeypatch.setattr(beats, "read_beats", read)
+    assert await run.ready_for_commit() == []
+    assert (await run.check_beats("refuse")).live == 1
 
 
 @pytest.mark.asyncio
@@ -1234,7 +1417,7 @@ async def test_wait_0_runs_one_try_of_each_wait(
     )
     marks: list[str] = []
 
-    async def ok() -> list[str]:
+    async def ok() -> list[Refusal]:
         return []
 
     async def nothing() -> None:
@@ -1297,7 +1480,7 @@ async def test_a_mode_commit_refused_without_a_landed_try_says_recording(
     async def call(_self: Any, _path: str, _body: Any = None) -> dict[str, Any]:
         return {"cell": "first"}
 
-    async def ready(_self: Any) -> list[str]:
+    async def ready(_self: Any) -> list[Refusal]:
         if refused_before_any_try:
             raise Refused([Refusal("process p1", "runs with LOOM_CELL unset")])
         return []

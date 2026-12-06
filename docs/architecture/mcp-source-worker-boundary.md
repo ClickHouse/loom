@@ -296,6 +296,64 @@ The host never puts a server its platform runs for itself in the allow-list: the
 holds what a person turned on for indexing. The worker drops its own route to Loom, the
 ref `loom`, from the list it is given.
 
+### The sync worker
+
+A source in a shared namespace has no host: an operator runs the engine's turns as a
+process, `loom-source-sync` (`source_worker/loom_source_worker/sync_main.py`), over
+`ServiceBackend` (`service_backend.py`) and `HttpLoom` (`loom_client.py`), which sends
+the four turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
+read service, because the two hold different things:
+
+|                         | The dialed read service (`loom-source-worker`)                    | The sync worker (`loom-source-sync`)                                       |
+| ----------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Who starts a request    | Loom dials it, with a signed grant for one read                   | The worker asks Loom for work; nothing dials it                            |
+| Listener                | A Unix socket behind an mTLS proxy                                | None                                                                       |
+| Credential for Loom     | None: it verifies Loom's grants with a public key                 | A service account's token, in a mounted file                               |
+| Upstream credentials    | Each account's connection record, read from a credential backend  | One credential file a profile, for a shared upstream                       |
+| Whose access a read has | The connection of the person the grant names                      | The profile's credential: every reader of the namespace reads every copy   |
+| State                   | None                                                              | None: Loom holds the checkpoint, the status and the turn's lease           |
+| What Loom stores of it  | Opaque worker and connection ids, generations, the profile digest | The worker subject, the reader's name, the profile digest and the item ids |
+
+The sync worker imports none of the read service's modules: no listener, no grant
+verifier and no credential backend client are loaded in its process.
+
+**The token.** `HttpLoom` reads the service account's token from its file before each
+request and sends it in that request's `Authorization` header to the settings'
+`loom_origin`, an `https` origin, and nowhere else: it follows no redirect, so no answer
+moves the token or a document's text to another address, and it reads no proxy setting
+from the environment. The token is a service account's own and needs the writer role on
+each namespace it syncs, and no role anywhere else: a claim answers only the sources an
+administrator assigned to its subject, in the namespaces its token writes
+([who is answered](document-sources.md#a-worker-subjects-turn)).
+
+**Profiles.** A profile is a file `{"reader": <name>, ...}` the operator mounts, and
+its digest, the SHA-256 of its canonical JSON, is what an administrator approves in the
+assignment's `profile_digest`. The worker claims only the digests it holds. `bind`
+answers the reader class registered for the profile's `reader`, built from that profile
+when the process starts; the claim supplies the source's key, its selection and its
+item ids, and no address. So a reader's origin, root and credential file come from the
+approved profile at the worker and never from a row a namespace administrator can
+write. The refusals, each the turn's last commit:
+
+- `mapping_changed`: a `profile_digest` the worker does not hold, or a profile whose
+  `reader` is not the assignment's.
+- `tool_not_allowed`: a profile whose `reader` the worker has no class for.
+
+A profile's credential leaves through one place, `Upstream.get`: a GET of a path at the
+profile's `origin`, with the credential file read before each request and sent as a
+bearer token. A path that names another host is refused before a request, and a
+redirect is answered to the reader as it came and followed by nobody, so the credential
+reaches no address but the profile's own origin.
+
+**Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
+in flight is awaited to its answer and no further op is sent, a wait a rate limit asked
+for ends at once, and a turn that is reading its upstream goes on until its next op,
+within the turn's lease. The turn's lease ends by its age and the next claim resumes
+from the committed checkpoint. A settings file with an unknown key, a `loom_origin`
+that is not an `https` origin, a `profiles_dir` that cannot be listed, a file that is
+no profile, a profile its reader does not admit and an unreadable token file stop the
+process when it starts.
+
 ## Live read statuses
 
 A live read answers one `status`. `ok` carries the document. `denied` means the caller

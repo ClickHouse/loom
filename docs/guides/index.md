@@ -32,6 +32,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Retry a committed item and check that its result is stored once.
 - [Run a document worker beside an account host](document-worker-beside-a-host.md).
   Sync an agent's documents through the host's tool channel, with no credential in the worker.
+- [Run a document worker as a service](document-worker-as-a-service.md).
+  Sync a shared namespace's sources with a service account's token, from a process that listens to nothing.
 
 ## Evaluate a workflow
 

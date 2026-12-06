@@ -271,19 +271,21 @@ class _Repo:
             ]
         return []
 
-    async def functions_for_paths(self, org, ns, paths, *, limit=400, kinds=()):
+    async def functions_for_paths(
+        self, org, ns, paths, *, limit=400, kinds=(), with_revision=False
+    ):
         self.calls.append(("functions", tuple(paths)))
-        return [
-            {
-                "symbol_id": "get",
-                "qualified_name": "store.store::Store::Get",
-                "kind": "function",
-                "path": STORE,
-                "start_line": 10,
-                "end_line": 20,
-                "tier": "treesitter",
-            }
-        ]
+        row = {
+            "symbol_id": "get",
+            "qualified_name": "store.store::Store::Get",
+            "kind": "function",
+            "path": STORE,
+            "start_line": 10,
+            "end_line": 20,
+            "tier": "treesitter",
+        }
+        # the store's read with revisions carries each row's indexed commit
+        return [{**row, "extent_commit": "head"} if with_revision else row]
 
     async def test_files_calling(self, org, ns, definitions, *, limit):
         return []
@@ -515,8 +517,11 @@ class _PyRepo(_Repo):
     async def symbols_by_name(self, org, ns, name, *, limit=50):
         return [dict(d) for d in W_DEFS if d["qualified_name"] == name]
 
-    async def functions_for_paths(self, org, ns, paths, *, limit=400, kinds=()):
-        return [dict(d) for d in W_DEFS]
+    async def functions_for_paths(
+        self, org, ns, paths, *, limit=400, kinds=(), with_revision=False
+    ):
+        # the store's read with revisions carries each row's indexed commit
+        return [{**d, "extent_commit": "head"} if with_revision else dict(d) for d in W_DEFS]
 
     async def test_paths_named(self, org, ns, stems, *, limit=2000):
         return []

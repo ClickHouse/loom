@@ -295,9 +295,13 @@ def _langfuse_block() -> dict[str, object]:
 
 
 def _events_block() -> dict[str, object]:
-    from server.observability import events_stream, get_emitter
+    from server.observability import audit, events_stream, get_emitter
 
-    return {"agent_events": get_emitter().stats(), "stream": events_stream.stats()}
+    return {
+        "agent_events": get_emitter().stats(),
+        "stream": events_stream.stats(),
+        "audit": audit.stats(),
+    }
 
 
 def _embedding_cache_block() -> object:

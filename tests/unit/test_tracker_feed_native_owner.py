@@ -39,6 +39,9 @@ def tracker(native, monkeypatch):
         token_env="TRACKER_OWNER_TEST_TOKEN",
         read_only_token=True,
         max_pages=5,
+        app_id=None,
+        installation_id=None,
+        app_key_file=None,
     )
 
     def owned():
@@ -114,13 +117,19 @@ def tracker(native, monkeypatch):
             provider_name="github",
             open_repos=set(),
             max_pages=5,
+            application=None,
         )
         await work()
 
     async def sync(client, **kwargs):
         assert client is record
         assert kwargs == dict(
-            org="team", owner_uuid=owner, repo="team/project", allowed_repos={"team/project"}
+            org="team",
+            owner_uuid=owner,
+            repo="team/project",
+            allowed_repos={"team/project"},
+            application=None,
+            say=cli._say,
         )
         await work()
         return {"synced": 1, "unchanged": 2}
