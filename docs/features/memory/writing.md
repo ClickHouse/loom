@@ -187,7 +187,7 @@ key then answers `conflict_verdict: "conflict"`, `peers[0].memory_key:
 | `memory.delete`       | Writes a tombstone, looking past the caller's identity for the key (`found=false` when no live row exists). `memory.delete_version` instead reads only the caller's exact identity (a concrete agent) and, under the key's write lock, deletes only the version it names, else `tombstoned=false, reason="version_changed"`. Consolidated summaries lose the row: retired when no source survives, else `conflicted`. Permanent refusal blocks restoration and later intake of the removed content. |
 | `memory.move`         | Renames a key, carrying value, type, tags, entities, validity and provenance. The source becomes a redirect (`canonical_key`, `follow=true`) or, with `keep_redirect=false`, a tombstone. See [optimize a namespace](../../guides/optimize-namespace.md).                                                                                                                                                                                                                                           |
 | `memory.lock`         | `read_only` refuses value, expiry and deletion changes; `no_delete` refuses tombstone, redact, clear and consolidation. Both refuse `memory.reject` (423 `LOCKED`); a negative-outcome quarantine leaves a locked row as it is, while its negatives keep counting. A writer may lock or tighten (`until`, `ttl_seconds`); `memory.unlock` is admin. `locked=false, reason="not_found"` is not a lock.                                                                                               |
-| `memory.apply`        | A `target` (keys, a filter or a search; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default. Each row goes through the single-row path; refusals come back as `refused` rows. Refuses `agent="*"`.                                                                                                                                                                                                            |
+| `memory.apply`        | A `target` (keys, a filter or a search; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default. Each row goes through the single-row path; refusals come back as `refused` rows. Refuses `agent="*"`, and an unknown key inside `target` or an action block with 422 `VALIDATION_FAILED` naming its path ([unknown fields](../../reference/http-api.md#unknown-and-removed-fields)).                             |
 
 ## Provenance fields
 
@@ -354,6 +354,11 @@ each. A run in the proposal's namespace counts toward its trial when it names th
 proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
 
+`memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
+after its commit, and the `memory.set` of a key with no live row can answer before that: its
+proposal is listed once it is published
+([publication](../../architecture/storage-authority.md#publication)).
+
 Each listed proposal names who proposed it: `actor` is the identity the server recorded
 for the write, `human:<subject>` or `process:<subject>` from the writer's token, or a
 pipeline's own actor (such as `process:session_contrast`) for a proposal the server wrote,
@@ -365,6 +370,13 @@ proposal. A token narrowed below the namespace (`read_scope`) gets in `conflict_
 the ids of rows inside its read scope, and its graded counts, `last_graded_at` and `ready`
 come from the runs inside that scope alone. A `high` row lists no `content_sha256`: its
 hash comes with its value from `memory.get_by_id`.
+
+The listing starts from the newest proposal. `order="oldest"`
+(`loom call memory.proposals order=oldest`) starts it from the proposal that waited longest,
+by when each was first written, so `limit` and the scan cap (`memory_proposals_scan_cap`)
+keep the oldest rows in place of the newest. `total` and `count_only` answer the same number
+in either order. A server a release behind lists the newest first and names `order` in
+`ignored_args`.
 
 Each listed proposal carries `advice` and `advice_reasons`. `advice` is `ready` with
 `accept` emptied by a blocker; `reject` comes only from the policy's fail limit, and no
@@ -398,9 +410,9 @@ the namespace reads no `contradicts_fact` for a conflict outside its read scope.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
-Service accounts and anonymous callers cannot approve. Acceptance supplies
-`approved_sha256`, a map from each key to the canonical `content_sha256` that the reviewer
-read. Missing hashes or changed content leave that key undecided. The approved revision
+Service accounts and anonymous callers cannot approve. Either decision supplies
+`approved_sha256`, a map from each key to the `content_sha256` of the text the reviewer
+read. A missing hash or changed content leaves that key undecided. The approved revision
 records the reviewer's identity and content hash. Pending review survives rejection,
 metadata changes, tombstones and snapshot restoration; ordinary writes cannot activate it.
 A pending row cannot be moved to another key. The **Proposals** tab of the **Review queue**
@@ -412,11 +424,190 @@ agent, when the fact was first proposed, its graded runs and the advice above th
 text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
 and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
 proposed again.
-A decision names a key and decides its newest row, so the tab offers no decision for a key
+A call decides one pending row of a key, and the tab offers no decision for a key
 that more than one listed proposal holds. Accepting a proposal that recorded a
 contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
+An administrator can also tick rows and decide them in one call. **Reject…** takes any
+number of the listed rows: its plan shows each row's key, proposer and preview, takes one
+optional reason for all of them, and sends the hashes the list served. **Accept…** takes
+at most 20: its plan reads each text whole, shows it with format and bidirectional
+control characters drawn as code points, says which proposals land in Conflicts, leaves
+out a text it could not read, and sends the hash of each read. A `high` row and a key
+that more than one listed proposal holds have no checkbox and are decided from their own
+review. The result counts the proposals decided and gives one line for each one left
+pending, worded from its `code`, or with its `reason` sentence when the dashboard does
+not know the code or the server sends none.
 Learnings have a review of their own:
 [learnings review queue](./procedures-and-learnings.md#learnings-review-queue).
+
+### Deciding proposals from a script
+
+A decision is three calls: list the proposals, read each chosen text whole, decide with
+the hashes of those reads. Every surface reaches the same three operations.
+
+| Step                       | HTTP                              | CLI                                  | Python                                  | TypeScript                     | MCP                           | Dashboard                                        |
+| -------------------------- | --------------------------------- | ------------------------------------ | --------------------------------------- | ------------------------------ | ----------------------------- | ------------------------------------------------ |
+| Select the proposals       | `POST /v1/memory.proposals`       | `loom call memory.proposals`         | `agent.client.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       | The row checkboxes of the **Proposals** tab      |
+| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom call memory.get_by_id`         | `agent.memory.get_by_id()`              | `loom.memory.getById()`        | `loom_memory_get_by_id`       | **Accept…** reads and shows each text            |
+| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom call memory.proposal_decide`   | `agent.client.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` | The plan's **Accept** or **Reject** button       |
+| Read each key's outcome    | `results[].code`                  | `results[].code` in the printed JSON | `out["results"]`                        | `out.results`                  | `results` in the tool result  | The result's line for each proposal left pending |
+
+An acceptance sends the hash of the full read (`memory.get_by_id`), because the reviewer
+read the whole text. A rejection sends that hash or the one `memory.proposals` listed
+beside the preview; a `high` row lists none, so it is rejected with the hash of its full
+read. Build `memory_keys` and `approved_sha256` from the keys the reviewer chose, never
+from every row the list answered. A call decides one pending row per key: when several
+identities hold pending proposals under one key, the hash names the row, and a hash that
+two of them share decides neither. Among several pending proposals of one key a row is
+named by the hash `memory.proposals` lists, so a value whose listed and full-read hashes
+differ, such as an object with a null field, is rejected with the listed hash, answers
+`changed` to an acceptance, and is accepted once it is the key's only pending proposal.
+A call whose keys hold more pending proposals than `memory_proposals_scan_cap` is refused
+with a 422 and decides nothing: send fewer keys. The owner's automatic policy names no
+text, so it rejects a key only while one pending proposal holds it.
+
+```console
+$ loom call memory.proposals memory_keys:='["deploy_window"]'
+{
+  "proposals": [
+    {
+      "memory_key": "deploy_window",
+      "memory_id": "<memory_id>",
+      "content_sha256": "<listed hash>",
+      "actor": "process:release-bot",
+      "value_preview": "\"Deploys run on Tuesday mornings before ten\""
+    }
+  ],
+  "total": 1
+}
+$ loom call memory.get_by_id memory_id=<memory_id>
+{
+  "found": true,
+  "memory_key": "deploy_window",
+  "value": "Deploys run on Tuesday mornings before ten",
+  "content_sha256": "<hash of the read>"
+}
+$ loom call memory.proposal_decide memory_keys:='["deploy_window"]' decision=accept \
+    approved_sha256:='{"deploy_window": "<hash of the read>"}'
+{
+  "decided": 1,
+  "results": [
+    {
+      "memory_key": "deploy_window",
+      "decided": true,
+      "status": "active",
+      "reason": "",
+      "code": "",
+      "memory_id": "<memory_id>"
+    }
+  ]
+}
+```
+
+The answers are cut to the fields the route reads. `loom call` exits 0 for every answered
+call, so a script reads `results[].code` for each key.
+
+```python
+from loom import Agent
+
+chosen = ["deploy_window", "standup_time"]
+
+async with Agent(org="acme", namespace="platform-team", agent="review") as agent:
+    listed = await agent.client.memory.proposals(memory_keys=chosen)
+    read = {}
+    for proposal in listed["proposals"]:
+        if proposal["memory_key"] in chosen:
+            row = await agent.memory.get_by_id(memory_id=proposal["memory_id"])
+            print(proposal["memory_key"], proposal["actor"], row["value"])  # the reviewer reads it
+            read[proposal["memory_key"]] = row["content_sha256"]
+    out = await agent.client.memory.proposal_decide(
+        memory_keys=list(read), decision="accept", approved_sha256=read
+    )
+    for result in out["results"]:
+        print(result["memory_key"], result["code"] or result["status"])
+```
+
+```ts
+import { LoomClient } from "@clickhouse/loom";
+
+const loom = new LoomClient({ baseUrl, apiKey });
+const chosen = ["deploy_window", "standup_time"];
+
+const listed = await loom.memory.proposals({ org, namespace, memory_keys: chosen });
+const read: Record<string, string> = {};
+for (const proposal of (listed.proposals ?? []).filter((p) => chosen.includes(p.memory_key))) {
+  const row = await loom.memory.getById({ org, memory_id: proposal.memory_id });
+  console.log(proposal.memory_key, proposal.actor, row.value); // the reviewer reads it
+  if (row.content_sha256) read[proposal.memory_key] = row.content_sha256;
+}
+const out = await loom.memory.proposalDecide({
+  org,
+  namespace,
+  memory_keys: Object.keys(read),
+  decision: "accept",
+  approved_sha256: read,
+});
+for (const result of out.results ?? []) {
+  console.log(result.memory_key, result.code || result.status);
+}
+```
+
+Each result carries `decided`, the row's `status` after the call, the `memory_id` of the
+row that was decided or judged (empty when the key named none), and for an undecided key
+a `code` with its `reason` sentence. A client shows a code it does not know by its
+`reason`.
+
+| `code`             | When                                         | `reason`                                                                            |
+| ------------------ | -------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `""`               | The key is decided                           | `""`                                                                                |
+| `not_found`        | No live row holds the key                    | `no memory holds this key`                                                          |
+| `not_proposed`     | The key's newest row is not pending          | `not a proposal (status <status>)`                                                  |
+| `hash_required`    | The call sent no hash for the key            | `send the content hash of the text you read for this key`                           |
+| `changed`          | The hash names no pending row of the key     | `the text changed since it was read; read it again`                                 |
+| `ambiguous`        | Several pending rows of the key match        | `several pending proposals of this key match`                                       |
+| `not_independent`  | The reviewer, or a linked alias, proposed it | `the reviewer proposed it; another administrator accepts it`                        |
+| `proposer_unknown` | The stored proposer is not a valid actor     | `no proposer is recorded, so it cannot be accepted; reject it and propose it again` |
+| `value_refused`    | An earlier deletion refuses the row's text   | `the value is refused by an earlier deletion; delete the proposal`                  |
+
+A decision never writes text an earlier deletion refuses: neither an acceptance nor a
+rejection. The key of such a proposal answers `value_refused` and stays pending, the
+other keys of the call are decided, and the proposal leaves the list once it is deleted
+(`memory.delete`). When the deletion ledger changes while the call names those rows, the
+call answers 422 with `reason: "forgotten"` and writes no row of the batch.
+
+The same batch sent again answers `not_proposed` for each key it decided and writes
+nothing; a decided key that still holds a pending proposal of other text answers
+`changed`, because the hash names none of what is left. When a row of the batch changes
+between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
+writes no row of the batch; the retry answers each key. One call's decisions are one
+insert into the audit log.
+
+### The labelled proposal set
+
+`tests/fixtures/proposal_triage_set.json` holds a set of pending proposals and the `code`
+each one's decision answers, so a change to the decide path is checked with no reviewer
+and no model. Each case is one key: the writes that put it in the queue, the decision a
+script sends for it, and the code of that call, of the same call sent again and of the
+call after a correction. The cases are a plan made before the writer proposes other
+text, a rejection sent with the hash of another text, two pending proposals of one key
+with one text and with two, a text that gains a zero-width space after the plan, an
+acceptance by the proposer and one by a service account (refused whole with 403
+`AUTH_INSUFFICIENT`), a value an earlier deletion refuses, a `high` row decided from the
+list and from its full read, and a proposal written with no token on a server that
+requires none. Three decisions are corrected with ordinary writes: the writer deletes an
+accepted fact and a proposal whose value is refused (`memory.delete`), and proposes a
+rejected key again.
+
+`tests/integration/test_proposal_triage_set.py` decides the set over HTTP against a
+running server, once as batches, one `memory.proposal_decide` per reviewer and decision,
+and once one key per call. It fails when an answer differs from its label, when a decided
+key does not hold the status of its decision, or when the batches take as many calls,
+and it prints the calls each route made, the keys each decide call decided and the
+undecided keys by code. Against a server that requires a token it leaves out the case
+written with no token and prints which case it left out. It counts calls and undecided
+keys: it does not measure a reviewer's time or whether a decision was right.
+`tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
+no case.
 
 ## Facts that need a second look
 
@@ -465,8 +656,48 @@ all pins share. The same report lists the candidates:
   `unavailable: "no_usage_labels"` and names no pin: nothing there says which pins are
   used.
 
+### A model's opinion on a proposal
+
+A namespace whose curator mode is `assist` also gets a model's opinion on each pending
+proposal: whether the fact fits the namespace's guide (`fits`, `does_not_fit` or
+`unclear`) and why (`in_scope`, `outside_scope`, `not_durable`, `sensitive` or
+`unclear`). The scheduled pass asks once for each content of a proposal and each
+revision of the guide, and `curator.status` serves the answers in its `opinions`
+section, with how many pending proposals have one in `proposals.with_opinion`.
+
+In this mode the curator sends content of this namespace to the deployment's model
+provider: the namespace's guide and the text of each pending proposal of its shared
+scope that is not marked `high`, cut to 2,000 characters. A namespace with no guide gets
+no opinion.
+
+An opinion is for the person who reviews the proposal. It accepts and rejects nothing,
+and the `advice` of `memory.proposals` does not read it. An opinion on a proposal that
+was edited since is not served.
+
+```console
+$ loom curator status --namespace support
+curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
+model: ok; the model answered; 2 calls, $0.0004
+proposals: 2 pending, oldest 3 days; 2 filed and 0 decided in the last 7 days
+opinions: 2
+  Fits the guide (The guide covers it): refund-window
+  Does not fit the guide (True for a moment, a task or one person only): lunch-order
+```
+
+The calls are the namespace's spend, under the operation `worker.curator`, and stop at
+`LOOM_CURATOR_CAP_SHARE` of its daily cost cap
+([the model step](../../architecture/curator.md#the-model-step)). When no opinion was
+given, the `setup` list of `curator.status` says which prerequisite is not met and who
+can change it ([what the curator needs](../../architecture/curator.md#what-the-curator-needs)),
+and its `budget` section says what the curator spent of its share. In the dashboard an
+admin reads an opinion on the proposal's row of the **Review queue**'s **Proposals** tab
+and in its review.
+
 [Curator status](../../architecture/curator.md) describes what each section reads, its
-bounds and its codes.
+bounds and its codes. In the dashboard the same findings are on the **Review queue**'s
+[Curator tab](../../architecture/curator.md#the-dashboard-tab), where each finding opens
+its fact.
 
 ## Typed records
 

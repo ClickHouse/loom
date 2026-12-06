@@ -1,8 +1,9 @@
-"""`loom knowledge source list|add|update|assign|worker-*`: a namespace's document
+"""`loom knowledge source list|add|update|assign|remove|worker-*`: a namespace's document
 sources over a running server's `knowledge.source.*` ops, as the token's principal. Items
 are given as pasted links (`--link`) or as JSON objects (`--item-json`); a credential
 is read from a file, never from the command line. `assign` names the worker subject that
-syncs a source and takes no credential. The `worker-*` commands call the source worker
+syncs a source and takes no credential. `remove` retires a source of any kind and sends
+nothing unless the name is typed again. The `worker-*` commands call the source worker
 setup ops; a selection and a preview's answer are read from JSON files."""
 
 from __future__ import annotations
@@ -104,7 +105,26 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "--paused", action="store_true", help="Keep the assignment and stop its sync"
     )
     p_assign.set_defaults(func=_cmd_assign)
+    p_remove = ssub.add_parser(
+        "remove",
+        help="Retire a source: its row goes inactive and its credential is cleared. The "
+        "copies of a mirrored source and of one assigned to a worker subject always go; "
+        "for an assigned source the answer's documents_pending counts those still live "
+        "(knowledge.source.remove).",
+    )
+    _common(p_remove)
+    p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_remove.add_argument(
+        "--confirm", required=True, help="Type the source's name again to confirm"
+    )
+    p_remove.add_argument(
+        "--delete-documents",
+        action="store_true",
+        help="Also retire the documents a namespace source wrote; they stay by default",
+    )
+    p_remove.set_defaults(func=_cmd_remove)
     _register_worker_setup(ssub)
+    _register_worker_links(ssub)
 
 
 # The preview op's client timeout (`client_timeout_s`); the selection proof runs inline.
@@ -196,6 +216,29 @@ def _register_worker_setup(ssub: Any) -> None:
         help="The file holding worker-preview's answer; - reads it from stdin",
     )
     p_register.set_defaults(func=_cmd_worker_register)
+
+
+def _register_worker_links(ssub: Any) -> None:
+    p_link = _worker_parser(
+        ssub,
+        "worker-link",
+        "Link your own enrolled worker account to a team worker source, to read it live",
+    )
+    _common(p_link, _COLLECTION)
+    p_link.add_argument("--name", required=True, help="The team worker source's name")
+    p_link.add_argument("--connection-id", required=True, help="Your worker account's ID")
+    p_link.set_defaults(func=_cmd_worker_link)
+    p_unlink = _worker_parser(
+        ssub,
+        "worker-unlink",
+        "Unlink your own worker account from a worker source, or, as an administrator, a reader's",
+    )
+    _common(p_unlink, _COLLECTION)
+    p_unlink.add_argument("--name", required=True, help="The worker source's name")
+    p_unlink.add_argument(
+        "--reader", default=None, help="Any verified spelling of the reader; default: yourself"
+    )
+    p_unlink.set_defaults(func=_cmd_worker_unlink)
 
 
 def _common(
@@ -396,6 +439,13 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.worker_assign", body)
 
 
+def _cmd_remove(args: argparse.Namespace) -> int:
+    # The op compares `confirm` with the name and refuses a mismatch; the answer printed
+    # carries `documents_pending`.
+    body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
+    return _call(args, "knowledge.source.remove", body)
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     added = _item_objects(args.item_json)
     removed = _item_objects(args.remove_item_json, "--remove-item-json")
@@ -463,6 +513,16 @@ def _cmd_worker_enroll(args: argparse.Namespace) -> int:
         "connection_generation": args.connection_generation,
     }
     return _call(args, "knowledge.source.worker_enroll", body, has_status=True)
+
+
+def _cmd_worker_link(args: argparse.Namespace) -> int:
+    body = {"name": args.name, "connection_id": args.connection_id}
+    return _call(args, "knowledge.source.worker_link", body, has_status=True)
+
+
+def _cmd_worker_unlink(args: argparse.Namespace) -> int:
+    body = {"name": args.name, **({} if args.reader is None else {"reader": args.reader})}
+    return _call(args, "knowledge.source.worker_unlink", body, has_status=True)
 
 
 def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:

@@ -19,7 +19,9 @@ SDK_COMMANDS = {
     "pointers": "Print the code pointer block for the task prompt on standard input.",
     "curator": "Report what in a namespace needs a person, and set its curator mode "
     "(`loom curator --help`).",
-    "skill": "Check a skill folder against the server's package rules (`loom skill check --help`).",
+    "skill": "List and read the server's skills, check a skill folder, save one as a draft, "
+    "publish, reject or archive it, and delete a revision or a whole skill "
+    "(`loom skill --help`).",
 }
 
 

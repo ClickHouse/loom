@@ -130,22 +130,31 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
   --tag loom-memory --runs 3 --threshold 1.0 --json evals-result.json
 ```
 
-This grades each run from the tool trace, offline: the Loom MCP server is a mock with
-fixed replies (`evals/mocks/loom/`), so nothing is written. A case runs in the session a
-plugin user has:
+This grades each run from the tool trace, offline: the Loom MCP server is a mock
+(`evals/mocks/loom/`), so nothing is written. A case runs in the session a plugin user
+has:
 
-- The mocked tools are tools the plugin's connection lists, each with the description and
-  input schema of that listing (`_tools.json` there, written by
-  `python scripts/codegen/plugin_eval_tools.py`). An op that connection does not list is
-  called through `loom_op`, which answers with the fixture named for the op
-  (`evals/mocks/loom/fixtures/<op>.json`).
+- The mocked tools are six tools the plugin's connection lists (`loom_memory_set`,
+  `loom_memory_get`, `loom_memory_update`, `loom_memory_delete`, `loom_search` and
+  `loom_op`), each with the description and input schema of that listing (`_tools.json`
+  there, written by `python scripts/codegen/plugin_eval_tools.py`). An op that connection
+  does not list is called through `loom_op`.
+- One agent mock answers all six: the judge model answers each call from the instructions
+  in `evals/mocks/loom/_server.md`, which give each tool's and each op's reply fields, and
+  from the session's earlier calls through any of the tools. A `loom_memory_get` answers
+  the row a `loom_memory_set` wrote, a `loom_search` finds it, and a `working_memory.get`
+  answers the block a `working_memory.set` wrote.
+- Its answers vary between runs and with `--judge-model`, and each call adds a model call
+  to the run's cost and time. A run's loom calls share a budget of four times the case's
+  `max_turns`, and each memory case sets `timeout_seconds: 900`.
+- The stand-in matches a search by shared words, with no embedding, and answers memory
+  rows only. The session is its only writer, and nothing survives the run.
 - `--scaffold` runs each case's scaffold script. It saves a placeholder credential in the
   run's temporary home, so the plugin's session-start hook attempts no sign-up and prints
   no notice, and the alert case's script copies the file its prompt names into the
   workspace.
 - The script refuses to start a run while a server answers on port 7777 of the machine: the
   plugin's hooks would send the session to it.
-- A reply does not reflect an earlier write: a search after a `memory.set` still abstains.
 
 Graders use only documented grader types:
 
@@ -154,7 +163,8 @@ Graders use only documented grader types:
   revision key: the shapes `namespace.audit` grades critical or warning. Both bounds are
   given because `min` is 1 when a grader gives none;
 - `tool_used: Skill` matching `loom-memory`, the plugin-fired indicator;
-- positive minimums for per-item claims and for a working-memory write through `loom_op`.
+- positive minimums for per-item claims and, through `loom_op`, for a typed record per item
+  and a working-memory write.
 
 There are no `llm` graders: a rubric read of the prose is not a gate. `--tag loom-memory`
 keeps the cases whose `prompt.md` front matter carries that tag, and `--case` filters by

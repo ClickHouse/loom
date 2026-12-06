@@ -106,7 +106,7 @@ def test_memory_apply_names_the_nested_key_and_shows_the_corrected_call() -> Non
             "expire": {"ttl_seconds": 60},
         },
     )
-    assert "target must name exactly one of keys | filter | search" in msg
+    assert "target.memory_keys: Extra inputs are not permitted" in msg
     assert "'target.memory_keys' — did you mean 'target.keys'?" in msg
     assert "required: target, action, reason" in msg and "optional: " in msg
     assert data["example"]["target"] == {"keys": ["test/x/a", "test/x/b"]}
@@ -233,6 +233,64 @@ def test_hidden_and_identity_fields_are_never_named() -> None:
 
 def test_guesses_skip_a_nested_value_that_is_not_an_object() -> None:
     assert guesses(_model("memory.apply"), {"target": "k"}) == {}
+
+
+def test_deep_nested_misspelling_suggests_and_unknown_key_omits_example() -> None:
+    msg, data = _fail(
+        "memory.apply",
+        {
+            "target": {"filter": {"key_prefix": "notes/", "tag_any": ["stale"]}},
+            "action": "expire",
+            "reason": "Retire stale notes",
+            "limit": 100,
+            "expire": {"ttl_seconds": 60},
+        },
+    )
+    assert "target.filter.tag_any: Extra inputs are not permitted" in msg
+    assert "'target.filter.tag_any' — did you mean 'target.filter.tags_any'?" in msg
+    assert data["unknown"] == {"target.filter.tag_any": "target.filter.tags_any"}
+    assert data["example"]["target"]["filter"] == {
+        "key_prefix": "notes/",
+        "tags_any": ["stale"],
+    }
+
+    msg_unknown, data_unknown = _fail(
+        "memory.apply",
+        {
+            "target": {"filter": {"key_prefix": "notes/", "pinned": False}},
+            "action": "expire",
+            "reason": "Retire stale notes",
+            "limit": 100,
+            "expire": {"ttl_seconds": 60},
+        },
+    )
+    assert "target.filter.pinned: Extra inputs are not permitted" in msg_unknown
+    assert data_unknown["unknown"] == {"target.filter.pinned": None}
+    assert "example" not in data_unknown
+
+    msg_label, data_label = _fail(
+        "memory.apply",
+        {
+            "target": {"keys": ["notes/a"]},
+            "action": "label",
+            "reason": "Drop tag",
+            "label": {"tags": ["keep"], "op": "remove"},
+        },
+    )
+    assert "label.op: Extra inputs are not permitted" in msg_label
+    assert data_label["unknown"] == {"label.op": None}
+    assert "example" not in data_label
+
+    model = _model("memory.apply")
+    conflict = {
+        "target": {"filter": {"tags_any": ["a"], "tag_any": ["b"]}},
+        "action": "delete",
+        "reason": "r",
+        "limit": 10,
+    }
+    near = guesses(model, conflict)
+    assert near == {"target.filter.tag_any": "target.filter.tags_any"}
+    assert example(model, conflict, near) is None
 
 
 # ---------------------------------------------------- over the MCP transport

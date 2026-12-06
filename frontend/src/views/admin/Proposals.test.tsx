@@ -2,12 +2,15 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
+import { curatorStatus, type CuratorOpinion } from "../../api/curator";
 import { toast, toastError } from "../../components/Toast";
 import type { MemoryById, MemoryProposal } from "../../api";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
+import { repositoryText } from "../../test/opNames";
 import { ProposalsPanel } from "./Proposals";
+import { readSuiteResults } from "../../api/suiteResults";
 
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 vi.mock("../../api", async (importOriginal) => {
@@ -19,6 +22,14 @@ vi.mock("../../api", async (importOriginal) => {
     decideProposals: vi.fn(async () => ({ decided: 1, results: [] })),
   };
 });
+// The review's Suite checks panel reads on open: no suite covers a key unless a test says so.
+vi.mock("../../api/suiteResults", () => ({
+  readSuiteResults: vi.fn(async () => ({ covered: false })),
+  getSuiteAt: vi.fn(),
+}));
+
+// The read of the model's opinions, which the panel makes for a role that reaches it.
+vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn() }));
 
 const P: MemoryProposal = {
   content_sha256: "a".repeat(64),
@@ -52,6 +63,8 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   signIn("admin");
   listed = [];
+  // No opinion unless a test says so.
+  vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [] } });
   vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
     whole(listed.find((p) => p.memory_id === id) ?? P),
   );
@@ -125,6 +138,23 @@ function showLinkedHeld(key: string, rows: MemoryProposal[]): (late: Listed | Er
       // The panel's handlers are first in line on this promise.
       await keyed.catch(() => {});
     });
+}
+
+/** A list read that stays out until `settle` answers it; `settle` resolves once the panel
+ *  has taken the answer. */
+function held(): { answer: Promise<Listed>; settle: (late: Listed) => Promise<void> } {
+  let resolve: (late: Listed) => void = () => {};
+  const answer = new Promise<Listed>((r) => {
+    resolve = r;
+  });
+  return {
+    answer,
+    settle: (late) =>
+      act(async () => {
+        resolve(late);
+        await answer;
+      }),
+  };
 }
 
 /** The notice that says `words`, by its live region. */
@@ -256,11 +286,128 @@ describe("ProposalsPanel", () => {
     expect(toast).toHaveBeenCalledWith("Rejected", "ok");
   });
 
-  it("shows a high proposal as sensitive, and says the list is cut", async () => {
+  it("shows a high proposal as sensitive, and the toolbar says the list is cut", async () => {
     const high = { ...P, memory_id: "m2", memory_key: "door_code", value_preview: "", sensitivity: "high" as const };
     await show([P, high], 140);
     expect(screen.getByText("sensitive")).toBeInTheDocument();
-    expect(screen.getByText("The newest 2 proposals are listed; decide some to see the rest.")).toBeInTheDocument();
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    expect(within(bar).getByText("the newest 2 of 140 proposals")).toBeInTheDocument();
+    // The count replaces the note under the table.
+    expect(screen.queryByText(/decide some to see the rest/)).toBeNull();
+  });
+
+  it("the toolbar counts a list that holds every proposal", async () => {
+    await show([P]);
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    expect(within(bar).getByText("1 proposal")).toBeInTheDocument();
+    cleanup();
+    await show([P, { ...P, memory_id: "m2", memory_key: "standup_time" }]);
+    expect(screen.getByText("2 proposals")).toBeInTheDocument();
+  });
+
+  it("the toggle lists the oldest first", async () => {
+    // Fails when the toggle asks for no order, when the rows stay the newest, or when the
+    // count names another end of the queue than the one the rows on screen came from.
+    const waited = { ...P, memory_id: "m9", memory_key: "backup_window", value_preview: "Backups run nightly" };
+    const oldestRead = held();
+    vi.mocked(api.listProposals).mockImplementation((_id, opts) =>
+      opts?.order === "oldest" ? oldestRead.answer : Promise.resolve({ proposals: [P], total: 140 }),
+    );
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    const [newest, oldest] = ["Newest first", "Oldest first"].map((name) =>
+      within(within(bar).getByRole("group", { name: "Proposal order" })).getByRole("button", { name }),
+    );
+    expect(newest).toHaveAttribute("aria-pressed", "true");
+    expect(oldest).toHaveAttribute("aria-pressed", "false");
+
+    await userEvent.click(oldest);
+    expect(oldest).toHaveAttribute("aria-pressed", "true");
+    expect(vi.mocked(api.listProposals).mock.lastCall?.[1]).toMatchObject({ order: "oldest" });
+    // Until that read answers the rows on screen are the newest, and the count says so.
+    expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    await oldestRead.settle({ proposals: [waited], total: 140 });
+    expect(within(bar).getByText("the oldest 1 of 140 proposals")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "backup_window" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "deploy_window" })).toBeNull();
+    expect(screen.queryByText(/not available on this deployment/)).toBeNull();
+
+    await userEvent.click(newest);
+    expect(await within(bar).findByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    expect(newest).toHaveAttribute("aria-pressed", "true");
+    expect(vi.mocked(api.listProposals).mock.lastCall?.[1]).toMatchObject({ order: "newest" });
+  });
+
+  it("a server that ignores order says the list is newest first", async () => {
+    // Fails when the toggle or the count names the oldest end over rows a server a release
+    // behind listed newest first, or when nothing says why the choice did not hold.
+    vi.mocked(api.listProposals).mockImplementation(async (_id, opts) => ({
+      proposals: [P],
+      total: 140,
+      // That server lists the newest whatever it is asked, and names the input it ignored.
+      ...(opts?.order === "oldest" ? { ignored_args: ["order"] } : {}),
+    }));
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    // The line's live region is on the page before its text, so the text is announced.
+    const line = within(bar).getByRole("status");
+    expect(line).toBeEmptyDOMElement();
+    await userEvent.click(within(bar).getByRole("button", { name: "Oldest first" }));
+    await waitFor(() => expect(line).toHaveTextContent("Oldest first is not available on this deployment yet."));
+    expect(within(bar).getByRole("button", { name: "Newest first" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(bar).getByRole("button", { name: "Oldest first" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "deploy_window" })).toBeInTheDocument();
+    // The list is read once more as that server lists it, with no order asked.
+    await waitFor(() => expect(api.listProposals).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(api.listProposals).mock.lastCall?.[1]).toMatchObject({ order: "newest" });
+    expect(await axeViolations(bar)).toEqual([]);
+  });
+
+  it("a failed read keeps the toolbar and its toggle over the error", async () => {
+    // Fails when the bar leaves with the rows: the toggle pressed drops the focus to the
+    // page, and Retry can only ask again for the order that failed.
+    vi.mocked(api.listProposals).mockImplementation((_id, opts) =>
+      opts?.order === "oldest" ? Promise.reject(new Error("down")) : Promise.resolve({ proposals: [P], total: 140 }),
+    );
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    expect(await screen.findByText("Couldn't load proposals")).toBeInTheDocument();
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    const oldest = within(bar).getByRole("button", { name: "Oldest first" });
+    expect(oldest).toHaveFocus();
+    expect(oldest).toHaveAttribute("aria-pressed", "true");
+    // No row is on screen, so the bar counts none.
+    expect(within(bar).queryByText(/of 140 proposals/)).toBeNull();
+
+    await userEvent.click(within(bar).getByRole("button", { name: "Newest first" }));
+    expect(await screen.findByRole("button", { name: "deploy_window" })).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load proposals")).toBeNull();
+    expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+  });
+
+  it("an empty answer takes the toolbar away and puts the focus its toggle held on the panel", async () => {
+    // Fails when the focus falls to the page as the bar leaves for the empty state.
+    vi.mocked(api.listProposals).mockImplementation(async (_id, opts) =>
+      opts?.order === "oldest" ? { proposals: [], total: 0 } : { proposals: [P], total: 1 },
+    );
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    expect(await screen.findByText("No proposals")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Proposal count and selection" })).toBeNull();
+    expect(screen.getByText("No proposals").closest("[tabindex='-1']")).toHaveFocus();
+  });
+
+  it("an empty first answer moves no focus", async () => {
+    // Fails when a page that held no focus is given one as its first read answers empty.
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    render(<ProposalsPanel />);
+    expect(await screen.findByText("No proposals")).toBeInTheDocument();
+    expect(document.body).toHaveFocus();
   });
 
   it("shows the advice badge and reason chips", async () => {
@@ -290,8 +437,11 @@ describe("ProposalsPanel", () => {
       advice_reasons: [{ code: "policy_reject", title: "At the failed-run limit" }],
     };
     await show([advised, blocked, failing]);
+    // An administrator's row leads with its checkbox cell, which the slice leaves out.
     const cells = (key: string) =>
-      within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).getAllByRole("cell");
+      within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement)
+        .getAllByRole("cell")
+        .slice(1);
     // In the Fact cell, after the preview: the badge, then the reasons in the server's order.
     const cell = cells("deploy_window")[0];
     const inOrder = [
@@ -326,13 +476,136 @@ describe("ProposalsPanel", () => {
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
+  const opinion = (memory_id: string, over: Partial<CuratorOpinion> = {}): CuratorOpinion => ({
+    memory_id,
+    // Titles no client could hold: the words on screen are the server's.
+    verdict: { code: "does_not_fit", title: "Does not fit, the server says" },
+    reason: { code: "not_durable", title: "True for one task only" },
+    earlier_guide: false,
+    ...over,
+  });
+  const opinionLine = (key: string) =>
+    within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).queryByTestId("proposal-opinion");
+
+  it("shows the model opinion apart from the advice for an admin", async () => {
+    const advised: MemoryProposal = { ...P, advice: "accept", advice_reasons: [READY] };
+    const plain: MemoryProposal = { ...P, memory_id: "m2", memory_key: "standup_time" };
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1")] } });
+    await show([advised, plain]);
+    // One read, for the opinions on the rows listed.
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(curatorStatus).mock.calls[0][0]).toEqual(SCOPE);
+    expect(vi.mocked(curatorStatus).mock.calls[0][1]).toMatchObject({
+      sections: ["opinions"],
+      memoryIds: ["m1", "m2"],
+    });
+    // The last line of the Fact cell, after the advice and outside its badge and chips.
+    const line = await waitFor(() => {
+      const found = opinionLine("deploy_window");
+      if (!found) throw new Error("no opinion line yet");
+      return found;
+    });
+    expect(line).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+    const advice = screen.getByText(READY.title);
+    expect(advice.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.contains(advice)).toBe(false);
+    expect(advice.parentElement?.contains(line)).toBe(false);
+    expect(line.parentElement?.lastElementChild).toBe(line);
+    // The advice is what the server sent with the proposal: the opinion changes none of it.
+    expect(screen.getByText("Ready to accept")).toBeInTheDocument();
+    // A row without an opinion has no line, and the list says nothing about evidence.
+    expect(opinionLine("standup_time")).toBeNull();
+    expect(screen.queryByText(/not evidence/)).toBeNull();
+
+    // The review shows it as its own fact, after the advice, and says once what it is.
+    const dialog = await open();
+    const said = fact(dialog, "Model opinion");
+    expect(said).toHaveTextContent("Does not fit, the server says. True for one task only.");
+    expect(said).toHaveTextContent("An opinion is not evidence.");
+    expect(said).not.toHaveTextContent("earlier guide");
+    const dialogAdvice = fact(dialog, "Advice");
+    expect(dialogAdvice).not.toHaveTextContent("Does not fit");
+    expect(dialogAdvice.compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(dialog).getAllByText(/An opinion is not evidence\./)).toHaveLength(1);
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it.each(["viewer", "writer"] as const)("makes no opinions call below admin: %s", async (role) => {
+    signIn(role);
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1")] } });
+    await show([P]);
+    expect(opinionLine("deploy_window")).toBeNull();
+    const dialog = await open();
+    expect(curatorStatus).not.toHaveBeenCalled();
+    expect(within(dialog).queryByText("Model opinion")).toBeNull();
+  });
+
+  it("says when the opinion was given under an earlier guide", async () => {
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1", { earlier_guide: true })] } });
+    await show([P]);
+    await waitFor(() =>
+      expect(opinionLine("deploy_window")).toHaveTextContent(
+        /^Model opinion: Does not fit, the server says\. Given under an earlier guide\.$/,
+      ),
+    );
+    const said = fact(await open(), "Model opinion");
+    expect(said).toHaveTextContent("Given under an earlier guide. An opinion is not evidence.");
+  });
+
+  it("leaves the rows as they are when the opinions cannot be read", async () => {
+    vi.mocked(curatorStatus).mockRejectedValue(new Error("no answer"));
+    await show([P]);
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    expect(opinionLine("deploy_window")).toBeNull();
+    const dialog = await open();
+    expect(within(dialog).queryByText("Model opinion")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("keeps the opinion lines while the list is read again", async () => {
+    // Fails when a new read of the list removes the lines before the opinions answer: the
+    // rows would change height twice under the pointer.
+    const plain: MemoryProposal = { ...P, memory_id: "m2", memory_key: "standup_time" };
+    listed = [P, plain];
+    vi.mocked(api.listProposals).mockImplementation(async () => ({ proposals: [P, plain], total: 2 }));
+    type Answer = Awaited<ReturnType<typeof curatorStatus>>;
+    let answer: (said: Answer) => void = () => {};
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [opinion("m1")] } })
+      .mockImplementationOnce(() => new Promise<Answer>((resolve) => (answer = resolve)))
+      .mockImplementationOnce(() => new Promise<Answer>((_, reject) => (fail = reject)));
+    render(<ProposalsPanel />);
+    await waitFor(() => expect(opinionLine("deploy_window")).not.toBeNull());
+
+    // The list answers again and the opinions on its rows are asked for.
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(opinionLine("deploy_window")).not.toBeNull();
+    // The answer is what the rows then show.
+    await act(async () => answer({ opinions: { items: [opinion("m2")] } }));
+    expect(opinionLine("deploy_window")).toBeNull();
+    expect(opinionLine("standup_time")).not.toBeNull();
+
+    // A read that fails leaves the rows without the line.
+    await userEvent.click(screen.getByRole("button", { name: "Newest first" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(3));
+    await act(async () => {});
+    expect(opinionLine("standup_time")).not.toBeNull();
+    await act(async () => fail(new Error("no answer")));
+    expect(opinionLine("standup_time")).toBeNull();
+  });
+
   it("shows no advice for an answer without the fields", async () => {
     // A server a release behind: `ready` alone, which the tab does not turn into advice.
     await show([P]);
     expect(P.ready).toBe("accept");
     expect(screen.queryByText(/ready to accept/i)).toBeNull();
     const row = screen.getByRole("button", { name: P.memory_key }).closest("tr") as HTMLElement;
-    expect(within(row).getAllByRole("cell")[3]).toHaveTextContent(/4 passed · 0 failed$/);
+    // After the checkbox cell: Fact, Agent, Proposed by, Graded runs.
+    expect(within(row).getAllByRole("cell")[4]).toHaveTextContent(/4 passed · 0 failed$/);
     const dialog = await open();
     expect(within(dialog).queryByText("Advice")).toBeNull();
     expect(within(dialog).queryByText(/ready to accept/i)).toBeNull();
@@ -374,8 +647,11 @@ describe("ProposalsPanel", () => {
     const { actor: _none, ...unnamed } = { ...P, memory_id: "m2", memory_key: "standup_time" };
     await show([{ ...P, actor: "human:bob@example.com" }, unnamed]);
     expect(screen.getByRole("columnheader", { name: "Proposed by" })).toBeInTheDocument();
+    // An administrator's row leads with its checkbox cell, which the slice leaves out.
     const cells = (key: string) =>
-      within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).getAllByRole("cell");
+      within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement)
+        .getAllByRole("cell")
+        .slice(1);
     expect(cells("deploy_window")[2]).toHaveTextContent("bob@example.com");
     // The table repeats the column's name in each cell for a narrow screen; nothing follows it.
     expect(cells("standup_time")[2]).toHaveTextContent(/^Proposed by$/);
@@ -662,5 +938,650 @@ describe("ProposalsPanel", () => {
     await show([P]);
     const dialog = await open();
     expect(await axeViolations(dialog)).toEqual([]);
+  });
+});
+
+/** A second and a third proposal, each under its own key and its own listed hash. */
+const SECOND: MemoryProposal = {
+  ...P,
+  memory_id: "m2",
+  memory_key: "standup_time",
+  content_sha256: "b".repeat(64),
+  actor: "human:bob@example.com",
+  value_preview: "Standup is at ten",
+};
+const THIRD: MemoryProposal = {
+  ...P,
+  memory_id: "m3",
+  memory_key: "rollback_rule",
+  content_sha256: "c".repeat(64),
+  value_preview: "Roll back before asking",
+};
+
+/** Ticks the checkbox of each key. */
+async function pick(...keys: string[]) {
+  for (const key of keys) await userEvent.click(screen.getByRole("checkbox", { name: `Select ${key}` }));
+}
+
+/** Opens the plan of `decision` over the selection. */
+async function plan(decision: "Reject" | "Accept"): Promise<HTMLElement> {
+  await userEvent.click(screen.getByRole("button", { name: `${decision}…` }));
+  return screen.findByRole("dialog", { name: `${decision} proposals` });
+}
+
+/** The plan's or the result's item that names `key`. */
+function item(dialog: HTMLElement, key: string): HTMLElement {
+  return within(dialog).getByText(key).closest("li") as HTMLElement;
+}
+
+/** Each id is read whole as its own text under its own hash, as a full read answers. */
+function readsWhole() {
+  vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) => {
+    const p = listed.find((row) => row.memory_id === id) ?? P;
+    return whole(p, { content_sha256: `read-of-${id}`, value: `The complete text of ${p.memory_key}` });
+  });
+}
+
+/** The codes a decision can answer, from the server's table; the set this build words in a
+ *  checkout without the server. */
+async function serverCodes(): Promise<string[]> {
+  const source = await repositoryText("server", "memory/domain/proposal_triage.py");
+  if (source === null)
+    return [
+      "not_found",
+      "not_proposed",
+      "hash_required",
+      "changed",
+      "ambiguous",
+      "not_independent",
+      "proposer_unknown",
+      "value_refused",
+    ];
+  return [...source.matchAll(/^[A-Z_]+ = "([a-z_]+)"$/gm)].map((m) => m[1]);
+}
+
+describe("a batch of proposals", () => {
+  it("offers no selection to a role that cannot decide", async () => {
+    // Fails when a checkbox shows for a caller whose batch the server would refuse.
+    signIn("viewer");
+    await show([P, SECOND]);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Select" })).toBeNull();
+    expect(screen.getAllByRole("columnheader")).toHaveLength(5);
+  });
+
+  it("gives an administrator a checkbox per row that is never a tab stop", async () => {
+    // Fails when a row's checkbox is unnamed, takes a tab stop, or Space does not reach it.
+    await show([P, SECOND]);
+    expect(screen.getByRole("columnheader", { name: "Select" })).toBeInTheDocument();
+    const boxes = ["deploy_window", "standup_time"].map((key) =>
+      screen.getByRole("checkbox", { name: `Select ${key}` }),
+    );
+    await waitFor(() => expect(boxes.map((box) => box.tabIndex)).toEqual([-1, -1]));
+    screen.getByRole("button", { name: "standup_time" }).focus();
+    await userEvent.keyboard(" ");
+    expect(boxes[1]).toBeChecked();
+    expect(boxes[0]).not.toBeChecked();
+    // The selection takes the count's place, in the primitive's words.
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    expect(within(bar).getAllByText("1 selected").length).toBeGreaterThan(0);
+    expect(within(bar).getByRole("checkbox", { name: "Select all 2 on this page" })).toBeInTheDocument();
+    expect(api.getMemoryById).not.toHaveBeenCalled();
+  });
+
+  it("a shared-key row and a sensitive row take no checkbox, and each says why", async () => {
+    // Fails when a row the batch cannot name by its listed hash can be selected.
+    const twin = { ...P, memory_id: "m4", agent: "cursor" };
+    const high = { ...P, memory_id: "m5", memory_key: "door_code", value_preview: "", sensitivity: "high" as const };
+    await show([P, twin, high, SECOND]);
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeInTheDocument();
+    const row = (name: string, nth = 0) => screen.getAllByRole("button", { name })[nth].closest("tr") as HTMLElement;
+    expect(within(row("door_code")).getByText("Sensitive proposals are decided one at a time.")).toBeInTheDocument();
+    for (const nth of [0, 1])
+      expect(within(row("deploy_window", nth)).getByText(/More than one proposal holds this key/)).toBeInTheDocument();
+    expect(within(row("standup_time")).queryByText(/one at a time|More than one proposal/)).toBeNull();
+    // Select all takes the one row that can be in a batch.
+    await pick("standup_time");
+    expect(screen.getByRole("checkbox", { name: "Select all 1 on this page" })).toBeChecked();
+  });
+
+  it("the reject plan lists each preview, starts on Cancel and sends the listed hashes", async () => {
+    // Fails when a rejection is bound to anything but the rows as the list showed them.
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Reject");
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(item(dialog, "deploy_window")).toHaveTextContent("Deploys run on Tuesdays");
+    expect(item(dialog, "deploy_window")).toHaveTextContent("Release Bot bot");
+    expect(item(dialog, "standup_time")).toHaveTextContent("Standup is at ten");
+    expect(item(dialog, "standup_time")).toHaveTextContent("bob@example.com");
+    expect(within(dialog).queryByText("rollback_rule")).toBeNull();
+    expect(
+      within(dialog).getByText("A rejection cannot be undone: a rejected fact has to be proposed again."),
+    ).toBeInTheDocument();
+    const reason = within(dialog).getByRole("textbox", { name: "Reason for rejecting" });
+    expect(reason).toHaveAccessibleDescription("Optional. Kept on each rejected fact.");
+    expect(reason).toHaveAttribute("maxlength", "512");
+    await userEvent.type(reason, " Out of date ");
+    // The plan makes no read: the preview is what the reviewer read.
+    expect(api.getMemoryById).not.toHaveBeenCalled();
+    expect(api.decideProposals).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 2 proposals" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window", "standup_time"],
+        "reject",
+        { deploy_window: P.content_sha256, standup_time: SECOND.content_sha256 },
+        "Out of date",
+      ),
+    );
+    expect(api.decideProposals).toHaveBeenCalledTimes(1);
+  });
+
+  it("the accept plan reads each text whole and sends each read's hash", async () => {
+    // Fails when an acceptance goes out for a text that was not read whole, or under the
+    // listed hash in place of the read's.
+    readsWhole();
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Accept");
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(await within(dialog).findByText("The complete text of deploy_window")).toBeInTheDocument();
+    expect(await within(dialog).findByText("The complete text of standup_time")).toBeInTheDocument();
+    expect(item(dialog, "standup_time")).toHaveTextContent("bob@example.com");
+    expect(api.getMemoryById).toHaveBeenCalledTimes(2);
+    expect(api.getMemoryById).toHaveBeenCalledWith("acme", "m1");
+    expect(api.getMemoryById).toHaveBeenCalledWith("acme", "m2");
+    // The plan shows the key, the proposer and the text: no preview, no advice.
+    expect(within(dialog).queryByText("Deploys run on Tuesdays")).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept 2 proposals" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window", "standup_time"],
+        "accept",
+        { deploy_window: "read-of-m1", standup_time: "read-of-m2" },
+        "",
+      ),
+    );
+  });
+
+  it("holds the acceptance until every text is read", async () => {
+    // Fails when Accept can be pressed over a text still loading.
+    let answer: (row: MemoryById) => void = () => {};
+    await show([P]);
+    vi.mocked(api.getMemoryById).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await pick("deploy_window");
+    const dialog = await plan("Accept");
+    expect(within(dialog).getByText("Loading full proposal…")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Accept 1 proposal" })).toBeDisabled();
+    await act(async () => answer(whole(P)));
+    await within(dialog).findByText("The complete proposal text");
+    expect(within(dialog).getByRole("button", { name: "Accept 1 proposal" })).toBeEnabled();
+  });
+
+  it("draws format and bidirectional control characters as code points", async () => {
+    // Fails when a text is accepted with characters the reviewer could not see, or in an
+    // order other than the stored one.
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(
+      whole(P, { value: "Pay \u202Eeeyolpme\u202C the\u200B \u2066vendor\u2069\u{E0041}" }),
+    );
+    await show([P]);
+    await pick("deploy_window");
+    const dialog = await plan("Accept");
+    const text = await within(dialog).findByText(/^Pay /);
+    expect(text).toHaveTextContent("Pay U+202Eeeyolpme");
+    for (const mark of ["U+202E", "U+202C", "U+200B", "U+2066", "U+2069", "U+E0041"])
+      expect(within(text).getByText(mark)).toBeInTheDocument();
+    expect(text.textContent).not.toMatch(/\p{Cf}/u);
+  });
+
+  it("Accept is unavailable above 20 selected, and Reject takes them all", async () => {
+    // Fails when more texts than a reviewer reads whole can be accepted in one batch.
+    const rows = Array.from({ length: 21 }, (_, n) => ({ ...P, memory_id: `m${n}`, memory_key: `fact_${n}` }));
+    await show(rows);
+    await pick("fact_0");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all 21 on this page" }));
+    const accept = screen.getByRole("button", { name: "Accept…" });
+    expect(accept).toHaveAttribute("aria-disabled", "true");
+    expect(accept).toHaveAccessibleDescription("Accept at most 20 proposals at a time: each is shown in full.");
+    await userEvent.click(accept);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.getMemoryById).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Reject…" })).not.toHaveAttribute("aria-disabled");
+    // One row fewer is a batch a reviewer reads.
+    await pick("fact_20");
+    expect(screen.getByRole("button", { name: "Accept…" })).not.toHaveAttribute("aria-disabled");
+    const dialog = await plan("Reject");
+    expect(within(dialog).getByRole("button", { name: "Reject 20 proposals" })).toBeInTheDocument();
+  });
+
+  it("a service administrator selects and rejects, with Accept unavailable", async () => {
+    // Fails when the batch offers an acceptance the server refuses to a service account.
+    useStore.setState({
+      whoami: { authenticated: true, subject: "agent", roles: ["admin"], is_service_account: true },
+    });
+    await show([P]);
+    await pick("deploy_window");
+    const accept = screen.getByRole("button", { name: "Accept…" });
+    expect(accept).toHaveAttribute("aria-disabled", "true");
+    expect(accept).toHaveAccessibleDescription("Acceptance needs an authenticated human administrator.");
+    expect(screen.getByRole("button", { name: "Reject…" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("marks a contradicted proposal in the accept plan", async () => {
+    // Fails when a reviewer accepts a fact without seeing that it lands in Conflicts.
+    await show([P, { ...SECOND, conflict_with: ["m9"] }]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Accept");
+    await within(dialog).findAllByText("The complete proposal text");
+    expect(within(item(dialog, "standup_time")).getByText("Lands in Conflicts when accepted")).toBeInTheDocument();
+    expect(within(item(dialog, "deploy_window")).queryByText("Lands in Conflicts when accepted")).toBeNull();
+  });
+
+  it("leaves an unreadable text out of the acceptance, names it and counts it out", async () => {
+    // Fails when a text the reviewer could not read is sent, or is dropped without a word.
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) => {
+      if (id === "m2") throw new Error("unreachable");
+      if (id === "m3") return whole(THIRD, { found: false });
+      return whole(P);
+    });
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [{ memory_key: "deploy_window", decided: true, status: "active", reason: "", code: "" }],
+    });
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window", "standup_time", "rollback_rule");
+    const dialog = await plan("Accept");
+    await within(dialog).findByText("The complete proposal text");
+    expect(item(dialog, "standup_time")).toHaveTextContent("Left out. Could not read the full proposal.");
+    expect(item(dialog, "rollback_rule")).toHaveTextContent("Left out. This proposal is no longer available.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept 1 proposal" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window"],
+        "accept",
+        { deploy_window: P.content_sha256 },
+        "",
+      ),
+    );
+    // The result counts what was sent.
+    expect(await within(dialog).findByText("Accepted 1 of 1")).toBeInTheDocument();
+  });
+
+  it("the result lists each undecided row with its words, and decided rows leave the selection", async () => {
+    // Fails when a row the server left pending is reported as decided, or reported without
+    // the reason.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [
+        { memory_key: "deploy_window", decided: true, status: "rejected", reason: "", code: "" },
+        {
+          memory_key: "standup_time",
+          decided: false,
+          status: "proposed",
+          reason: "the text changed since it was read; read it again",
+          code: "changed",
+        },
+        {
+          memory_key: "rollback_rule",
+          decided: false,
+          status: "active",
+          reason: "not a proposal (status active)",
+          code: "not_proposed",
+          // The proposal's own row, as accepted by someone else.
+          memory_id: THIRD.memory_id,
+        },
+      ],
+    });
+    const before = useStore.getState().reviewDecisions;
+    await show([P, SECOND, THIRD]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [SECOND], total: 1 });
+    await pick("deploy_window", "standup_time", "rollback_rule");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 3 proposals" }));
+    expect(await within(dialog).findByText("Rejected 1 of 3")).toHaveAttribute("role", "status");
+    expect(item(dialog, "standup_time")).toHaveTextContent("Changed since you read it. Read it again.");
+    expect(item(dialog, "rollback_rule")).toHaveTextContent("Already accepted.");
+    expect(within(dialog).queryByText("deploy_window")).toBeNull();
+    // The plan is spent: Close alone, which has the focus.
+    expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /^Reject/ })).toBeNull();
+    const close = within(dialog).getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement;
+    await waitFor(() => expect(close).toHaveFocus());
+    // The sidebar counts again and the list is read again behind the result.
+    expect(useStore.getState().reviewDecisions).toBe(before + 1);
+    await waitFor(() => expect(api.listProposals).toHaveBeenCalledTimes(2));
+    await userEvent.click(close);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The row still pending stays selected, and the focus is back on the button pressed.
+    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeChecked();
+    expect(screen.getAllByText("1 selected").length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reject…" })).toHaveFocus());
+    expect(api.decideProposals).toHaveBeenCalledTimes(1);
+  });
+
+  it("a decided row leaves the selection before the list is read again", async () => {
+    // Fails when a decided row stays selected until the list catches up, where a second
+    // batch would send it.
+    let answer: (v: Listed) => void = () => {};
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [
+        { memory_key: "deploy_window", decided: true, status: "rejected", reason: "", code: "" },
+        { memory_key: "standup_time", decided: false, status: "proposed", reason: "changed", code: "changed" },
+      ],
+    });
+    await show([P, SECOND]);
+    vi.mocked(api.listProposals).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 2 proposals" }));
+    await within(dialog).findByText("Rejected 1 of 2");
+    // Behind the open result, so read past the dialog's hiding of the page.
+    expect(screen.getByRole("checkbox", { name: "Select deploy_window", hidden: true })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select standup_time", hidden: true })).toBeChecked();
+    await act(async () => answer({ proposals: [SECOND], total: 1 }));
+  });
+
+  it("closing a result that decided every row puts the focus on the panel", async () => {
+    // Fails when the focus is left on a toolbar button that went with the selection.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 2,
+      results: [
+        { memory_key: "deploy_window", decided: true, status: "active", reason: "", code: "" },
+        { memory_key: "standup_time", decided: true, status: "conflicted", reason: "", code: "" },
+      ],
+    });
+    await show([P, SECOND]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Accept");
+    await within(dialog).findAllByText("The complete proposal text");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept 2 proposals" }));
+    expect(await within(dialog).findByText("Accepted 2 of 2")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("list")).toBeNull();
+    await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText("No proposals")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("No proposals").closest("[tabindex='-1']")).toHaveFocus());
+  });
+
+  it.each<[string, () => Promise<void>]>([
+    [
+      "Enter on Clear",
+      async () => {
+        screen.getByRole("button", { name: "Clear selection" }).focus();
+        await userEvent.keyboard("{Enter}");
+      },
+    ],
+    [
+      "Escape from Reject…",
+      async () => {
+        screen.getByRole("button", { name: "Reject…" }).focus();
+        await userEvent.keyboard("{Escape}");
+      },
+    ],
+    [
+      "Space on the ticked Select all",
+      async () => {
+        screen.getByRole("checkbox", { name: "Select all 2 on this page" }).focus();
+        await userEvent.keyboard(" ");
+      },
+    ],
+  ])("%s empties the selection and puts the focus on the panel", async (_how, empty) => {
+    // Fails when the focus falls to the page as the selection bar leaves, or lands on the
+    // order toggle the bar brings back.
+    await show([P, SECOND]);
+    await pick("deploy_window", "standup_time");
+    await empty();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Clear selection" })).toBeNull());
+    expect(screen.getByRole("checkbox", { name: "Select deploy_window" })).not.toBeChecked();
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    expect(bar.closest("[tabindex='-1']")).toHaveFocus();
+  });
+
+  it("says a proposal was decided only when the result names its own row", async () => {
+    // Fails when a proposal that is gone is reported as accepted or rejected because
+    // another row, such as another agent's fact, holds its key.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 0,
+      results: [
+        {
+          memory_key: "deploy_window",
+          decided: false,
+          status: "active",
+          reason: "not a proposal (status active)",
+          code: "not_proposed",
+          memory_id: "m9",
+        },
+        {
+          memory_key: "standup_time",
+          decided: false,
+          status: "rejected",
+          reason: "not a proposal (status rejected)",
+          code: "not_proposed",
+          memory_id: "",
+        },
+        {
+          memory_key: "rollback_rule",
+          decided: false,
+          status: "conflicted",
+          reason: "not a proposal (status conflicted)",
+          code: "not_proposed",
+          memory_id: "m3",
+        },
+      ],
+    });
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window", "standup_time", "rollback_rule");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 3 proposals" }));
+    await within(dialog).findByText("Rejected 0 of 3");
+    for (const key of ["deploy_window", "standup_time"]) {
+      expect(item(dialog, key)).toHaveTextContent("Not a pending proposal.");
+      expect(item(dialog, key)).not.toHaveTextContent("Already");
+    }
+    expect(item(dialog, "rollback_rule")).toHaveTextContent("Already accepted.");
+  });
+
+  it("shows the reason sentence of a server a release behind, and of a code it does not know", async () => {
+    // Fails when an answer without a code, or with one this build has no words for, shows
+    // nothing or the wrong words.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 0,
+      results: [
+        { memory_key: "deploy_window", decided: false, status: "active", reason: "not a proposal (status active)" },
+        {
+          memory_key: "standup_time",
+          decided: false,
+          status: "proposed",
+          reason: "words only a later server knows",
+          code: "from_a_later_server",
+        },
+      ],
+    });
+    await show([P, SECOND]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 2 proposals" }));
+    expect(await within(dialog).findByText("Rejected 0 of 2")).toBeInTheDocument();
+    expect(item(dialog, "deploy_window")).toHaveTextContent("not a proposal (status active)");
+    expect(item(dialog, "standup_time")).toHaveTextContent("words only a later server knows");
+  });
+
+  it("words every code the server can answer", async () => {
+    // Fails when the server gains a code the dashboard shows by the server's sentence.
+    const codes = await serverCodes();
+    expect(codes).toContain("value_refused");
+    expect(codes.length).toBeGreaterThanOrEqual(8);
+    const rows = codes.map((code, n) => ({ ...P, memory_id: `m${n}`, memory_key: `key_${code}` }));
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 0,
+      results: codes.map((code, n) => ({
+        memory_key: `key_${code}`,
+        decided: false,
+        status: "rejected",
+        reason: `the server's sentence for ${code}`,
+        code,
+        memory_id: `m${n}`,
+      })),
+    });
+    await show(rows);
+    await pick(...rows.map((row) => row.memory_key));
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: `Reject ${codes.length} proposals` }));
+    await within(dialog).findByText(`Rejected 0 of ${codes.length}`);
+    for (const code of codes) expect(item(dialog, `key_${code}`)).not.toHaveTextContent("the server's sentence");
+    expect(item(dialog, "key_value_refused")).toHaveTextContent(
+      "An earlier deletion refuses this text. Delete the proposal.",
+    );
+    expect(item(dialog, "key_not_proposed")).toHaveTextContent("Already rejected.");
+    expect(item(dialog, "key_not_independent")).toHaveTextContent(
+      "You proposed this. Another administrator accepts it.",
+    );
+  });
+
+  it("a batch that gets no answer keeps the plan open for another try", async () => {
+    // Fails when a failed call closes the plan, or drops the typed reason.
+    vi.mocked(api.decideProposals).mockRejectedValueOnce(new Error("no answer"));
+    await show([P, SECOND]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Reject");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Reason for rejecting" }), "Out of date");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 2 proposals" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Decision failed", expect.any(Error)));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Reject 2 proposals" })).toBeEnabled());
+    expect(within(dialog).getByRole("status")).toBeEmptyDOMElement();
+    expect(within(dialog).getByRole("textbox", { name: "Reason for rejecting" })).toHaveValue("Out of date");
+    // Nothing is known to be decided, so the list is not read again.
+    expect(api.listProposals).toHaveBeenCalledTimes(1);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 2 proposals" }));
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.decideProposals).mock.calls[1][4]).toBe("Out of date");
+  });
+
+  it("Cancel sends nothing and keeps the selection", async () => {
+    // Fails when leaving a plan decides, or clears what the reviewer picked.
+    await show([P, SECOND]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Reject");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Reason for rejecting" }), "Out of date");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.decideProposals).not.toHaveBeenCalled();
+    expect(screen.getByRole("checkbox", { name: "Select deploy_window" })).toBeChecked();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reject…" })).toHaveFocus());
+    // The next plan starts empty: a reason typed into one is not carried to another.
+    const again = await plan("Reject");
+    expect(within(again).getByRole("textbox", { name: "Reason for rejecting" })).toHaveValue("");
+  });
+
+  it("a row decided from its own review leaves the selection", async () => {
+    // Fails when a row rejected from its review stays selected for the next batch.
+    let answer: (v: Listed) => void = () => {};
+    await show([P, SECOND]);
+    vi.mocked(api.listProposals).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await pick("deploy_window", "standup_time");
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    // Before the list is read again.
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Select deploy_window" })).not.toBeChecked());
+    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeChecked();
+    await act(async () => answer({ proposals: [SECOND], total: 1 }));
+  });
+
+  it("a selected row the other order does not list leaves the selection", async () => {
+    // Fails when a row ticked while the other end of the queue is read stays selected once
+    // that end's rows replace it, so a batch could name a row that is not on screen.
+    const oldestRead = held();
+    await show([P, SECOND], 140);
+    vi.mocked(api.listProposals).mockImplementationOnce(() => oldestRead.answer);
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    await userEvent.click(within(bar).getByRole("button", { name: "Oldest first" }));
+    await pick("deploy_window", "standup_time");
+    expect(within(bar).getAllByText("2 selected").length).toBeGreaterThan(0);
+    await oldestRead.settle({ proposals: [SECOND, THIRD], total: 140 });
+    // The row both ends list stays selected, among the rows now on screen.
+    expect(within(bar).getAllByText("1 selected").length).toBeGreaterThan(0);
+    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select rollback_rule" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select all 2 on this page" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+    expect(await within(bar).findByText("the oldest 2 of 140 proposals")).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Oldest first" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("the open plan has no accessibility violation", async () => {
+    // Fails on an unnamed control or list, or a field whose hint is not tied to it.
+    readsWhole();
+    await show([P, { ...SECOND, conflict_with: ["m9"] }]);
+    await pick("deploy_window", "standup_time");
+    const reject = await plan("Reject");
+    expect(await axeViolations(reject)).toEqual([]);
+    await userEvent.click(within(reject).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const accept = await plan("Accept");
+    await within(accept).findByText("The complete text of standup_time");
+    expect(await axeViolations(accept)).toEqual([]);
+    // The result, too.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [
+        { memory_key: "deploy_window", decided: true, status: "active", reason: "", code: "" },
+        { memory_key: "standup_time", decided: false, status: "proposed", reason: "changed", code: "changed" },
+      ],
+    });
+    await userEvent.click(within(accept).getByRole("button", { name: "Accept 2 proposals" }));
+    await within(accept).findByText("Accepted 1 of 2");
+    expect(await axeViolations(accept)).toEqual([]);
+  });
+});
+
+describe("the review's suite checks", () => {
+  it("are read for the hash the review shows, and sit between the text and the reason", async () => {
+    // Fails when the panel reads for the hash the list served, which an edit since leaves
+    // behind, or is drawn away from the text it is about.
+    const currentHash = "b".repeat(64);
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { content_sha256: currentHash }));
+    await show([P]);
+    const dialog = await open();
+    const checks = await within(dialog).findByRole("region", { name: "Suite checks" });
+    expect(await within(checks).findByText("No regression suite covers this key.")).toBeInTheDocument();
+    expect(vi.mocked(readSuiteResults).mock.calls.map((call) => call.slice(0, 3))).toEqual([
+      [SCOPE, P.memory_key, currentHash],
+    ]);
+    const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(after(within(dialog).getByText("The complete proposal text"), checks)).toBe(true);
+    expect(after(checks, within(dialog).getByRole("textbox", { name: "Reason for rejecting" }))).toBe(true);
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("a failed read of the checks leaves both decisions as they are", async () => {
+    // Fails when the review cannot be decided because its checks could not be read.
+    vi.mocked(readSuiteResults).mockRejectedValueOnce(new api.ApiError({ status: 500, message: "boom" }));
+    await show([P]);
+    const dialog = await open();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't load the suite checks: /);
+    expect(within(dialog).getByRole("button", { name: "Reject" })).not.toHaveAttribute("aria-disabled");
+    const accept = within(dialog).getByRole("button", { name: "Accept reviewed fact" });
+    expect(accept).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(accept);
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
+  });
+
+  it("are not read for a proposal the review could not show", async () => {
+    // Fails when checks are asked for, or drawn, under a text that is not on screen.
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { found: false }));
+    await show([P]);
+    await userEvent.click(screen.getAllByRole("button", { name: P.memory_key })[0]);
+    const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
+    await within(dialog).findByText("This proposal is no longer available. Refresh the list.");
+    expect(within(dialog).queryByRole("region", { name: "Suite checks" })).toBeNull();
+    expect(readSuiteResults).not.toHaveBeenCalled();
   });
 });

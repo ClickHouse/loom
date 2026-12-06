@@ -13,13 +13,23 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from ._syntax import MAX_TOKEN_CHARS, https_origin, visible_ascii
 from .protocol import ConnectionBinding
 from .read_service import ReadFailure
 
 _RESPONSE_BYTES = 32_768
+
+
+def _realm(value: str) -> str:
+    if not visible_ascii(value, 255):
+        raise ValueError("invalid resource realm")
+    return value
+
+
+# The upstream tenant or workspace an account reads, as the operator names it.
+_Realm = Annotated[str, AfterValidator(_realm)]
 
 
 class CredentialRecord(BaseModel):
@@ -31,6 +41,8 @@ class CredentialRecord(BaseModel):
     audience: Annotated[str, Field(min_length=1, max_length=2048)] | None = None
     token: SecretStr | None = None
     expires_at: Annotated[int, Field(ge=1, le=2**63 - 1)] | None = None
+    # Two records share a realm only when one resource ID names one upstream object for both.
+    resource_realm: _Realm | None = None
 
 
 class _Metadata(BaseModel):

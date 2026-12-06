@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import hashlib
 import re
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
@@ -18,6 +19,7 @@ import pytest
 
 from server.auth import agents, machines
 from server.core.errors import LoomServerError
+from server.core.naming import is_mirror_name
 from server.identity.api.models_grants import GrantsCreateOutput, GrantsShareAgentInput
 from server.identity.app import agent_shares
 from server.knowledge.api.models_sources import (
@@ -27,11 +29,11 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceRotateInput,
-    KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceWorkerAssignInput,
 )
 from server.knowledge.app import assigned_sources as assigned
+from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
@@ -39,6 +41,8 @@ from server.knowledge.domain.assigned_source import (
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
+    assigned_prefix,
+    assigned_uri,
     decode_assigned_source,
     encode_assigned_source,
 )
@@ -48,8 +52,12 @@ from server.knowledge.domain.mcp_worker_source import (
     worker_copied,
 )
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import source_retirements as retirement_queue
+from server.knowledge.store import sources as source_store
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, principal
 
 _CREATED = datetime(2026, 1, 2, 3, 4, 5)
@@ -118,6 +126,35 @@ class _Registry:
         self.fleet_asked: list[int] = []
         self.leases: list[str] = []
         self.granted: list[str] = []
+        # The retirement queue by source id, the namespace's live documents (address ->
+        # actor and tags), each bulk delete's addresses and audit subject, and whether
+        # another holder keeps the source's turn lease.
+        self.queue: dict[str, retirement_queue.Retirement] = {}
+        self.documents: dict[str, tuple[str, list[str]]] = {}
+        self.pages: list[list[str]] = []
+        self.audited: list[dict[str, Any]] = []
+        self.turn_busy = False
+
+    def put(
+        self, source_id: str, *document_ids: str, actor: str = domain.SYNC_WORKER_ACTOR
+    ) -> None:
+        """Live documents at the source's addresses, tagged with the source's name as a
+        copy is."""
+        for document_id in document_ids:
+            self.documents[assigned_uri(source_id, document_id)] = (actor, ["source:notes"])
+
+    async def assigned_copies(
+        self, org: str, namespace: str, source_id: str, after: str, limit: int
+    ) -> list[str]:
+        prefix = assigned_prefix(source_id)
+        return sorted(
+            uri
+            for uri, (actor, _tags) in self.documents.items()
+            if uri.startswith(prefix) and uri > after and actor == domain.SYNC_WORKER_ACTOR
+        )[:limit]
+
+    async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
+        return len(await self.assigned_copies(org, namespace, source_id, "", 10**6))
 
     async def is_agent_home(self, org: str, namespace: str, *, tag: str, agent: str) -> bool:
         return (namespace, tag, agent) in self.homes
@@ -142,7 +179,13 @@ class _Registry:
         return 0
 
     async def count_documents(self, org: str, namespace: str, tag: str) -> int:
-        return 0
+        # As the store counts by tag: every live document of the sync's that carries it,
+        # whichever source wrote it.
+        return sum(
+            1
+            for actor, tags in self.documents.values()
+            if actor == domain.SYNC_WORKER_ACTOR and tag in tags
+        )
 
     async def read_states(self, org: str, namespace: str, names: list[str]) -> dict[str, Any]:
         return {}
@@ -184,12 +227,48 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
         fake.fleet_asked.append(migration)
         return fake.fleet_ready
 
+    async def queue_write(item: retirement_queue.Retirement, *, pending: bool) -> None:
+        if pending:
+            # The durable request precedes the inactivation it asks for.
+            assert fake.rows[item.name].active
+            fake.queue[item.source_id] = item
+        else:
+            fake.queue.pop(item.source_id)
+
+    async def queue_pending(item: retirement_queue.Retirement) -> bool:
+        return item.source_id in fake.queue
+
+    @contextlib.asynccontextmanager
+    async def turn_lease(name: str, **_: Any) -> AsyncIterator[None]:
+        if fake.turn_busy:
+            raise cleanup.leases.LeaseBusy(name)
+        yield
+
+    async def bulk_delete(input: Any) -> None:
+        fake.pages.append(list(input.source_uris))
+        for uri in input.source_uris:
+            del fake.documents[uri]
+
+    async def audit_emit(event: str, **row: Any) -> str:
+        fake.audited.append({"event": event, **row})
+        return ""
+
+    async def no_push(src: KnowledgeSource) -> None:
+        return None
+
     monkeypatch.setattr(assigned, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_require_no_erasure", no_erasure)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(assigned.ch, "get_client", lambda: None)
+    monkeypatch.setattr(retirement_queue, "write", queue_write)
+    monkeypatch.setattr(retirement_queue, "pending", queue_pending)
+    monkeypatch.setattr(cleanup, "store", fake)
+    monkeypatch.setattr(cleanup.leases, "cluster_lease", turn_lease)
+    monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", bulk_delete)
+    monkeypatch.setattr(cleanup.audit, "emit", audit_emit)
+    monkeypatch.setattr("server.knowledge.app.source_push.retire", no_push)
     return fake
 
 
@@ -211,6 +290,22 @@ def _refusal(subject: str = HOST, **changes: Any) -> tuple[int, str]:
     with pytest.raises(LoomServerError) as refused:
         _assign(subject, **changes)
     return refused.value.status_code, refused.value.to_detail()["code"]
+
+
+def _remove(auth: Any = None, **changes: Any) -> Any:
+    """`knowledge.source.remove` of `notes`, as the subject that assigned it unless
+    `auth` is another principal."""
+
+    async def call() -> Any:
+        caller = principal("admin", subject=HOST, namespaces=(HOME,)) if auth is None else auth
+        with acting_as(caller):
+            return await source_ops.handle_knowledge_source_remove(
+                KnowledgeSourceRemoveInput(
+                    org=ORG, namespace=HOME, name="notes", confirm="notes", **changes
+                )
+            )
+
+    return asyncio.run(call())
 
 
 # Parts of a field name that would let a registration say where to connect, what to call
@@ -384,11 +479,11 @@ def test_a_replaced_source_is_assigned_again_under_another_name(registry: _Regis
         _assign(ref="notes-2")
     assert refused.value.to_detail()["code"] == "SOURCE_REPLACED"
     assert "under another name" in refused.value.message
-    # A removed source keeps its name, so the name answers as for any worker source,
-    # and the new assignment lands under another one.
-    registry.rows["notes"] = dataclasses.replace(registry.rows["notes"], active=False)
-    assert _refusal(ref="notes-2") == (422, "SOURCE_WORKER_OWNED")
-    assert len(registry.written) == 1
+    # While the removed source's retirement is queued its name is not free, and the new
+    # assignment lands under another one.
+    _remove()
+    assert _refusal(ref="notes-2") == (409, "SOURCE_RETIRING")
+    assert len(registry.written) == 2
     moved = _assign(name="notes-next", ref="notes-2")
     assert (moved.created, moved.changed) == (True, True)
     assert registry.written[-1].name == "notes-next"
@@ -457,15 +552,10 @@ def _native_calls() -> list[tuple[str, Any, Any]]:
             source_ops.handle_knowledge_source_rotate,
             KnowledgeSourceRotateInput(**at, credential="secret"),
         ),
-        (
-            "knowledge.source.sync_now",
-            source_ops.handle_knowledge_source_sync_now,
-            KnowledgeSourceSyncNowInput(**at),
-        ),
     ]
 
 
-def test_every_source_op_but_list_inspect_and_remove_refuses_an_assigned_row(
+def test_every_source_op_but_list_inspect_remove_and_sync_now_refuses_an_assigned_row(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def admin(org: str, namespace: str, role: Any = None, **_: Any) -> bool:
@@ -669,3 +759,249 @@ def test_the_assignment_gate_names_its_migration_file() -> None:
         and "loom.knowledge_sources" in path.read_text(encoding="utf-8")
     ]
     assert added == [f"{domain.ASSIGNED_SOURCE_MIGRATION:03d}_knowledge_source_worker_subject.sql"]
+
+
+# --- removal: the copies are retired by the source's id, never by its name ------------
+
+
+def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) -> None:
+    source_id = _assign().source_id
+    registry.put(source_id, "page-1", "page-2")
+    out = _remove()
+    # Filed under the namespace itself, never a mirror, and before the row went inactive
+    # (the queue of this fixture refuses an entry for an inactive row).
+    [entry] = registry.queue.values()
+    assert (entry.source_id, entry.namespace, entry.home) == (source_id, HOME, HOME)
+    assert entry.assigned and not is_mirror_name(entry.home) and entry.reason == "removed"
+    assert datetime.fromisoformat(entry.queued_at).tzinfo is not None
+    gone = registry.rows["notes"]
+    assert gone.active is False and gone.pending_delete is True
+    # The call retired the copies itself: one page, one audit row, none left.
+    assert out.documents_pending == 0 and registry.documents == {}
+    assert registry.pages == [sorted(assigned_uri(source_id, d) for d in ("page-1", "page-2"))]
+    # The row names who asked: the caller here, the sync worker in a pass.
+    [row] = registry.audited
+    assert row["event"] == "knowledge.delete" and row["actor"].endswith(f":{HOST}")
+    assert row["subject"] == {
+        "source_id": source_id,
+        "source_name": "notes",
+        "documents": 2,
+        "reason": "removed",
+    }
+
+
+def test_a_removal_beside_a_held_turn_lease_leaves_the_copies_to_the_worker(
+    registry: _Registry,
+) -> None:
+    source_id = _assign().source_id
+    registry.put(source_id, "page-1", "page-2")
+    registry.turn_busy = True
+    # A sync turn, or the worker already retiring, holds the source: no error, and the
+    # answer says what is still live.
+    assert _remove().documents_pending == 2
+    assert registry.pages == [] and len(registry.documents) == 2
+    assert source_id in registry.queue and registry.rows["notes"].active is False
+
+
+@pytest.mark.parametrize("failing", ["lease", "page"])
+def test_a_removal_whose_retirement_fails_answers_what_is_still_live(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    source_id = _assign().source_id
+    registry.put(source_id, "page-1", "page-2")
+
+    @contextlib.asynccontextmanager
+    async def no_lease(name: str, **_: Any) -> AsyncIterator[None]:
+        raise cleanup.leases.LeaseUnavailable("the lease store did not answer")
+        yield
+
+    async def no_page(input: Any) -> None:
+        raise RuntimeError("the statement failed")
+
+    if failing == "lease":
+        monkeypatch.setattr(cleanup.leases, "cluster_lease", no_lease)
+    else:
+        monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", no_page)
+    # The row is inactive and the entry queued before the request retires anything, so
+    # the removal stands: the answer is the count, and the worker retires the rest.
+    assert _remove().documents_pending == 2
+    assert source_id in registry.queue and registry.rows["notes"].active is False
+    # A second call finds no active source, as after any removal.
+    with pytest.raises(LoomServerError) as gone:
+        _remove()
+    assert gone.value.to_detail()["code"] == "SOURCE_NOT_FOUND"
+
+
+def test_a_removal_that_retires_copies_is_priced_as_its_own_shape(registry: _Registry) -> None:
+    op = OPERATIONS_BY_NAME["knowledge.source.remove"]
+    # The request retires for REQUEST_SECONDS before it answers; no other removal does.
+    assert op.shape_budgets_p99_ms["assigned"] >= cleanup.REQUEST_SECONDS * 1000 + op.budget_p99_ms
+    _assign()
+
+    async def served() -> str:
+        note_budget_shape("")
+        with _as(HOST):
+            await source_ops.handle_knowledge_source_remove(
+                KnowledgeSourceRemoveInput(org=ORG, namespace=HOME, name="notes", confirm="notes")
+            )
+        return current_budget_shape()
+
+    assert asyncio.run(served()) == "assigned"
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        principal("admin", subject="sa:other-admin", namespaces=(HOME,)),
+        principal("admin", "org_admin", subject="sa:org-admin", namespaces=(HOME,)),
+        principal("admin", subject=WORKER, namespaces=(HOME,)),
+        # A platform admin's role on a token another subject acts through is not its own.
+        principal(
+            "platform_admin", subject="sa:operator", namespaces=(), impersonated_by="sa:gateway"
+        ),
+    ],
+    ids=["namespace-admin", "org-admin", "worker-subject", "delegated-platform-admin"],
+)
+def test_only_the_registrant_or_an_operator_removes_an_assigned_source(
+    registry: _Registry, caller: Any
+) -> None:
+    source_id = _assign().source_id
+    registry.put(source_id, "page-1")
+    with pytest.raises(LoomServerError) as refused:
+        _remove(caller)
+    assert refused.value.status_code == 403
+    assert refused.value.to_detail()["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
+    assert "managed where it was turned on" in refused.value.message
+    # Nothing was written: the row is active, nothing is queued and the copy is live.
+    assert registry.rows["notes"].active and len(registry.written) == 1
+    assert registry.queue == {} and len(registry.documents) == 1
+    # The deployment's operator removes it, as the subject that assigned it does.
+    operator = principal("platform_admin", subject="sa:operator", namespaces=())
+    assert _remove(operator).documents_pending == 0
+    assert registry.rows["notes"].active is False and source_id in registry.queue
+
+
+@pytest.mark.parametrize("sign_in", [True, False], ids=["sign-in-on", "sign-in-off"])
+def test_a_removal_with_no_principal_passes_only_where_sign_in_is_off(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, sign_in: bool
+) -> None:
+    _assign()
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: sign_in)
+
+    async def call() -> Any:
+        with acting_as(None):
+            return await source_ops.handle_knowledge_source_remove(
+                KnowledgeSourceRemoveInput(org=ORG, namespace=HOME, name="notes", confirm="notes")
+            )
+
+    if sign_in:
+        with pytest.raises(LoomServerError) as refused:
+            asyncio.run(call())
+        assert refused.value.to_detail()["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
+        assert registry.rows["notes"].active and registry.queue == {}
+    else:
+        assert asyncio.run(call()).documents_pending == 0
+        assert registry.rows["notes"].active is False
+
+
+def test_a_name_is_refused_while_its_retirement_is_pending(registry: _Registry) -> None:
+    first = _assign().source_id
+    _remove()
+    assert _refusal() == (409, "SOURCE_RETIRING")
+    assert len(registry.written) == 2  # the assignment and its removal, nothing since
+    # Once the entry is cleared the name is free, and the new source is another
+    # registration: it owns nothing the first one wrote.
+    registry.queue.clear()
+    again = _assign()
+    assert again.created is True and again.source_id != first
+    assert registry.rows["notes"].active and registry.rows["notes"].source_id == again.source_id
+
+
+def test_a_source_added_again_under_a_name_owns_no_old_copy(registry: _Registry) -> None:
+    first = _assign().source_id
+    registry.put(first, "page-1", "page-2")
+    assert _remove().documents_pending == 0
+    registry.queue.clear()
+    second = _assign().source_id
+    # Both sources' copies carry the name's tag; one of the first lands late.
+    registry.put(second, "page-1")
+    registry.put(first, "page-3")
+    assert asyncio.run(registry.count_documents(ORG, HOME, "source:notes")) == 2
+    late = retirement_queue.Retirement(ORG, HOME, "notes", first, "mcp", HOME)
+    assert asyncio.run(cleanup.retire_copies(late, lambda: False)) is True
+    # Retiring the first source took its own copy and left the second's.
+    assert registry.pages[-1] == [assigned_uri(first, "page-3")]
+    assert list(registry.documents) == [assigned_uri(second, "page-1")]
+    # And the second source's removal counts and retires only what it owns.
+    registry.put(first, "page-4")
+    assert _remove().documents_pending == 0
+    assert registry.pages[-1] == [assigned_uri(second, "page-1")]
+    assert list(registry.documents) == [assigned_uri(first, "page-4")]
+
+
+def test_deactivating_a_namespace_queues_its_assigned_sources(registry: _Registry) -> None:
+    source_id = _assign().source_id
+    assert asyncio.run(source_ops.deactivate_namespace_sources(ORG, HOME)) == ["notes"]
+    entry = registry.queue[source_id]
+    assert (entry.home, entry.reason, entry.assigned) == (HOME, "removed", True)
+    gone = registry.rows["notes"]
+    assert gone.active is False and gone.pending_delete is True
+    assert gone.worker_subject == WORKER
+
+
+def test_an_address_names_its_source_and_hashes_the_documents_id() -> None:
+    source_id = "11111111-2222-4333-8444-555555555555"
+    uri = assigned_uri(source_id, "page/1 ü")
+    assert uri == f"source-doc:{source_id}:" + hashlib.sha256("page/1 ü".encode()).hexdigest()
+    assert uri.startswith(assigned_prefix(source_id))
+    # One source's range holds no other source's address, a look-alike id included.
+    assert not assigned_uri(source_id + "0", "page/1 ü").startswith(assigned_prefix(source_id))
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+def test_a_members_own_document_at_a_look_alike_address_is_not_retired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ch = KeptCH(tmp_path, ddl("documents"))
+    mine, other = "11111111-2222-4333-8444-555555555555", "99999999-2222-4333-8444-555555555555"
+    copies = sorted(assigned_uri(mine, f"page-{n}") for n in range(3))
+    rows = [(HOME, uri, domain.SYNC_WORKER_ACTOR, False) for uri in copies]
+    rows += [
+        # A member's document at an address of the source's form, another source's copy,
+        # a copy already retired, and the same address in another namespace.
+        (HOME, assigned_uri(mine, "members-own"), "user:pat@example.com", False),
+        (HOME, assigned_uri(other, "page-0"), domain.SYNC_WORKER_ACTOR, False),
+        (HOME, assigned_uri(mine, "retired"), domain.SYNC_WORKER_ACTOR, True),
+        ("fleet-other", assigned_uri(mine, "page-0"), domain.SYNC_WORKER_ACTOR, False),
+    ]
+    for namespace, uri, actor, superseded in rows:
+        asyncio.run(
+            ch.execute(
+                "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, "
+                "version, actor, superseded_at) SELECT {org:String}, {ns:String}, "
+                "{uri:String}, 'text', ['source:notes'], 1, {actor:String}, "
+                "if({gone:Bool}, now(), NULL)",
+                {"org": ORG, "ns": namespace, "uri": uri, "actor": actor, "gone": superseded},
+            )
+        )
+    assert asyncio.run(source_store.assigned_copies(ORG, HOME, mine, "", 500, ch=ch)) == copies
+    assert asyncio.run(source_store.assigned_copies(ORG, HOME, mine, copies[0], 1, ch=ch)) == [
+        copies[1]
+    ]
+    assert asyncio.run(source_store.count_assigned_copies(ORG, HOME, mine, ch=ch)) == 3
+
+    # The retirement tombstones exactly what that read answers.
+    pages: list[list[str]] = []
+
+    async def bulk_delete(input: Any) -> None:
+        pages.append(list(input.source_uris))
+
+    async def audit_emit(event: str, **row: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(source_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", bulk_delete)
+    monkeypatch.setattr(cleanup.audit, "emit", audit_emit)
+    entry = retirement_queue.Retirement(ORG, HOME, "notes", mine, "mcp", HOME)
+    assert asyncio.run(cleanup.retire_copies(entry, lambda: False)) is True
+    assert pages == [copies]

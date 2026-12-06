@@ -30,9 +30,9 @@ _MAX_ENROLLMENT_BODY = 8192 + 64
 # not a setting: enrollment is a rare setup step; two in flight per worker bound its pool share
 _ENROLLMENT_CAPACITY = 2
 # Access checks have slots apart from live reads, so neither refuses the other here: one
-# selection proof reserves its share for its whole run. A process's sync turns run one after
-# another, each with at most `copy_slots` copies and checks in flight together, so the sync
-# share holds that many slots and never takes a live read's.
+# selection proof reserves its share for its whole run. The sync share holds every copy and
+# check of the sync turns running at once (`copy_slots`: the copy concurrency times the turn
+# concurrency) and never takes a live read's.
 _PROOF_SLOTS = SELECTION_PARALLELISM  # not a setting: the checks one proof runs at once
 # The request slots each share holds on one channel.
 type _Share = Literal["live", "proof", "sync", "enroll"]

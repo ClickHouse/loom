@@ -29,9 +29,10 @@ import {
   syncCounts,
   unconvertedDetail,
   type KnowledgeSource,
+  type PlaceNoun,
   type SyncTone,
 } from "../lib/knowledgeSources";
-import { isOpAbsent } from "../lib/trackerSources";
+import { isOpAbsent } from "../lib/opAbsent";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
 import { Skeleton } from "../components/Skeleton";
@@ -41,9 +42,14 @@ import { toast } from "../components/Toast";
 import { ListTime, LoadingSkeleton, TipTarget } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
+import type { SourceDestinations } from "./SourceDestination";
 
 const AddSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.AddSourceDialog })),
+);
+// The Library's add dialog, where the person picks the destination.
+const AddSourceToDestination = lazy(() =>
+  import("./SourceDestination").then((m) => ({ default: m.AddSourceToDestination })),
 );
 const CheckSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.CheckSourceDialog })),
@@ -75,11 +81,14 @@ type State =
 type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
-  const badge = syncBadge(s.sync, s.credential_mode);
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents);
   // The server shows a connected source's sync state only to its verified owner, a
-  // crawl source's only to a current operator, and a worker source's to nobody.
+  // crawl source's only to a current operator, an assigned source's to every reader of
+  // its namespace, and any other worker source's to nobody.
   const worker = isWorkerSource(s);
   const assigned = isAssignedSource(s);
+  // What an assigned source waits for, in words: its badge alone would hide the remedy.
+  const waits = assigned && (badge.tone === "warn" || badge.tone === "danger") ? badge.tip : "";
   const privateSync = detailsHidden(s) || worker;
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
@@ -92,12 +101,17 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             {s.name}
           </Link>
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
-          {assigned ? (
+          {assigned && (
             // The account host assigned it and is the only place it is changed.
             <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
               Synced by <NameBadge name={s.worker_subject ?? ""} quiet />. Managed by{" "}
               <NameBadge name={s.managed_by ?? ""} quiet />.
             </span>
+          )}
+          {assigned ? (
+            <TipTarget tip={badge.tip}>
+              <Badge text={badge.text} state={TONE_STATE[badge.tone]} size="sm" />
+            </TipTarget>
           ) : privateSync ? (
             <span className="text-xs text-text-muted">
               {worker
@@ -133,6 +147,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             )}
           </div>
         )}
+        {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
         {s.sync.error && s.sync.status !== "ok" && (
           <div className="text-xs text-text-muted break-words">{s.sync.error}</div>
         )}
@@ -143,7 +158,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
 }
 
 /** The place a list belongs to: what the add dialog's title names, and what the copy calls it. */
-export type SourcesPlace = { label: string; noun: "repository" | "namespace" | "collection" };
+export type SourcesPlace = { label: string; noun: PlaceNoun };
 
 interface SourcesListProps {
   org: string;
@@ -163,6 +178,9 @@ interface SourcesListProps {
   section?: string;
   /** Where the open section goes (below the page header). */
   panel?: HTMLElement | null;
+  /** The Library's collections: the add dialog then lets the person pick where the copies
+   *  go, this place first. Without it (a repository's card) the place is fixed. */
+  destinations?: SourceDestinations;
 }
 
 export function SourcesList(props: SourcesListProps) {
@@ -184,6 +202,7 @@ function ScopedSourcesList({
   busy = false,
   section,
   panel,
+  destinations,
 }: SourcesListProps) {
   const subject = useStore((s) => s.whoami?.subject);
   const canAdd = manageable || connectedManageable;
@@ -271,8 +290,10 @@ function ScopedSourcesList({
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
     // The server serves only removal for a worker source; the dashboard offers none. An
-    // assigned one is changed and removed where it was assigned, never here.
-    if (isWorkerSource(s)) return [];
+    // assigned one is changed and removed where it was assigned, never here: a writer of
+    // its namespace may only ask for its next turn.
+    const assigned = isAssignedSource(s);
+    if (isWorkerSource(s) && !assigned) return [];
     const connected = s.credential_mode === "connected";
     const owned = !!subject && connected && s.owned_by_caller === true;
     const act = (verb: Verb) => () => setActing({ verb, source: s });
@@ -290,6 +311,12 @@ function ScopedSourcesList({
         disabled: busy || reloadingItems,
         reason: item.reason ?? (expired ? "Sign in again to use this." : null),
       }));
+    if (assigned) {
+      if (closed || !(manageable || connectedManageable)) return [];
+      // A request starts no turn on a source whose access the provider withdrew.
+      const withdrawn = "Access was withdrawn at the provider. Assign the source again to sync it.";
+      return disable([{ ...sync, reason: s.sync.status === "revoked" ? withdrawn : null }]);
+    }
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
     if (connected && !(connectedManageable && owned))
@@ -393,16 +420,47 @@ function ScopedSourcesList({
       )}
       {details && (
         <Suspense fallback={null}>
-          <SourceDetailsDialog org={org} namespace={namespace} name={details} onClose={() => setDetails(null)} />
+          <SourceDetailsDialog
+            org={org}
+            namespace={namespace}
+            name={details}
+            noun={place.noun}
+            onClose={() => setDetails(null)}
+          />
         </Suspense>
       )}
-      {adding && (
+      {adding && destinations && (
+        <Suspense fallback={null}>
+          <AddSourceToDestination
+            org={org}
+            opened={{ namespace, label: place.label, noun: place.noun }}
+            admin={manageable}
+            destinations={destinations}
+            onOpenChange={(v) => {
+              if (!v) setAdding(false);
+            }}
+            onAdded={(name, to) => {
+              if (to.namespace === namespace) {
+                toast(`Added ${name}`, "ok");
+                reload();
+                return;
+              }
+              // It landed elsewhere: the list in view holds nothing new to read.
+              toast(`Added ${name} to ${to.title}`, "ok", {
+                action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
+              });
+            }}
+          />
+        </Suspense>
+      )}
+      {adding && !destinations && (
         <Suspense fallback={null}>
           <AddSourceDialog
             open
             org={org}
             namespace={namespace}
             label={place.label}
+            noun={place.noun}
             allowShared={manageable}
             onOpenChange={(v) => {
               if (!v) setAdding(false);

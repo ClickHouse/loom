@@ -158,8 +158,14 @@ async def test_a_mirror_named_in_the_scope_is_purged_and_has_no_mirror_looked_up
     assert registry == []
 
 
-def test_the_last_step_forgets_the_mirrors(registry: list[Any]) -> None:
-    assert saga_steps.NAMESPACE_STEPS[-1][0] == "knowledge_mirrors.forget"
+def test_the_mirrors_are_forgotten_after_every_step_that_erases_their_rows(
+    registry: list[Any],
+) -> None:
+    # Only the copy rules step follows: no rule names a mirror at either end.
+    assert [name for name, _ in saga_steps.NAMESPACE_STEPS[-2:]] == [
+        "knowledge_mirrors.forget",
+        "copy_rules.delete",
+    ]
     assert asyncio.run(saga_steps._step_forget_mirrors_by_ns(ORG, "team")) == 1
     # Only the live mirrors are written again and counted.
     assert registry == [("mirrors_of", ["team"], None, True), ("forget", {MIRROR: "team"})]

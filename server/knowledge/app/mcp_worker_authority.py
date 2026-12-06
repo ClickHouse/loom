@@ -15,6 +15,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
 )
 from server.knowledge.domain.sources import KnowledgeSource
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.domain.mcp_identity import ResourceIdentity
@@ -55,6 +56,9 @@ GetWorkerApproval = Callable[[str, str, UUID, str, WorkerMode, bool], Awaitable[
 # (org, namespace, owner, worker, connection): a collection's own account rows.
 GetConnection = Callable[[str, str, str, UUID, UUID], Awaitable[CurrentConnection | None]]
 GetEnrollment = Callable[[str, str, UUID, str], Awaitable[ReaderEnrollment | None]]
+# The registration's owner still stands: an active directory account, no revocation since
+# the registration and a writer grant in its collection.
+GetOwnerStanding = Callable[[KnowledgeSource], Awaitable[bool]]
 
 
 @dataclass(frozen=True, repr=False)
@@ -65,6 +69,7 @@ class CurrentRead:
     connection: GetConnection
     enrollment: GetEnrollment
     worker_approval: GetWorkerApproval
+    owner_standing: GetOwnerStanding
     # `live` serves a live registration's live read; `stored` confirms current access to a
     # snapshot or selected-refresh registration's stored copy.
     purpose: Literal["live", "stored"] = "live"
@@ -166,7 +171,11 @@ class CurrentRead:
             )
             reader, enrollment_generation = owner_account, 0
         else:
-            if config.reader_policy != "current_team_access":
+            # Turning team reads off stops every team read at its next check.
+            if (
+                not settings.knowledge_source_worker_team_reads_enabled
+                or config.reader_policy != "current_team_access"
+            ):
                 raise WorkerReadRefused("denied")
             reader, enrollment_generation = await self._team_reader(config, source_id, requester)
             owner_account = await self._current_connection(
@@ -177,6 +186,10 @@ class CurrentRead:
                 refusal="denied",
             )
             if not reader.resource_space or reader.resource_space != owner_account.resource_space:
+                raise WorkerReadRefused("denied")
+            # A team reader reads only while the owner still could: their worker account
+            # stays active until erasure, so a deactivated or demoted owner stops it here.
+            if not await self.owner_standing(source):
                 raise WorkerReadRefused("denied")
             # An approval lookup failure must not reveal whether a team resource was selected.
             approval = await self._approval_generation(config, team=True)

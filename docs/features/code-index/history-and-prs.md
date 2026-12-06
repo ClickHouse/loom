@@ -220,8 +220,9 @@ values are tried in this order:
   - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
     `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
     for another read the section rests on that raised (`file_rows_for_paths`,
-    `functions_for_paths`, `caller_counts`, `git_diff`, `git_head:unread`, and
-    `detect_lang` for a file read by its text whose language rule's parse could not run);
+    `functions_for_paths`, `caller_counts`, `git_diff`, `git_ls_tree`,
+    `git_head:unread`, and `detect_lang` for a file read by its text whose language
+    rule's parse could not run);
   - `symbols:unmapped_changes` for a changed source line in no function that is not
     blank, and `symbols:new_side_unread` for a changed source file whose new side impact
     did not read to place the lines the diff adds (below), with
@@ -246,21 +247,25 @@ values are tried in this order:
   the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
   index; a file a lane parser reads for its symbols (C++, Python, shell, TypeScript, Go,
   CMake, a Kubernetes manifest and the rest) is source.
-- `unsettled`, when a check did not run in full or did not decide: a read that raised
-  (`tests:coverage_claim:TimeoutError`, named in the section's `failed` too), a cap or a
-  request an op refuses (`tests:not_claimed:<n>`, `history:not_read:<n>`,
-  `settings:not_read:<n>`), a row that did not decide (`history:unknown:<n>`,
-  `settings:unknown:<n>`), a bound tracker `code.symbol_history` could not read
-  (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed open
-  (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
+- `unsettled`, when a check did not run in full, did not decide or rests on a co-change
+  alone: a read that raised (`tests:coverage_claim:TimeoutError`, named in the section's
+  `failed` too), a cap or a request an op refuses (`tests:not_claimed:<n>`,
+  `history:not_read:<n>`, `settings:not_read:<n>`), a row that did not decide
+  (`history:unknown:<n>`, `settings:unknown:<n>`), a bound tracker `code.symbol_history`
+  could not read (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed
+  open (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
   `settings:history_unread:<n>`, `settings:randomizer_unread:<n>`), `rationale:unknown`,
-  `rationale:unread`, or a section verdict such as `tests:partly_covered`.
+  `rationale:not_requested`, a section verdict such as `tests:partly_covered`, or
+  `tests:cooccurrence_only:<n>` for claims whose strongest evidence is a test file that
+  changed in a PR with the source (`pr_cooccurrence`): the claim says `covered_by`, but a
+  co-change does not show that the test runs the changed code.
 - `nothing_to_check`: the PR's source changes are blank lines in no function
   (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
   in a language the call graph is not built for: `symbols:no_indexed_paths`) is
   `unsettled`.
 - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean or
-  file-level, every setting is known and the rationale `clear` or `none`.
+  file-level, every setting is known and the rationale `clear` or `none`; each claim
+  rests on a coverage run or a test that names or includes its subject.
 - `""`: no brief was found (`source` is `missing`).
 
 The brief caps its fan-out: coverage claims for the first six touched functions and four
@@ -272,29 +277,39 @@ field's 300 characters, since every build refuses it the same way. The paths sec
 stores its first 200 changed paths as rows; its `rows_total`, verdict and causes count
 every changed path. The `rationale` section is never stored, so a read that does not
 serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled` with
-`rationale:unread`, or `no_source_change`. A brief one of whose reads raised is served
-and not stored, and the next read builds it again (the test home is advice: a read of it
-that raised or was refused decides no verdict, though one that raised still keeps the
-brief unstored); so is an open PR's brief built without its diff, or from an overlay
-that was off (`overlay:error` when git could not read its diff), left a changed file
-unreached when its parse time was spent or its parse could not run here, or parsed
-another head. A parse of a file that raised or ran past its limits does the same on
-every build of that file, at an open PR's head and at a merged PR's parent alike, so
-that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for the file,
-and an open PR's `overlay_note` counts it. A stored brief is served as it was built: one
-of an older payload version (`v` in the payload) records no cap or failed read, so its
-verdict is `gaps` or `unsettled`.
+`rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs `rationale` in
+`sections` (or `sections` empty) on the standard or full tier. A brief one of whose
+reads raised is served and not stored, and the next read builds it again (the test home
+is advice: a read of it that raised or was refused decides no verdict, though one that
+raised still keeps the brief unstored); so is an open PR's brief built without its diff,
+or from an overlay that was off (`overlay:error` when git could not read its diff), left
+a changed file unreached when its parse time was spent or its parse could not run here,
+or parsed another head. A parse of a file that raised or ran past its limits does the
+same on every build of that file, at an open PR's head and at a merged PR's parent
+alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
+the file, and an open PR's `overlay_note` counts it. A stored brief is served as it was
+built: one of an older payload version (`v` in the payload) records no cap or failed
+read, so its verdict is `gaps` or `unsettled`.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
-head (at the merge commit when the ingest builds a merged PR's brief, before it moves the
-head). A merged PR's brief sends it the diff reversed, whose old side is the merge
+head (at the merge commit when the ingest builds a merged PR's brief, before it moves
+the head). A merged PR's brief sends it the diff reversed, whose old side is the merge
 commit, so its lines fall on the functions the PR changed or added there; an open PR's
 brief sends the diff as written, whose old side is its base. A changed source file that
 differs between that old side and the commit the rows are at is `drifted`: its line
 numbers land on other code, so the brief reads the file as unread and translates no
 line. One `git diff --name-only` on the mirror finds them, and a failed read keeps the
-brief unstored. A function the PR changes in a test file is not listed: it is no
-coverage obligation.
+brief unstored. A diff the caller sends (`pr_diff`) may name a base the mirror does not
+hold, so its drift is read off the blobs it names: a file is drifted when the old blob
+its `index` line names is not the file at the path its lines are placed on (its new
+path; its old one for a file the diff deletes) at the commit the rows are at (one `git
+ls-tree`). A file that arrives at its path (one the diff adds, or a rename's or a copy's
+new path) is drifted only when that commit holds another file there; with none, no row
+holds its lines. A file git names with no `index` line and no hunk (a rename, a copy or
+a mode change that changes no line) has no line to place, nor does a post-image sent
+with no diff. A file with hunks and no `index` line, as in a diff not made by git, is
+drifted, as is a file two sections of the diff change (a series of patches). A function
+the PR changes in a test file is not listed: it is no coverage obligation.
 
 A source file is one a lane parser reads for its symbols, by the language its file row
 records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm

@@ -1039,6 +1039,8 @@ jobs:
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
           tests/integration/test_ops_incidents.py
+          tests/integration/test_knowledge_suites.py
+          tests/integration/test_suite_results.py
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
@@ -1178,6 +1180,7 @@ jobs:
           tests/integration/test_memory_get.py
           tests/integration/test_served_reads.py
           tests/integration/test_read_receipts.py
+          tests/integration/test_stewardship.py
           tests/integration/test_memory_by_id.py
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_pin.py

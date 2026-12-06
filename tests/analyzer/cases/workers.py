@@ -456,6 +456,25 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue.pending(item, ch=ch)
     await queue.write(item, pending=True, ch=ch)
     await queue.write(item, pending=False, ch=ch)
+    # An assigned source's copies, by the key range its id names: one page of addresses,
+    # and how many are still live.
+    from server.knowledge.store import sources
+
+    await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
+    await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The copies behind a page of search hits, by their addresses.
+    await sources.uploaded_copies(ORG, [(NS, f"source-doc:{item.source_id}:" + "a" * 64)], ch=ch)
+
+
+async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.store import source_requests as markers
+
+    # The scan of every org's pending markers, from the start and from a cursor.
+    await markers.page(("", "", ""), ch=ch)
+    await markers.page((ORG, NS, "decks"), ch=ch)
+    await markers.read(ORG, NS, "decks", ch=ch)
+    await markers.write(ORG, NS, "decks", pending=True, ch=ch)
+    await markers.write(ORG, NS, "decks", pending=False, ch=ch)
 
 
 def _refusal_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -533,6 +552,12 @@ def cases() -> list[Case]:
             "workers.source_retirements",
             "server.knowledge.store.source_retirements",
             _source_retirements,
+            {},
+        ),
+        Case(
+            "workers.source_requests",
+            "server.knowledge.store.source_requests",
+            _source_requests,
             {},
         ),
         Case(

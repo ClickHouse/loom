@@ -31,9 +31,11 @@ A row leaves the served set only when:
 rows; `expire` gives them an expiry with `on_expire=demote`, so a row is hidden from when
 that expiry passes until the sweep clears it and lowers its confidence
 ([writer-set expiry](#writer-set-expiry)). Pinned, verified, promoted, locked, `episodic`
-and `reflection` rows are left as they are. It acts once, on the rows the run had written
-when `run.complete` ran: a fact a deferred extraction writes under the run afterwards, as
-a coding plugin's SessionEnd capture does, is not touched
+and `reflection` rows are left as they are. It acts once on each row: on the rows the run
+had written when `run.complete` ran, and on a fact a deferred extraction writes under the
+run afterwards, as a coding plugin's SessionEnd capture does, when that fact is written.
+Only the run's closer sets a mode that revises rows: a run the server closes for being
+idle keeps them
 ([what happens to the rows a run wrote](../runs.md#what-happens-to-the-rows-a-run-wrote)).
 
 Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.read_receipts` 190

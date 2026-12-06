@@ -454,6 +454,87 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `tokens_in` | `int` | Prompt tokens of the merge LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the merge LLM calls. |
 
+## `memory.copy_rule.delete`
+
+Delete a copy rule.
+
+`POST /v1/memory.copy_rule.delete` · MCP `loom_memory_copy_rule_delete` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `rule_id` | `str` | required | The rule to delete; an id the namespace never held answers 404. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rule_id` | `str` | The id the call named. |
+| `deleted` | `bool` | False when the rule was deleted already. |
+
+## `memory.copy_rule.list`
+
+List the namespace's copy rules by id, or the one named.
+
+`POST /v1/memory.copy_rule.list` · MCP `loom_memory_copy_rule_list` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `rule_id` | `str \| None` | `None` | Read this rule alone; an id the namespace does not hold answers an empty list. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rules` | `list[CopyRule]` | The namespace's live rules ordered by `rule_id`, or the one named; empty when the namespace holds none. |
+
+## `memory.copy_rule.run`
+
+Preview what a copy rule would propose, memory by memory; nothing is written.
+
+`POST /v1/memory.copy_rule.run` · MCP `loom_memory_copy_rule_run` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The destination: the namespace that keeps the rule. |
+| `rule_id` | `str` | required | The rule to evaluate; an id the namespace does not hold, or a deleted rule, answers 404. |
+| `limit` | `int` | `100` | The most rows in the answer, 1 to 1000, default 100; the counts cover every memory evaluated, whatever the limit. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rule_id` | `str` | The rule evaluated. |
+| `revision` | `int` | The revision of the rule's conditions that was evaluated. |
+| `from_namespace` | `str` | The namespace the rule reads. |
+| `conditions_sha256` | `str` | The sha256 of the stored conditions that were evaluated. |
+| `matched` | `int` | Source memories the conditions select that the caller reads, at most 1000; the four counts below add up to it. |
+| `would_apply` | `int` | Memories a run would propose. |
+| `noop` | `int` | Memories whose copy the destination holds and a run leaves as it is. |
+| `refused` | `int` | Memories a run does not copy. |
+| `already_copied` | `int` | Memories whose copy the destination already holds with the same content, in any status but `proposed` or `rejected`; counted here and left out of `rows`. |
+| `truncated` | `bool` | True when more than 1000 memories matched: the first 1000 by key, agent and session were evaluated. |
+| `reasons` | `dict[str, int]` | How many memories each `reason` names. |
+| `rows` | `list[CopyRuleRow]` | The evaluated memories that are not already copied, ordered by key, agent and session, at most `limit`. |
+
+## `memory.copy_rule.set`
+
+Save a copy rule in the namespace it writes into; a field left out stores its default.
+
+`POST /v1/memory.copy_rule.set` · MCP `loom_memory_copy_rule_set` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The destination: the namespace that keeps the rule. |
+| `rule_id` | `str` | required | Lowercase letters, digits, `_` and `-`, at most 64 characters, starting with a letter or a digit. |
+| `from_namespace` | `str` | required | The namespace of the same org to read; the caller must be able to read it, and a saved rule keeps it. |
+| `conditions` | `CopyRuleConditions` | required | What the rule selects: every condition given must hold, and one of `memory_type`, `key_prefix`, `tags_all`, `tags_any`, `pinned` or `verified` is given; `updated_within_days` and `agent` only narrow it. |
+| `enabled` | `bool` | `False` | A rule is saved paused unless this is true. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rule` | `CopyRule` | The rule as stored after the call. |
+| `revised` | `bool` | True when this call stored a new revision: a new rule, or changed conditions. |
+
 ## `memory.copy_to`
 
 Self-service copy of a memory into another namespace.
@@ -573,6 +654,26 @@ Resolve one duplicate pair.
 | `canonical_tombstoned` | `bool` | True when `keep_duplicate` tombstoned the canonical row. |
 | `duplicate_tombstoned` | `bool` | True when `keep_canonical` tombstoned the duplicate row. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys and the removed key fields. |
+
+## `memory.definitions.disputes`
+
+Names whose current definitions differ; none is preferred, so show both or ask which applies.
+
+`POST /v1/memory.definitions.disputes` · MCP `loom_memory_definitions_disputes` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `term` | `str \| None` | `None` | A definition's term or one of its aliases, compared as names are (case and spacing folded): only the dispute that holds it is returned. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `disputes` | `list[DefinitionDispute]` | By each dispute's first name. |
+| `compared` | `int` | Live namespace-wide definitions whose names were compared. |
+| `skipped` | `int` | Live rows under `definition/` that were not compared: no valid term or aliases, names past the per-definition bound, labelled `high`, or one that changed before it was read. |
+| `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, or names past the request's bound. |
+| `unread_names` | `list[str]` | Folded names two or more compared definitions hold whose text was not read (the request's text bound); a call with `term` set to one reads it when its definitions fit the bound. |
 
 ## `memory.definitions.list`
 
@@ -1535,7 +1636,7 @@ Promote a single source memory to the namespace's shared layer.
 
 ## `memory.proposal_decide`
 
-Accept (→ active, served by default) or reject a list of proposals.
+Accept (→ active, served by default) or reject one pending proposal per key.
 
 `POST /v1/memory.proposal_decide` · MCP `loom_memory_proposal_decide` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -1543,15 +1644,15 @@ Accept (→ active, served by default) or reject a list of proposals.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `memory_keys` | `list[str]` | required | Keys of the proposals to decide; a key that is not a proposal is left as is and reported. |
+| `memory_keys` | `list[str]` | required | Keys of the proposals to decide, one pending row per key; a key that is not a proposal is left as is and reported. |
 | `decision` | `Literal['accept', 'reject']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`. |
-| `approved_sha256` | `dict[str, str]` | *(computed)* | Acceptance binds the content the reviewer saw, one canonical hash per key. |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | Binds either decision to the text the reviewer read: for each key the `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from `memory.proposals` to reject. |
 | `reason` | `str` | `''` | Why; stored as the rejection reason on `reject` ("proposal rejected" when empty). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `decided` | `int` | How many keys were decided. |
-| `results` | `list[MemoryProposalDecision]` | One entry per key: decided or not, its status after, and why not. |
+| `results` | `list[MemoryProposalDecision]` | One entry per key: decided or not, its status after, why not, and the row. |
 
 ## `memory.proposals`
 
@@ -1567,12 +1668,13 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `tags` | `list[str]` | *(computed)* | Only proposals carrying any of these tags; empty = no tag filter. |
 | `memory_keys` | `list[str]` | *(computed)* | Only pending proposals under these keys, cut by `limit` like any listing; empty lists every proposal. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals with enough passes for a person to review (`accept`) or at the fail limit (`reject`); "" lists every proposal. |
-| `limit` | `int` | `50` | At most this many proposals returned, newest first. |
+| `limit` | `int` | `50` | At most this many proposals returned, from the end `order` names. |
+| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first, by when each proposal was first written: `newest` (the default) or `oldest`, the proposals that waited longest. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `proposals` | `list[MemoryProposal]` | The proposals in scope, newest first, with graded counts and `ready`. |
+| `proposals` | `list[MemoryProposal]` | The proposals in scope, in the asked `order` (newest first by default), with graded counts and `ready`. |
 | `total` | `int` | Proposals in scope before `only` and `limit`, up to the scan cap; exact with `count_only`. |
 | `policy` | `ProposalPolicy` | The namespace's proposal policy: `mode` (manual / auto) and thresholds. |
 

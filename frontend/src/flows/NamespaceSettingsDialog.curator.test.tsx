@@ -1,20 +1,24 @@
 /** The settings dialog shows and saves a memory namespace's curator mode. A pick is one
  *  register call that carries the mode beside the settings a re-registration would
  *  otherwise reset; no other save sends the mode, so a stored mode this dashboard does not
- *  offer stays. A person's own namespace takes no mode, and the control says so. */
+ *  offer stays. The mode that uses a model is saved from a note that first says what it
+ *  sends, what it may spend and what the curator still needs. A person's own namespace
+ *  takes no mode, and the control says so. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import { act, render, screen, within } from "../test/rtl";
+import { act, cleanup, render, screen, within } from "../test/rtl";
 import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import type { MyNamespaceEntry, NamespaceInfo } from "../api";
+import type { CuratorStatus } from "../api/curator";
 
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 
 const WAIT = { timeout: 5000 };
 const OFF = "Off";
 const FINDINGS = "Findings only, no model";
+const ASSIST = "Findings and model opinions, uses a model";
 const PERSONAL = "A person's own namespace is never read by the curator, so it stays off.";
 
 const base: NamespaceInfo = {
@@ -36,10 +40,14 @@ const base: NamespaceInfo = {
 // body the server would receive. `stored` is what namespace.get answers; a register call
 // changes what it sent, as the server's row would, and keeps the rest.
 let stored: NamespaceInfo;
+// What curator.status answers; null fails the read.
+let needs: CuratorStatus | null;
 const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
   const body = JSON.parse(init.body) as Partial<NamespaceInfo>;
   if (path === "/v1/namespace.get") return answer({ found: true, ...stored });
+  if (path === "/v1/curator.status")
+    return needs ? answer(needs) : new Response(JSON.stringify({ detail: "no answer" }), { status: 503 });
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);
   if (body.curator_mode !== undefined) stored = { ...stored, curator_mode: body.curator_mode };
   if (body.requires_approval !== undefined) stored = { ...stored, requires_approval: body.requires_approval };
@@ -50,10 +58,33 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
 // one of them has run.
 const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
 
-const registered = () =>
+const sent = (op: string) =>
   fetchMock.mock.calls
-    .filter(([path]) => path === "/v1/namespace.register")
+    .filter(([path]) => path === `/v1/${op}`)
     .map(([, init]) => JSON.parse(init.body) as Record<string, unknown>);
+const registered = () => sent("namespace.register");
+
+const need = (code: string, needed_for: string, changed_by: string, met: boolean) => ({
+  code,
+  title: `Title of ${code}`,
+  needed_for,
+  met,
+  changed_by,
+});
+/** A namespace whose mode is off, on a deployment without a model provider, with no guide. */
+const NEEDS: CuratorStatus = {
+  mode: "off",
+  state: "off",
+  setup: [
+    need("deployment_on", "pass", "operator", true),
+    need("mode", "pass", "namespace_admin", false),
+    need("provider", "opinions", "operator", false),
+    need("model_on", "opinions", "org_admin", true),
+    need("guide", "opinions", "namespace_admin", false),
+  ],
+  budget: { cap_usd: 5, spent_24h_usd: 0.4, curator_cap_usd: 1.25, curator_spent_24h_usd: 0, unavailable: "" },
+};
+const note = () => screen.getByTestId("curator-assist");
 
 async function open(info: Partial<NamespaceInfo> = {}, role: MyNamespaceEntry["role"] = "admin") {
   stored = { ...base, ...info };
@@ -85,6 +116,7 @@ async function pick(label: string, option: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  needs = NEEDS;
   resetNamespaceRoleCache();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -138,14 +170,89 @@ describe("NamespaceSettingsDialog curator mode", () => {
     expect("curator_mode" in registered()[0]).toBe(false);
   });
 
+  // Fails when the note or an unmet entry appears only after the save, when a met entry or
+  // the mode's own is listed, or when a pick of the mode saves without the note.
+  it("says what assist sends and what is unmet before saving", async () => {
+    await open({ curator_mode: "off" });
+    expect(screen.queryByTestId("curator-assist")).toBeNull();
+    await pick("Curator", ASSIST);
+    // Nothing is saved by the pick: the note comes first.
+    expect(registered()).toEqual([]);
+    expect(sent("curator.status")).toHaveLength(1);
+    expect(sent("curator.status")[0]).toMatchObject({ org: "dev", namespace: "team", sections: ["budget"] });
+    expect(note()).toHaveTextContent(
+      "In this mode the curator sends content of this namespace to the deployment's model provider:",
+    );
+    expect(
+      within(note())
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "the namespace's guide;",
+      "the text of each pending proposal of its shared scope that is not marked high, cut to 2,000 characters.",
+      "Title of provider. An operator of this deployment can change this.",
+      "Title of guide. A namespace admin can change this.",
+    ]);
+    expect(note()).toHaveTextContent(
+      "The curator's model calls may spend up to $1.25 in 24 hours, its share of this namespace's $5.00 daily cost cap.",
+    );
+    expect(note()).toHaveTextContent("it accepts and rejects nothing");
+
+    // Saving is allowed with entries unmet: the mode is the admin's part.
+    await userEvent.click(within(note()).getByRole("button", { name: "Save" }));
+    await settle();
+    expect(registered()).toHaveLength(1);
+    expect(registered()[0]).toMatchObject({ namespace: "team", tags: ["billing"], curator_mode: "assist" });
+    expect(screen.getByLabelText("Curator")).toHaveTextContent(ASSIST);
+    // The stored mode keeps the note, with nothing left to save.
+    expect(note()).toHaveTextContent("Title of guide.");
+    expect(within(note()).queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("Cancel leaves the stored mode and sends nothing", async () => {
+    await open({ curator_mode: "findings" });
+    await pick("Curator", ASSIST);
+    await userEvent.click(within(note()).getByRole("button", { name: "Cancel" }));
+    await settle();
+    expect(screen.queryByTestId("curator-assist")).toBeNull();
+    expect(screen.getByLabelText("Curator")).toHaveTextContent(FINDINGS);
+    expect(registered()).toEqual([]);
+  });
+
+  it("says a namespace without a cap is not capped, and lists nothing when every entry is met", async () => {
+    needs = {
+      ...NEEDS,
+      setup: (NEEDS.setup ?? []).map((entry) => ({ ...entry, met: entry.code !== "mode" })),
+      budget: { cap_usd: 0, spent_24h_usd: 0, curator_cap_usd: 0, curator_spent_24h_usd: 0 },
+    };
+    await open({ curator_mode: "off" });
+    await pick("Curator", ASSIST);
+    expect(note()).toHaveTextContent(
+      "This namespace has no daily cost cap, so the curator's model calls are not capped.",
+    );
+    expect(within(note()).queryByText("Not met yet:")).toBeNull();
+    expect(within(note()).getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("still says what is sent and saves when what the curator needs cannot be read", async () => {
+    needs = null;
+    await open({ curator_mode: "off" });
+    await pick("Curator", ASSIST);
+    expect(note()).toHaveTextContent("In this mode the curator sends content of this namespace");
+    expect(note()).toHaveTextContent("What the curator still needs here could not be read.");
+    await userEvent.click(within(note()).getByRole("button", { name: "Save" }));
+    await settle();
+    expect(registered().map((body) => body["curator_mode"])).toEqual(["assist"]);
+  });
+
   it("shows a stored mode it does not offer by its name and keeps it", async () => {
-    await open({ curator_mode: "assist" });
-    expect(screen.getByLabelText("Curator")).toHaveTextContent("assist");
+    await open({ curator_mode: "later" });
+    expect(screen.getByLabelText("Curator")).toHaveTextContent("later");
     // A save of another setting leaves the mode to the server's stored row.
     await userEvent.click(screen.getByLabelText("Require approval for viewer (read-only) joins too"));
     await settle();
     expect("curator_mode" in registered()[0]).toBe(false);
-    expect(screen.getByLabelText("Curator")).toHaveTextContent("assist");
+    expect(screen.getByLabelText("Curator")).toHaveTextContent("later");
     // A pick replaces it.
     await pick("Curator", OFF);
     expect(registered().at(-1)).toMatchObject({ curator_mode: "off" });
@@ -175,6 +282,12 @@ describe("NamespaceSettingsDialog curator mode", () => {
     const control = screen.getByLabelText("Curator");
     expect(control).toBeDisabled();
     expect(control).toHaveTextContent(FINDINGS);
+    cleanup();
+    // A stored mode that uses a model says what it sends; the report's read is an admin's.
+    await open({ curator_mode: "assist" }, "writer");
+    expect(note()).toHaveTextContent("In this mode the curator sends content of this namespace");
+    expect(sent("curator.status")).toEqual([]);
+    expect(within(note()).queryByRole("button")).toBeNull();
   });
 
   it.each(["code", "bench"] as const)("shows no control on a %s namespace", async (kind) => {

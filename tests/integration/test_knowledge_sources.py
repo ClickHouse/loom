@@ -12,6 +12,7 @@ import os
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -178,8 +179,12 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         {"org": org, "namespace": ns, "name": name, "full": True},
     )
     assert asked.status_code == 200, asked.text
-    # The server under test runs no workers: the request waits.
-    assert asked.json() == {"name": name, "enabled": False}
+    # The server under test runs no workers: the request waits. The source was never
+    # synced, so its turn may start at once.
+    answer = asked.json()
+    starts = datetime.fromisoformat(answer.pop("starts_after"))
+    assert abs(starts - datetime.now(UTC)) < timedelta(minutes=2)
+    assert answer == {"name": name, "enabled": False}
     [state] = _query(
         ch_client,
         "SELECT state_value, detail FROM loom.code_index_state FINAL "
@@ -189,7 +194,10 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         key=f"knowledge_source:{name}",
     )
     detail = json.loads(state["detail"])
-    assert state["state_value"] == "" and detail["full"] is True and detail["requested_at"]
+    assert state["state_value"] == "" and detail["full"] is True
+    # To the microsecond, the fraction always written: no two requests share a stamp.
+    stamp = detail["requested_at"]
+    assert datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
     assert listed.json()["enabled"] is False
     [entry] = [e for e in listed.json()["sources"] if e["name"] == name]
@@ -198,6 +206,9 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "requested_at": detail["requested_at"],
         "last_synced_at": "",
         "status": "",
+        "reason": "",
+        "verified_at": "",
+        "next_due_at": "",
         "documents_seen": 0,
         "changed": 0,
         "removed": 0,

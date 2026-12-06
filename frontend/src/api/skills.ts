@@ -1,0 +1,372 @@
+// The skills client, behind the `api.ts` barrel: the catalog of the skills a server holds,
+// the check of a folder against its package rules, and the three writes of a namespace's
+// skill: a save of a draft, a delete and a decision.
+import { post } from "../api";
+import type { Identity, RequestOpts } from "../api";
+
+// ===== Skills =====
+
+export type SkillKind = "team" | "builtin";
+
+/** A skill's state: a revision is served, none is, or the skill was archived. */
+export type SkillState = "published" | "unpublished" | "archived";
+
+/** The latest revision of a skill while no decision names it. */
+export interface SkillOpenDraft {
+  revision: number;
+  content_sha256: string;
+  /** Who saved it; empty when sign-in is off. */
+  author: string;
+  saved_at: string | null;
+}
+
+export interface SkillRow {
+  /** The namespace that holds the skill; empty for one built into the server. */
+  namespace: string;
+  name: string;
+  kind: SkillKind;
+  description: string;
+  /** Absent from a server that lists built-in skills only. */
+  state?: SkillState;
+  /** The served revision's number; 0 when none is served, and for a built-in. */
+  published_revision?: number;
+  /** The highest revision the skill holds; 0 for a built-in. For a caller who may not write to
+   *  the namespace, the served revision's number. */
+  latest_revision?: number;
+  /** Answered only where the caller may read the draft. */
+  open_draft?: SkillOpenDraft | null;
+  /** When the last act on the skill was recorded. For a caller who may not write to the
+   *  namespace, when the served revision was published. */
+  updated_at?: string | null;
+}
+
+export interface SkillListResponse {
+  skills: SkillRow[];
+  /** How many skills match the kind, the state and the search, over every page. */
+  total: number;
+  next_cursor: string;
+  /** The caller's namespaces the read left out. */
+  namespaces_skipped?: string[];
+}
+
+export interface SkillListOpts {
+  kind?: SkillKind | "all";
+  query?: string;
+  /** `this` reads the addressed namespace alone; `all_mine` also the caller's others. */
+  scope?: "this" | "all_mine";
+  state?: SkillState | "all";
+  /** Keep only the skills whose latest revision is a draft. */
+  openDraftOnly?: boolean;
+}
+
+/** POST /v1/skill.list: the skills the server holds, the addressed namespace's first. */
+export async function listSkills(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: SkillListOpts & RequestOpts = {},
+): Promise<SkillListResponse> {
+  return post<SkillListResponse>(
+    "/v1/skill.list",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      namespace_scope: opts.scope ?? "all_mine",
+      kind: opts.kind ?? "all",
+      // Every state: the op's default keeps published skills only, so a draft's author
+      // would not find it.
+      state: opts.state ?? "all",
+      open_draft_only: opts.openDraftOnly ?? false,
+      query: opts.query ?? "",
+    },
+    opts.signal,
+  );
+}
+
+export interface SkillFileEntry {
+  path: string;
+  /** The file's size in UTF-8 bytes. */
+  bytes: number;
+  sha256: string;
+  /** The file's text; empty unless the read asked for this file. */
+  text: string;
+}
+
+/** One act recorded on a namespace's skill. */
+export interface SkillHistoryEntry {
+  /** `save`, `publish`, `reject`, `archive`, `delete`, or an act a later build writes. */
+  act: string;
+  revision: number;
+  actor: string;
+  at: string;
+  /** The note its writer left. */
+  note?: string;
+}
+
+/** Where a revision's files come from, as its saver declared it: Loom fetched none of it. */
+export interface SkillSource {
+  repo: string;
+  path: string;
+  commit: string;
+}
+
+export interface SkillDetail {
+  /** False when there is no such skill, or the caller may not read it: every other field
+   *  is then empty. */
+  found: boolean;
+  namespace: string;
+  name: string;
+  kind: SkillKind | "";
+  description: string;
+  /** What to know before reading the text: how this server serves the skill, or whether
+   *  the revision was reviewed. */
+  notice: string;
+  /** `SKILL.md` of a published revision, as stored. */
+  content: string;
+  /** Every other file of a published revision; with a `path`, that file alone, with its
+   *  text. */
+  files: SkillFileEntry[];
+  /** The revision answered; 0 for a built-in, and when none was asked and none is
+   *  published. */
+  revision?: number;
+  /** The server's hash of the answered revision's files: what a publish approves. The
+   *  page sends back the one it drew and computes none. */
+  content_sha256?: string;
+  origin?: { source?: SkillSource };
+  state?: SkillState | "";
+  /** The answered revision's state; `published` for the served one. */
+  revision_state?: string;
+  /** `SKILL.md` of a revision that is not published: to read, never to follow. */
+  unserved_content?: string;
+  /** The other files of a revision that is not published. */
+  unserved_files?: SkillFileEntry[];
+  /** Who saved the answered revision; empty when sign-in is off. */
+  author?: string;
+  contributors?: string[];
+  open_draft?: SkillOpenDraft | null;
+  /** The operations and tools the answered revision named when it was saved, against the
+   *  serving build. A stored name has no place in the text. */
+  operations?: SkillOperation[];
+  /** With `history`, every act recorded on the skill, oldest first. */
+  history?: SkillHistoryEntry[];
+}
+
+export interface SkillGetOpts {
+  /** Answer this file alone, with its text. */
+  path?: string;
+  /** The revision of a namespace's skill to read; without one, the published revision. */
+  revision?: number;
+  /** Answer every act recorded on the skill. */
+  history?: boolean;
+  /** Answer every file's text: what a save that carries the files needs. */
+  includeFiles?: boolean;
+}
+
+/** POST /v1/skill.get: one skill with its files listed, or with `path` that one file's
+ *  text. `id.namespace` is the namespace that holds a namespace's skill. */
+export async function getSkill(
+  id: Pick<Identity, "org" | "namespace">,
+  skill: { name: string; kind: SkillKind },
+  opts: SkillGetOpts & RequestOpts = {},
+): Promise<SkillDetail> {
+  return post<SkillDetail>(
+    "/v1/skill.get",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      name: skill.name,
+      kind: skill.kind,
+      ...(opts.path ? { path: opts.path } : {}),
+      ...(opts.revision ? { revision: opts.revision } : {}),
+      ...(opts.history ? { history: true } : {}),
+      ...(opts.includeFiles ? { include_files: true } : {}),
+    },
+    opts.signal,
+  );
+}
+
+/** The revisions a skill holds, lowest first, from a read with its history: the history
+ *  holds a `save` act for each revision that was not deleted. */
+export function heldRevisions(detail: SkillDetail): number[] {
+  const saved = (detail.history ?? []).filter((h) => h.act === "save").map((h) => h.revision);
+  return [...new Set(saved)].sort((a, b) => a - b);
+}
+
+/** When a revision was saved, from a read with its history; null when the history does
+ *  not hold its save. */
+export function savedAt(detail: SkillDetail, revision: number): string | null {
+  return (detail.history ?? []).find((h) => h.act === "save" && h.revision === revision)?.at ?? null;
+}
+
+/** `SKILL.md` and the other files of the revision a read answered: a published
+ *  revision's, else the text of one that is not published. */
+export function revisionText(detail: SkillDetail): { content: string; files: SkillFileEntry[]; unserved: boolean } {
+  const unserved = !detail.content && !!detail.unserved_content;
+  return unserved
+    ? { content: detail.unserved_content ?? "", files: detail.unserved_files ?? [], unserved }
+    : { content: detail.content, files: detail.files ?? [], unserved };
+}
+
+/** A namespace's skill at its latest revision, with its history: the read a writer's page
+ *  and a save start from. The first read answers the published revision and the history,
+ *  which names the latest; a latest revision that is not the published one is read next.
+ *  `found` is false for a skill that is not there or that the caller may not read. */
+export async function getLatestSkill(
+  id: Pick<Identity, "org" | "namespace">,
+  name: string,
+  opts: Pick<SkillGetOpts, "includeFiles"> & RequestOpts = {},
+): Promise<SkillDetail> {
+  const skill = { name, kind: "team" as const };
+  const first = await getSkill(id, skill, { ...opts, history: true });
+  const latest = heldRevisions(first).at(-1) ?? 0;
+  if (!first.found || latest === 0 || first.revision === latest) return first;
+  return getSkill(id, skill, { ...opts, history: true, revision: latest });
+}
+
+/** One file of a folder to check or save: its place in the folder and its text. */
+export interface SkillFile {
+  path: string;
+  text: string;
+}
+
+/** A rule the folder breaks, or something a reviewer may want to read. */
+export interface SkillNote {
+  code: string;
+  path: string;
+  line: number;
+  /** The file, the line and the rule in words. */
+  message: string;
+}
+
+/** An operation or MCP tool the folder's text names, at its first mention. */
+export interface SkillOperation {
+  name: string;
+  kind: "op" | "tool";
+  /** Whether the serving build holds it. */
+  known: boolean;
+  path: string;
+  line: number;
+}
+
+export interface SkillCheckResponse {
+  /** Whether the package rules pass, never whether the text is safe to follow. */
+  ok: boolean;
+  refusals: SkillNote[];
+  findings: SkillNote[];
+  name: string;
+  description: string;
+  content_sha256: string;
+  bytes: number;
+  file_count: number;
+  operations: SkillOperation[];
+}
+
+/** POST /v1/skill.check: the package rules a folder breaks and the operations it names.
+ *  The server stores nothing. */
+export async function checkSkill(
+  id: Pick<Identity, "org" | "namespace">,
+  files: SkillFile[],
+  opts: RequestOpts = {},
+): Promise<SkillCheckResponse> {
+  return post<SkillCheckResponse>("/v1/skill.check", { org: id.org, namespace: id.namespace, files }, opts.signal);
+}
+
+/** The skill's latest revision, as a save that found another one answers it. */
+export interface SkillCurrent {
+  revision: number;
+  content_sha256: string;
+}
+
+export interface SkillSaveResponse {
+  /** Whether this call stored a new revision. */
+  written: boolean;
+  /** The skill moved past the expected revision: nothing was stored, and `current` names
+   *  its latest revision. */
+  conflict: boolean;
+  namespace: string;
+  name: string;
+  /** The revision stored, or the skill's latest when nothing was stored. */
+  revision: number;
+  /** Every rule that refused the save: a package rule, or a bound of the namespace. */
+  refusals: SkillNote[];
+  current: SkillCurrent | null;
+}
+
+/** POST /v1/skill.save: the files as the next draft revision of the namespace's skill
+ *  named in their frontmatter. `expectedRevision` is the latest revision the writer saw,
+ *  0 for a skill the namespace does not hold. The body names no source. */
+export async function saveSkill(
+  id: Pick<Identity, "org" | "namespace">,
+  files: SkillFile[],
+  expectedRevision: number,
+  opts: RequestOpts = {},
+): Promise<SkillSaveResponse> {
+  return post<SkillSaveResponse>(
+    "/v1/skill.save",
+    { org: id.org, namespace: id.namespace, files, expected_revision: expectedRevision },
+    opts.signal,
+  );
+}
+
+export interface SkillDeleteResponse {
+  /** How many revisions this call deleted; 0 when an earlier call deleted them. */
+  deleted_revisions: number;
+  /** Whether this call stopped the skill being served. */
+  archived: boolean;
+  /** Whether the deleted text has left the server's table; a repeat of the call checks. */
+  text_removed: boolean;
+}
+
+/** POST /v1/skill.delete: one revision of a namespace's skill, or with `revision` 0 the
+ *  whole skill. A repeat deletes nothing more and answers whether the text is gone. */
+export async function deleteSkill(
+  id: Pick<Identity, "org" | "namespace">,
+  name: string,
+  revision: number,
+  opts: RequestOpts = {},
+): Promise<SkillDeleteResponse> {
+  return post<SkillDeleteResponse>(
+    "/v1/skill.delete",
+    { org: id.org, namespace: id.namespace, name, revision },
+    opts.signal,
+  );
+}
+
+/** A decision on a namespace's skill: publish the revision whose files hash to
+ *  `approvedSha256`, reject the open draft with a note, or archive the skill. */
+export type SkillDecision =
+  | { decision: "publish"; revision: number; approvedSha256: string }
+  | { decision: "reject"; revision: number; note: string }
+  | { decision: "archive"; note?: string };
+
+export interface SkillDecideResponse {
+  /** The revision decided; 0 for an archive of a skill that was archived before. */
+  revision: number;
+  /** The skill's state after the call. */
+  state: SkillState;
+  /** The state of `revision` after the call. */
+  revision_state: string;
+  /** The served revision's number after the call; 0 when none is served. */
+  published_revision: number;
+}
+
+/** POST /v1/skill.decide: one decision on a namespace's skill. Each decision sends its own
+ *  fields and no other: the server refuses a field the decision does not take. */
+export async function decideSkill(
+  id: Pick<Identity, "org" | "namespace">,
+  name: string,
+  decision: SkillDecision,
+  opts: RequestOpts = {},
+): Promise<SkillDecideResponse> {
+  const fields =
+    decision.decision === "publish"
+      ? { revision: decision.revision, approved_sha256: decision.approvedSha256 }
+      : decision.decision === "reject"
+        ? { revision: decision.revision, note: decision.note }
+        : decision.note
+          ? { note: decision.note }
+          : {};
+  return post<SkillDecideResponse>(
+    "/v1/skill.decide",
+    { org: id.org, namespace: id.namespace, name, decision: decision.decision, ...fields },
+    opts.signal,
+  );
+}

@@ -78,6 +78,12 @@ flowchart LR
   principals holds on the collection or on one of its ancestors, at most eight up. A child
   only adds to what its parents give. To make a child narrower, detach it: it then keeps
   its own grants only.
+- **Imported copies.** A grant on a collection, or on one it sits in, opens every copy
+  its `collection_wide` sources imported, whatever the provider permits
+  ([who reads a source's copies](../features/knowledge.md#who-reads-a-sources-copies)). A
+  connected source stops, and its copies are retired, when its owner no longer holds
+  `writer` on the collection in their own name
+  ([connected accounts](document-sources.md#connected-accounts)).
 - **Personal collections.** Each end user has one, `col-me-<hash of org and user>`; a
   request names it `namespace: "@me"`, which only the server maps. Its name says whose it
   is: it admits that user (as admin) and no one else (an org admin's export of that user

@@ -46,6 +46,7 @@ import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCall } from "../lib/canCall";
 import { AskAboutThis, exact, quoted } from "../components/AskAboutThis";
 import { RowSkeleton } from "../components/Skeleton";
+import { SkillsLink } from "../components/SkillsLink";
 import { toast, toastError, toastWithId } from "../components/Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
@@ -63,7 +64,13 @@ import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { DatasetsDialog } from "../flows/DatasetsDialog";
 import { Modal } from "../components/ui/Modal";
-import { collectionTitle, distinctTitle, namespaceLabel, repeatedTitles } from "../lib/collections";
+import {
+  collectionsListState,
+  collectionTitle,
+  distinctTitle,
+  namespaceLabel,
+  repeatedTitles,
+} from "../lib/collections";
 import { fmtInt, formatBytesShort } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { ALL_DOCUMENTS, linkedAll, placeQuery } from "../lib/libraryPlace";
@@ -1359,9 +1366,7 @@ export function Documents() {
       action={moving.action}
       places={movePlaces}
       initialTo={moving.to}
-      placesReading={
-        collections.kept ? (collections.kept.truncated ? "truncated" : null) : collections.error ? "failed" : "loading"
-      }
+      placesReading={collectionsListState(collections)}
       onMoved={(moved) => {
         // Any answer may have changed the list, a failed call's too.
         if (moved.length) movedSome.current = true;
@@ -1517,6 +1522,8 @@ export function Documents() {
                   connectedManageable={sourcesConnected}
                   section="Sources"
                   panel={sourcesPanel}
+                  // The add dialog lists the Library's collections as destinations.
+                  destinations={{ collections, repeated, byName, onOpenPlace: goTo }}
                 />
               </Suspense>
             )}
@@ -1779,7 +1786,13 @@ export function Documents() {
               emptyAdd
             )
           }
-        />
+        >
+          {/* A skill folder is not a document: the page that lists skills is one link away. */}
+          <p className="mt-3 text-xs text-text-muted">
+            Instructions an agent loads are skills, not documents.{" "}
+            <SkillsLink>See the skills this server holds</SkillsLink>
+          </p>
+        </ListState>
       )}
 
       {rows !== null &&

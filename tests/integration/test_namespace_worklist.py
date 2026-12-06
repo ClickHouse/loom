@@ -1,5 +1,6 @@
-"""namespace.worklist over real rows: the conflicted and proposed rows of a namespace by
-kind, ordered by the served reads of each row's key, with each kind's whole count.
+"""namespace.worklist over real rows: the conflicted rows, the proposed rows and the rows
+whose verification went stale, by kind, ordered by the served reads of each row's key,
+with each kind's whole count.
 
 Rows that need no embedding are inserted directly; a read whose rule is under test is a
 real `memory.search`. Served rows are background inserts, so a test that reads one
@@ -18,11 +19,16 @@ from typing import Any
 import httpx
 import pytest
 
+from server.memory.domain import trust
+from server.memory.store.sql import attested_sql
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
 NS = "worklist"
 BASE_AT = datetime(2026, 1, 1, tzinfo=UTC)
+STALE = "stale_verification"
+# Two content hashes, as the columns hold one: 64 hex digits.
+SHA_A, SHA_B = "a" * 64, "b" * 64
 
 
 class _Tenant:
@@ -62,9 +68,12 @@ class _Tenant:
         tombstoned: bool = False,
         version: int = 1,
         memory_id: str = "",
+        **columns: Any,
     ) -> str:
         """A row of `loom.memory` written directly, each a second after the one before
-        (the order inside a kind falls back to the oldest write). Returns its id."""
+        (the order inside a kind falls back to the oldest write). `columns` sets further
+        columns by name; one left out takes its default, so the stored content hash is
+        unset. Returns its id."""
         self._written += 1
         at = BASE_AT + timedelta(seconds=self._written)
         mid = memory_id or str(uuid.uuid4())
@@ -86,6 +95,7 @@ class _Tenant:
                     mid,
                     status,
                     at if tombstoned else None,
+                    *columns.values(),
                 ]
             ],
             column_names=[
@@ -103,6 +113,7 @@ class _Tenant:
                 "memory_id",
                 "status",
                 "tombstoned_at",
+                *columns,
             ],
         )
         return mid
@@ -172,6 +183,19 @@ def _items(out: dict[str, Any], kind: str) -> list[dict[str, Any]]:
 
 def _kinds(out: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {k["kind"]: k for k in out["kinds"]}
+
+
+def _verified(sha: str, by: str = "human:alice", at: datetime = BASE_AT) -> dict[str, Any]:
+    """The attestation columns of a row `by` verified at `at`, over the content `sha`."""
+    return {"verified_by": by, "verified_at": at, "verified_sha256": sha}
+
+
+def _at(text: str | None) -> datetime | None:
+    """A served timestamp as a naive UTC datetime to the second, which is what the
+    `verified_at` column keeps; None stays None."""
+    if text is None:
+        return None
+    return datetime.fromisoformat(text).replace(tzinfo=None, microsecond=0)
 
 
 def test_the_most_served_conflict_is_listed_first(tenant: _Tenant) -> None:
@@ -331,7 +355,7 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     out = tenant.worklist(limit=2)
     kinds = _kinds(out)
-    assert [k["kind"] for k in out["kinds"]] == ["conflict", "proposal"]
+    assert [k["kind"] for k in out["kinds"]] == ["conflict", "proposal", STALE]
     assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (3, True)
     assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (2, False)
     # Two of each kind, the conflicts first; with no served read, the oldest write first.
@@ -347,12 +371,14 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     resolved = tenant.row("conflict/resolved", "conflicted")
     tenant.row("conflict/deleted", "conflicted")
     kept = tenant.row("conflict/kept", "conflicted")
-    tenant.remember("proposal/rejected", "the staging cluster is rebuilt weekly", proposed=True)
+    unwanted = tenant.remember(
+        "proposal/rejected", "the staging cluster is rebuilt weekly", proposed=True
+    )
     tenant.remember("proposal/deleted", "invoices are archived after ninety days", proposed=True)
     waiting = tenant.remember(
         "proposal/kept", "release notes are drafted on fridays", proposed=True
     )
-    assert [k["total"] for k in tenant.worklist()["kinds"]] == [3, 3]
+    assert [k["total"] for k in tenant.worklist()["kinds"]] == [3, 3, 0]
 
     # A settled conflict is a newer version under another status; a deleted one a tombstone.
     tenant.row("conflict/resolved", "active", version=2, memory_id=resolved)
@@ -364,13 +390,18 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     )
     decided = tenant.call(
         "memory.proposal_decide",
-        {"memory_keys": ["proposal/rejected"], "decision": "reject", "reason": "not this team's"},
+        {
+            "memory_keys": ["proposal/rejected"],
+            "decision": "reject",
+            "approved_sha256": {"proposal/rejected": unwanted["content_sha256"]},
+            "reason": "not this team's",
+        },
     )
     assert decided["decided"] == 1, decided
     tenant.call("memory.delete", {"agent": "bot", "memory_key": "proposal/deleted"})
 
     out = tenant.worklist()
-    assert [k["total"] for k in out["kinds"]] == [1, 1]
+    assert [k["total"] for k in out["kinds"]] == [1, 1, 0]
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [
         ("conflict", kept),
         ("proposal", waiting["memory_id"]),
@@ -382,6 +413,7 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     assert [(k["kind"], k["total"], k["truncated"]) for k in out["kinds"]] == [
         ("conflict", 0, False),
         ("proposal", 0, False),
+        (STALE, 0, False),
     ]
     assert out["items"] == [] and out["served_recorded"] is False
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
@@ -425,6 +457,136 @@ def test_used_and_harm_counts_are_the_rows_own(tenant: _Tenant) -> None:
     assert (by_session["s2"]["used_count"], by_session["s2"]["harm_count"]) == (0, 0)
 
 
+def test_a_verified_row_is_attested_or_stale_and_never_both(tenant: _Tenant) -> None:
+    # Every pairing of an attested hash with a stored one. None leaves the stored column
+    # out, so it holds its default.
+    label = {None: "unset", "": "empty", "0": "0", SHA_A: "a", SHA_B: "b"}
+    cases: dict[str, tuple[str, str | None]] = {}
+    for attested in ("", "0", SHA_A, SHA_B):
+        for stored in (None, "", "0", SHA_A, SHA_B):
+            key = f"case/{label[attested]}/{label[stored]}"
+            content = {} if stored is None else {"content_sha256": stored}
+            tenant.row(key, "active", **_verified(attested), **content)
+            cases[key] = (attested, stored)
+    tenant.row("case/never-verified", "active", content_sha256=SHA_A)
+    rows = tenant.ch.query(
+        f"SELECT memory_key, toUInt8({trust.STALE_SQL}), toUInt8({attested_sql()}) "
+        "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": tenant.org, "ns": NS},
+    ).result_rows
+    found = {key: (bool(stale), bool(bound)) for key, stale, bound in rows}
+    assert found.pop("case/never-verified") == (False, False)
+    assert found.keys() == cases.keys()
+    for key, (attested, stored) in cases.items():
+        stale, bound = found[key]
+        assert stale != bound, key
+        # The state a read derives from the same two hashes.
+        state = trust.verification_state("human:alice", attested, "0" if stored is None else stored)
+        assert stale == (state == "stale"), key
+    # Two pairings bind: the same set hash on both sides.
+    assert sorted(key for key, (_, bound) in found.items() if bound) == ["case/a/a", "case/b/b"]
+    out = tenant.worklist(limit=100)
+    assert {i["memory_key"] for i in _items(out, STALE)} == {
+        key for key, (stale, _) in found.items() if stale
+    }
+    assert _kinds(out)[STALE]["total"] == len(cases) - 2
+
+
+def test_an_edited_verified_row_is_listed_and_leaves_when_verified_again(tenant: _Tenant) -> None:
+    key = {"agent": "bot", "memory_key": "deploy/window"}
+    written = tenant.remember("deploy/window", "production deploys run on tuesday mornings only")
+    verified = tenant.call("memory.verify", key)
+    assert verified["changed"] and verified["verified_by"]
+    # A verification that binds the content waits for nobody.
+    out = tenant.worklist()
+    assert _kinds(out)[STALE]["total"] == 0 and out["items"] == []
+
+    def edit(value: str) -> None:
+        edited = tenant.call(
+            "memory.update_by_id", {"memory_id": written["memory_id"], "value": value}
+        )
+        assert edited["updated"], edited
+
+    edit("production deploys run on wednesday mornings only")
+    out = tenant.worklist()
+    [item] = out["items"]
+    assert (item["kind"], item["memory_id"]) == (STALE, written["memory_id"])
+    assert (item["memory_key"], item["agent"]) == ("deploy/window", "bot")
+    assert item["verified_by"] == verified["verified_by"]
+    assert _at(item["verified_at"]) == _at(verified["verified_at"])
+    kind = _kinds(out)[STALE]
+    assert (kind["total"], kind["truncated"]) == (1, False)
+    assert (kind["settle_op"], kind["settle_role"]) == ("memory.verify", "writer")
+    assert "verification" in kind["reason"]
+
+    # Verifying again binds the content as it is.
+    assert tenant.call("memory.verify", key)["changed"]
+    out = tenant.worklist()
+    assert _kinds(out)[STALE]["total"] == 0 and out["items"] == []
+
+    # A second edit lists it again; a revoke withdraws the verification.
+    edit("production deploys run on thursday mornings only")
+    assert [i["kind"] for i in tenant.worklist()["items"]] == [STALE]
+    revoked = tenant.call("memory.verify", {**key, "revoke": True})
+    assert revoked["changed"] and revoked["verified_by"] == ""
+    out = tenant.worklist()
+    assert _kinds(out)[STALE]["total"] == 0 and out["items"] == []
+
+
+def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> None:
+    stale = {**_verified(SHA_A), "content_sha256": SHA_B}
+    both = tenant.row("deploy/window", "conflicted", **stale)
+    # The same stale attestation on a proposal, on a deleted row and on a row that is
+    # neither active nor conflicted: none is a stale verification.
+    proposed = tenant.row("search/resize", "proposed", **stale)
+    tenant.row("backup/schedule", "active", tombstoned=True, **stale)
+    for status in ("rejected", "superseded", "duplicate"):
+        tenant.row(f"other/{status}", status, **stale)
+    out = tenant.worklist()
+    assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [
+        ("conflict", both),
+        ("proposal", proposed),
+        (STALE, both),
+    ]
+    assert [(k["kind"], k["total"]) for k in out["kinds"]] == [
+        ("conflict", 1),
+        ("proposal", 1),
+        (STALE, 1),
+    ]
+
+
+def test_a_row_with_an_unset_stored_hash_is_listed(tenant: _Tenant) -> None:
+    # Written with no content hash: the column holds its default, which binds nothing.
+    mid = tenant.row("deploy/window", "active", **_verified(SHA_A))
+    # A row whose stored hash is the attested one, beside it, is listed by neither read.
+    tenant.row("backup/schedule", "active", content_sha256=SHA_A, **_verified(SHA_A))
+    [item] = tenant.worklist()["items"]
+    assert (item["kind"], item["memory_id"]) == (STALE, mid)
+    report = tenant.call("namespace.validate")
+    finding = next(f for f in report["findings"] if f["check"] == STALE)
+    assert finding["count"] == 1
+    assert [s["memory_key"] for s in finding["samples"]] == ["deploy/window"]
+
+
+def test_items_carry_who_verified_and_when(tenant: _Tenant) -> None:
+    at = BASE_AT + timedelta(days=3)
+    tenant.row("conflict/unverified", "conflicted")
+    # Its verification binds its content: a conflict, and no stale verification.
+    tenant.row("conflict/verified", "conflicted", content_sha256=SHA_A, **_verified(SHA_A, at=at))
+    tenant.row("proposal/verified", "proposed", content_sha256=SHA_B, **_verified(SHA_A, at=at))
+    tenant.row("fact/edited", "active", content_sha256=SHA_B, **_verified(SHA_A, "process:ci", at))
+    out = tenant.worklist()
+    when = at.replace(tzinfo=None)
+    assert [
+        (i["kind"], i["memory_key"], i["verified_by"], _at(i["verified_at"])) for i in out["items"]
+    ] == [
+        ("conflict", "conflict/unverified", "", None),
+        ("conflict", "conflict/verified", "human:alice", when),
+        ("proposal", "proposal/verified", "human:alice", when),
+        (STALE, "fact/edited", "process:ci", when),
+    ]
+
+
 def test_a_narrowed_token_is_refused(tenant: _Tenant) -> None:
     tenant.row("deploy/window", "conflicted")
     r = tenant.post("namespace.worklist", token=tenant.mint(read_user_id="u1"))
@@ -440,7 +602,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
     tenant.row("search/resize", "proposed")
     sentinel = tenant.remember("oncall/rota", "the on-call rota changes hands on thursdays")
     out = tenant.worklist()
-    assert [k["total"] for k in out["kinds"]] == [1, 1]
+    assert [k["total"] for k in out["kinds"]] == [1, 1, 0]
     # Background rows land after the answer: a counted read of the sentinel is awaited, so
     # a row the worklist call had written would have landed too.
     tenant.read_until_served(
