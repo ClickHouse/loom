@@ -210,7 +210,8 @@ async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> Se
 
 
 def valid_signup_email(email: str) -> bool:
-    """One plain address: a dot-atom local part and a domain IDNA encodes."""
+    """One plain address: a dot-atom local part of at most 64 bytes and a domain IDNA encodes,
+    with a dot and a top-level label of two letters or more (or `xn--`), 254 bytes in all."""
     local, _, domain = email.rpartition("@")
     if not local.isprintable() or not domain.isprintable():
         return False
