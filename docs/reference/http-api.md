@@ -405,8 +405,7 @@ error's kind only; the full text is in the server log.
 ## Discovering what a deployment serves
 
 Read the catalogue once at start-up rather than probing routes and reading
-404s or 422s. The held budgets follow the deployment's runtime overrides, which an
-administrator may change at any time: read them again after a run of timeouts.
+404s or 422s.
 
 | Source                                        | Carries                                                                                                |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
@@ -420,15 +419,22 @@ administrator may change at any time: read them again after a run of timeouts.
 operation with its `name` and (`server/operations/capabilities.py`,
 `capability_snapshot`; `server/insights/api/models_ops.py`, `OpCapability`):
 
-| Field                                     | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `path`, `mcp_tool`                        | the HTTP path and the MCP tool name                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `required_role`                           | minimum role, `VIEWER` to `PLATFORM_ADMIN`                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `budget_p99_ms`, `shape_budgets_p99_ms`   | the build's declared p99 target, overall and per request shape                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `held_budget_ms`, `held_shape_budgets_ms` | the p99 target this deployment holds your requests to, for the consumer this request resolves to (send the same `consumer` as your other calls): the declared one after its per-consumer and per-op overrides and `LOOM_LATENCY_BUDGET_MULTIPLIER`. A call may run past it, so set a client timeout with headroom above it. `0` or less (an override of `0`), or absent (an older build; the Rust SDK reads it as `0`) means no usable held budget: read `budget_p99_ms` |
-| `idempotent`, `audit`                     | safe to retry with an `Idempotency-Key`; whether success writes an audit row                                                                                                                                                                                                                                                                                                                                                                                             |
-| `request_fields`, `response_fields`       | the input and output fields, sorted                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `mcp_tier`, `toolsets`                    | `core`, `code`, `extended` or `hidden` on the MCP surface, and the `?toolset=` listings that include the op                                                                                                                                                                                                                                                                                                                                                              |
+| Field                                     | Meaning                                                                                                                                                                                             |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `path`, `mcp_tool`                        | the HTTP path and the MCP tool name                                                                                                                                                                 |
+| `required_role`                           | minimum role, `VIEWER` to `PLATFORM_ADMIN`                                                                                                                                                          |
+| `budget_p99_ms`, `shape_budgets_p99_ms`   | the build's declared p99 target, overall and per request shape                                                                                                                                      |
+| `held_budget_ms`, `held_shape_budgets_ms` | the p99 target this deployment holds your requests to, for the consumer this request resolves to: the declared one after its per-consumer and per-op overrides and `LOOM_LATENCY_BUDGET_MULTIPLIER` |
+| `idempotent`, `audit`                     | safe to retry with an `Idempotency-Key`; whether success writes an audit row                                                                                                                        |
+| `request_fields`, `response_fields`       | the input and output fields, sorted                                                                                                                                                                 |
+| `mcp_tier`, `toolsets`                    | `core`, `code`, `extended` or `hidden` on the MCP surface, and the `?toolset=` listings that include the op                                                                                         |
+
+Set a client timeout with headroom above `held_budget_ms`: a call may run past it. Send
+`ops.capabilities` the same `consumer` as your other calls, so it resolves the consumer
+they do. The held budgets follow the deployment's runtime overrides, which an administrator
+may change at any time: read them again after a run of timeouts. A held budget of `0` or
+less (an override of `0`), or none (an older build; the Rust SDK reads it as `0`), is not
+usable: read `budget_p99_ms`.
 
 Both SDKs wrap this: `probe(...)` compares your needs with the catalogue and
 names what is missing, and `capabilities()` pairs it with what the token may
