@@ -91,7 +91,7 @@ migration.
 | Read-your-writes          | `LOOM_CH_READ_YOUR_WRITES`, `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`                                                                                                                     | Sequentially consistent reads after a write; a cost on replicated services, a no-op on a single node.                                                                                                                                                                                                                                                                                                                                      |
 | Operation budgets         | `LOOM_LATENCY_BUDGET_MULTIPLIER`                                                                                                                                                    | Scales every op's `budget_p99_ms`; a WAN hop to ClickHouse needs about 20. Budgets raise `budget.violated` events and bound some waits inside a request, such as a mirror clone, a `code.grep` lead or a duplicate check's retries; they do not scale the tracker or enrichment cut-offs below.                                                                                                                                            |
 | Tracker reads             | `LOOM_TRACKER_LIVE_BUDGET_MS` (300), `LOOM_TRACKER_LIVE_TEXT_BUDGET_MS` (900)                                                                                                       | Cut-offs of the interactive tracker reads: the default of a read that names no budget, and the budget of the text-index and graph reads. A cut read answers `tracker_unavailable`, and a brief's history falls back to file-level touch. A raised budget is how long a stalled tracker holds each read, since a cut never opens the breaker. Read at start: restart to apply ([across a WAN](#tracker-and-enrichment-reads-across-a-wan)). |
-| Code result enrichment    | `LOOM_CODE_ENRICH_TIMEOUT_S` (0.5 s, live)                                                                                                                                          | Bound of each read behind a code answer's enrichments, and of its lesson reads together; a cut leaves the block out. A `code.grep` that reads lessons holds it back from its `lead` budget, so keep it well under that budget (1 s times `LOOM_LATENCY_BUDGET_MULTIPLIER`) ([across a WAN](#tracker-and-enrichment-reads-across-a-wan)).                                                                                                   |
+| Code result enrichment    | `LOOM_CODE_ENRICH_TIMEOUT_S` (0.5 s, live)                                                                                                                                          | Bound of each read behind a code answer's enrichments, and of its lesson reads together; a cut leaves the block out. A `code.grep` that reads lessons holds it back from its `lead` budget, so keep it well under that budget (1 s, scaled by `LOOM_LATENCY_BUDGET_MULTIPLIER` and overrides) ([across a WAN](#tracker-and-enrichment-reads-across-a-wan)).                                                                                |
 
 Web capacity is `LOOM_WEB_WORKERS` per container times containers; the rate limiter divides
 its caps by the live replicas it counts in `loom.instances`, never fewer than
@@ -124,15 +124,17 @@ line with another error), or a duplicate check's retry cut by the op's own budge
 `LOOM_LATENCY_BUDGET_MULTIPLIER` scales. These settings are read at start, so restart to
 apply a change ([configuration reference](../reference/configuration.md)).
 
-When a code answer leaves out a block it usually carries (recent PRs, usage examples, linked
-memories, lessons) because `LOOM_CODE_ENRICH_TIMEOUT_S` cut it, its `degraded` names
-`code_index: enrichment_skipped (TimeoutError)`, and for lessons also
+When a code answer leaves out a block it usually carries (recent PRs, usage examples, a
+symbol's linked memories, a result's lessons) because `LOOM_CODE_ENRICH_TIMEOUT_S` cut it,
+its `degraded` names `code_index: enrichment_skipped (TimeoutError)`, and for lessons also
 `code_lessons: file_lessons_dropped (TimeoutError)`. Another reason in the parentheses is a
-failed read, which a larger bound does not fix. A lesson read cut by what is left of the
-call's own budget is not named: a `code.grep` lead gets more time from
-`LOOM_LATENCY_BUDGET_MULTIPLIER`, a call with `deadline_ms` from a larger `deadline_ms`.
-Across a WAN, raise the bound to a few seconds once the multiplier is raised: a `code.grep`
-holds the bound back from its `lead` budget, 1 s times the multiplier.
+failed read, which a larger bound does not fix. The read sources of `code.edit_context`, and
+the lessons beside a verified caller there and in `code.symbol`, are left out under the same
+bound with no note. A lesson read cut by what is left of the call's own budget is not named:
+a `code.grep` lead gets more time from `LOOM_LATENCY_BUDGET_MULTIPLIER`, a call with
+`deadline_ms` from a larger `deadline_ms`. Across a WAN, raise the bound to a few seconds
+once the multiplier is raised: a `code.grep` holds the bound back from its `lead` budget (1
+s, scaled by the multiplier and overrides).
 
 ## Providers
 
