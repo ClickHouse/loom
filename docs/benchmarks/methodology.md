@@ -161,7 +161,8 @@ reasons and no numeric comparison field.
 Two harnesses print a report of one run beside the comparison, in every state.
 `pi_llm.py` prints its table per depth and kind as each depth finishes, before
 the gate runs: each kind's rates over the questions that were answered, with the
-failed ones counted in `errs`. It runs the gate, and records it, only under
+failed ones counted in `errs`, and its accuracy over the planned questions as
+`acc_planned`. It runs the gate, and records it, only under
 `--gate`. `longmemeval.py --ask-arms` prints the by-type tables and the overall
 lines of its first arm, and under `--top-k-sweep` a table per k over every arm.
 They count an item that raised or a failed judge call as WRONG, as a run with
