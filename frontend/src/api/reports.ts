@@ -130,7 +130,8 @@ export async function submitReport(
   return post("/v1/knowledge.reports.submit", { org: id.org, namespace: id.namespace, ...report });
 }
 
-/** A maintainer's action on a report. Resolving is not among them: it names a revision. */
+/** A maintainer's action on a report. Resolving is not among them: it names a revision or,
+ *  for a report with no target, a reference. */
 export type ReportAction = "take" | "release" | "request_evidence" | "dismiss" | "reopen";
 
 /** What a write to a report answers: its state and version after the write. */
