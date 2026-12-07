@@ -152,7 +152,7 @@ async def test_an_unverified_email_is_refused_at_the_callback(
     monkeypatch.setattr(oauth, "store", store)
 
     async def exchange(**kw: Any) -> dict[str, str]:
-        return {"id_token": "t"}
+        return {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
 
     async def verify(token: str, *, nonce: str) -> dict[str, Any]:
         return {"email": "a@x.io", "email_verified": "false"}
@@ -248,7 +248,7 @@ async def test_only_a_callback_the_idp_vouched_for_writes_and_only_once(
     assert store.keeper == {}  # nor does a callback nobody signed in for
 
     async def exchanged(**kw: Any) -> dict[str, str]:
-        return {"id_token": "t"}
+        return {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
 
     async def verified(token: str, *, nonce: str) -> dict[str, Any]:
         return {"email": "nobody@x.io", "email_verified": True}
@@ -373,7 +373,7 @@ async def test_only_a_callback_refused_before_the_idp_exchange_keeps_its_cookie(
     assert page.status_code == 502 and "set-cookie" not in page.headers  # retry it
 
     async def exchanged(**kw: Any) -> dict[str, str]:
-        return {"id_token": "t"}
+        return {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
 
     async def verified(token: str, *, nonce: str) -> dict[str, Any]:
         return {"email": "a@x.io", "email_verified": True}
