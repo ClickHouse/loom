@@ -29,16 +29,22 @@ async def test_cancelling_the_wait_kills_the_process(
 ) -> None:
     real = asyncio.create_subprocess_exec
     procs: list[asyncio.subprocess.Process] = []
+    spawned = asyncio.Event()
 
     async def _sleeper(*_args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
         proc = await real("sleep", "30", stdout=kwargs.get("stdout"), stderr=kwargs.get("stderr"))
         procs.append(proc)
+        spawned.set()
         return proc
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _sleeper)
-    with pytest.raises(TimeoutError):
-        async with asyncio.timeout(0.2):
-            await _CALLS[name]()
+    call = asyncio.create_task(_CALLS[name]())
+    # Cancelled once the process exists, so the cancel lands in the call's wait: a fixed
+    # deadline can land while a loaded machine is still spawning it.
+    await asyncio.wait_for(spawned.wait(), 10)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
     assert len(procs) == 1
     try:
         async with asyncio.timeout(5):
