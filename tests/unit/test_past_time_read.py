@@ -47,6 +47,9 @@ def _bounds(newest: int, **kw: Any) -> KeyBounds:
 
 
 INSTANTS = Instants(clock="record", record_ns=_ns(NOW - timedelta(hours=2)))
+# The store's own functions, for a test that counts the statements they send.
+_LEDGER_AND_SIZES = past_time.store.ledger_and_sizes
+_REFUSED_SIZED = past_time.refusal_store.refused_sized
 
 
 # ------------------------------------------------------------------ the head check
@@ -610,6 +613,12 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False
     stubs: dict[str, tuple[Any, str, Any]] = {
         "admit": (pg_validation, "admit", False),
         "versions_at": (past_time.store, "versions_at", held["versions_at"]),
+        # A page reads the text of the versions it serves apart from the walk.
+        "version_rows": (
+            past_time.store,
+            "version_rows",
+            {(key, rows[0].version): rows[0] for key, rows in held["versions_at"].items()},
+        ),
         "bounds_and_heads": (past_time.store, "bounds_and_heads", held["bounds_and_heads"]),
         "holders_at": (past_time.store, "holders_at", {}),
         "history_start": (past_time.store, "before_retained_history", False),
@@ -800,10 +809,15 @@ async def test_a_served_value_passes_the_probe_and_a_refused_one_is_withheld(
     assert answer.refused is True and answer.serves_value is False and answer.found is True
 
 
-async def test_a_served_read_sends_four_statements(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A read that serves a key under the identity asked sends four statements: the
-    versions; the bounds, the heads and the namespace's directory row; the erasure
-    ledger with the sizes of the refusal probe; and the probe's digest match."""
+@pytest.mark.parametrize("scope_holds", [[], [3], [0], [-2]])
+async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_that_holds_one(
+    monkeypatch: pytest.MonkeyPatch, scope_holds: list[int]
+) -> None:
+    """A read that serves a key under the identity asked sends three statements: the
+    versions; the bounds, the heads and the namespace's directory row; and the erasure
+    ledger with the sizes of the refusal probe. The probe's digest match is a fourth,
+    sent when the scope holds a literal length, an anchor (0) or the hash of a whole
+    value (-2): a match skipped for any of the three would serve a deleted text."""
     from server.memory.app.search import pg_validation
     from server.memory.store import past_time as store
     from tests.unit.ch_fake import RecordingCH
@@ -819,11 +833,16 @@ async def test_a_served_read_sends_four_statements(monkeypatch: pytest.MonkeyPat
         {**dict.fromkeys(key_cols, ""), "head": 2, "newest": 0, **blank,
          "newest_state": ("", "")},
     ]  # fmt: skip
+    held = [
+        {"probe": 0, "units": units, "scope_type": "", "scope_value": ""} for units in scope_holds
+    ]
 
     def _answer(sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
         if "FROM loom.memory_versions FINAL" in sql:
             return [key_cols]
-        # No erasure, no refusal size and no digest matches.
+        if "FROM loom.erasure_requests" in sql:
+            return held  # no erasure, and what the probe's scope holds
+        # No digest matches.
         return legs if "FROM loom.memory FINAL" in sql else []
 
     async def _admitted(*_a: Any, **_k: Any) -> bool:
@@ -835,8 +854,7 @@ async def test_a_served_read_sends_four_statements(monkeypatch: pytest.MonkeyPat
     read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
     assert read.answers["k"].serves_value is True
     sent = [" ".join(s.sql.split()) for s in ch.calls]
-    assert len(sent) == 4, sent
-    versions, bounds, ledger, match = sent
+    versions, bounds, ledger, *match = sent
     assert "FROM loom.memory_versions FINAL" in versions
     for table in ("loom.memory_versions", "loom.memory FINAL", "loom.namespaces FINAL"):
         assert f"FROM {table}" in bounds
@@ -847,7 +865,13 @@ async def test_a_served_read_sends_four_statements(monkeypatch: pytest.MonkeyPat
     assert "FROM loom.memory_refusals WHERE org={org:String} AND ((scope_kind IN" in ledger
     assert "user_id={uid_0:String}" in ledger and "units <= {max_0:UInt32}" in ledger
     assert "{uid:String}" not in ledger.split("FROM loom.memory_refusals", 1)[1]
-    assert "FROM loom.memory_refusals" in match and "{candidates:" in match
+    # One leg says whether the scope holds the hash of a whole value, which has no size.
+    assert "toInt64(-2) AS units" in ledger and "kind='value' LIMIT 1" in ledger
+    if not scope_holds:
+        assert match == []
+        return
+    assert match and all("FROM loom.memory_refusals" in m for m in match)
+    assert "{candidates:" in match[0]
 
 
 async def test_an_erasure_read_with_the_sizes_drops_the_key_before_any_match(
@@ -938,51 +962,90 @@ async def test_the_folded_statement_splits_the_ledger_from_each_probes_sizes() -
     assert (params["uid_0"], params["uid_1"]) == ("alice", "-")
 
 
-async def test_a_group_beyond_the_folded_statement_is_probed_whole(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("holders", "statements"),
+    [
+        ([], 2),  # who holds a deletion, and the ledger
+        (["u17"], 3),  # and the sizes of that user's scope with the ledger, then its match
+        ([""], 5),  # the namespace's own scope reaches every user: 20 probes, 8 a statement
+    ],
+)
+async def test_a_page_under_twenty_users_asks_once_which_of_them_hold_a_deletion(
+    monkeypatch: pytest.MonkeyPatch, holders: list[str], statements: int
 ) -> None:
-    """The statement that reads the ledger carries the sizes of at most
-    `PROBES_PER_STATEMENT` groups. A read that serves keys of more users probes each
-    further group whole, so its text is matched as the others are."""
+    """A page whose keys lie under twenty users asks in one statement which users'
+    refusal scopes hold anything, reads the sizes of those scopes eight users a
+    statement with the erasure ledger, and sends a digest match only for a scope that
+    holds a deletion. One statement a user would be twenty for this page; a user left
+    out of the sizes while their scope holds a deletion would be served their deleted
+    text."""
     from server.memory.store import past_time as store
+    from server.memory.store.past_time import ScopeQuery
+    from tests.unit.ch_fake import RecordingCH
 
     _stub(monkeypatch, "none")
     version = INSTANTS.record_ns - 1
-    users = store.PROBES_PER_STATEMENT + 1
-    ids = {f"k{n}": ("a", f"u{n}", "-", f"k{n}") for n in range(users)}
-    last = f"k{users - 1}"
-    probed: list[tuple[Any, list[Any], bool]] = []
+    users = 20
+    ids = [("a", f"u{n:02d}", "-", f"k{n:02d}") for n in range(users)]
+    rows = {
+        key: _row(version, user_id=key[1], memory_key=key[3], value=f"text of {key[3]}")
+        for key in ids
+    }
+    deleted = ids[17]
 
-    async def _holders(*_a: Any, **_k: Any) -> Any:
-        return ids
+    def _ok(value: Any) -> Any:
+        async def _answer(*_a: Any, **_k: Any) -> Any:
+            return value
 
-    async def _versions(*_a: Any, **_k: Any) -> Any:
-        return {
-            key_id: [_row(version, user_id=key_id[1], memory_key=key, value=f"text of {key}")]
-            for key, key_id in ids.items()
-        }
+        return _answer
 
-    async def _bounds_heads(*_a: Any, **_k: Any) -> Any:
-        keys = list(ids.values())
-        return dict.fromkeys(keys, _bounds(version)), dict.fromkeys(keys, _head(version)), None
+    def _refusals(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "AS holder" in sql:
+            assert params["uids"] == [key[1] for key in ids]
+            return [{"holder": holder} for holder in holders]
+        if "FROM loom.erasure_requests" not in sql:
+            return [{"1": 1}]  # the digest match of the one scope asked: it matches
+        probes = [params[f"uid_{at}"] for at in range(8) if f"uid_{at}" in params]
+        return [
+            {"probe": at, "units": -2, "scope_type": "", "scope_value": ""}
+            for at, user in enumerate(probes)
+            if user == deleted[1]
+        ]
 
-    async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
-        assert [p.key[2] for p in probes] == [f"u{n}" for n in range(store.PROBES_PER_STATEMENT)]
-        return [], [[] for _ in probes]
-
-    async def _whole(_ch: Any, key: Any, values: list[Any], *, erasure_only: bool) -> bool:
-        probed.append((key, list(values), erasure_only))
-        return True
-
-    monkeypatch.setattr(past_time.store, "holders_at", _holders)
-    monkeypatch.setattr(past_time.store, "versions_at", _versions)
-    monkeypatch.setattr(past_time.store, "bounds_and_heads", _bounds_heads)
-    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger)
-    monkeypatch.setattr(past_time.refusal_store, "refused_values", _whole)
-    read = await past_time.read_keys("o", "ns", ("*", "-", "-"), list(ids), INSTANTS)
-    assert probed == [(("o", "ns", f"u{users - 1}"), [f"text of {last}"], False)]
-    assert read.answers[last].refused is True and read.answers[last].serves_value is False
-    assert [k for k, answer in read.answers.items() if answer.serves_value] == list(ids)[:-1]
+    keys = [store.ReducedKey(key, version, False) for key in ids]
+    monkeypatch.setattr(past_time.store, "keys_at", _ok(keys))
+    monkeypatch.setattr(past_time.store, "versions_at", _ok({k: [r] for k, r in rows.items()}))
+    monkeypatch.setattr(
+        past_time.store, "version_rows", _ok({(k, version): r for k, r in rows.items()})
+    )
+    monkeypatch.setattr(
+        past_time.store,
+        "bounds_and_heads",
+        _ok((dict.fromkeys(ids, _bounds(version)), dict.fromkeys(ids, _head(version)), None)),
+    )
+    # The store's own ledger and probe statements run, against the recording client.
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _LEDGER_AND_SIZES)
+    monkeypatch.setattr(past_time.refusal_store, "refused_sized", _REFUSED_SIZED)
+    ch = RecordingCH().on("", _refusals).install(monkeypatch, "server.memory.app.past_time")
+    page = await past_time.read_scope(
+        ScopeQuery("o", "ns", "*", "*", "-"),
+        INSTANTS,
+        after=None,
+        limit=users,
+        stated_dates_only=False,
+        rule=_LIST_RULE,
+    )
+    sent = [" ".join(s.sql.split()) for s in ch.calls]
+    assert len(sent) == statements, sent
+    assert "AS holder" in sent[0] and "FROM loom.memory_refusals" in sent[0]
+    ledger = [s for s in sent if "FROM loom.erasure_requests" in s]
+    sizes = [s.count("kind='value' LIMIT 1") for s in ledger]
+    assert sizes == {0: [0], 1: [1], 20: [8, 8, 4]}[sum(sizes)]
+    refused = [k for k, answer in page.answers.items() if answer.refused]
+    assert refused == ([deleted] if holders else [])
+    assert [k for k, a in page.answers.items() if a.serves_value] == [
+        k for k in ids if k not in refused
+    ]
 
 
 async def test_the_read_answers_when_every_statement_does(
@@ -1169,7 +1232,9 @@ async def test_list_fence_read_failure_refuses(monkeypatch: pytest.MonkeyPatch) 
         await _page()
 
 
-@pytest.mark.parametrize("failing", ["keys_at", "versions_at", "bounds_and_heads", "refusals"])
+@pytest.mark.parametrize(
+    "failing", ["keys_at", "versions_at", "version_rows", "bounds_and_heads", "refusals"]
+)
 async def test_list_store_failure_mid_page_is_503_no_partial(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
@@ -1231,8 +1296,6 @@ def test_a_cursor_reads_back_the_record_time_and_position_of_its_request() -> No
     """A continuation reads the first page's record time, also when the request named
     none, and reports `record_defaulted` as the first page did; a cursor that carried
     a scope or let the record time drift would fail this."""
-    import json
-
     from server.core.cursors import encode_bound_cursor
     from server.core.past_time import bound_time
     from server.memory.app import past_time_list
@@ -1244,7 +1307,7 @@ def test_a_cursor_reads_back_the_record_time_and_position_of_its_request() -> No
     cursor = encode_bound_cursor(
         past_time_list._cursor_scope(_list_input(as_of=world)),
         bound_time(k),
-        json.dumps(["a", "-", "-", "k7"]),
+        past_time_list._sealed(("a", "-", "-", "k7")),
     )
     again = past_time_list.asked(_list_input(as_of=world, cursor=cursor, limit=7))
     assert again is not None
@@ -1275,10 +1338,16 @@ def test_cursor_needs_its_time_fields_and_filters(other: dict[str, Any]) -> None
 
     issued_for = _list_input(as_of=datetime(2020, 1, 1, tzinfo=UTC))
     cursor = encode_bound_cursor(
-        past_time_list._cursor_scope(issued_for), NOW, json.dumps(["a", "-", "-", "k"])
+        past_time_list._cursor_scope(issued_for), NOW, past_time_list._sealed(KEY)
     )
     with pytest.raises(ValidationError, match="cursor is not one this op issued"):
         past_time_list.asked(_list_input(**{**other, "cursor": cursor}))
+    # A position that was not sealed here is refused under the request it names.
+    clear = encode_bound_cursor(
+        past_time_list._cursor_scope(issued_for), NOW, json.dumps(list(KEY))
+    )
+    with pytest.raises(ValidationError, match="cursor is not one this op issued"):
+        past_time_list.asked(_list_input(as_of=datetime(2020, 1, 1, tzinfo=UTC), cursor=clear))
 
 
 @pytest.mark.parametrize(
@@ -1336,3 +1405,115 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
     for name in ("mt", "st", "tags", "served"):
         assert f"{{{name}:" in having and f"{{{name}:" not in where
     assert params["page"] == 11 and params["c_key"] == "k'" and params["prefix"] == "p'/"
+
+
+async def test_a_page_walks_versions_without_text_and_reads_it_for_the_ones_it_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk of a page's versions reads no value column, and the text is read for
+    the one version each key serves: a page that read every version's whole value would
+    hold up to 256 values a key in the server process."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH(strict=False)
+    await store.versions_at("o", "ns", [KEY], 9, scope=WHOLE_NAMESPACE, text=False, ch=ch)
+    await store.version_rows("o", "ns", [(KEY, 7)], scope=WHOLE_NAMESPACE, ch=ch)
+    walk, text = (" ".join(c.sql.split()) for c in ch.calls)
+    assert "'' AS value, '' AS value_text, '' AS value_json" in walk
+    assert "value_json)" not in walk and " value AS " not in walk
+    assert "toString(value_json) AS value_json" in text and "LIMIT" not in text
+    assert ch.calls[1].params["ids"] == [(*KEY, 7)]
+
+    _stub_page(monkeypatch, "none")
+    version = INSTANTS.record_ns - 1
+    asked: list[Any] = []
+
+    async def _versions(*_a: Any, text: bool = True, **_k: Any) -> Any:
+        assert text is False
+        return {KEY: [_row(version, value=None), _row(version - 1, value=None)]}
+
+    async def _whole(_o: str, _n: str, served: Any, **_k: Any) -> Any:
+        asked.append(list(served))
+        return {(KEY, version): _row(version, value="the text")}
+
+    monkeypatch.setattr(past_time.store, "versions_at", _versions)
+    monkeypatch.setattr(past_time.store, "version_rows", _whole)
+    page = await _page()
+    assert asked == [[(KEY, version)]]
+    row = page.answers[KEY].row
+    assert row is not None and row.value == "the text"
+
+    async def _gone(*_a: Any, **_k: Any) -> Any:
+        return {}
+
+    # A version whose text is gone since the walk is not served, and no older one is.
+    monkeypatch.setattr(past_time.store, "version_rows", _gone)
+    page = await _page()
+    assert page.answers[KEY].found is False
+
+
+async def test_the_cursor_does_not_name_a_key_the_guards_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cursor continues after the last key the page reduced, which the guards may
+    have dropped: a key that answers as one that never existed is not named by the
+    cursor, and the cursor still reads back to it."""
+    import base64
+
+    from server.memory.app import past_time_list
+    from server.memory.store.past_time import ReducedKey
+
+    _stub_page(monkeypatch, "none")
+    version = INSTANTS.record_ns - 1
+    secret = ("a", "-", "-", "name-of-a-dropped-key")
+
+    async def _keys(*_a: Any, **_k: Any) -> Any:
+        return [ReducedKey(secret, version, False), ReducedKey(KEY, version, False)]
+
+    monkeypatch.setattr(past_time.store, "keys_at", _keys)
+    known = datetime(2020, 1, 1, tzinfo=UTC)
+    then = Instants(clock="record", record_ns=_ns(known))
+    out = await past_time_list.list_at(_list_input(known_as_of=known, limit=1), then, None)
+    assert out.entries == [] and out.next_cursor
+    assert "name-of-a-dropped-key" not in base64.urlsafe_b64decode(out.next_cursor).decode()
+    again = past_time_list.asked(_list_input(known_as_of=known, limit=1, cursor=out.next_cursor))
+    assert again is not None and again[1] == secret
+
+
+async def test_a_list_at_another_time_is_priced_as_its_own_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page at another time notes the `past_time` shape, which has a budget: priced
+    at the budget of today's list, every page would report a violation."""
+    from server.memory.app import past_time_list
+    from server.observability.budget_shape import current_budget_shape, note_budget_shape
+    from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
+
+    _stub_page(monkeypatch, "none")
+    note_budget_shape("")
+    known = datetime(2020, 1, 1, tzinfo=UTC)
+    await past_time_list.list_at(_list_input(known_as_of=known), INSTANTS, None)
+    assert current_budget_shape() == "past_time"
+    assert OP_SHAPE_BUDGETS_P99_MS["memory.list"]["past_time"] > OP_BUDGETS_P99_MS["memory.list"]
+
+
+async def test_an_entry_that_serves_no_value_carries_no_confidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused entry is the marker a read of its key returns, which holds no
+    confidence; a served one carries the version's."""
+    from server.memory.app import past_time_list
+
+    _stub_page(monkeypatch, "none")
+    known = datetime(2020, 1, 1, tzinfo=UTC)
+    out = await past_time_list.list_at(_list_input(known_as_of=known), INSTANTS, None)
+    assert [(e.verdict, e.confidence) for e in out.entries] == [("value", 1.0)]
+
+    async def _refused(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(past_time.refusal_store, "refused_sized", _refused)
+    out = await past_time_list.list_at(_list_input(known_as_of=known), INSTANTS, None)
+    assert [(e.withheld, e.value, e.confidence) for e in out.entries] == [("refused", None, 0.0)]

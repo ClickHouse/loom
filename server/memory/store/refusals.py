@@ -703,20 +703,58 @@ def read_probe(
     return ReadProbe(key, erasure_only, tuple(refusals.inspect(v) for v in values))
 
 
+async def scope_holders(
+    ch: _CHClient, org: str, namespace: str, user_ids: Sequence[str]
+) -> frozenset[str]:
+    """Which refusal scopes of `namespace` hold any row, for the scopes of `user_ids`:
+    each such user, and `''` when the namespace's own scope holds one, which reaches
+    every user. One statement for any number of users. It reads the union of the full
+    scope and the erasure-only one, with no bound on length, so a user it does not
+    name has nothing a text could match, and the user's probe need not be sent."""
+    if not user_ids:
+        return frozenset()
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT DISTINCT multiIf(scope_kind = 'namespace', '', scope_kind = 'user_id', "
+            "scope_value, user_id) AS holder "
+            "FROM loom.memory_refusals WHERE org={org:String} AND ("
+            "(scope_kind IN ('identity','erased_identity') AND scope_value={ns:String} "
+            "AND user_id IN {uids:Array(String)}) "
+            "OR (scope_kind='namespace' AND scope_value={ns:String}) "
+            "OR (scope_kind='user_id' AND scope_value IN {uids:Array(String)}))",
+            params={"org": org, "ns": namespace, "uids": list(user_ids)},
+        )
+    return frozenset(str(r["holder"]) for r in rows)
+
+
+# The `units` of the row that says a probe's scope holds the hash of a whole value. It
+# is no length, so the digest match reads it as neither a size nor an anchor.
+WHOLE_VALUE = -2
+
+
 def read_size_legs(probes: Sequence[ReadProbe], params: dict[str, Any]) -> str:
     """The size legs of each of `probes` as ` UNION ALL` legs for a statement of four
     columns (`probe`, `units` and two strings), each leg tagged with its probe's
     position; what they bind is added to `params`. Every probe keeps its own scope
     clause and its own bound on `units`. `params` already binds `org` and `ns` to the
-    probes' own: every probe of one read is of one namespace."""
+    probes' own: every probe of one read is of one namespace.
+
+    One more leg a probe answers `WHOLE_VALUE` when the scope holds the hash of a whole
+    value, which no size names. A probe with no row therefore has nothing in its scope
+    that any text could match, and its digest match need not run."""
     legs = ""
     for at, probe in enumerate(probes):
         own = _probe_params(probe.key, list(probe.inspected))
         if (params.get("org"), params.get("ns")) != (own["org"], own["ns"]):
             raise ValueError("a read's refusal probes are of the namespace it reads")
         params |= {f"uid_{at}": own["uid"], f"max_{at}": own["max"], "anchor": own["anchor"]}
-        scope = _CH_ERASURE_SCOPE if probe.erasure_only else _CH_SCOPE
-        legs += " UNION ALL " + _size_legs(_in_scope(scope), f"toInt32({at}) AS probe, ").replace(
+        in_scope = _in_scope(_CH_ERASURE_SCOPE if probe.erasure_only else _CH_SCOPE)
+        lead = f"toInt32({at}) AS probe, "
+        whole = (
+            f"UNION ALL SELECT {lead}toInt64({WHOLE_VALUE}) AS units, '' AS erasure_type, "
+            f"'' AS erasure_value FROM (SELECT 1 {in_scope} AND kind='value' LIMIT 1) "
+        )
+        legs += " UNION ALL " + (_size_legs(in_scope, lead) + whole).replace(
             "{uid:String}", f"{{uid_{at}:String}}"
         ).replace("{max:UInt32}", f"{{max_{at}:UInt32}}")
     return legs
@@ -725,8 +763,8 @@ def read_size_legs(probes: Sequence[ReadProbe], params: dict[str, Any]) -> str:
 async def refused_sized(ch: _CHClient, probe: ReadProbe, sizes: Sequence[int]) -> bool:
     """Whether the policy matches any value of `probe`, for a caller that has read the
     sizes of the probe's scope with `read_size_legs`: the rest of the digest match
-    `refused_values` runs."""
-    if not probe.inspected:
+    `refused_values` runs. No statement is sent for a scope that returned no row."""
+    if not probe.inspected or not sizes:
         return False
     inspected = list(probe.inspected)
     scope = _CH_ERASURE_SCOPE if probe.erasure_only else _CH_SCOPE

@@ -336,6 +336,9 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     ids = [("bot", "u1", "s1", "k1"), ("bot", "u1", "s1", "k2")]
     record_ns = 1_700_000_000_000_000_000
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, ch=ch)
+    # a list's page: the versions without their text, then the text of the ones it serves
+    await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
+    await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
     await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
     # with no key asked, the directory leg alone
     await past_time.bounds_and_heads(ORG, NS, [], record_ns, scope=scope, ch=ch)
@@ -346,6 +349,8 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         for erasure_only in (False, True)
     ]
     await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, probes, ch=ch)
+    # which of a page's users hold a deletion, asked once for a page of many users
+    await refusals.scope_holders(ch, ORG, NS, ["u1", "u2"])
     await past_time.holders_at(
         ORG, NS, ["k1"], record_ns, user_id="u1" if c["narrowed"] else None, scope=scope, ch=ch
     )
@@ -362,7 +367,6 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         source_trace="s",
         pinned_only=True,
         conflicted_only=True,
-        stated_dates_only=True,
     )
     listed = (
         past_time.ScopeQuery(ORG, NS, "bot", "u1", "s1", prefix="user_")

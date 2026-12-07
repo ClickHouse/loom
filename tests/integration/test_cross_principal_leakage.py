@@ -3681,26 +3681,57 @@ def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scop
     assert bulk.json()["missing"] == ["note"]
 
 
+def _lists_as_today(
+    listed: typing.Callable[[dict[str, str]], httpx.Response],
+    asked: str,
+    leaked: typing.Callable[[str], bool],
+) -> None:
+    """`listed(time fields)` answers a caller at another time as it answers that caller
+    with no time field: the same status and refusal, and for a caller who is answered
+    the same rows, counts and bounds, with no cursor to follow."""
+    today = listed({})
+    for field in ("known_as_of", "as_of"):
+        then = listed({field: asked})
+        assert then.status_code == today.status_code, (field, then.text, today.text)
+        assert not leaked(then.text), (field, then.text)
+        if then.status_code != 200:
+            assert then.json()["detail"]["code"] == today.json()["detail"]["code"], (
+                field,
+                then.text,
+                today.text,
+            )
+            continue
+        was, now = then.json(), today.json()
+        assert was["entries"] == now["entries"], (field, then.text, today.text)
+        for count in ("total", "today", "hidden", "truncated"):
+            assert was[count] == now[count], (field, count, then.text, today.text)
+        assert was["next_cursor"] is None, (field, then.text)
+
+
 def test_past_time_list_other_namespace(control_plane_url, seed, tokens) -> None:
     """Tenant A lists its canary at another time; a caller of another namespace or
-    another org lists none of it."""
+    another org lists none of it, and is answered as its list with no time field is."""
     asked = datetime.now(UTC).isoformat()
+    body = {
+        "org": seed.org,
+        "namespace": seed.ns_a,
+        "agent": "*",
+        "user_id": "*",
+        "session_id": "*",
+    }
     for field in ("known_as_of", "as_of"):
-        body = {
-            "org": seed.org,
-            "namespace": seed.ns_a,
-            "agent": "*",
-            "user_id": "*",
-            "session_id": "*",
-            field: asked,
-        }
-        own = _post(control_plane_url, tokens["a_writer"], "memory.list", body)
+        own = _post(control_plane_url, tokens["a_writer"], "memory.list", {**body, field: asked})
         assert own.status_code == 200, own.text
         assert seed.leaked(own.text), f"tenant A cannot list its own canary with {field}"
-        for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
-            r = _post(control_plane_url, tokens[who], "memory.list", body)
-            assert r.status_code in _OK_STATUSES, (who, field, r.status_code, r.text)
-            assert not seed.leaked(r.text), (who, field, r.text)
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        token = tokens[who]
+        _lists_as_today(
+            lambda time, token=token: _post(
+                control_plane_url, token, "memory.list", {**body, **time}
+            ),
+            asked,
+            seed.leaked,
+        )
 
 
 @pytest.mark.parametrize("scope", ["own_user", "own_session"])
@@ -3734,13 +3765,14 @@ def test_past_time_list_other_user_and_session(control_plane_url, ch_client, sco
     own = listed("u-1", ("u-1", "s-1"), known_as_of=asked)
     assert own.status_code == 200 and nonce in own.text, own.text
     other = ("u-2", "s-1") if scope == "own_user" else ("u-1", "s-2")
-    for field in ("known_as_of", "as_of"):
-        for named in (other, ("*", "*"), ("u-1", "s-1")):
-            if scope == "own_session" and named == ("u-1", "s-1"):
-                continue  # the session a request names is the one the token reads
-            theirs = listed(other[0], named, **{field: asked})
-            assert theirs.status_code in {200, 403, 422}, (named, field, theirs.text)
-            assert nonce not in theirs.text, (named, field, theirs.text)
+    for named in (other, ("*", "*"), ("u-1", "s-1")):
+        if scope == "own_session" and named == ("u-1", "s-1"):
+            continue  # the session a request names is the one the token reads
+        _lists_as_today(
+            lambda time, named=named: listed(other[0], named, **time),
+            asked,
+            lambda text: nonce in text,
+        )
 
 
 def _shared_memory_canary(shared: _Shared, ch_client, user: str) -> tuple[str, str, str]:
@@ -3780,6 +3812,66 @@ def test_past_time_get_revoked_grant(control_plane_url, shared, ch_client) -> No
     assert granted.status_code == 200 and nonce in granted.text, granted.text
     key, nonce, asked = _shared_memory_canary(shared, ch_client, "revoked")
     _same_as_a_key_never_written(lambda k, field: read("revoked", k, field, asked), key, nonce)
+
+
+def _shared_list_body(shared: _Shared) -> dict[str, str]:
+    """A list of the shared collection's keys under the user the caller's token names:
+    an end user's token is pinned to its user, so the request names no other."""
+    return {"org": shared.org, "namespace": shared.parent, "agent": "a"}
+
+
+def test_past_time_list_revoked_grant(control_plane_url, shared, ch_client) -> None:
+    """A user whose grant on a collection was revoked lists nothing of it at another
+    time: the answer is the one the user's list with no time field gets."""
+
+    def listed(user: str, time: dict[str, str]) -> httpx.Response:
+        body = _shared_list_body(shared) | time
+        return _post_as(control_plane_url, shared.org, user, "memory.list", body)
+
+    _key, nonce, asked = _shared_memory_canary(shared, ch_client, "direct")
+    granted = listed("direct", {"known_as_of": asked})
+    assert granted.status_code == 200 and nonce in granted.text, granted.text
+    _key, nonce, asked = _shared_memory_canary(shared, ch_client, "revoked")
+    _lists_as_today(lambda time: listed("revoked", time), asked, lambda text: nonce in text)
+
+
+def test_past_time_list_revoked_token(
+    control_plane_url, shared, ch_client, mint_test_token
+) -> None:
+    """A token revoked after it listed a key at another time lists nothing with the
+    same request: the answer is the one its list with no time field gets."""
+    from tests import end_user_issuer
+
+    user = f"past{uuid.uuid4().hex[:8]}"
+    _key, nonce, asked = _shared_memory_canary(shared, ch_client, user)
+    grant = {"namespace": shared.parent, "subject": f"user:{user}", "role": "viewer"}
+    shared.ok("owner", "grants.create", grant)
+    token = end_user_issuer.mint(shared.org, user)
+
+    def listed(time: dict[str, str]) -> httpx.Response:
+        body = _shared_list_body(shared) | time
+        return _post(control_plane_url, token, "memory.list", body)
+
+    held = listed({"known_as_of": asked})
+    assert held.status_code == 200 and nonce in held.text, held.text
+    admin = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
+    revoked = httpx.post(
+        f"{control_plane_url}/v1/admin/revoke_subject",
+        json={
+            "org": shared.org,
+            "subject": f"{shared.org}/user:{user}",
+            "reason": "past-time list leakage test",
+        },
+        headers={"Authorization": f"Bearer {admin}"},
+        timeout=30.0,
+    )
+    assert revoked.status_code == 200, revoked.text
+    wait_until(
+        lambda: listed({"known_as_of": asked}).status_code == 401,
+        max_wait=30,
+        description="the revoked token to be refused",
+    )
+    _lists_as_today(listed, asked, lambda text: nonce in text)
 
 
 def test_past_time_get_revoked_token(control_plane_url, shared, ch_client, mint_test_token) -> None:

@@ -145,7 +145,7 @@ marker.
 ## Lists
 
 `memory.list` with `known_as_of`, `as_of` or both lists what the scope held then. Each
-entry is judged as a read of its key is, so it carries a `verdict` (`value` or
+entry passes the guards a read of its key passes and carries a `verdict` (`value` or
 `redacted`) with the fields of a `value` answer, and `actor`, `source_class` and
 `valid_to` of the version served. The scope fields and `prefix`, `memory_type`, `tags`,
 `tags_every`, `source_trace`, `pinned_only`, `conflicted_only`, `include_duplicates`,
@@ -153,6 +153,11 @@ entry is judged as a read of its key is, so it carries a `verdict` (`value` or
 today's list, to the version each entry serves. An entry whose text is redacted or
 withheld is a marker with no text, and a key labelled `high` in any version is listed
 with no value, hash or entities.
+
+The list serves what today's list served then: a version past its `expires_at` is
+listed until the expiry sweep's version, and `include_superseded` and `include_proposed`
+list those statuses about a world time, where `memory.get` at the same time answers
+`ended` or `withdrawn`.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/memory.list" \
@@ -163,9 +168,10 @@ curl -s -X POST "$LOOM_BASE_URL/v1/memory.list" \
 
 Entries come in key order: `agent`, `user_id`, `session_id`, then `memory_key`. While
 more keys follow, the answer carries `next_cursor` and `truncated: true`; send the same
-request with `cursor` set to it for the next page. The cursor holds the last key of the
-page and the record time the first page read, so every page of one list reads one
-instant, on any server, whatever is written between the pages. It reads back only with
+request with `cursor` set to it for the next page. The cursor holds a position and the
+record time the first page read, so every page of one list reads one instant, on any
+server, whatever is written between the pages. The position is sealed with the
+deployment's secret, so a cursor names no key. It reads back only with
 the scope, time fields and filters it was issued for; any other request with it is a
 `VALIDATION_FAILED`. A list with `as_of` and no `known_as_of` reads the record time of
 its first page on every later page.
@@ -182,21 +188,27 @@ version rows than the server's limit on a caller-shaped read
 with a 422 before it is read; the message says to narrow it with a prefix, an agent, a
 user or a session.
 
-Measured on a namespace of 25,000 keys with ten versions each (275,000 stored version
-rows in one monthly partition), for pages of 100 at a record time by which 12,960 of
-the keys had been written, as the median of three requests:
+Measured on namespaces of keys with ten versions each, written by five agents for
+1,000 users, for the first page of 100 of the whole namespace with no filter, over 20
+requests one at a time against one ClickHouse server on 8 cores:
 
-| Request                             | Rows read naming the keys | Bytes read | Statement time | Request time |
-| ----------------------------------- | ------------------------- | ---------- | -------------- | ------------ |
-| First page of the namespace         | 194,600                   | 20.7 MB    | 225 ms         | 0.54 s       |
-| Second page, by `cursor`            | 203,304                   | 22.0 MB    | 176 ms         | 0.49 s       |
-| One agent of five                   | 34,944                    | 3.8 MB     | 115 ms         | 0.52 s       |
-| A prefix of 80 keys across 23 users | 10,240                    | 1.0 MB     | 66 ms          | 1.32 s       |
+| Keys    | Version rows | Rows read naming the keys | Bytes read | Statement time | Request, median | Request, p95 |
+| ------- | ------------ | ------------------------- | ---------- | -------------- | --------------- | ------------ |
+| 5,000   | 50,000       | 50,000                    | 5.6 MB     | 60 ms          | 0.31 s          | 0.34 s       |
+| 150,000 | 1,500,000    | 1,500,000                 | 171.0 MB   | 747 ms         | 1.00 s          | 1.14 s       |
+| 250,000 | 2,500,000    | 2,500,000                 | 284.8 MB   | 1,197 ms       | 1.52 s          | 1.78 s       |
 
-The other statements of a request read the page's own keys: about 1,700 version rows
-and 1,300 rows for the bounds and heads on the first three requests. The refusal check
-runs for each user whose keys are on the page, which is what the last request spends
-its time on. The figures come from `system.query_log`, one request at a time:
+The first page of a whole namespace answers inside 1.5 s at p95 up to 150,000 keys and
+misses it at 250,000 keys. A page after a cursor reads the rows after its position: half
+the rows and about half the statement time from the middle of the namespace. A prefix
+that names 100 keys of 100 users answered in 0.54 s at the median and 0.79 s at p95 on
+the namespace of 150,000 keys.
+
+The other statements of a request read the page's own keys: their versions without
+text, the text of the one version each entry serves, the bounds and heads, and the
+erasure ledger with the refusal check. The refusal check is one statement for a page of
+up to eight users; a page of more users first asks, in one statement, which of them
+hold a deletion, and checks only those. The figures come from `system.query_log`:
 
 ```sql
 SELECT read_rows, read_bytes, query_duration_ms
@@ -267,5 +279,6 @@ Search over another time is described in
 [validity time](./writing.md#validity-time-valid_at-and-valid_to); the version list of
 one key is in [history and provenance](./history-and-provenance.md#versions-memoryhistory).
 
-In the dashboard, the **History** section of a memory reads the key at another time:
-see the Memories row of [the pages](../dashboard.md#the-pages).
+In the dashboard, the Memories page lists the namespace at another time and the
+**History** section of a memory reads the key at another time: see the Memories row of
+[the pages](../dashboard.md#the-pages).

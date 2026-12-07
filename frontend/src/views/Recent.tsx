@@ -58,6 +58,11 @@ import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
 import { sameFilter, useMemoryListRead, useMemorySearch, useSameFilter, type TagAgentFilter } from "./memoryListReads";
+import { PastTimeControl, timeChosen, usePastTime, type PastTime } from "../components/PastTimeControl";
+import { MemoriesAtTime } from "./MemoriesAtTime";
+
+/** No time chosen: the live list. */
+const NO_TIME: PastTime = { knownAsOf: null, asOf: null };
 
 const NARROWED_DELETE =
   "This token is narrowed to one user or session, and Delete here needs one that reads the whole namespace. Open the memory to delete it.";
@@ -93,7 +98,11 @@ function filterOf({ tags, agent }: SearchQuery): TagAgentFilter {
 /** Memories: the list. What the namespace's usage says, read as a whole (the audit, the
  *  mentor, the inventory), is the assistant's starters: the page's Insights button. */
 export function Recent() {
-  return <MemoryList />;
+  // A time in the address (`?known_as_of=`, `?as_of=`) shows the list as recorded then.
+  // The live list is not mounted beside it, so its 8-second refresh does not run.
+  const [time, setTime] = usePastTime();
+  if (timeChosen(time)) return <MemoriesAtTime time={time} onTime={setTime} />;
+  return <MemoryList onTime={setTime} />;
 }
 
 /** Opens the assistant on its starters, nothing asked; while an answer streams the panel
@@ -120,8 +129,10 @@ function InsightsButton() {
   );
 }
 
-function MemoryList() {
+function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const identity = useIdentity();
+  // The two time fields wait behind the toolbar's button, so the first memory keeps its place.
+  const [timeOpen, setTimeOpen] = useState(false);
   // Add memory stays in view for a role that cannot write, unavailable with why. A role known
   // to fall short (`needsLine`) reads the viewer's empty state. The checklist, which adds a
   // memory itself, shows only where Add memory is available, so it never shows and then goes.
@@ -849,7 +860,21 @@ function MemoryList() {
             Clear filters
           </Button>
         )}
+        <Button
+          type="empty"
+          htmlType="button"
+          className="shrink-0"
+          aria-expanded={timeOpen}
+          onClick={() => setTimeOpen((v) => !v)}
+        >
+          Another time
+        </Button>
       </ListToolbar>
+      {timeOpen && (
+        <div className="mb-3">
+          <PastTimeControl time={NO_TIME} onChange={onTime} />
+        </div>
+      )}
       {/* A phone's toolbar has room for the search only; the filters open under it. */}
       {phoneFilters && (
         <div className="-mt-1 mb-3 flex items-center gap-2 sm:hidden">

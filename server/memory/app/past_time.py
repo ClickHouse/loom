@@ -14,9 +14,12 @@ way: one statement names the page's keys in key order, and the keys are then rea
 `read_keys` reads them, under the caller-shaped row limit, so a scope too large to read
 is refused before it is read.
 
-With ClickHouse alone, a read that serves a key under the identity asked sends four
+With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,
-the erasure ledger with the sizes of the refusal probe, and the probe's digest match.
+and the erasure ledger with the sizes of the refusal probe; and a fourth, the probe's
+digest match, when the refusal scope of the key's user holds a deletion. A read of
+keys under more than eight users first asks which of them hold a deletion, in one
+statement, and reads the sizes of those users' scopes, eight a statement.
 The digest match is one statement while its candidates fit one bound parameter
 (`server.core.ch_params.chunks`: 64 KiB, about 780 candidates). Which lengths and
 anchors of the refusal scope make candidates, and when an anchor lookup or a passage
@@ -32,7 +35,7 @@ A read of the past writes nothing: no touch, no recall count, no usage event.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -433,30 +436,48 @@ async def _fence_and_sizes[K](
     org: str, namespace: str, started_s: int, answers: dict[K, KeyAnswer]
 ) -> tuple[Fence, dict[_ProbeGroup, _Sized]]:
     """The fence, and the sizes of the refusal scope of each group of `answers`, which
-    are the answers under no fence: one statement reads the ledger and the sizes, so a
-    served read sends one statement for the two. The ledger is still read after the
-    content statements, and its failure fails the request. Under the Postgres authority
-    the refusal policy is the authority's, so the ledger is read alone."""
+    are the answers under no fence: one statement reads the ledger and the sizes of up
+    to `PROBES_PER_STATEMENT` groups, so a served read sends one statement for the two.
+    A page with more groups first asks, in one statement, which of its users hold any
+    refusal, and reads sizes for those alone: a page under a hundred users none of
+    whom deleted anything sends that statement and the ledger. The ledger is still
+    read after the content statements, and its failure fails the request. Under the
+    Postgres authority the refusal policy is the authority's, so the ledger is read
+    alone."""
     from server.erasure.app import ledger_reads
 
     if pg.enabled():
         return await _fence(org, namespace, started_s), {}
-    groups = list(_probe_groups(answers).items())[: store.PROBES_PER_STATEMENT]
-    probes = [
-        refusal_store.read_probe(
+    step = store.PROBES_PER_STATEMENT
+    sized: dict[_ProbeGroup, _Sized] = {}
+    for (user_id, erasure_only), keys in _probe_groups(answers).items():
+        probe = refusal_store.read_probe(
             (org, namespace, user_id),
             [row.value for k in keys if (row := answers[k].row) is not None],
             erasure_only=erasure_only,
         )
-        for (user_id, erasure_only), keys in groups
-    ]
-    erasures, sizes = await store.ledger_and_sizes(
-        org, namespace, started_s, ledger_reads.LEDGER_CLOCK_MARGIN_S, probes
-    )
-    sized = {
-        group: _Sized(tuple(keys), probe, tuple(read))
-        for (group, keys), probe, read in zip(groups, probes, sizes, strict=True)
-    }
+        sized[(user_id, erasure_only)] = _Sized(tuple(keys), probe, ())
+    held = list(sized)
+    if len(held) > step:
+        holders = await refusal_store.scope_holders(
+            get_client(), org, namespace, sorted({user_id for user_id, _ in held})
+        )
+        if "" not in holders:
+            held = [group for group in held if group[0] in holders]
+    erasures: set[tuple[str, str]] = set()
+    # With no group to size the one statement is the ledger alone.
+    for start in range(0, max(len(held), 1), step):
+        batch = held[start : start + step]
+        reaching, sizes = await store.ledger_and_sizes(
+            org,
+            namespace,
+            started_s,
+            ledger_reads.LEDGER_CLOCK_MARGIN_S,
+            [sized[group].probe for group in batch],
+        )
+        erasures.update(reaching)
+        for group, read in zip(batch, sizes, strict=True):
+            sized[group] = replace(sized[group], sizes=tuple(read))
     return _fence_of(erasures, namespace), sized
 
 
@@ -467,8 +488,10 @@ async def _refused[K](
     sized: dict[_ProbeGroup, _Sized],
 ) -> set[K]:
     """The keys whose served text matches a refusal. A group whose sizes were read with
-    the ledger, for the keys it still holds, is matched against them; any other group,
-    and each key of a group that matched, is probed whole."""
+    the ledger, for the keys it still holds, is matched against them, and one whose
+    scope holds nothing sends no statement; a group the fence took a key from, every
+    group under the Postgres authority, and each key of a group that matched, is
+    probed whole."""
     ch = get_client()
     refused: set[K] = set()
 
@@ -715,6 +738,39 @@ async def read_keys(
     return PastRead(answers, coverage)
 
 
+# Reads whole versions by key and version (`store.version_rows`).
+_ReadText = Callable[[Sequence[tuple[KeyId, int]]], Awaitable[dict[tuple[KeyId, int], MemoryRow]]]
+
+
+async def _with_text[K](
+    content: _Content[K], answers: dict[K, KeyAnswer], read_text: _ReadText
+) -> tuple[dict[K, KeyAnswer], bool]:
+    """`answers` with the text of each version they serve, which `content`'s versions
+    were read without, and whether any such version is gone since the walk. The text is
+    put into `content` too, for a second judgement under a fence. A version that is
+    gone takes its key's versions with it: judged again, the key answers as one that
+    holds none, and no other version stands in."""
+    served = {
+        key: (content.ids[key], row.version)
+        for key, answer in answers.items()
+        if answer.verdict == "value" and (row := answer.row) is not None
+    }
+    if not served:
+        return answers, False
+    whole = await read_text(list(served.values()))
+    out, gone = dict(answers), False
+    for key, (key_id, version) in served.items():
+        row = whole.get((key_id, version))
+        if row is None:
+            content.versions[key_id], gone = [], True
+            continue
+        content.versions[key_id] = [
+            row if r.version == version else r for r in content.versions[key_id]
+        ]
+        out[key] = replace(answers[key], decision=replace(answers[key].decision, row=row))
+    return out, gone
+
+
 async def _guarded[K](
     org: str,
     namespace: str,
@@ -725,10 +781,14 @@ async def _guarded[K](
     started_s: int,
     now: datetime,
     rule: ReadRule,
+    read_text: _ReadText | None = None,
 ) -> tuple[dict[K, KeyAnswer], Window | None]:
     """What each key of `content` answers under the head check, the erasure fence, the
     rule and the refusal probe, and the retention window in force. A read by key and a
-    list both end here, so neither serves what the other withholds."""
+    list both end here, each with its own `rule`, so neither serves what these guards
+    withhold. `read_text` is sent by a caller whose `content` holds versions with no
+    text: it reads the versions the answers serve, whole, before the probe inspects
+    them."""
     window = _window(content.registration, now)
 
     def judged(fence: Fence) -> dict[K, KeyAnswer]:
@@ -753,6 +813,10 @@ async def _guarded[K](
     # It runs after the content statements, so an erasure that started during them is
     # seen, and the answers are judged under the fence it read before any is returned.
     answers = judged(Fence())
+    if read_text is not None:
+        answers, gone = await _with_text(content, answers, read_text)
+        if gone:
+            answers = judged(Fence())
     fence, sized = await _fence_and_sizes(org, namespace, started_s, answers)
     if fence.whole or fence.users:
         answers = judged(fence)
@@ -776,7 +840,7 @@ class PastPage:
     history: HistoryStart
     window: Window | None
 
-    def coverage(self, instants: Instants, namespace: str, listed: Sequence[KeyId]) -> Coverage:
+    def coverage(self, instants: Instants, namespace: str, listed: Collection[KeyId]) -> Coverage:
         """What the page covers when it lists `listed`: its counts are of the entries
         listed and of the keys a gap left out."""
         counted = [
@@ -799,9 +863,11 @@ async def read_scope(
     rule: ReadRule,
 ) -> PastPage:
     """One page of the keys `query` held at `instants`, in key order after `after`: at
-    most `limit` keys are reduced and each is judged as a read of that key is
-    (`_guarded`). A page about a world time holds every key whose head then was not a
-    delete, so its answers may be fewer than the keys it lists.
+    most `limit` keys are reduced and each passes the guards of a read of that key
+    (`_guarded`), under the caller's `rule`. A page about a world time holds every key
+    whose head then was not a delete, so its answers may be fewer than the keys it
+    lists. The versions are walked without their text, and the text is read only for
+    the version each key serves.
 
     The statements run under the ceilings of a caller-shaped read: a scope that passes
     one is refused, never read in part. A store that fails fails the request."""
@@ -811,10 +877,19 @@ async def read_scope(
     now = utc_now()
     scope = request_scope()
     org, namespace, record_ns = query.org, query.namespace, instants.record_ns
+
+    async def read_text(
+        served: Sequence[tuple[KeyId, int]],
+    ) -> dict[tuple[KeyId, int], MemoryRow]:
+        with sequential_reads(), caller_shaped(narrow=_NARROW_LIST):
+            return await store.version_rows(org, namespace, served, scope=scope)
+
     with sequential_reads(), caller_shaped(narrow=_NARROW_LIST):
         reduced = await store.keys_at(query, record_ns, scope=scope, after=after, limit=limit + 1)
         ids = [r.key for r in reduced[:limit]]
-        versions = await store.versions_at(org, namespace, ids, record_ns, scope=scope)
+        # The walk reads no text: a page of keys with long histories would hold every
+        # version's whole value in this process.
+        versions = await store.versions_at(org, namespace, ids, record_ns, scope=scope, text=False)
         bounds, heads, registration = await store.bounds_and_heads(
             org, namespace, ids, record_ns, scope=scope
         )
@@ -829,6 +904,7 @@ async def read_scope(
         started_s=started_s,
         now=now,
         rule=rule,
+        read_text=read_text,
     )
     for r in reduced[:limit]:
         answer = answers[r.key]

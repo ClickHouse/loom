@@ -1,0 +1,234 @@
+"""The cost of memory.list at another time on a namespace of many keys.
+
+The namespace holds `LOOM_PAST_TIME_KEYS` keys (5,000 when unset) with ten versions each,
+under five agents and a thousand users. The test measures the statement that names a
+page's keys against each alternative form it could take, and a page of 100 end to end,
+and prints the figures (`pytest -s` shows them).
+"""
+
+from __future__ import annotations
+
+import os
+import statistics
+import time
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from datetime import datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.domain.past_time import list_served_statuses
+from server.memory.store import past_time as store
+from tests.integration._resources import minted_identity
+from tests.integration.test_past_time_get import _now, _stamp
+
+pytestmark = [pytest.mark.usefixtures("ch_target_required"), pytest.mark.slow]
+
+KEYS = int(os.environ.get("LOOM_PAST_TIME_KEYS") or 5_000)
+VERSIONS = 10
+AGENTS, USERS = 5, 1000
+# The budget of a page of 100 at another time, at p95.
+PAGE_BUDGET_S = 1.5
+# The sent form may be slower than its alternative by this share, and no more.
+SLOWER_BY = 1.25
+# A difference under this is the noise of one statement on a shared machine.
+NOISE_US = 10_000
+RUNS = 5
+REQUESTS = 20
+
+_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
+    " content_sha256, version, created_at, updated_at, actor, source_class"
+)
+# Version `v` of key `k` is stamped `v` days and `k` microseconds after the base.
+_ROWS = """
+    SELECT {org:String}, {ns:String},
+           concat('agent-', toString(k % {agents:UInt32})),
+           concat('u', leftPad(toString(k % {users:UInt32}), 3, '0')), '-',
+           concat('key/', leftPad(toString(k), 7, '0')),
+           toUUID(concat('00000000-0000-4000-8000-', leftPad(lower(hex(k)), 12, '0'))),
+           'semantic', concat('text ', toString(k), ' at version ', toString(v)) AS text,
+           lower(hex(SHA256(text))),
+           {base:UInt64} + v * 86400000000000 + k * 1000,
+           toDateTime({created:UInt32}, 'UTC'), toDateTime({created:UInt32}, 'UTC'),
+           'human:first-writer', 'asserted'
+    FROM (SELECT number % {keys:UInt64} AS k, {first:UInt64} + intDiv(number, {keys:UInt64}) AS v
+          FROM numbers({rows:UInt64}))
+"""
+
+
+@pytest.fixture
+def me(mint_test_token: Any) -> dict[str, str]:
+    return minted_identity(mint_test_token, "past-scale")
+
+
+@pytest.fixture
+async def client(control_plane_url: str, me: dict[str, str]) -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(
+        base_url=control_plane_url,
+        headers={"Authorization": f"Bearer {me['token']}"},
+        timeout=120,
+    ) as c:
+        yield c
+
+
+def _seed(ch: Any, me: dict[str, str], base: datetime) -> None:
+    """Nine versions a key in the history alone, then the tenth as the head, which the
+    history view copies: every key has a head and ten versions."""
+    params = {
+        "org": me["org"],
+        "ns": me["namespace"],
+        "agents": AGENTS,
+        "users": USERS,
+        "keys": KEYS,
+        "base": _stamp(base),
+        "created": int(base.timestamp()),
+    }
+    older = {**params, "first": 0, "rows": KEYS * (VERSIONS - 1)}
+    ch.command(f"INSERT INTO loom.memory_versions ({_COLUMNS}) {_ROWS}", parameters=older)
+    head = {**params, "first": VERSIONS - 1, "rows": KEYS}
+    ch.command(f"INSERT INTO loom.memory ({_COLUMNS}) {_ROWS}", parameters=head)
+
+
+def _measure(ch: Any, sql: str, params: dict[str, Any]) -> tuple[list[Any], dict[str, int]]:
+    """The rows of one run of `sql` and what `system.query_log` recorded of it."""
+    query_id = f"past-scale-{uuid.uuid4().hex}"
+    rows = ch.query(sql, parameters=params, settings={"query_id": query_id}).result_rows
+    ch.command("SYSTEM FLUSH LOGS query_log")
+    logged = ch.query(
+        "SELECT read_rows, read_bytes, dateDiff('microsecond', query_start_time_microseconds,"
+        " event_time_microseconds) FROM system.query_log"
+        " WHERE type = 'QueryFinish' AND query_id = {id:String}",
+        parameters={"id": query_id},
+    ).result_rows
+    assert len(logged) == 1, (query_id, logged)
+    read_rows, read_bytes, micros = (int(n) for n in logged[0])
+    return rows, {"rows": read_rows, "bytes": read_bytes, "us": micros}
+
+
+def _pair(
+    ch: Any, name: str, sent: str, other: str, params: dict[str, Any]
+) -> tuple[dict[str, int], dict[str, int]]:
+    """`sent`, the statement the code sends, against `other`, each run `RUNS` times in
+    turn: the median time and the rows and bytes read of each. Fails when they return
+    different rows, or when `sent` is slower than `other` by more than a quarter."""
+    runs: dict[str, list[dict[str, int]]] = {"sent": [], "other": []}
+    answers: dict[str, list[Any]] = {}
+    for _ in range(RUNS):
+        for form, sql in (("sent", sent), ("other", other)):
+            rows, cost = _measure(ch, sql, params)
+            runs[form].append(cost)
+            assert answers.setdefault(form, rows) == rows, f"{name}: {form} is not stable"
+    assert answers["sent"] == answers["other"], f"{name}: the two forms return different rows"
+    figures = []
+    for form in ("sent", "other"):
+        median = statistics.median(c["us"] for c in runs[form])
+        figures.append({**runs[form][0], "us": int(median)})
+        print(
+            f"{name:<28} {form:<6} rows {figures[-1]['rows']:>10,}  "
+            f"bytes {figures[-1]['bytes']:>12,}  median {median / 1000:>8.1f} ms"
+        )
+    ours, theirs = figures
+    slower = ours["us"] > theirs["us"] * SLOWER_BY and ours["us"] - theirs["us"] > NOISE_US
+    assert not slower, f"{name}: the form the code sends is slower by more than 25%: {figures}"
+    return ours, theirs
+
+
+def _granules(ch: Any, sql: str, params: dict[str, Any]) -> tuple[int, int]:
+    """The granules the primary key selects for `sql`, and those of the parts read."""
+    plan = [
+        str(row[0]) for row in ch.query(f"EXPLAIN indexes = 1 {sql}", parameters=params).result_rows
+    ]
+    at = next(i for i, line in enumerate(plan) if "PrimaryKey" in line)
+    line = next(line for line in plan[at:] if "Granules:" in line)
+    selected, total = line.split("Granules:")[1].strip().split("/")
+    return int(selected), int(total)
+
+
+def _p95(times: Sequence[float]) -> float:
+    return sorted(times)[max(0, int(len(times) * 0.95) - 1)]
+
+
+async def _page_times(client: httpx.AsyncClient, body: dict[str, Any]) -> tuple[list[float], Any]:
+    times, out = [], None
+    for _ in range(REQUESTS):
+        started = time.monotonic()
+        r = await client.post("/v1/memory.list", json=body)
+        times.append(time.monotonic() - started)
+        assert r.status_code == 200, r.text
+        out = r.json()
+    return times, out
+
+
+async def test_final_cost_measured(client, me, ch_client) -> None:
+    """The statement that names a page's keys is measured against the three forms it
+    could take instead: with `FINAL`, with the aggregation in key order, and with the
+    cursor as a tuple comparison. Fails when the form the code sends returns other rows
+    than its alternative or is slower than it by more than 25%, when the cursor form
+    sent selects more granules than the tuple form, or when a page of 100 takes more
+    than 1.5 s at p95."""
+    base = _now() - timedelta(days=VERSIONS + 2)
+    _seed(ch_client, me, base)
+    known = base + timedelta(days=VERSIONS // 2, hours=12)  # five versions a key count
+    record_ns = _stamp(known) + 999
+    query = store.ScopeQuery(
+        me["org"],
+        me["namespace"],
+        "*",
+        "*",
+        "*",
+        head=store.HeadFilters(served=list_served_statuses()),
+    )
+    print(f"\n{KEYS:,} keys, {KEYS * VERSIONS:,} version rows")
+    sent, params = store.scope_reduction(
+        query, record_ns, scope=WHOLE_NAMESPACE, after=None, limit=101
+    )
+    table = "FROM loom.memory_versions\n"
+    assert sent.count(table) == 1
+    ours, final = _pair(
+        ch_client, "FINAL", sent, sent.replace(table, "FROM loom.memory_versions FINAL\n"), params
+    )
+    assert ours["rows"] <= final["rows"]
+    _pair(
+        ch_client,
+        "aggregation in key order",
+        sent,
+        sent + " SETTINGS optimize_aggregation_in_order = 1",
+        params,
+    )
+    # A page from the middle of the namespace: the cursor, in each of its two forms.
+    middle = ("agent-2", "u500", "-", "key/0000000")
+    after, after_params = store.scope_reduction(
+        query, record_ns, scope=WHOLE_NAMESPACE, after=middle, limit=101
+    )
+    assert after.count(store._AFTER) == 1
+    as_tuple = after.replace(
+        store._AFTER,
+        " AND (agent, user_id, session_id, memory_key) > ({c_agent:String},"
+        " {c_user:String}, {c_session:String}, {c_key:String})",
+    )
+    _pair(ch_client, "cursor, column by column", after, as_tuple, after_params)
+    expanded, total = _granules(ch_client, after, after_params)
+    tupled, _ = _granules(ch_client, as_tuple, after_params)
+    print(f"cursor granules: column by column {expanded}/{total}, tuple {tupled}/{total}")
+    assert expanded <= tupled, (expanded, tupled)
+
+    wide = {"org": me["org"], "namespace": me["namespace"], "agent": "*"}
+    wide |= {"user_id": "*", "session_id": "*", "limit": 100, "known_as_of": known.isoformat()}
+    first, out = await _page_times(client, wide)
+    assert len(out["entries"]) == 100 and out["coverage"]["complete"], out["coverage"]
+    assert out["truncated"] == (KEYS > 100)
+    # A hundred keys under a hundred users: the refusal scopes of a page of many users.
+    users, spread = await _page_times(client, {**wide, "prefix": "key/00000"})
+    assert len({e["user_id"] for e in spread["entries"]}) == 100
+    pages = {"first page": first, "100 keys of 100 users": users}
+    for name, times in pages.items():
+        print(
+            f"{name:<28} median {statistics.median(times):.3f} s  p95 {_p95(times):.3f} s  "
+            f"max {max(times):.3f} s"
+        )
+    over = {name: _p95(times) for name, times in pages.items() if _p95(times) > PAGE_BUDGET_S}
+    assert not over, f"a page of 100 over {PAGE_BUDGET_S} s at p95 with {KEYS:,} keys: {over}"

@@ -2,14 +2,18 @@
 
 The keys a scope held at one record time are reduced by one statement
 (`server.memory.store.past_time.scope_reduction`), in key order, and each key of a page
-is judged as a read of that key is (`server.memory.app.past_time.read_scope`): the head
-check, the retention window, the erasure fence, the rule and the refusal probe. An entry
-therefore carries no text, hash or label a read of its key at that time would withhold.
+passes the guards of a read of that key (`server.memory.app.past_time.read_scope`): the
+head check, the retention window, the erasure fence and the refusal probe, so an entry
+carries no text, hash or label those guards withhold. The rule is the list's own: it
+serves the statuses today's list serves and, as today's list does, a head past its
+`expires_at` until the sweep's version, where a read by key answers `withdrawn` or
+`ended`.
 
 A page is paged by a cursor that holds a position and the record time of the first
 page, bound to the request's scope, time fields and filters: every page of one list
-reads one instant, on any server. The list writes nothing but the exposure-ledger row
-of the keys it returned.
+reads one instant, on any server. The position is sealed with the deployment's secret:
+it is the last key the page reduced, which the guards may have left out of the page.
+The list writes nothing but the exposure-ledger row of the keys it returned.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
 from server.core.past_time import Instants, bound_time
+from server.core.secrets_at_rest import open_sealed, seal
 from server.core.tag_sql import TagFilter, list_tag_filter, tags_match
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
 from server.memory.app import past_time
@@ -37,7 +42,8 @@ from server.memory.store.rows import MemoryRow
 
 # The entry fields a projection never drops on a list at another time.
 _ENTRY_ALWAYS = frozenset({"verdict", "withheld", "since"})
-_STORED_PREVIEW_CHARS = 2048
+# What the position in a cursor is sealed for.
+_POSITION = "memory.list position"
 
 
 def _sent(at: Any) -> str:
@@ -76,11 +82,18 @@ def _cursor_scope(input: MemoryListInput) -> list[str]:
     ]
 
 
+def _sealed(key: KeyId) -> str:
+    """The position after `key`, as a cursor carries it: sealed, since the last key a
+    page reduced may be one the guards dropped, which answers as a key that never
+    existed and so is not named to the caller."""
+    return seal(_POSITION, json.dumps(key))
+
+
 def _position(extra: str) -> KeyId:
-    """The key a cursor continues after. The cursor's MAC covers it, so a position that
-    does not parse was not issued here."""
+    """The key a cursor continues after. The cursor's MAC covers the sealed position,
+    so one that does not open or parse was not issued here."""
     try:
-        agent, user_id, session_id, memory_key = json.loads(extra)
+        agent, user_id, session_id, memory_key = json.loads(open_sealed(_POSITION, extra) or "")
     except ValueError:
         raise ValidationError("cursor is not one this op issued for this request") from None
     return (str(agent), str(user_id), str(session_id), str(memory_key))
@@ -136,14 +149,15 @@ def _matches(input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRo
 
 def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryListEntry:
     """One entry. A version whose text is redacted or refused is a marker with the
-    fields a read of the key gives its marker; a key that is `high` in any version is
-    listed as today's list lists a `high` row, with no value, hash or entities."""
+    fields a read of the key gives its marker, which hold no confidence (the entry's
+    is 0.0); a key that is `high` in any version is listed as today's list lists a
+    `high` row, with no value, hash or entities."""
     from server.memory.app.query import _preview_for_list
 
     marker: dict[str, Any] = {
         "memory_key": row.memory_key,
         "memory_type": row.memory_type,
-        "confidence": row.confidence,
+        "confidence": 0.0,
         "version": row.version,
         "created_at": row.created_at,
         "agent": row.agent or "",
@@ -165,6 +179,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
     return _MemoryListEntry(
         **marker
         | {
+            "confidence": row.confidence,
             "updated_at": row.updated_at or row.created_at,
             "expires_at": row.expires_at,
             "valid_at": row.valid_at,
@@ -191,9 +206,11 @@ async def list_at(
     """One page of memory.list at `instants`, in key order after `after`, with what it
     covers. A page about a world time lists the keys of its page that the rule serves,
     so it may hold fewer entries than `limit`, or none, while `next_cursor` continues."""
-    from server.memory.app.query import _project_entries
+    from server.memory.app.query import _preview_chars, _project_entries
+    from server.observability.budget_shape import note_budget_shape
     from server.operations import read_projection
 
+    note_budget_shape("past_time")
     keep = read_projection.resolve(
         _MemoryListEntry,
         list(input.fields or []),
@@ -210,7 +227,6 @@ async def list_at(
             source_trace=input.source_trace or None,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
-            stated_dates_only=input.stated_dates_only,
         )
     query = ScopeQuery(
         org=input.org,
@@ -239,14 +255,14 @@ async def list_at(
         next_cursor = encode_bound_cursor(
             _cursor_scope(input),
             bound_time(instants.record_ns),
-            json.dumps(list(page.answers)[-1]),
+            _sealed(list(page.answers)[-1]),
         )
-    preview_chars = min(_STORED_PREVIEW_CHARS, int(input.preview_chars or _STORED_PREVIEW_CHARS))
+    preview_chars = _preview_chars(input)
     return _project_entries(
         MemoryListOutput(
             entries=[_entry(answer, row, preview_chars) for answer, row in listed.values()],
             truncated=page.more,
-            coverage=page.coverage(instants, input.namespace, list(listed)),
+            coverage=page.coverage(instants, input.namespace, listed),
             next_cursor=next_cursor,
         ),
         keep,

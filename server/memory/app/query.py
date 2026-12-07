@@ -55,6 +55,15 @@ def _wants_usage(keep: frozenset[str] | None) -> bool:
     return keep is None or bool(keep & {"evidence_count", "recall_count", "last_recalled_at"})
 
 
+# The length of the preview the store keeps of a value.
+VALUE_PREVIEW_BYTES = 2048
+
+
+def _preview_chars(input: MemoryListInput) -> int:
+    """The caller's preview length, at most the stored one."""
+    return min(VALUE_PREVIEW_BYTES, int(input.preview_chars or VALUE_PREVIEW_BYTES))
+
+
 def _preview_for_list(row: MemoryRow, max_chars: int) -> tuple[Any, bool]:
     """`(value, value_truncated)` for one list row —
     the value cut to `max_chars`, and whether the row holds more than was
@@ -327,12 +336,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     total, today = await _list_counts(
         input, identity, tag_filter, _served, scope, namespace_version
     )
-    VALUE_PREVIEW_BYTES = 2048
-    # The caller's preview length, at most the stored one.
-    preview_chars = min(
-        VALUE_PREVIEW_BYTES,
-        int(input.preview_chars or VALUE_PREVIEW_BYTES),
-    )
+    preview_chars = _preview_chars(input)
     return _project_entries(
         MemoryListOutput(
             total=total,

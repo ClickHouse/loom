@@ -25,11 +25,14 @@ version its times and its text. `--json` prints the operation's answer instead.
 
 `loom history list` lists the keys the namespace held then, in key order, with
 `memory.list`: one line an entry (the key, when its version was recorded, what happened
-to the key since, the start of its text) and the coverage sentence last. A page holds
-`--limit` keys; when more follow, the line before the coverage sentence gives the
-`--cursor` of the next page, which is sent with the same times and filters. `--all`
-follows the cursor to the end: every page reads the record time of the first. `--json`
-prints each page's answer on one line.
+to the key since, the start of its text) and the coverage sentence last. The default
+lists the keys under no user and no session; `--user-id '*'` and `--session-id '*'`
+list every user's and every session's. A page holds `--limit` keys; when more follow,
+the line before the coverage sentence gives the `--cursor` of the next page, which is
+sent with the same times and filters. `--all` follows the cursor to the end: every
+page reads the record time of the first, and each is printed as it arrives, so a page
+the server refuses leaves those before it printed and the cursor to resume from.
+`--json` prints each page's answer on one line.
 
 Exit 0 when the server answered for the time asked, whatever the verdict. Exit 1 when
 the server refuses the call or its answer carries no coverage, which means it did not
@@ -99,8 +102,15 @@ def add_parser(sub: Any) -> None:
     )
     listed.add_argument("--namespace", required=True, help="the namespace to list")
     listed.add_argument("--agent", default="*", help="only this agent's keys (default: any)")
-    listed.add_argument("--user-id", help="only this user's keys (default: none)")
-    listed.add_argument("--session-id", help="only this session's keys (default: none)")
+    listed.add_argument(
+        "--user-id",
+        help="only this user's keys, or '*' for every user's (default: keys under no user)",
+    )
+    listed.add_argument(
+        "--session-id",
+        help="only this session's keys, or '*' for every session's "
+        "(default: keys under no session)",
+    )
     listed.add_argument("--prefix", help="only keys that start with this text")
     listed.add_argument("--type", dest="memory_type", help="only this memory type")
     listed.add_argument(
@@ -233,17 +243,40 @@ def render_entry(entry: Mapping[str, Any]) -> str:
     return "  ".join((*(_line(part) for part in parts), text))
 
 
-async def _pages(args: argparse.Namespace, base_url: str | None) -> list[dict[str, Any]]:
-    """The page asked for, or with `--all` every page to the last."""
-    pages: list[dict[str, Any]] = []
+async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str]:
+    """Prints the page asked for, or with `--all` every page to the last, each as it
+    arrives: its entries and its gaps, or with `--json` its answer on one line. Returns
+    whether any page was incomplete, and the coverage sentence to end on: that of the
+    last page that is not complete, else of the last page. Nothing is kept of a page
+    once it is printed, and a page that fails leaves the cursor it was asked with."""
+    incomplete, sentence = False, ""
     cursor = args.cursor
     async with _session(args, base_url) as agent:
         while True:
-            page: dict[str, Any] = await agent.call(LIST_OP, list_request(args, cursor))
-            pages.append(page)
+            try:
+                page: dict[str, Any] = await agent.call(LIST_OP, list_request(args, cursor))
+            except Exception:
+                if cursor != args.cursor and not args.json:
+                    print(f"more: --cursor {cursor}", flush=True)
+                raise
+            coverage = page["coverage"]
             cursor = page.get("next_cursor")
-            if not args.all or not cursor:
-                return pages
+            more = bool(args.all and cursor)
+            if args.json:
+                print(json.dumps(page, default=str), flush=True)
+            else:
+                for entry in page.get("entries") or []:
+                    print(render_entry(entry))
+                if not coverage.get("complete"):
+                    print("\n".join(_gap_lines(coverage)), flush=True)
+                if cursor and not more:
+                    print(f"more: --cursor {cursor}")
+            if not coverage.get("complete"):
+                incomplete, sentence = True, str(coverage.get("summary") or "")
+            elif not incomplete:
+                sentence = str(coverage.get("summary") or "")
+            if not more:
+                return incomplete, sentence
 
 
 def _not_answered(action: str, fail_incomplete: bool) -> int:
@@ -266,23 +299,11 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
         )
         return 2
     try:
-        pages = asyncio.run(_pages(args, base_url))
+        incomplete, sentence = asyncio.run(_list(args, base_url))
     except PastTimeNotAnswered:
         return _not_answered("list", args.fail_incomplete)
-    incomplete = [page for page in pages if not page["coverage"].get("complete")]
-    if args.json:
-        for page in pages:
-            print(json.dumps(page, default=str))
-        return 3 if args.fail_incomplete and incomplete else 0
-    for page in pages:
-        for entry in page.get("entries") or []:
-            print(render_entry(entry))
-    for page in incomplete:
-        print("\n".join(_gap_lines(page["coverage"])))
-    if pages[-1].get("next_cursor"):
-        print(f"more: --cursor {pages[-1]['next_cursor']}")
-    # The sentence of a page that is not complete, when there is one.
-    print(_line((incomplete or pages)[-1]["coverage"].get("summary") or ""))
+    if not args.json:
+        print(_line(sentence))
     return 3 if args.fail_incomplete and incomplete else 0
 
 

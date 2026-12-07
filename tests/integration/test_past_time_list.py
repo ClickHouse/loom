@@ -8,6 +8,7 @@ Each test writes versions with stamps of its own choosing straight into `loom.me
 from __future__ import annotations
 
 import asyncio
+import base64
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -24,10 +25,13 @@ from tests.integration.test_past_time_get import (
     _ledger_row,
     _ledger_version,
     _now,
+    _post,
     _put,
     _put_history_only,
     _register,
+    _stamp_head_deleted,
     _wire,
+    admin,  # noqa: F401 — the fixture of an org admin's client, used by name
 )
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -273,6 +277,12 @@ async def test_stated_dates_only_drops_fallbacks(client, me, ch_client) -> None:
     assert _keys(only) == ["stated"]
     assert {"kind": "memory", "reason": "date_not_stated", "count": 1} in only["coverage"]["gaps"]
     assert only["coverage"]["valid_basis"]["stated"] == 1
+    # About the record alone the rule leaves the undated key out too, and the page
+    # counts it as a read of that key does.
+    held = await _list(client, me, known_as_of=now - timedelta(hours=1), stated_dates_only=True)
+    assert _keys(held) == ["stated"]
+    assert {"kind": "memory", "reason": "date_not_stated", "count": 1} in held["coverage"]["gaps"]
+    assert held["coverage"]["complete"] is False
 
 
 async def test_deleted_since_marked(client, me, ch_client) -> None:
@@ -288,6 +298,27 @@ async def test_deleted_since_marked(client, me, ch_client) -> None:
     ]
     assert _keys(await _list(client, me)) == []
     assert _keys(await _list(client, me, known_as_of=t2 + timedelta(minutes=30))) == []
+
+
+async def test_list_since_ignores_touch_and_reemit(client, me, ch_client) -> None:
+    """A newer version with the same content and status (a touch, an entity re-emit) is
+    not a change: the entry says `current`, where an edit says `changed`."""
+    now = _now()
+    t1, t2 = now - timedelta(hours=4), now - timedelta(hours=2)
+    _put(ch_client, me, "edited", "old text", t1)
+    _put(ch_client, me, "edited", "new text", t2, created_at=t1)
+    _put(ch_client, me, "touched", "same text", t1)
+    _put(ch_client, me, "touched", "same text", t2, created_at=t1, recall_count=3)
+    _put(ch_client, me, "tagged", "same text", t1)
+    _put(ch_client, me, "tagged", "same text", t2, created_at=t1, entities=["Vault"])
+    out = await _list(client, me, known_as_of=now - timedelta(hours=3))
+    assert [(e["memory_key"], e["since"]) for e in out["entries"]] == [
+        ("edited", "changed"),
+        ("tagged", "current"),
+        ("touched", "current"),
+    ]
+    # A version above the one served is named whether or not it changed the content.
+    assert all(e["superseded_at"] is not None for e in out["entries"])
 
 
 async def test_content_filters_judge_the_version_of_then(client, me, ch_client) -> None:
@@ -391,6 +422,46 @@ async def test_list_refused_value_withheld(client, me) -> None:
     }
 
 
+async def test_list_refused_value_withheld_on_a_page_of_many_users(client, me) -> None:
+    """A page whose keys lie under more users than one statement sizes still withholds
+    the text one of them deleted, and serves the same text under a user who did not
+    delete it: the deletion is that user's."""
+    body = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
+    secret = f"the vault code is tangerine-{uuid.uuid4().hex[:8]}"
+    users = [f"user-{n:02d}" for n in range(12)]
+    deleter, keeper = users[9], users[3]
+
+    async def write(user: str, key: str, value: str) -> None:
+        r = await client.post(
+            "/v1/memory.set", json={**body, "user_id": user, "memory_key": key, "value": value}
+        )
+        assert r.status_code == 200, r.text
+
+    for user in users:
+        held = secret if user in (deleter, keeper) else f"a note of {user}"
+        await write(user, "copy", held)
+    k = datetime.now(UTC)
+    for user in users:
+        await write(user, "copy", f"replaced by {user}")
+    await write(deleter, "original", secret)
+    wide = {"user_id": "*", "prefix": "copy", "known_as_of": k}
+    served = await _list(client, me, **wide)
+    assert [e["user_id"] for e in served["entries"]] == users
+    assert [e["value"] == secret for e in served["entries"]] == [
+        user in (deleter, keeper) for user in users
+    ]
+    r = await client.post(
+        "/v1/memory.delete", json={**body, "user_id": deleter, "memory_key": "original"}
+    )
+    assert r.status_code == 200 and r.json()["tombstoned"] is True, r.text
+    out = await _list(client, me, **wide)
+    by_user = {e["user_id"]: e for e in out["entries"]}
+    assert list(by_user) == users
+    assert (by_user[deleter]["withheld"], by_user[deleter]["value"]) == ("refused", None)
+    assert by_user[keeper]["value"] == secret and not by_user[keeper].get("withheld")
+    assert [u for u, e in by_user.items() if e.get("withheld")] == [deleter]
+
+
 @pytest.mark.parametrize("scope_type", ["namespace", "user_id"])
 async def test_list_during_running_erasure_drops_scope(
     client, me, ch_client, scope_type: str
@@ -415,6 +486,94 @@ async def test_list_during_running_erasure_drops_scope(
         assert during["coverage"]["gaps"] == []
     finally:
         _ledger_version(ch_client, me, erasure_id, scope_type, value, "completed", 2)
+
+
+async def test_list_user_erasure_then_read_before_it(
+    client,
+    admin,  # noqa: F811 — the imported fixture
+    me,
+    ch_client,
+) -> None:
+    """After a user erasure, a list at a time before it holds nothing of the user: the
+    page is the one a namespace that never held the user's key answers."""
+    now = _now()
+    k = now - timedelta(hours=2)
+    user = f"alice-{uuid.uuid4().hex[:6]}"
+    _put(ch_client, me, "theirs", "alice's note", now - timedelta(hours=3), user_id=user)
+    _put(ch_client, me, "other", "bob's note", now - timedelta(hours=3), user_id="bob")
+    wide = {"user_id": "*", "known_as_of": k}
+    assert _keys(await _list(client, me, **wide)) == ["theirs", "other"]  # by user, then key
+    r = await _post(
+        admin,
+        "erasure.request",
+        {"org": me["org"], "scope_type": "user_id", "scope_value": user, "requester": "o@l.test"},
+    )
+    assert r.status_code == 200, r.text
+    out = await _list(client, me, **wide)
+    assert _keys(out) == ["other"] and "alice's note" not in str(out)
+    assert out["coverage"]["gaps"] == [] and out["next_cursor"] is None
+    own = await _list(client, me, user_id=user, known_as_of=k)
+    assert own["entries"] == [] and own["coverage"]["gaps"] == []
+    # The same page as for a user who never wrote, coverage included.
+    assert own == await _list(client, me, user_id=f"never-{uuid.uuid4().hex[:6]}", known_as_of=k)
+
+
+@pytest.mark.parametrize("purge", [False, True])
+async def test_list_namespace_erasure_then_read_before_it(
+    client,
+    admin,  # noqa: F811 — the imported fixture
+    me,
+    ch_client,
+    purge: bool,
+) -> None:
+    """After a namespace erasure, a list at a time before it is empty, whichever way
+    the erasure removed the rows, and names no gap."""
+    now = _now()
+    k = now - timedelta(hours=2)
+    _put(ch_client, me, "k", "erased with the namespace", now - timedelta(hours=3))
+    assert _keys(await _list(client, me, known_as_of=k)) == ["k"]
+    r = await _post(
+        admin,
+        "erasure.request",
+        {
+            "org": me["org"],
+            "scope_type": "namespace_list" if purge else "namespace",
+            "scope_value": (
+                f'{{"namespaces": ["{me["namespace"]}"], "purge": true}}'
+                if purge
+                else me["namespace"]
+            ),
+            "requester": "ops@loom.test",
+            **({"external": False} if purge else {}),
+        },
+    )
+    assert r.status_code == 200, r.text
+    for fields in ({"known_as_of": k}, {"as_of": k}, {"known_as_of": k, "user_id": "*"}):
+        out = await _list(client, me, **fields)
+        assert out["entries"] == [] and out["next_cursor"] is None, out
+        assert "erased with the namespace" not in str(out)
+        assert not {g["reason"] for g in out["coverage"]["gaps"]} & {"pending", "retention_window"}
+
+
+async def test_list_tombstone_mode_erasure_drops_key(client, me, ch_client) -> None:
+    """An erasure that stamps the head in place leaves the history's row unmarked: the
+    key is dropped from the page and counted under no gap, not served from the history."""
+    now = _now()
+    k = now - timedelta(hours=2)
+    _put(ch_client, me, "erased", "must not return", now - timedelta(hours=3))
+    _put(ch_client, me, "kept", "still held", now - timedelta(hours=3))
+    assert _keys(await _list(client, me, known_as_of=k)) == ["erased", "kept"]
+    _stamp_head_deleted(ch_client, me, "erased")
+    for fields in ({"known_as_of": k}, {"as_of": k}):
+        out = await _list(client, me, **fields)
+        assert _keys(out) == ["kept"] and "must not return" not in str(out)
+        assert [g for g in out["coverage"]["gaps"] if g["reason"] != "date_not_stated"] == []
+    # The dropped key takes a place on its page, and the cursor does not name it.
+    first = await _list(client, me, known_as_of=k, limit=1)
+    assert first["entries"] == [] and first["next_cursor"]
+    assert b"erased" not in base64.urlsafe_b64decode(first["next_cursor"])
+    rest = await _list(client, me, known_as_of=k, limit=1, cursor=first["next_cursor"])
+    assert _keys(rest) == ["kept"] and rest["next_cursor"] is None
 
 
 async def test_list_no_head_no_history(client, me, ch_client) -> None:
@@ -525,6 +684,59 @@ async def test_list_without_time_field_shape_unchanged(client, me, ch_client) ->
     entry = out["entries"][0]
     assert not (PAST_FIELDS | {"actor", "source_class", "valid_to"}) & set(entry), entry
     assert entry["value"] == "text" and out["total"] == 1
+    # It is today's read: its statements read the head table and none reads the history.
+    r = await _call(client, me)
+    assert r.status_code == 200, r.text
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    sent = [
+        str(q)
+        for (q,) in ch_client.query(
+            "SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
+            " AND query_kind = 'Select' AND position(log_comment, {rid:String}) > 0",
+            parameters={"rid": r.headers["X-Request-Id"]},
+        ).result_rows
+    ]
+    assert any("FROM loom.memory FINAL" in q for q in sent), sent
+    assert not [q for q in sent if "loom.memory_versions" in q], sent
+
+
+async def test_two_servers_page_one_export(client, me, ch_client) -> None:
+    """Two server processes on one store serve alternate pages of one export: the
+    cursor is the whole state of an export, so the union is the one a single server
+    gives, with no key repeated or skipped and one record time on every page."""
+    from tests.integration._spawn import loom_server
+
+    now = _now()
+    base = now - timedelta(hours=3)
+    for i in range(7):
+        _put(ch_client, me, f"k{i}", f"text {i}", base + timedelta(minutes=i))
+    # No record time is sent: every page reads the one the first page's server chose.
+    one, _ = await _export(client, me, limit=2, as_of=now)
+    env = {"LOOM_BACKGROUND_WORKERS": "off", "LOOM_INSTANCE_LABEL": "it:past-list-second"}
+    with loom_server("past-list-second", env) as other:
+        async with httpx.AsyncClient(
+            base_url=other, headers={"Authorization": f"Bearer {me['token']}"}, timeout=60
+        ) as second:
+            entries: list[dict[str, Any]] = []
+            instants: set[str] = set()
+            cursor = None
+            for page in range(20):
+                server = (client, second)[page % 2]
+                out = await _list(
+                    server, me, limit=2, as_of=now, **({"cursor": cursor} if cursor else {})
+                )
+                entries += out["entries"]
+                instants.add(out["coverage"]["known_as_of"])
+                cursor = out["next_cursor"]
+                if cursor is None:
+                    break
+    assert cursor is None and page >= 3, "the export crossed both servers"
+    assert len(instants) == 1, instants
+    assert [e["memory_key"] for e in entries] == [f"k{i}" for i in range(7)]
+    drop = ("recorded_at",)  # nothing differs: the versions served are the same rows
+    assert entries == one or [{k: v for k, v in e.items() if k not in drop} for e in entries] == [
+        {k: v for k, v in e.items() if k not in drop} for e in one
+    ]
 
 
 async def test_a_head_version_whose_rows_differ_is_judged_as_a_read_of_the_key(

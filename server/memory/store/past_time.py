@@ -10,7 +10,8 @@ caller's read scope and binds every value.
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, holding the head the history had at the record
-bound. It reads without `FINAL` (measured at half again the rows and the time with it),
+bound. It reads without `FINAL` (measured at an eighth more time with it over 2,500,000
+version rows and half again over 50,000: `tests/integration/test_past_time_list_scale.py`),
 so it flags a key whose head version holds rows that differ and leaves that key to the
 statements above, which do read with `FINAL`.
 """
@@ -32,7 +33,7 @@ from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, sc
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow, _hydrate
-from server.memory.store.sql import _MEMORY_FINAL_PROJECTION
+from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, SERVED_VALUE
 
 # not a setting: the most versions of one key the rule walks; a key with more is reported
 # as cut when the walk runs off them
@@ -66,6 +67,25 @@ _VERSIONS_SQL = (
           AND version <= {k:UInt64}
         ORDER BY version DESC
         LIMIT {per_key:UInt32} BY agent, user_id, session_id, memory_key
+        """
+)
+
+# The same versions with the three value columns empty: the rule, the fence and the
+# item fields read no text, so a walk of many keys leaves every version's text unread.
+_TEXT_COLUMNS = _VERSION_PROJECTION[
+    _VERSION_PROJECTION.index(SERVED_VALUE) : _VERSION_PROJECTION.index("confidence,")
+]
+_VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
+    _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
+)
+
+# Whole versions by key and version: the text of the versions a page serves.
+_VERSION_ROWS_SQL = (
+    _VERSION_PROJECTION
+    + """
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+          AND (agent, user_id, session_id, memory_key, version)
+              IN {ids:Array(Tuple(String, String, String, String, UInt64))}/*scope*/
         """
 )
 
@@ -127,8 +147,8 @@ _LEDGER_LEG_SQL = f"""
         WHERE {UNFINISHED_REACHING}
         """
 
-# not a setting: the most refusal probes whose size legs ride the statement that reads
-# the erasure ledger; a read with more groups of users sends the rest one at a time
+# not a setting: the most refusal probes whose size legs ride one statement with the
+# erasure ledger; a read with more groups of users sends one statement for each this many
 PROBES_PER_STATEMENT = 8
 
 
@@ -188,19 +208,49 @@ async def versions_at(
     record_ns: int,
     *,
     scope: ReadFilters,
+    text: bool = True,
     ch: _CHClient | None = None,
 ) -> dict[KeyId, list[MemoryRow]]:
     """Each key's versions at or below `record_ns`, newest first, at most
-    `VERSIONS_PER_KEY` of them; a key with none is absent."""
+    `VERSIONS_PER_KEY` of them; a key with none is absent. With `text` off every row
+    has an empty value: the caller reads the text of the versions it serves with
+    `version_rows`."""
     if not ids:
         return {}
     ch = ch or _default_client()
     params = {**_base(org, namespace, ids), "k": int(record_ns), "per_key": VERSIONS_PER_KEY}
-    sql = _VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
+    sql = (_VERSIONS_SQL if text else _VERSIONS_NO_TEXT_SQL).replace(
+        _SCOPE, scope_and(scope, params)
+    )
     out: dict[KeyId, list[MemoryRow]] = {}
     for r in await query_all_sliced(ch, sql, params, "ids"):
         out.setdefault(_key_id(r), []).append(_hydrate(r))
     return out
+
+
+async def version_rows(
+    org: str,
+    namespace: str,
+    versions: Sequence[tuple[KeyId, int]],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[tuple[KeyId, int], MemoryRow]:
+    """Each of `versions`, a key and a version of it, whole and with its text; one the
+    history no longer holds is absent."""
+    if not versions:
+        return {}
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "ids": [(*key, int(version)) for key, version in versions],
+    }
+    sql = _VERSION_ROWS_SQL.replace(_SCOPE, scope_and(scope, params))
+    return {
+        (_key_id(r), int(r["version"])): _hydrate(r)
+        for r in await query_all_sliced(ch, sql, params, "ids")
+    }
 
 
 def _key_bounds(r: Any) -> KeyBounds:
@@ -314,8 +364,6 @@ class HeadFilters:
     source_trace: str | None = None
     pinned_only: bool = False
     conflicted_only: bool = False
-    # Only a head whose world start its writer stated.
-    stated_dates_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -382,10 +430,11 @@ def scope_reduction(
     monthly partitions written after the bound, since a key's first write is never
     later than the settle window after its first stamp.
 
-    The mirror is read without `FINAL`, which costs more than a quarter of the
-    statement. Two rows may share a key and a version with different state, so a key
-    whose head version holds rows that differ (`head_differs`) is returned whatever
-    its head passes: the caller judges it over the versions it reads with `FINAL`."""
+    The mirror is read without `FINAL`, which costs the statement an eighth to a half
+    more time by the scope's size. Two rows may share a key and a version with different
+    state, so a key whose head version holds rows that differ (`head_differs`) is
+    returned whatever its head passes: the caller judges it over the versions it reads
+    with `FINAL`."""
     params: dict[str, Any] = {
         "org": query.org,
         "ns": query.namespace,
@@ -432,9 +481,6 @@ def scope_reduction(
         if head.tag_filter is not None:
             heads["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
-        if head.stated_dates_only:
-            heads["head_stated"] = "isNotNull(valid_at)"
-            having.append("head_stated")
     columns = ",\n               ".join(f"{_head_of(c)} AS {name}" for name, c in heads.items())
     passes = " AND ".join(having[1:])
     sql = f"""

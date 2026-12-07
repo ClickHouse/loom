@@ -224,7 +224,9 @@ class _Pages:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/v1/memory.list"
         self.calls.append(json.loads(request.content))
-        return httpx.Response(200, json=self.pages[len(self.calls) - 1])
+        page = self.pages[len(self.calls) - 1]
+        # A page given as a response is one the server refuses.
+        return page if isinstance(page, httpx.Response) else httpx.Response(200, json=page)
 
 
 def _run_list(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
@@ -292,3 +294,38 @@ def test_history_list_all_follows_the_cursor(
     lines = out.splitlines()
     assert [line.split("  ")[0] for line in lines[:2]] == ["deploy/window", "z"]
     assert lines[2:] == [COVERAGE["summary"]]
+
+
+def test_history_list_all_prints_each_page_as_it_arrives(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A page is printed when it arrives, with its own gaps under it: a third page the
+    server refuses leaves the first two printed and the cursor to resume from. A list
+    that printed after the last page would lose both."""
+    gaps = [{"kind": "memory", "reason": "pending", "count": 1}]
+    behind = {**COVERAGE, "complete": False, "gaps": gaps, "summary": "Incomplete."}
+    first = {"entries": [ENTRY], "next_cursor": "c-2", "coverage": behind}
+    second = {"entries": [{**ENTRY, "memory_key": "m"}], "next_cursor": "c-3", "coverage": COVERAGE}
+    refused = httpx.Response(
+        422, json={"error": {"code": "VALIDATION_FAILED", "message": "narrow it"}}
+    )
+    args = ("--known-as-of", "2030-01-01T09:00:00Z", "--all")
+    last = {"entries": [], "coverage": COVERAGE}
+    run = (first, second, refused)
+    _wired(monkeypatch, tmp_path, _Pages(*run, *run, first, second, last))
+    code, out, _ = _run_list(capsys, *args)
+    assert code == 1
+    lines = out.splitlines()
+    assert [line.split("  ")[0] for line in lines[:1]] == ["deploy/window"]
+    assert lines[1:] == [
+        "  not covered: pending (1)",
+        "m  2029-12-30T10:00:00Z  changed  ship on Tuesday\\nafter the freeze",
+        "more: --cursor c-3",
+    ]
+    # Each page's answer on its own line; the last one printed carries the cursor.
+    code, out, _ = _run_list(capsys, *args, "--json")
+    assert code == 1 and [json.loads(line) for line in out.splitlines()] == [first, second]
+    # Every page answered: the sentence of the page that is not complete comes last.
+    code, out, err = _run_list(capsys, *args, "--fail-incomplete")
+    assert (code, err) == (3, "")
+    assert out.splitlines()[-1] == "Incomplete." and "more:" not in out
