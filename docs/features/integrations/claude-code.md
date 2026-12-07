@@ -1226,14 +1226,10 @@ without an owner does not get its class, struct or Java record served directly a
 first result, nor a member function named after that type. The ranking can still return
 either, and a function that holds a literal the prompt marks as code is still served
 there. To have the type served there, spell it with an owner its qualified name holds,
-for example the stem of the file that defines it in a language that names a definition
-by its file (`quota.QuotaCache` for a Python `quota.py`), the package in Go, an outer
-class, or the namespace in C++ (`DB::QuotaCache`), whose qualified names hold no file. A
-Java package, an import alias and the path of a re-export name no definition. A type at
-file scope in C, or outside every namespace and class in C++, has no owner to spell
-([query patterns](../../architecture/code-index-architecture.md#query-patterns)). A
-server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the
-prose of the text sent with its lines, without the code it pastes.
+such as `quota.QuotaCache` for a class a Python `quota.py` defines
+([query patterns](../../architecture/code-index-architecture.md#query-patterns) lists
+the owners). A server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug
+report by the prose of the text sent with its lines, without the code it pastes.
 
 | Install option   | Variable              | Default | Effect                                                                                                                                                                                                                                                                                       |
 | ---------------- | --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
