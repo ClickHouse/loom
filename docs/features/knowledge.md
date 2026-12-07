@@ -150,7 +150,7 @@ the operations reference.
 | `knowledge.gaps.list`        | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                |
 | `knowledge.reports.submit`   | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)). |
 | `knowledge.reports.get`      | viewer | One report, for its reporter or an admin.                                                                      |
-| `knowledge.reports.list`     | admin  | The namespace's report queue, without anyone's words.                                                          |
+| `knowledge.reports.list`     | viewer | The report queue without anyone's words: every report for an admin, the caller's own for anyone else.          |
 | `knowledge.reports.update`   | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                       |
 | `knowledge.reports.evidence` | writer | The reporter adds evidence references to their own report.                                                     |
 
@@ -2780,8 +2780,13 @@ An agent or client that finds a memory claim or a document wrong or outdated, or
 knowledge missing, files a report with `knowledge.reports.submit`. A report never edits
 its target. The namespace's admins read the queue with `knowledge.reports.list`, open a
 report with `knowledge.reports.get`, and take, resolve with the revision that fixed the
-target, or dismiss it with `knowledge.reports.update`. A reporter adds evidence to their
-own report with `knowledge.reports.evidence`.
+target, or dismiss it with `knowledge.reports.update`. A reporter lists the reports they
+filed with the same `knowledge.reports.list`, which serves anyone below admin their own
+reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
+
+Deleting a report's target deletes no report: the target then reads as gone, the reporter
+still reads their own words, and a maintainer's reason is shown to nobody while the target
+cannot be read.
 
 ```bash
 curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \

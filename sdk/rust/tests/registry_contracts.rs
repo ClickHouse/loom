@@ -5092,6 +5092,11 @@ fn knowledge_reports_list() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.reports.list:reports"
     );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.reports.list:truncated"
+    );
 }
 #[test]
 fn knowledge_reports_update() {

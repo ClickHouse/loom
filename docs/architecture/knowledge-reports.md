@@ -5,13 +5,14 @@ that the namespace is missing knowledge. Agents and clients file one with
 `knowledge.reports.submit` when they find the problem while they work. A namespace's
 admins are its maintainers: they read the queue with `knowledge.reports.list`, take a
 report, ask for evidence, resolve it with the revision that corrected the target, or
-dismiss it with a reason. A report never edits its target; the fix is an ordinary memory
-or document write.
+dismiss it with a reason. A reporter lists the reports they filed with the same op. A
+report never edits its target; the fix is an ordinary memory or document write.
 
 ```mermaid
 flowchart LR
     A["agent or client"] -->|"knowledge.reports.submit"| R["loom.knowledge_reports"]
     R -->|"knowledge.reports.list / get"| M["maintainers (admins)"]
+    R -->|"knowledge.reports.list / get: their own"| A
     M -->|"knowledge.reports.update"| R
     A -->|"knowledge.reports.evidence"| R
 ```
@@ -126,6 +127,12 @@ caller who cannot read the target now sees the report with `target_readable` fal
 without the words written about it, which may quote it: the problem, the correction and
 a maintainer's reason. The reporter still reads their own problem and correction.
 Evidence and related reports are served only while the caller reads what they point at.
+`filed_by_me` is true when the caller is the report's reporter: false for an admin who
+did not file it or whose person cannot be folded, true for every caller with auth off.
+`target_agent`, `target_user_id` and `target_session_id` are the identity tuple of the
+memory row the report is about, as this read found it, so a client can open that row
+with `memory.get`. They are empty for a document, for a report with no target and for a
+target the caller cannot read now, the reporter included.
 
 A mirrored copy's access list can change with each revision its source publishes, and no
 copy keeps the list of an earlier revision, so reading the copy now does not prove the
@@ -153,19 +160,53 @@ refuses the response. Submit and update read the target only to check it and ans
 nothing of it, so no proof goes with their answer: a version already written is never
 answered as refused.
 
-`knowledge.reports.list` is the admins' queue, newest change first, filtered by state,
-kind, target, assignee or reporter. Its rows carry no one's words and read no target, so
+`knowledge.reports.list` (viewer) serves the namespace's queue to an admin and their own
+reports to anyone else, newest change first, filtered by state, kind, target, assignee
+or reporter. A caller below admin is served only the rows whose reporter is the person
+behind their token, each of which `knowledge.reports.get` serves them too: the reporter
+predicate is part of the statement, so no row, count or `truncated` reflects another
+person's report. Naming another person in `reporter` answers the empty list without a
+read, as for a person who filed nothing. A caller with no report gets an empty list.
+
+The assignee and the reporter are stored as the person the server folds the token onto
+(above), which a client cannot compute from its token's subject. `assigned_to_me` and
+`filed_by_me` ask for that person: the reports the caller took, and the reports the
+caller filed. Each is refused beside the name it stands for (`assignee`, `reporter`)
+with a 422. A caller below admin who sends `assigned_to_me` gets the reports they both
+filed and hold. With auth off no token names a caller, so neither filters anything.
+
+The list reads the caller's role as the gate decides it now (`row_reach` in
+`server/auth/authz.py`). A role that cannot be verified, because a grant or
+classification read failed, fails the call with a 503 to retry before anything else is
+read: taken as admin it would list other people's reports, and taken as less it would
+answer a maintainer a short queue that looks whole. `knowledge.reports.get` hides the
+report instead, since a 503 for existing ids alone would confirm them; the list has no
+id to hide. The caller's person is resolved only where the answer depends on it, for a
+caller below admin and for either person filter, and a person that cannot be resolved
+fails the call as it does a submit. An admin who sends neither filter is not resolved,
+so a directory outage does not close the queue to its maintainers. Every refusal is
+decided before a report is read, so none says whether a report exists.
+
+`truncated` is true when more reports match than `limit` (at most 200): the statement is
+asked for one row more than the page, and the newest changes are the ones served. There
+is no second page; narrow the filters to see the rest. The extra row leaves before the
+page's copies are checked, so it keeps no proof with the response.
+
+The rows carry no one's words and read no target, so
 they carry no `target_changed`: both are read one report at a time. A row about a
-document the admin may not know of carries no address, and a `target_key` filter finds
+document the caller may not know of carries no address, also when the caller filed it
+(`knowledge.reports.get` serves the reporter the address), and a `target_key` filter finds
 no report about one. That filter reads which copies of the address the reports are
 about (`copies_at`, with sequential consistency, so no acknowledged report is missed),
-keeps the ones the admin may know of and filters on them before the `limit`, so a newer
+keeps the ones the caller may know of and filters on them before the `limit`, so a newer
 report about a hidden copy at the same address never empties a page. That check keeps no
 proof. The copies of the rows on the page are checked again with their proofs, so access
 to a copy the page leaves out never refuses it, and a row whose copy that second check
 no longer admits leaves the page. A `memory` filter reads no copies. The queue is not
 idempotent on the wire, so its answer never enters the replay cache: a stored page would
-serve mirrored addresses without their proofs, and a retry reads the queue again.
+serve mirrored addresses without their proofs, and a retry reads the queue again. An op
+that is not idempotent is not `read_only`: an MCP connection with the `readonly` toolset
+does not route the list, and its service-level class is `write`.
 
 ## Maintainers' actions
 
@@ -220,7 +261,8 @@ auth off the writer is the agent that filed the report, or `-` for an update.
 
 A token bounded below the namespace (`read_scope` `own_user` or `own_session`) cannot call
 `knowledge.reports.*` (`NARROW_REFUSED_PREFIXES` in `server/identity/domain/read_scope.py`):
-the queue and a report hold other people's words.
+the queue and a report hold other people's words. That includes the list of the caller's
+own reports.
 
 ## Erasure
 
@@ -259,6 +301,13 @@ heartbeat can be read, submit, update and evidence answer 503
 (`every_replica_stores_reports` in `server/knowledge/app/reports.py`), as knowledge gaps
 do ([rolling upgrades](rolling-upgrades.md)). Before a rollback, the
 operator deletes the table's rows, and again after the first older replica serves.
+
+The list's person filters and the fields below store nothing, so they need no gate. A
+replica one release behind ignores `assigned_to_me` and `filed_by_me` and names them in
+`ignored_args`, so an admin is answered the unfiltered queue there; it answers no
+`truncated`, answers `knowledge.reports.get` without `filed_by_me` and the target's
+identity, and refuses a caller below admin with 403. A client that sends a person filter
+reads `ignored_args`, and reads an absent `filed_by_me` or `truncated` as not known.
 
 ## Dashboard
 

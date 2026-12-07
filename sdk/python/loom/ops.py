@@ -2857,7 +2857,7 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeReportsListBody",
         "KnowledgeReportsListOutput",
         False,
-        "admin",
+        "viewer",
         "experimental",
         200,
         False,
@@ -13150,10 +13150,14 @@ class KnowledgeReportDetail(TypedDict, total=False):
     reason: NotRequired[str]
     resolution_revision: NotRequired[str]
     target_readable: NotRequired[bool]
+    filed_by_me: NotRequired[bool]
+    target_agent: NotRequired[str]
+    target_user_id: NotRequired[str]
+    target_session_id: NotRequired[str]
 
 
 class KnowledgeReportsListInput(TypedDict, total=False):
-    "The namespace's report queue for maintainers, newest change first. Rows carry no"
+    "The namespace's report queue, newest change first: every report for an admin, the"
 
     org: Required[str]
     namespace: Required[str]
@@ -13163,11 +13167,13 @@ class KnowledgeReportsListInput(TypedDict, total=False):
     target_key: NotRequired[str]
     assignee: NotRequired[str]
     reporter: NotRequired[str]
+    assigned_to_me: NotRequired[bool]
+    filed_by_me: NotRequired[bool]
     limit: NotRequired[int]
 
 
 class KnowledgeReportsListBody(TypedDict, total=False):
-    "The namespace's report queue for maintainers, newest change first. Rows carry no"
+    "The namespace's report queue, newest change first: every report for an admin, the"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -13177,11 +13183,14 @@ class KnowledgeReportsListBody(TypedDict, total=False):
     target_key: NotRequired[str]
     assignee: NotRequired[str]
     reporter: NotRequired[str]
+    assigned_to_me: NotRequired[bool]
+    filed_by_me: NotRequired[bool]
     limit: NotRequired[int]
 
 
 class KnowledgeReportsListOutput(TypedDict, total=False):
     reports: NotRequired[list["KnowledgeReport"]]
+    truncated: NotRequired[bool]
 
 
 class KnowledgeReport(TypedDict, total=False):
