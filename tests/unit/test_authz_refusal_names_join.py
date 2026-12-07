@@ -4,10 +4,10 @@ Every code row is private and the join is the read, so a principal holding no gr
 on a code namespace is one click from access — the refusal text must say so. A caller
 who holds a grant there has joined, and a token whose own role or ceiling refuses is
 not helped by a join: their refusals say nothing of it, nor does a refusal on an
-ordinary memory namespace. A role refusal on either also says how the role is held. Pure unit:
-the repo config and the grant lookup are patched; no CH (the scoped-resolve
-path is CH-free by invariant and this pins that it makes no read: the fake CH
-client raises on any use)."""
+ordinary memory namespace or a restricted one. A role refusal on a repository or a
+memory namespace also says how the role is held. Pure unit: the repo config and the
+grant lookup are patched; no CH (the scoped-resolve path is CH-free by invariant and
+this pins that it makes no read: the fake CH client raises on any use)."""
 
 from __future__ import annotations
 
@@ -301,11 +301,38 @@ async def test_a_repository_member_is_never_told_to_join(
 
 
 @pytest.mark.asyncio
-async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
-    plane, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("own", "offered"), [("viewer", False), ("admin", True)])
+async def test_a_scoped_token_with_no_live_grant_is_told_to_join_only_if_its_role_reaches(
+    plane, monkeypatch: pytest.MonkeyPatch, own: str, offered: bool
 ) -> None:
-    """Past the restricted gate, a creator's lower grant is still not named: a restricted
-    namespace's refusal says only that the caller cannot access it."""
+    """A scoped token whose subject's grant on the repository is gone holds nothing there.
+    A join helps only when the token's own role reaches the op: an approved join gives at
+    most the lower of the two."""
+
+    async def _dead(*_a: object) -> int:
+        return 0
+
+    monkeypatch.setattr(authz, "claim_cap", _dead)
+    with pytest.raises(PermissionError) as ei:
+        await authz.check_authorized(_scoped(CODE_NS, own), Role.ADMIN, org=ORG, namespace=CODE_NS)
+    capped = (
+        f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held there, "
+        "which does not allow ADMIN. To hold it, the grant held there and the token's own "
+        "role must both allow ADMIN."
+    )
+    assert str(ei.value).startswith(capped)
+    assert (JOIN in str(ei.value)) is offered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("namespace", [MEMORY_NS, CODE_NS])
+@pytest.mark.parametrize("creator_holds", [None, Role.VIEWER], ids=["no_grant", "viewer"])
+async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
+    plane, monkeypatch: pytest.MonkeyPatch, namespace: str, creator_holds: Role | None
+) -> None:
+    """Past the restricted gate, a creator's lower grant or none is not named, and a
+    restricted repository is not offered a join: a restricted namespace's refusal says
+    only that the caller cannot access it."""
 
     async def _restricted(org: str, ns: str) -> bool:
         return True
@@ -313,21 +340,21 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
     async def _passes(*_a: object, **_k: object) -> None:
         return None
 
-    async def _viewer(*_a: object) -> Role:
-        return Role.VIEWER
+    async def _creator(*_a: object) -> Role | None:
+        return creator_holds
 
     monkeypatch.setattr(authz, "may_be_restricted", _restricted)
     monkeypatch.setattr(authz, "_check_restricted", _passes)
     monkeypatch.setattr(authz, "_check_creator", _passes)
-    monkeypatch.setattr(authz, "_creator_grant", _viewer)
+    monkeypatch.setattr(authz, "_creator_grant", _creator)
     auth = AuthInfo(
         subject="sa:bot",
         org=ORG,
-        namespaces=(MEMORY_NS,),
+        namespaces=(namespace,),
         roles=(Role.WRITER,),
         is_service_account=True,
         creator="ann",
     )
     with pytest.raises(PermissionError) as ei:
-        await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=MEMORY_NS)
-    assert str(ei.value) == f"principal 'sa:bot' cannot access {ORG}/{MEMORY_NS}"
+        await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=namespace)
+    assert str(ei.value) == f"principal 'sa:bot' cannot access {ORG}/{namespace}"

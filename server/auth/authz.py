@@ -363,7 +363,7 @@ async def _check_authorized_claims(
         if role is not None and role.value >= required_role.value:
             return
         if not _code_namespace_read(required_role, org, namespace):
-            raise _scoped_refusal(required_role, org, namespace, role, cap=cap)
+            raise _scoped_refusal(auth, required_role, org, namespace, role, cap=cap)
 
     covered, registry_unread = (
         await _claim_or_platform_coverage(auth, required_role, org, namespace, cap, known_grant)
@@ -419,7 +419,7 @@ async def _check_authorized_claims(
             f"can raise the grant.",
             org,
             namespace,
-            joined=grant_role is not None,
+            offer_join=grant_role is None,
         )
     if not covered and grant_role is not None:
         raise PermissionError(
@@ -440,7 +440,7 @@ async def _check_authorized_claims(
         f"{org}/{namespace}, or a token minted with {required_role.name} on it.",
         org,
         namespace,
-        joined=grant_role is not None,
+        offer_join=grant_role is None,
     )
 
 
@@ -564,7 +564,9 @@ async def _check_delegated(
     if grant is not None and grant.value >= required_role.value:
         return
     # A restricted namespace's refusal stays generic.
-    if grant is None or restricted:
+    if restricted:
+        raise PermissionError(denied)
+    if grant is None:
         raise _refused(denied, org, namespace)
     # Raising the creator's grant is the remedy, not a join.
     raise PermissionError(
@@ -742,17 +744,27 @@ def _code_namespace_read(required_role: Role, org: str, namespace: str) -> bool:
 
 
 def _scoped_refusal(
-    required_role: Role, org: str, namespace: str, role: Role | None, *, cap: int | None
+    auth: AuthorizationClaims,
+    required_role: Role,
+    org: str,
+    namespace: str,
+    role: Role | None,
+    *,
+    cap: int | None,
 ) -> PermissionError:
     if cap is not None:
         # Either the grant or the token's own role may be the lower one here, and
-        # raising one alone admits nothing while the other stays below the role.
+        # raising one alone admits nothing while the other stays below the role. A join
+        # helps only with no live grant there and a token whose own role reaches the op.
+        own = _scoped_role(auth, required_role, org, namespace, cap=None)
         return _refused(
             f"{_capped_message(org, namespace, required_role)} To hold it, the grant held "
             f"there and the token's own role must both allow {required_role.name}.",
             org,
             namespace,
-            joined=rank_role(cap) is not None,
+            offer_join=rank_role(cap) is None
+            and own is not None
+            and own.value >= required_role.value,
         )
     # A grant never lifts a scoped token above its own role, and nor does a join, so the
     # refusal offers neither.
@@ -929,15 +941,15 @@ _JOIN_HINT = (
 )
 
 
-def _refused(message: str, org: str, namespace: str, *, joined: bool = False) -> PermissionError:
+def _refused(message: str, org: str, namespace: str, *, offer_join: bool = True) -> PermissionError:
     """The refusal for a namespace-bound check. On a repository namespace the refusal
     also says how to get in: the join IS the read, so "no access" on a code namespace is
-    an invitation the caller could not see; a caller that `joined` (holds a grant there)
-    is not told to join. The kind comes from the in-memory repo config this path already
-    consults (`_is_code_namespace`) — no directory read, no CH; the scoped-resolve path
-    stays CH-free. The error class, and so the AUTH_INSUFFICIENT code the transport maps
-    it to, is unchanged."""
-    if not joined and _is_code_namespace(org, namespace):
+    an invitation the caller could not see. A caller a join would not help (one holding a
+    grant there, a token whose own role refuses) passes `offer_join=False`. The kind comes
+    from the in-memory repo config this path already consults (`_is_code_namespace`): no
+    directory read, no CH, so the scoped-resolve path stays CH-free. The error class, and
+    so the AUTH_INSUFFICIENT code the transport maps it to, is unchanged."""
+    if offer_join and _is_code_namespace(org, namespace):
         message += _JOIN_HINT
     return PermissionError(message)
 
