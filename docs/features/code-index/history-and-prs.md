@@ -243,9 +243,9 @@ values are tried in this order:
   - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
     `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
     for another read the section rests on that raised (`file_rows_for_paths`,
-    `functions_for_paths`, `caller_counts`, `git_diff`, `git_ls_tree`,
-    `git_head:unread`, and `detect_lang` for a file read by its text whose language
-    rule's parse could not run);
+    `functions_for_paths`, `caller_counts`, `git_diff`, `git_diff_since`,
+    `git_ls_tree`, `git_head:unread`, and `detect_lang` for a file read by its text
+    whose language rule's parse could not run);
   - `symbols:unmapped_changes` for a changed source line in no function and placed on no
     definition that the brief does not exempt (below), and `symbols:new_side_unread` for
     a changed source file whose new side impact did not read to place the lines the diff

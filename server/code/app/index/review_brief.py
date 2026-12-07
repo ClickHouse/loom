@@ -1258,9 +1258,10 @@ class BriefInputs:
     # them that raised (`failure_cause`)
     drifted: tuple[str, ...] = ()
     drift_failed: str = ""
-    # The files that differ between those two commits whose diff lines are placed at the
-    # rows' commit instead, each with its `-U0` hunks between them (`placed_old_side`)
-    since: dict[str, list[Hunk]] = field(default_factory=dict)
+    # The files that differ between those two commits whose `-U0` hunks between them were
+    # read: `build_brief` places their diff lines at the rows' commit (`placed_old_side`)
+    # and counts the ones it cannot place among `drifted`
+    hunks_since_merge: dict[str, list[Hunk]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------

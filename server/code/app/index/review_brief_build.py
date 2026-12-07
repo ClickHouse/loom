@@ -99,12 +99,14 @@ async def build_brief(
     paths = list(dict.fromkeys([*inp.changed_paths, *facts.paths]))
     # A merged PR's diff is mapped reversed, its old side the merge commit; an open PR's
     # as written, its old side the base. A file that differs between that side and the
-    # commit the index rows are at is drifted (`_drift`), unless its lines were placed
-    # there (`inp.since`)
+    # commit the index rows are at is drifted (`_drift`), unless its lines are placed
+    # there (`inp.hunks_since_merge`)
     diff = inp.diff if inp.open else reversed_diff(inp.diff)
-    if inp.since:
-        diff = placed_old_side(diff, inp.since)[0]
-        facts = dataclasses.replace(facts, added=placed_runs(facts.added, inp.since))
+    if inp.hunks_since_merge:
+        diff, unplaced = placed_old_side(diff, inp.hunks_since_merge)
+        placed = {p: h for p, h in inp.hunks_since_merge.items() if p not in unplaced}
+        facts = dataclasses.replace(facts, added=placed_runs(facts.added, placed))
+        inp = dataclasses.replace(inp, drifted=tuple(sorted({*inp.drifted, *unplaced})))
 
     impact: dict[str, Any] | None = None
     try:
@@ -1394,8 +1396,10 @@ async def build_for_merge(
             [*(changed_paths or []), *parse_diff(diff).paths],
             path_prefixes,
         )
-        since, since_failed = await _hunks_since(git_dir, merge_sha, rows_at or head, drifted)
-        since = _placeable(diff, since)
+        # an unread diff has no line to place
+        since, since_failed = (
+            await _hunks_since(git_dir, merge_sha, rows_at or head, drifted) if diff else ({}, "")
+        )
         drifted = tuple(p for p in drifted if p not in since)
         drift_failed = drift_failed or since_failed
         inp = BriefInputs(
@@ -1412,7 +1416,7 @@ async def build_for_merge(
             author=author,
             drifted=drifted,
             drift_failed=drift_failed,
-            since=since,
+            hunks_since_merge=since,
         )
         payload = await build_brief(inp, call=call, repo=repo)
         if provenance:
@@ -1550,17 +1554,6 @@ async def _hunks_since(
         return {}, failure_cause("git_diff_since", failed[0])
     since = {p: h for p, r in zip(present, reads, strict=True) if (h := r.result()) is not None}
     return since, ""
-
-
-def _placeable(
-    diff: str, since: dict[str, list[lines_since.Hunk]]
-) -> dict[str, list[lines_since.Hunk]]:
-    """The files of `since` whose hunks of a merged PR's `diff`, reversed as impact reads
-    it, can all be placed at the later commit (`placed_old_side`)."""
-    if not since:
-        return {}
-    unplaced = placed_old_side(reversed_diff(diff), since)[1]
-    return {p: h for p, h in since.items() if p not in unplaced}
 
 
 async def _drift_of_sent(

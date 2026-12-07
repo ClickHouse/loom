@@ -2760,6 +2760,34 @@ async def test_a_drifted_file_is_placed_only_when_both_commits_hold_it_and_its_c
     assert read == ([_SHIFT] if held_at == "both" else [])
 
 
+@pytest.mark.asyncio
+async def test_the_lines_since_the_merge_are_read_for_at_most_fifty_source_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of a PR's drifted source files the first fifty are read; the rest stay drifted
+    unread. One read that fails while the others run places no file and is named."""
+    from server.code.app.index import gitrepo
+
+    paths = tuple(f"src/f{i:02}.cpp" for i in range(51))
+    read: list[str] = []
+
+    async def headers(git_dir: str, a: str, path: str, *rest: Any, **kw: Any) -> Any:
+        read.append(path)
+        if path == fails:
+            raise gitrepo.GitError("git timed out")
+        return [], False
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", headers)
+    monkeypatch.setattr(gitrepo, "blob_ids_at", _held_since)
+    fails = ""
+    since, failed = await review_brief_build._hunks_since("/m", "m" * 40, "h" * 40, paths)
+    assert sorted(since) == sorted(read) == list(paths[:50]) and failed == ""
+    fails = paths[3]
+    with degradations.unit():
+        since, failed = await review_brief_build._hunks_since("/m", "m" * 40, "h" * 40, paths)
+    assert since == {} and failed == "git_diff_since:GitError"
+
+
 class _MovedGetFooRepo(_WiringRepo):
     """`_GetFooRepo` at a head three lines past the file's line 2."""
 
@@ -2786,7 +2814,10 @@ async def test_a_placed_merged_diff_folds_the_wiring_it_adds_at_the_head(
         monkeypatch.setattr(review_brief_build, "placed_runs", lambda runs, since: runs)
     repo = _MovedGetFooRepo()
     inp = dataclasses.replace(
-        _inputs(), diff=diff, changed_paths=[_GET_FOO], since={_GET_FOO: [Hunk(2, 0, 3, 3)]}
+        _inputs(),
+        diff=diff,
+        changed_paths=[_GET_FOO],
+        hunks_since_merge={_GET_FOO: [Hunk(2, 0, 3, 3)]},
     )
     payload = await review_brief_build.build_brief(
         inp,
