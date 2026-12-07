@@ -621,6 +621,7 @@ def test_a_template_that_does_not_format_counts_as_no_recipe() -> None:
         assert _evidence([row], run_templates=recipes)[0]["test_gate"]["files"] == ["spec/a.case"]
 
 
+@pytest.mark.asyncio
 async def test_without_a_tracker_record_only_a_review_comment_names_the_function() -> None:
     """A fix whose title holds the function's name, as another class's member or a longer
     identifier, is no named fix: without the tracker's record of a PR's diff only a review
@@ -666,13 +667,15 @@ async def test_without_a_tracker_record_only_a_review_comment_names_the_function
     )
     counts = sh.summarize(titles_only, window_prs=10, open_issues=0, qa_ok=False)
 
+    path = "src/Common/Exception.cpp"
+
     async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
-        path = "src/Common/Exception.cpp"
+        assert op == "code.symbol_history"
         return {"verdict": "history", "symbol": {"path": path}, "summary": counts}
 
     inputs = BriefInputs(
         org=ORG, ns=NS, pr_number=1, merge_sha="m", title="t", changed_paths=[], diff=""
     )
-    defs = [("DB::Exception::Exception", "src/Common/Exception.cpp")]
+    defs = [("DB::Exception::Exception", path)]
     hist = await review_brief_build._history_section(call, inputs, defs)
     assert hist["verdict"] == "file_fixes"

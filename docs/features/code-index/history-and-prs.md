@@ -174,10 +174,10 @@ touched its span, their linked issues and reverts, and the review comments insid
 names the function (`named_prs`, and `named_fix_prs` for a fix) when the tracker record's
 diff names it, or, without that record, when a review comment falls inside the span. Here a
 title or description that holds the function's name does not name it: text about its class,
-another class's member of the same name or a quoted error message holds it too. So with no
-tracker bound, a fix whose title names the function counts as a fix of its file (`fix_prs`),
-which makes no regression gap in a review brief. Its `regression_prs` names up to three PRs
-behind the summary's `named_fix_prs`, `reverts` and `caused_issues`, read from the whole
+another class's member of the same name or a quoted error message holds it too. So without
+that record, a fix whose title names the function counts as a fix of its file (`fix_prs`),
+which makes no regression gap in a review brief. The op's `regression_prs` names up to three
+PRs behind the summary's `named_fix_prs`, `reverts` and `caused_issues`, read from the whole
 window whatever `limit` serves. Each carries its title as the one-line cause, its merge date
 and `kinds` (`fix`, `revert`, `caused_issue` with the issue numbers). A fix says `fix_by`:
 `title` when its title says fix, crash, regression and the like, or `linked_issue` when it
@@ -240,7 +240,8 @@ values are tried in this order:
 
 - `gaps`: something to act on; `verdict_causes` names each: `uncovered_symbol` (the
   coverage claim of a touched definition or setting says `uncovered`),
-  `symbol_with_regressions` (a fix PR or revert names a touched definition),
+  `symbol_with_regressions` (a fix PR that names a touched definition, a revert of a PR
+  that touched it, or an issue traced back to one),
   `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
 - `unsettled`, when what the brief is of was not read in full:
   - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (a source path with hunks
@@ -332,14 +333,15 @@ brief that is out of date is tried once (below).
 
 A change to what a brief stores or how its verdict reads it raises the payload version (`v`
 in the payload). A stored brief of the current version is served as it was built, unless it
-is a merged PR's brief stored with a drifted file by a build that does not place drifted
-lines (its payload has no `drift_placed`, which every build that places sets). A read of
-that brief, or of a brief of an older version, builds it again, a merged PR's from its own
-merge commit and an open PR's at the same head, and stores the new brief in its place
-(`source` names the build); a read after that serves it as stored. The old brief is served
-instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, or `symbols:drifted:<n>` for
-a drifted brief of the current version, and `degraded` names
-`code.review_brief: stale_brief_served` with the reason. That happens when:
+is a merged PR's brief stored by a build before a rule it needs: with a drifted file by a
+build that does not place drifted lines (its payload has no `drift_placed`), or with history
+verdict `regressions` by a build that let a title name a function (no `history_named`).
+Every merged build sets both. A read of that brief, or of a brief of an older version,
+builds it again, a merged PR's from its own merge commit and an open PR's at the same head,
+and stores the new brief in its place (`source` names the build); a read after that serves
+it as stored. The old brief is served instead, its verdict `gaps`, or `unsettled` with
+`brief:v<n>`, or `symbols:drifted:<n>` for a drifted brief of the current version, and
+`degraded` names `code.review_brief: stale_brief_served` with the reason. That happens when:
 
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository, its mirror does not hold the merge commit

@@ -81,8 +81,9 @@ logger = logging.getLogger(__name__)
 # `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
 # builds it again (`server.code.app.review_brief._rebuild`). A change that only some stored
 # briefs need rebuilt marks the builds that have it and lets `_outdated` rebuild the rest,
-# as `DRIFT_PLACED` does. The previous release answers a brief of this version by its own
-# rules, so a new cause ships its reading there first (rolling-upgrades rule 103).
+# as `DRIFT_PLACED` and `HISTORY_NAMED` do. The previous release answers a brief of this
+# version by its own rules, so a new cause ships its reading there first (rolling-upgrades
+# rule 103).
 PAYLOAD_VERSION = 6
 
 SECTION_ORDER: tuple[str, ...] = (
@@ -785,6 +786,11 @@ DRIFTED = "drifted"
 # Set on every merged brief this build makes; a drifted brief of this version without it is
 # built again on read (`_outdated`). Raising PAYLOAD_VERSION deletes it and that clause.
 DRIFT_PLACED = "drift_placed"
+# Set on every merged brief this build makes, whose history names a function only by the
+# tracker record's diff or a review comment in its span; a brief of this version whose
+# history verdict is `regressions` without it is built again on read (`_outdated`), since
+# a title alone may have made it. Raising PAYLOAD_VERSION deletes it and that clause.
+HISTORY_NAMED = "history_named"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
 # A history or settings row that did not decide (`unknown:<n>`)
@@ -1310,6 +1316,7 @@ __all__ = [
     "DEFAULT_TIER",
     "DRIFTED",
     "DRIFT_PLACED",
+    "HISTORY_NAMED",
     "EMPTY",
     "FAILED",
     "GATE_ROWS",
