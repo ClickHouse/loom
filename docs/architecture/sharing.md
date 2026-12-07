@@ -248,11 +248,12 @@ An invitation goes to a password account's address (its `contact_email`,
 `namespaces.holds_login_email`); a person granted at once by a verified email is sent a
 notice that links to the page that shows the namespace: the Library for a collection,
 Repositories for a code namespace, the bug board for a tracker namespace, Memories for
-any other. Each admin of a namespace whose account has an email (`contact_email`,
-`namespaces.login_emails`) is told of a new `namespace.join` request there, or a member's
-request for a higher role, after the grant's claim, with a link to that page; the same
-request again tells no one. Any other address gets no email: Loom knows no one there, and the
-inviter passes the link on. A password account's address is whatever its sign-up typed,
+any other. Any other address gets no email: Loom knows no one there, and the inviter
+passes the link on. Each admin of a namespace whose account has an email is told of a new
+`namespace.join` request there, or a member's request for a higher role, after the
+grant's claim, with a link to that page (`namespaces.login_emails` finds the account its
+grant names, by handle or by a verified email); the same request again, or one made with
+no token, tells no one. A password account's address is whatever its sign-up typed,
 unchecked: where sign-up is open, anyone can make an outside address count by signing up
 under it, and the limits below, not membership, then bound the mail that address gets.
 

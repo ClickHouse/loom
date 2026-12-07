@@ -51,10 +51,12 @@ async def handle_namespace_join(
         raise ValidationError("a collection is shared by grants, not joined")
     caller = _registry.resolve_subject(input.subject)
     async with grant_change(input.org, input.namespace, caller):
-        out, asked = await _join(input, caller)
-    if asked is not None:
+        out, request_kind = await _join(input, caller)
+    if request_kind is not None:
         # After the claim, which a slow mail server must not hold.
-        await tell_admins(input.org, input.namespace, asked, caller, input.role, out.pending_admins)
+        await tell_admins(
+            input.org, input.namespace, request_kind, caller, input.role, out.pending_admins
+        )
     return out
 
 

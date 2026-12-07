@@ -1369,6 +1369,33 @@ async def test_a_join_request_emails_no_admin_past_a_limit_or_with_no_mail(
 
 
 @pytest.mark.asyncio
+async def test_a_join_request_with_no_token_emails_no_admin(
+    world: World, admins: list[dict[str, Any]]
+) -> None:
+    """As auth off serves one: nobody to count the mail limits against, and a requester
+    named only by the request."""
+    set_current_auth(None)
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann"])
+    assert admins == [] and world.login_reads == [] and world.mail_asked == []
+
+
+@pytest.mark.asyncio
+async def test_an_admin_whose_email_fails_leaves_the_others_told(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told = mod.invite_mail.send_request
+
+    async def request(to: str, **kw: Any) -> bool:
+        if to.startswith("ann@"):
+            raise OSError("relay closed")
+        return await told(to, **kw)
+
+    monkeypatch.setattr(mod.invite_mail, "send_request", request)
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann", "bea"])
+    assert [m["to"] for m in admins] == ["bea@example.com"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("read_fails", [False, True])
 async def test_a_join_request_stands_when_its_email_cannot_be_sent(
     world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, read_fails: bool
