@@ -80,9 +80,9 @@ export function keptInviteLink(who: Keeper): InviteLink | null {
     return null;
   }
   if (kept.org !== who.org) return null;
-  const now = { ...kept, keeper: who };
-  keep(now);
-  return now;
+  const rekept = { ...kept, keeper: who };
+  keep(rekept);
+  return rekept;
 }
 
 /** Forget `secret`'s link, and not one opened since; with a held link, also the older one
