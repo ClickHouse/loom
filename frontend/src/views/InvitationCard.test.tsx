@@ -269,6 +269,9 @@ describe("InvitationCard", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled());
       expect(screen.queryByText(/used/)).toBeNull();
       expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")?.secret).toBe("other");
+      // The accepted link's namespace is not switched to under the link now on screen.
+      expect(useStore.getState().identity?.namespace).toBe("home");
+      expect(getSavedNamespace()).toBeNull();
     } finally {
       history.replaceState(null, "", "/");
     }
@@ -382,6 +385,15 @@ describe("InvitationCard", () => {
     expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("Sign in to dev to accept it.");
     expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+  });
+
+  it("names another org in a name's shape however it is spelled", () => {
+    useStore.setState({ identity: { org: "acme", namespace: "home", agent: "loom-ui" } });
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org: "Acme_Labs.io", namespace: "alerts" }));
+    render(<InvitationCard />);
+    expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent(
+      "Sign in to Acme_Labs.io to accept it.",
+    );
   });
 
   it("shows nothing without an invitation", () => {

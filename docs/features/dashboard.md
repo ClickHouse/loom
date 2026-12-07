@@ -166,7 +166,8 @@ email, or a service account `sa:<name>`. A collection's **Share** also takes a g
 namespace and holds no live grant is refused. An email is granted at once only when it
 is verified for an account; any other email gets an
 [invitation](namespaces-and-sharing.md#membership-and-grants). The add shows its link to
-copy. When the server sends mail, it emails only an address an account of the org signs
+copy, and keeps each link it made shown through later adds until the dialog closes or the
+invitation is cancelled: Loom keeps only its hash. When the server sends mail, it emails only an address an account of the org signs
 in with: the link to a password account's, and a notice to a person granted by a
 verified email. The members dialog and a repository's Access tab list each open
 invitation under **Invited**, with who made it and **Cancel**, until it is accepted,

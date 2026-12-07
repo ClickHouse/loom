@@ -141,3 +141,22 @@ it("takes the link down once its invitation is cancelled from the list", async (
   await user.click(await screen.findByRole("button", { name: "Cancel the invitation to pat@example.com" }));
   await waitFor(() => expect(screen.queryByText(/No account in this org has verified/)).toBeNull());
 });
+
+it("keeps an earlier link on screen through another invitation and a grant", async () => {
+  vi.mocked(invites.invite)
+    .mockResolvedValueOnce(invited)
+    .mockResolvedValueOnce({ ...invited, invite_id: "def" })
+    .mockResolvedValueOnce({ ...invited, outcome: "granted", subject: "robin", invite_id: "", expires_at: null });
+  const user = userEvent.setup();
+  render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
+  const field = await screen.findByRole("textbox", { name: "Login handle or email of the reader to add" });
+  await waitFor(() => expect(field).toBeEnabled());
+  await user.type(field, "pat@example.com{Enter}");
+  await screen.findByText(/verified pat@example\.com/);
+  await user.type(field, "sam@example.com{Enter}");
+  await screen.findByText(/verified sam@example\.com/);
+  await user.type(field, "Robin{Enter}");
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^robin is now a /), "ok"));
+  expect(screen.getByText(/verified pat@example\.com/)).toBeInTheDocument();
+  expect(screen.getByText(/verified sam@example\.com/)).toBeInTheDocument();
+});

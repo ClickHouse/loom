@@ -107,6 +107,23 @@ describe("MembersDialog invites a person", () => {
     await waitFor(() => expect(screen.queryByText(/send them this link/)).toBeNull());
   });
 
+  it("keeps every link made on screen through another invitation and a grant", async () => {
+    vi.mocked(invites.invite)
+      .mockResolvedValueOnce(invited)
+      .mockResolvedValueOnce({ ...invited, invite_id: "def", emailed: false })
+      .mockResolvedValueOnce({ ...granted, subject: "robin" });
+    const user = userEvent.setup();
+    await add("pat@example.com");
+    await screen.findByText(/Emailed an invitation to pat@example\.com/);
+    const field = screen.getByRole("textbox", { name: /member to add/ });
+    await user.type(field, "sam@example.com{Enter}");
+    await screen.findByText(/verified sam@example\.com/);
+    await user.type(field, "robin{Enter}");
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Added robin as writer", "ok"));
+    expect(screen.getByText(/Emailed an invitation to pat@example\.com/)).toBeInTheDocument();
+    expect(screen.getByText(/verified sam@example\.com/)).toBeInTheDocument();
+  });
+
   it("grants an account's handle at once, under the subject the server names", async () => {
     vi.mocked(invites.invite).mockResolvedValue({ ...granted, subject: "robin" });
     await add("Robin");

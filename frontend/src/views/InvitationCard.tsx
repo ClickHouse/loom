@@ -11,6 +11,9 @@ import { isCollectionName, isReferenceKind, NAMESPACE_NAME } from "../lib/namesp
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
+// Letters, digits, `.`, `_` and `-`, up to 128: an org as people name one, never a sentence.
+const ORG_WORD = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
 function stashed(): InviteLink | null {
   // An address opened signed in, or after a password sign-in, still carries it.
   return takeInviteLink() ?? keptInviteLink();
@@ -30,6 +33,9 @@ export function InvitationCard() {
   // Links with an accept in flight, read before a render: a second press of Accept sends
   // nothing, since the server answers it before the first's grant is in place.
   const inFlight = useRef(new Set<string>());
+  // The link on screen now, read after an accept's answer: one pasted meanwhile keeps the page.
+  const shown = useRef(link);
+  shown.current = link;
   const identity = useStore((s) => s.identity);
   const setIdentity = useStore((s) => s.setIdentity);
   const navigate = useStore((s) => s.navigate);
@@ -52,9 +58,11 @@ export function InvitationCard() {
   const shownError = error?.secret === link.secret ? error.text : null;
   // A link to another org is accepted only signed in there: the server refuses it here.
   const elsewhere = Boolean(identity && identity.org !== link.org);
-  // Printed before the server reads the link, which anyone can make up, so only a value in the
-  // shape the server gives names is, as in the invitation email: the link still opens.
-  const [namespace, org] = [link.namespace, link.org].map((v) => (NAMESPACE_NAME.test(v) ? v : null));
+  // Printed before the server reads the link, which anyone can make up, so only a value in a
+  // name's shape is, never free text: a namespace in the shape the server gives names, as in
+  // the invitation email, and an org, which has no such shape, as one word. The link still opens.
+  const namespace = NAMESPACE_NAME.test(link.namespace) ? link.namespace : null;
+  const org = ORG_WORD.test(link.org) ? link.org : null;
   const close = () => {
     drop(link.secret);
     setLink(null);
@@ -67,10 +75,12 @@ export function InvitationCard() {
     setError(null);
     try {
       const out = await acceptInvite(current, current.secret);
+      const onScreen = shown.current?.secret === current.secret;
       drop(current.secret);
-      setLink((shown) => (shown?.secret === current.secret ? null : shown));
+      setLink((s) => (s?.secret === current.secret ? null : s));
       toast(`Joined ${out.namespace} as ${out.role}`, "ok");
       invalidateShared("mine:");
+      if (!onScreen) return;
       // A collection, repository or tracker opens where a notice links it; any other becomes the
       // namespace in use and the saved pick (a tracker is in use for its board, never saved).
       if (isCollectionName(out.namespace)) navigate("knowledge", { query: { collection: out.namespace } });

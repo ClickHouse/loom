@@ -244,9 +244,10 @@ export function MembersDialog({
   const [cut, setCut] = useState(false);
   const [adding, setAdding] = useState(startAdding);
   const [newSubject, setNewSubject] = useState("");
-  // The invitation an add just made, with its link to copy, shown only on the namespace
-  // it was made for (`key`).
-  const [sent, setSent] = useState<{ key: string; email: string; result: InviteResult } | null>(null);
+  // The invitations adds made, newest first, each with its link to copy (Loom keeps only its
+  // hash, so a link taken off the screen is gone), shown only on the namespace it was made
+  // for (`key`).
+  const [sent, setSent] = useState<{ key: string; email: string; result: InviteResult }[]>([]);
   // Invitations made here; a change reads the open ones again.
   const [invited, setInvited] = useState(0);
   // A code index has no writer role, so its default must be one the select offers.
@@ -339,7 +340,7 @@ export function MembersDialog({
         const out = await invite({ org, namespace }, subj, newRole);
         if (out.outcome === "invited") {
           // The link stays on screen to copy, and the add field open for the next person.
-          setSent({ key: rowsKey, email: subj, result: out });
+          setSent((s) => [{ key: rowsKey, email: subj, result: out }, ...s]);
           setInvited((n) => n + 1);
           setNewSubject("");
           return;
@@ -350,7 +351,6 @@ export function MembersDialog({
         await createGrant({ org, namespace }, subj, newRole);
         toast(`Added ${subjectLabel(subj, org)} as ${newRole}`, "ok");
       }
-      setSent(null);
       setNewSubject("");
       setNewRole(defaultRole);
       setAdding(false);
@@ -490,7 +490,7 @@ export function MembersDialog({
           // The next open, if the caller keeps the dialog mounted, starts where this one did.
           setAdding(startAdding);
           setErr(null);
-          setSent(null);
+          setSent([]);
         }
         onOpenChange(v);
       }}
@@ -535,7 +535,7 @@ export function MembersDialog({
             scope={{ org, namespace }}
             version={invited}
             onJoined={load}
-            onClosed={(inviteId) => setSent((s) => (s?.result.invite_id === inviteId ? null : s))}
+            onClosed={(inviteId) => setSent((s) => s.filter((x) => x.result.invite_id !== inviteId))}
           />
         )}
         {pendingRows.length > 0 && (
@@ -758,7 +758,16 @@ export function MembersDialog({
           </div>
           <p className="text-xs text-text-muted">{roles.find((r) => r.value === newRole)?.desc}</p>
           <SubjectHelp id={ADD_HELP_ID} collection={isCollection} />
-          {sent?.key === rowsKey && <InviteSent email={sent.email} result={sent.result} />}
+        </div>
+      )}
+      {/* Outside the add field, which a grant closes: an earlier link stays to copy. */}
+      {canManage && sent.some((x) => x.key === rowsKey) && (
+        <div className="mt-4 space-y-2">
+          {sent
+            .filter((x) => x.key === rowsKey)
+            .map((x) => (
+              <InviteSent key={x.result.invite_id} email={x.email} result={x.result} />
+            ))}
         </div>
       )}
 
@@ -782,7 +791,7 @@ export function MembersDialog({
                   setAdding(false);
                   setNewSubject("");
                   setErr(null);
-                  setSent(null);
+                  setSent([]);
                 }}
               >
                 Cancel

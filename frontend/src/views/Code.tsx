@@ -3045,9 +3045,10 @@ export function AccessTab({
   // grants.list refused the caller (a viewer read): not a reader, so not a maintainer.
   const [refused, setRefused] = useState(false);
   const [subject, setSubject] = useState("");
-  // The invitation an add just made, with its link to copy; and how many, which reads the
-  // open invitations again.
-  const [sent, setSent] = useState<{ email: string; result: InviteResult } | null>(null);
+  // The invitations adds made, newest first, each with its link to copy (Loom keeps only its
+  // hash, so a link taken off the screen is gone); and how many, which reads the open
+  // invitations again.
+  const [sent, setSent] = useState<{ email: string; result: InviteResult }[]>([]);
   const [invited, setInvited] = useState(0);
   const [role, setRole] = useState<GrantRole>("viewer");
   const [busy, setBusy] = useState<string | null>(null);
@@ -3201,7 +3202,7 @@ export function AccessTab({
       if (isPersonSpelling(s)) {
         const out = await invite(id, s, role);
         if (out.outcome === "invited") {
-          setSent({ email: s, result: out });
+          setSent((x) => [{ email: s, result: out }, ...x]);
           setInvited((n) => n + 1);
           setSubject("");
           return;
@@ -3210,7 +3211,6 @@ export function AccessTab({
         if (out.emailed) told = ", and was emailed";
       } else await createGrant(id, s, role);
       toast(`${granted} is now a ${roleWord(role)}${told}`, "ok");
-      setSent(null);
       setSubject("");
       load();
     } catch (err) {
@@ -3613,11 +3613,11 @@ export function AccessTab({
                   Adding someone by name works under every rule. Agents read with a token that names this repository.
                 </p>
               </div>
-              {sent && (
-                <div className="basis-full">
-                  <InviteSent email={sent.email} result={sent.result} />
+              {sent.map((x) => (
+                <div key={x.result.invite_id} className="basis-full">
+                  <InviteSent email={x.email} result={x.result} />
                 </div>
-              )}
+              ))}
             </form>
           )}
           {canManage && (
@@ -3625,7 +3625,7 @@ export function AccessTab({
               scope={id}
               version={invited}
               onJoined={() => load()}
-              onClosed={(inviteId) => setSent((s) => (s?.result.invite_id === inviteId ? null : s))}
+              onClosed={(inviteId) => setSent((s) => s.filter((x) => x.result.invite_id !== inviteId))}
             />
           )}
         </section>
