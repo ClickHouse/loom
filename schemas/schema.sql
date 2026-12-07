@@ -4108,6 +4108,7 @@ CREATE TABLE IF NOT EXISTS loom.read_receipts
     `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
+    `consumer` LowCardinality(String) DEFAULT '',
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')
 )

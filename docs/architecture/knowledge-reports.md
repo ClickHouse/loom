@@ -468,7 +468,7 @@ older build serves a reference's revision without its kind, key and agent, its n
 write of that report drops the three and keeps the revision's digits, which then read as
 a worded resolution, and its erasure of the maintainer who wrote the report's reason
 clears that revision
-([rolling upgrades](rolling-upgrades.md#the-rules), rule 120).
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 121).
 
 ## Dashboard
 

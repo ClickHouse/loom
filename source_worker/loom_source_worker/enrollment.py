@@ -1,4 +1,6 @@
-"""Attest an operator-provisioned connection to Loom without exposing its credential."""
+"""Attest a connection to Loom without exposing its credential, and verify the grants
+of the enrollment family: an enrollment, and the start and finish of a person's own
+authorization."""
 
 from __future__ import annotations
 
@@ -6,14 +8,17 @@ import asyncio
 import hashlib
 import json
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Literal, NamedTuple, Protocol
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
+from typing import Annotated, Literal, NamedTuple, Protocol
 from uuid import UUID
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from pydantic import AfterValidator, StringConstraints
 
+from ._syntax import visible_ascii
 from .protocol import (
     ISSUER_CLOCK_LEAD_SECONDS,
     MAX_GRANT_SECONDS,
@@ -54,13 +59,35 @@ class EnrollmentBinding(Wire):
         )
 
 
-class _GrantClaims(Wire):
+class _Claims(Wire):
+    """What every grant of the enrollment family carries."""
+
     iss: Principal
     aud: str
     iat: int
     exp: int
-    operation: Literal["enroll"]
     binding: EnrollmentBinding
+
+
+class _GrantClaims(_Claims):
+    operation: Literal["enroll"]
+
+
+def _state(value: str) -> str:
+    if not visible_ascii(value, 512):
+        raise ValueError("invalid state")
+    return value
+
+
+class _StartClaims(_Claims):
+    operation: Literal["authorize_start"]
+    state: Annotated[str, AfterValidator(_state)]
+
+
+class _FinishClaims(_Claims):
+    operation: Literal["authorize_finish"]
+    code: Annotated[str, StringConstraints(min_length=1, max_length=2048, pattern=r"^[ -~]+$")]
+    key_id: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
 
 
 class EnrollmentGrant(NamedTuple):
@@ -69,6 +96,23 @@ class EnrollmentGrant(NamedTuple):
     binding: EnrollmentBinding
     issued_at: int
     expires_at: int
+
+
+AuthorizationOperation = Literal["authorize_start", "authorize_finish"]
+
+
+@dataclass(frozen=True, repr=False)
+class AuthorizationGrant:
+    """A verified grant that starts or finishes a person's authorization. It has no
+    repr: a finish grant holds the code."""
+
+    binding: EnrollmentBinding
+    expires_at: int
+    # Of a start grant: Loom's state, sent to the authorization server as it is.
+    state: str = ""
+    # Of a finish grant: the code, and the id of the state key the start answered.
+    code: str = ""
+    key_id: str = ""
 
 
 class EnrollmentBackend(Protocol):
@@ -89,9 +133,13 @@ def enrollment_audience(worker_id: UUID) -> str:
     return f"{worker_audience(worker_id)}:enrollment"
 
 
-def verify_enrollment_grant(
-    token: str, *, issuer: str, worker_id: UUID, key: Ed25519PublicKey
-) -> EnrollmentGrant:
+def _verified[Claims: _Claims](
+    token: str, model: type[Claims], *, issuer: str, worker_id: UUID, key: Ed25519PublicKey
+) -> Claims:
+    """The claims of one grant of the enrollment family: exactly the model's, signed by
+    the pinned issuer for this worker's enrollment audience and alive at most
+    `MAX_GRANT_SECONDS`. A grant of another operation of the family has other claims and
+    is refused."""
     if not token or not token.isascii() or len(token) > MAX_ENROLLMENT_TOKEN_BYTES:
         raise ReadGrantRefused("invalid enrollment grant")
     try:
@@ -102,12 +150,12 @@ def verify_enrollment_grant(
             issuer=issuer,
             audience=enrollment_audience(worker_id),
             options={
-                "require": ["iss", "aud", "iat", "exp", "operation", "binding"],
+                "require": list(model.model_fields),
                 "strict_aud": True,
                 "verify_iat": False,
             },
         )
-        claims = _GrantClaims.model_validate_json(json.dumps(payload))
+        claims = model.model_validate_json(json.dumps(payload))
         binding = claims.binding
         if (
             not 1 <= claims.exp - claims.iat <= MAX_GRANT_SECONDS
@@ -120,7 +168,37 @@ def verify_enrollment_grant(
             raise ReadGrantRefused("invalid enrollment grant")
     except (jwt.PyJWTError, ValueError, OverflowError, TypeError, RecursionError):
         raise ReadGrantRefused("invalid enrollment grant") from None
-    return EnrollmentGrant(binding, claims.iat, claims.exp)
+    return claims
+
+
+def verify_enrollment_grant(
+    token: str, *, issuer: str, worker_id: UUID, key: Ed25519PublicKey
+) -> EnrollmentGrant:
+    claims = _verified(token, _GrantClaims, issuer=issuer, worker_id=worker_id, key=key)
+    return EnrollmentGrant(claims.binding, claims.iat, claims.exp)
+
+
+def verify_authorization_grant(
+    token: str,
+    operation: AuthorizationOperation,
+    *,
+    issuer: str,
+    worker_id: UUID,
+    key: Ed25519PublicKey,
+) -> AuthorizationGrant:
+    """A grant for `operation` alone, which starts or finishes a person's authorization.
+    The connection it names is new, so its generation is 1."""
+    if operation == "authorize_start":
+        start = _verified(token, _StartClaims, issuer=issuer, worker_id=worker_id, key=key)
+        grant = AuthorizationGrant(start.binding, start.exp, state=start.state)
+    else:
+        finish = _verified(token, _FinishClaims, issuer=issuer, worker_id=worker_id, key=key)
+        grant = AuthorizationGrant(
+            finish.binding, finish.exp, code=finish.code, key_id=finish.key_id
+        )
+    if grant.binding.generation != 1:
+        raise ReadGrantRefused("invalid enrollment grant")
+    return grant
 
 
 class EnrollmentService:
@@ -157,11 +235,18 @@ class EnrollmentService:
             )
         except ReadGrantRefused:
             raise ReadFailure("denied") from None
+        with self.slot():
+            yield grant
+
+    @contextmanager
+    def slot(self) -> Iterator[None]:
+        """Hold one enrollment slot. A person's authorization, the same rare setup step,
+        takes its slots here too."""
         if self._active >= ENROLLMENT_CONCURRENT:
             raise ReadFailure("overloaded")
         self._active += 1
         try:
-            yield grant
+            yield
         finally:
             self._active -= 1
 
