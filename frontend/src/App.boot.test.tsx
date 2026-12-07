@@ -666,6 +666,21 @@ describe("a link's namespace", () => {
     expect(useStore.getState()).toMatchObject({ identity: { namespace: "group-c-shared" }, deniedNamespace: null });
   });
 
+  it.each([
+    ["opens it when namespace.get finds it", { found: true, active: true, kind: "memory" }, "group-b-shared"],
+    ["passes over it when namespace.get does not", { found: false }, NS],
+  ])("on the bare root, a platform admin's saved pick no claim or grant reaches: %s", async (_why, answer, landed) => {
+    localStorage.setItem("loom_namespace_v1", "group-b-shared");
+    serve(MINE, ["PLATFORM_ADMIN"], { "group-b-shared": answer });
+    render(<App />);
+    await until(() => useStore.getState().identity !== null && calls.some((c) => c.path === "namespace.get"));
+    expect(useStore.getState()).toMatchObject({
+      identity: { namespace: landed },
+      view: "memories",
+      deniedNamespace: null,
+    });
+  });
+
   it("lands a platform admin's bare link to a repository on Repositories, from namespace.get's kind", async () => {
     window.history.replaceState(null, "", "/?namespace=code-x");
     serve(MINE, ["PLATFORM_ADMIN"], { "code-x": { found: true, active: true, kind: "code", visibility: "private" } });

@@ -46,7 +46,7 @@ describe("NamespaceNoAccess", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  it("tells a platform admin to check the name, as its role reaches all but a restricted namespace, and passes axe", async () => {
+  it("tells a platform admin to check the name, as its role reaches all but a restricted namespace that is not a repository, and passes axe", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] } });
     const { container } = render(<NamespaceNoAccess namespace="group-b-shared" />);
     expect(
@@ -54,7 +54,7 @@ describe("NamespaceNoAccess", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Check the name: your platform admin role reaches every namespace except a restricted one that is not a repository, which needs a grant and a token that names it. Until then you can keep working in team.",
+        "Check the name. A restricted namespace other than a repository also needs a grant and a token that names it. You can keep working in team.",
       ),
     ).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);

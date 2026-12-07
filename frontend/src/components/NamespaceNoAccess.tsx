@@ -20,12 +20,14 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
   // refuses, such as a restricted one that is not a repository (App's boot).
   const platform = useStore((s) => hasPlatformAdminClaim(s.whoami));
 
+  // Only the platform admin's page has nothing to wait for.
+  const waiting = unchecked || pending || !platform;
   const why = unchecked
     ? "Loom could not read your memberships just now."
     : pending
       ? "It opens once one of its admins approves your request."
       : platform
-        ? "Check the name: your platform admin role reaches every namespace except a restricted one that is not a repository, which needs a grant and a token that names it."
+        ? "Check the name. A restricted namespace other than a repository also needs a grant and a token that names it."
         : "Ask one of its admins for a grant, or join a public namespace from the namespace picker.";
   return (
     <PageContainer>
@@ -41,7 +43,7 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
                 ? "Loom finds no namespace by this name that your role reaches"
                 : "Your account cannot read this namespace"
         }
-        description={current ? `${why} Until then you can keep working in ${current}.` : why}
+        description={current ? `${why} ${waiting ? "Until then you" : "You"} can keep working in ${current}.` : why}
         action={
           unchecked || (identity && current)
             ? undefined

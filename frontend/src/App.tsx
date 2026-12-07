@@ -494,19 +494,22 @@ export default function App() {
         // link opens, behind a page that says so (`ViewSwitch`). Every address the app writes
         // names its namespace, so a reload is a link too: when the membership read failed, the
         // saved pick still opens (the server answers every read), and any other link's page
-        // says its access could not be checked. A platform admin's link to a namespace no
-        // claim or active grant opens, a pending request's included, opens when namespace.get
-        // finds it live and serves it (never a restricted one other than a repository), with its
-        // kind as a token row.
+        // says its access could not be checked. For a platform admin, the link's namespace, or
+        // with no link the saved pick (one picked from such a row), that no claim or active
+        // grant opens, a pending request's included, opens when namespace.get finds it live
+        // and serves it (never a restricted one other than a repository), with its kind as a
+        // token row.
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
-        if (linked !== null && !readable && known && hasPlatformAdminClaim(w)) {
+        const reached = linked ?? (isCollectionName(saved) ? null : saved);
+        if (reached && known && hasPlatformAdminClaim(w) && !canReadNamespace(reached, claims, known)) {
           try {
-            const row = await platformReachRow(effectiveOrg, linked);
+            const row = await platformReachRow(effectiveOrg, reached);
             if (row) useStore.getState().addReachedNamespace(row);
-            readable = row !== null;
+            if (linked !== null) readable = row !== null;
           } catch {
-            readable = true; // fail-quiet: the server answers each read
+            // fail-quiet: the server answers each read of a link; a saved pick waits for a row
+            if (linked !== null) readable = true;
           }
           mine = useStore.getState().myNamespaces ?? mine;
         }
