@@ -254,7 +254,8 @@ values are tried in this order:
     place a line because rows of a file the request reads may not be the running parser's
     (below);
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
-    side and the commit the index rows are at;
+    side and the commit the index rows are at, and whose lines are not placed there
+    (below);
   - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
     the ingest reads for its symbols and does not refuse;
   - `symbols:index_error:<n>` for changed source files, or files in no language, whose
@@ -363,10 +364,13 @@ head (at the merge commit when the ingest builds a merged PR's brief, before it 
 the head). A merged PR's brief sends it the diff reversed, whose old side is the merge
 commit, so its lines fall on the functions the PR changed or added there; an open PR's
 brief sends the diff as written, whose old side is its base. A changed source file that
-differs between that old side and the commit the rows are at is `drifted`: its line
-numbers land on other code, so the brief reads the file as unread and translates no
-line. One `git diff --name-only` on the mirror finds them, and a failed read keeps the
-brief unstored. A diff the caller sends (`pr_diff`) may name a base the mirror does not
+differs between that old side and the commit the rows are at has its line numbers on
+other code there. One `git diff --name-only` on the mirror finds them, and a failed read
+keeps the brief unstored. A merged PR's such file has its diff's lines placed at the
+rows' commit, from one `git diff -U0` of the file between the merge commit and that
+commit, when that change rewrote none of the PR's lines and inserted none between two of
+them. Any other such file is `drifted`: the brief reads it as unread and places no
+line. A diff the caller sends (`pr_diff`) may name a base the mirror does not
 hold, so its drift is read off the blobs it names: a file is drifted when the old blob
 its `index` line names is not the file at the path its lines are placed on (its new
 path; its old one for a file the diff deletes) at the commit the rows are at (one `git

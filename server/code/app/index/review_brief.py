@@ -71,6 +71,7 @@ from server.code.domain.anchor import bare_name, mentions
 from server.code.domain.index.coverage_claim import COVERED_BY, PR_COOCCURRENCE
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
 from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
+from server.code.domain.lines_since import Hunk, placed
 from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ logger = logging.getLogger(__name__)
 # builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
 # a brief of this version by its own rules, so a new cause ships its reading there first
 # (rolling-upgrades rule 103).
-PAYLOAD_VERSION = 6
+PAYLOAD_VERSION = 7
 
 SECTION_ORDER: tuple[str, ...] = (
     "paths",
@@ -466,6 +467,72 @@ def reversed_diff(diff: str) -> str:
         else:
             out.append(line)
     return "\n".join(out + block["+"] + block["-"])
+
+
+def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[str]]:
+    """(`diff` with the old side of each hunk of a file in `since` moved to where its
+    lines are at a later commit, the files of `since` that cannot be placed so). `since`
+    holds a file's `-U0` hunks from the diff's old side to that later commit. A hunk
+    is placed when the later commit changed none of its old lines and inserted no line
+    between two of them; a file with a hunk that is not keeps its line numbers. Other
+    files pass unchanged."""
+    out: list[str] = []
+    moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
+    unplaced: set[str] = set()
+    old = path = ""
+    cur = _Cursor()
+    for line in diff.split("\n"):
+        out.append(line)
+        if cur.in_hunk() and _hunk_line(cur, line):
+            continue
+        _between_hunks(cur, line)
+        m = _HUNK_HEADER.match(line)
+        if line.startswith("diff "):
+            old = path = ""
+        elif line.startswith("--- "):
+            old = line
+        elif line.startswith("+++ "):
+            path = _side_path(line, "b/") or _side_path(old, "a/")
+        elif m and path in since:
+            start = _moved(since[path], int(m.group(1)), int(m.group(2) or 1))
+            if start is None:
+                unplaced.add(path)
+                continue
+            old_len = f",{m.group(2)}" if m.group(2) is not None else ""
+            new_len = f",{m.group(4)}" if m.group(4) is not None else ""
+            header = f"@@ -{start}{old_len} +{m.group(3)}{new_len} @@{m.group(5)}"
+            moved.append((len(out) - 1, path, header))
+    # a file is placed whole or not at all
+    for i, p, header in moved:
+        if p not in unplaced:
+            out[i] = header
+    return "\n".join(out), unplaced
+
+
+def _moved(since: list[Hunk], start: int, count: int) -> int | None:
+    """Where old line `start` of a hunk of `count` old lines (none: lines inserted after
+    line `start`) is at the later commit; None when a hunk of `since` changed one of
+    those lines or inserted lines between two of them."""
+    last = max(start + count - 1, start)
+    for h in since:
+        if h.old_len == 0:
+            if start <= h.old_start < start + count - 1:
+                return None
+        elif h.old_start <= last and start < h.old_start + h.old_len:
+            return None
+    return placed(since, start).line
+
+
+def placed_runs(
+    runs: dict[str, list[tuple[int, int]]], since: dict[str, list[Hunk]]
+) -> dict[str, list[tuple[int, int]]]:
+    """`DiffFacts.added` with the runs of each file in `since` moved as
+    `placed_old_side` moves its hunks: a run lies inside a placed hunk, so both its ends
+    move by the same lines."""
+    return {
+        p: [(placed(since[p], a).line, placed(since[p], b).line) for a, b in r] if p in since else r
+        for p, r in runs.items()
+    }
 
 
 def _setting_names(body: str, *, marker: str, path: str) -> list[tuple[str, str]]:
@@ -1188,6 +1255,9 @@ class BriefInputs:
     # them that raised (`failure_cause`)
     drifted: tuple[str, ...] = ()
     drift_failed: str = ""
+    # The files that differ between those two commits whose diff lines are placed at the
+    # rows' commit instead, each with its `-U0` hunks between them (`placed_old_side`)
+    since: dict[str, list[Hunk]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -1251,6 +1321,8 @@ __all__ = [
     "has_check",
     "names_in",
     "parse_diff",
+    "placed_old_side",
+    "placed_runs",
     "rationale_section",
     "refused",
     "reversed_diff",

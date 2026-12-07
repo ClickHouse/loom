@@ -2561,6 +2561,7 @@ async def test_a_file_that_changed_after_the_prs_old_side_is_drifted(
     ) -> tuple[Any, bool, list[Any]]:
         run, seen = _mirror(_SHIFT_DIFF, moved)
         monkeypatch.setattr(gitrepo, "run", run)
+        monkeypatch.setattr(gitrepo, "file_hunk_headers", _gone_since)
         repo = _HeadlessRepo() if headless else _ShiftRepo()
         common: dict[str, Any] = {
             "git_dir": "/mirror",
@@ -2597,6 +2598,95 @@ async def test_a_file_that_changed_after_the_prs_old_side_is_drifted(
         (verdict, stored, seen), _ = await build(None, rows_at="m" * 40)
         assert (verdict, stored) == (("covered_no_gaps", []), True)
         assert not [a for a in seen if "--name-only" in a]
+
+
+async def _gone_since(*a: Any, **kw: Any) -> tuple[list[str], bool]:
+    """The mirror's `-U0` read of a file the head no longer holds at its path."""
+    from server.code.app.index import gitrepo
+
+    raise gitrepo.GitError("fatal: path does not exist")
+
+
+class _MovedShiftRepo(_ShiftRepo):
+    """`_ShiftRepo` at a head five lines past the merge commit's line 11, inside the class
+    and above `g` and `k`."""
+
+    async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [
+            _fn("c-shift", _SHIFT, "DB::Shift", 11, 35, "scip", "class"),
+            _fn("s-g", _SHIFT, "DB::Shift::g", 17, 21),
+            _fn("s-k", _SHIFT, "DB::Shift::k", 26, 29, signature="(int step)"),
+            _fn("s-t", _SHIFT_TEST, "test_shift.test::test_k", 1, 3),
+        ]
+
+
+@pytest.mark.parametrize(
+    ("since", "placed"),
+    [
+        # five lines inserted after the merge commit's line 11
+        (["@@ -11,0 +12,5 @@"], True),
+        # and one more inside the PR's ten added lines: that hunk is not placed
+        (["@@ -4,0 +5 @@", "@@ -11,0 +13,5 @@"], False),
+        # the PR's changed line rewritten since
+        (["@@ -11,0 +12,5 @@", "@@ -23 +28 @@"], False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_merged_brief_places_its_lines_at_a_head_that_moved_them(
+    monkeypatch: pytest.MonkeyPatch, since: list[str], placed: bool
+) -> None:
+    """A merged PR's file that changed between the merge commit and the head the rows
+    are at has its diff's lines placed at the head when the head changed none of the
+    PR's lines and inserted none between them: the change lands on `k` five lines lower,
+    and the brief settles. When one cannot be placed the file stays drifted."""
+    from server.code.app.index import gitrepo
+
+    run, _ = _mirror(_SHIFT_DIFF, [_SHIFT])
+    monkeypatch.setattr(gitrepo, "run", run)
+
+    async def headers(*a: Any, **kw: Any) -> tuple[list[str], bool]:
+        return since, False
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", headers)
+    repo = _MovedShiftRepo()
+    payload = await review_brief_build.build_for_merge(
+        repo,
+        ORG,
+        NS,
+        git_dir="/mirror",
+        pr_number=7,
+        title="t",
+        merge_sha="m" * 40,
+        parent_sha=PARENT,
+        changed_paths=[_SHIFT],
+        call=_WiringCalls(covered=True, repo=repo),
+    )
+    sym = payload["sections"]["symbols"]
+    verdict = rb.brief_verdict({**payload["sections"], "rationale": {"verdict": "none"}})
+    if placed:
+        assert [r["qualified_name"] for r in sym["rows"]] == ["DB::Shift::k"]
+        assert verdict == ("covered_no_gaps", [])
+    else:
+        assert verdict[0] == "unsettled" and "symbols:drifted:1" in verdict[1]
+
+
+def test_placed_old_side_moves_whole_files_only() -> None:
+    """A file's hunks move together or not at all; a file with no hunks since, or one
+    the later commit has no change to, passes unchanged."""
+    from server.code.domain.lines_since import Hunk
+
+    diff = (
+        "--- a/a.py\n+++ b/a.py\n@@ -3,2 +3 @@ f\n-x\n-y\n+z\n"
+        "@@ -20 +19,0 @@\n-w\n"
+        "--- a/b.py\n+++ b/b.py\n@@ -5 +5 @@\n-p\n+q\n"
+    )
+    out, unplaced = rb.placed_old_side(diff, {"a.py": [Hunk(1, 0, 2, 4)]})
+    assert unplaced == set()
+    assert out.split("\n")[2] == "@@ -7,2 +3 @@ f" and out.split("\n")[6] == "@@ -24 +19,0 @@"
+    assert out.split("\n")[-4] == "@@ -5 +5 @@"
+    # line 20 rewritten since: neither of a.py's hunks moves
+    out, unplaced = rb.placed_old_side(diff, {"a.py": [Hunk(1, 0, 2, 4), Hunk(20, 1, 24, 1)]})
+    assert unplaced == {"a.py"} and out == diff
 
 
 @pytest.mark.asyncio
