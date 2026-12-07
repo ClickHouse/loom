@@ -458,6 +458,12 @@ async def test_the_mining_switch_alone_does_not_register_a_crawl_source_again(
     def opened(*_a: Any) -> str:
         raise AssertionError("the credential opened for a switch that changes nothing")
 
+    states: list[Any] = []
+
+    async def write_state(*args: Any, **_k: Any) -> None:
+        states.append(args)
+
+    monkeypatch.setattr(crawl_sources.store, "write_state", write_state)
     monkeypatch.setattr(crawl_sources, "_draft", draft)
     monkeypatch.setattr(crawl_sources.crawl_authority, "validate_indexed", nothing)
     monkeypatch.setattr(crawl_sources.crawl_authority, "open_credential", opened)
@@ -471,4 +477,4 @@ async def test_the_mining_switch_alone_does_not_register_a_crawl_source_again(
     # The operator is proven first: a caller who is not one learns nothing of the source.
     assert detail["code"] == ("BAD_CONFIG" if operator else "CREDENTIAL_REFUSED")
     assert ("crawl_options" in detail["message"]) is operator
-    assert world["inserted"] == [] and world["state"] == []
+    assert world["inserted"] == [] and states == []

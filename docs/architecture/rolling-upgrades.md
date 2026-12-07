@@ -1875,8 +1875,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      not know the field. On the two ops it names it in `ignored_args` and applies the
      rest of the call: an add registers a source that mines, and an update changes
      only the items or `include` it names (the field alone is refused: `BAD_CONFIG`,
-     or `BAD_KIND` on a `recording` source). It lists and inspects the source without
-     the value. Its sync pass
+     or `BAD_KIND` on a `recording` source; on a source of the `crawl` credential mode
+     N-1 applies it as an update that names nothing, which registers the source again,
+     where N refuses it). It lists and inspects the source without the value. Its sync pass
      mines the source's documents whatever the row holds, and a row it writes again
      (an update of the items, a rotation, a removal) loses the key, which reads as on.
      So mining stays off only once every replica runs N: an operator who turned it off
