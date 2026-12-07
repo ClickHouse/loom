@@ -617,6 +617,7 @@ async def test_a_wave_of_free_keys_is_taken_and_released_in_three_statements(mon
     take = AsyncMock()
     monkeypatch.setattr(writes.leases, "take", take)
     monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
+    monkeypatch.setattr(writes.settings, "ch_write_fence_concurrency", 16)
     names = [f"memory_insert/{n}" for n in range(16)]
     async with writes.fenced_many(names, ch=store):
         assert store.held == set(names)
@@ -683,6 +684,7 @@ async def test_a_wave_insert_that_fails_releases_every_wave(monkeypatch, error, 
     store = _SecondWaveFails(error)
     monkeypatch.setattr(writes.leases, "take_free", _take_free)
     monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
+    monkeypatch.setattr(writes.settings, "ch_write_fence_concurrency", 16)
     names = [f"memory_insert/{n}" for n in range(20)]  # a wave of 16, then one of 4
     with pytest.raises(raised):
         async with writes.fenced_many(names, ch=store):
