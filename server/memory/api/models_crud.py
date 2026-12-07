@@ -921,6 +921,9 @@ class MemoryListOutput(BaseModel):
     # The matching rows in the requested order; empty on an `unchanged` poll.
     entries: list[_MemoryListEntry]
     truncated: bool  # true if more entries exist beyond `limit`
+    # Rows this page read from `offset` before the authority dropped any: the next page's
+    # offset is `offset + rows_read`, which `len(entries)` understates when rows were dropped.
+    rows_read: int = 0
     # Total rows matching this scope (ignores `limit`), so callers can show
     # "N of TOTAL". 0 on an `unchanged` poll, which carries no counts.
     total: int = 0
@@ -930,7 +933,8 @@ class MemoryListOutput(BaseModel):
     # The namespace's newest memory version (any
     # agent, any status — every write moves it). Send it back as
     # `known_version` to learn cheaply whether anything changed. "" when the
-    # namespace has no rows or the read did not compute it.
+    # namespace has no rows, the read did not compute it, or a write landed while the
+    # rows were read.
     namespace_version: str = ""
     # True when `known_version` matched: entries, total and today were not
     # read and are their defaults.

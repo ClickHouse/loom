@@ -1,7 +1,8 @@
 """Crawl source handlers: remove and sync_now ask the operator check, a removed or retired
 crawl row keeps no selection, approval or registrant, a listing shows crawl options only
 to an operator, a provider outage answers retryably, an update proves the operator before
-it compares items, and a malformed add, or an operator's malformed update, is a bad config."""
+it compares items, a malformed add, or an operator's malformed update, is a bad config,
+and the mining switch named alone registers nothing again."""
 
 from __future__ import annotations
 
@@ -437,3 +438,43 @@ async def test_malformed_update_options_are_judged_only_for_an_operator(
     detail = caught.value.to_detail()
     assert detail["code"] == ("BAD_CONFIG" if operator else "CREDENTIAL_REFUSED")
     assert ("crawl_options" in detail["message"]) is operator
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operator", [False, True])
+async def test_the_mining_switch_alone_does_not_register_a_crawl_source_again(
+    in_request: None, world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, operator: bool
+) -> None:
+    """A crawl source is never mined, so the switch is no change to it. The update would
+    renew the registration, dropping the approval and the sync state, for nothing."""
+
+    async def draft(*_a: Any) -> None:
+        if not operator:
+            raise crawl_sources.unavailable()
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    def opened(*_a: Any) -> str:
+        raise AssertionError("the credential opened for a switch that changes nothing")
+
+    states: list[Any] = []
+
+    async def write_state(*args: Any, **_k: Any) -> None:
+        states.append(args)
+
+    monkeypatch.setattr(crawl_sources.store, "write_state", write_state)
+    monkeypatch.setattr(crawl_sources, "_draft", draft)
+    monkeypatch.setattr(crawl_sources.crawl_authority, "validate_indexed", nothing)
+    monkeypatch.setattr(crawl_sources.crawl_authority, "open_credential", opened)
+    with pytest.raises(ValidationError) as caught:
+        await sources.handle_knowledge_source_update(
+            KnowledgeSourceUpdateInput(
+                org="org", namespace="team", name="workspace", mine_decisions=False
+            )
+        )
+    detail = caught.value.to_detail()
+    # The operator is proven first: a caller who is not one learns nothing of the source.
+    assert detail["code"] == ("BAD_CONFIG" if operator else "CREDENTIAL_REFUSED")
+    assert ("crawl_options" in detail["message"]) is operator
+    assert world["inserted"] == [] and states == []

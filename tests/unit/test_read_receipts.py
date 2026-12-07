@@ -1475,14 +1475,16 @@ def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
 
 
 class _Selected:
-    """Answers the columns a statement selects of one stored row, as ClickHouse does."""
+    """Answers the columns a statement selects of each stored row, as ClickHouse does."""
 
-    def __init__(self, stored: dict[str, Any]) -> None:
+    def __init__(self, *stored: dict[str, Any]) -> None:
         self.stored = stored
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         selected = set(re.findall(r"\w+", sql.split("FROM")[0]))
-        return [{name: value for name, value in self.stored.items() if name in selected}]
+        return [
+            {name: value for name, value in row.items() if name in selected} for row in self.stored
+        ]
 
 
 @pytest.mark.parametrize("redacted", [False, True])
@@ -1539,6 +1541,118 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
     handler = rr.records_receipts(rr.memory_rows(printed_rows))(for_file.handle_memory_for_file)
     _run(handler, input)
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, "" if redacted else SHA)]
+
+
+def test_a_file_row_behind_its_head_leaves_no_receipt(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres memory authority a lookup serves a row only at its head, and
+    notes the rows it keeps. A row behind its head has no receipt; a served row's receipt
+    names the revision its guidance was built on."""
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app import for_file
+    from server.memory.app.served_reads import printed_rows
+
+    def stored(key: str) -> dict[str, Any]:
+        return {
+            "memory_id": f"id-{key}",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": '"v"',
+            "tags": [],
+            "confidence": 1.0,
+            "pinned": 0,
+            "status_text": "active",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "matched_files": ["src/a.py"],
+            "version": 6,
+            "content_sha256": SHA,
+            "redacted_at": None,
+        }
+
+    head_versions = {"served": 6, "behind": 7}
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {
+            key: {
+                "memory_id": f"id-{key[-1]}",
+                "version": head_versions[key[-1]],
+                "content_sha256": SHA,
+                "status": "conflicted",  # the head's, which the stored row does not say
+                "sensitivity": "normal",
+            }
+            for key in keys
+        }
+
+    monkeypatch.setattr(for_file.pg, "enabled", lambda: True)
+    monkeypatch.setattr(for_file.memory_reads, "guidance_heads", heads)
+    monkeypatch.setattr(
+        for_file, "get_client", lambda: _Selected(stored("served"), stored("behind"))
+    )
+    input = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
+    handler = rr.records_receipts(rr.memory_rows(printed_rows))(for_file.handle_memory_for_file)
+    out = _run(handler, input)
+    assert [(h.memory_key, h.use_guidance.lifecycle.status) for h in out.hits] == [
+        ("served", "conflicted")
+    ]
+    assert _receipts(written) == [_receipt(MEMORY, "n", "served", 6, SHA)]
+
+
+def _fact_hit(key: str, *, version: int) -> Any:
+    """A fact hit as its leg leaves it: its writer, and the hash of the body it read."""
+    hit = _hit(key, version=version)
+    hit._row_identity = ("a", "-", "-")
+    hit._row_content_sha256 = SHA
+    return hit
+
+
+def test_a_search_hit_its_head_no_longer_serves_leaves_no_receipt(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search reads each fact's head before it answers. A hit whose head is deleted, or
+    holds another body at the version the hit served, is left out of the answer, so the
+    revision its leg noted has no receipt. A served hit's receipt names the search document
+    it was read from, with the content hash of the head its guidance was built on: a write
+    that copied the row and left its content alone moved the head past the document, and
+    the hash still names one revision of the content."""
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app.search import guidance
+
+    head_of: dict[str, dict[str, Any]] = {
+        "served": {"version": 7, "content_sha256": SHA},
+        "copied": {"version": 9, "content_sha256": SHA},
+        "deleted": {"version": 8, "content_sha256": SHA, "tombstoned_at": _REDACTED_AT},
+        "rewritten": {"version": 7, "content_sha256": OTHER_SHA},
+    }
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {
+            key: {"status": "active", "source_class": "asserted", "tags": [], "files": []}
+            | head_of[key[-1]]
+            for key in keys
+        }
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hits = [_fact_hit(key, version=7) for key in head_of]
+
+    async def handler(input: MemorySearchInput) -> MemorySearchOutput:
+        for hit in hits:  # the leg that ranked the hit read its document
+            rr.note_memory("n", hit.memory_key, version=7, sha256=SHA)
+        served = await guidance.attach_search_guidance(input, hits)
+        return MemorySearchOutput(results=served, embedding_model="e")
+
+    input = MemorySearchInput(org="o", namespace="n", query="q")
+    out = _run(rr.records_receipts(rr.search_items)(handler), input)
+    assert _receipts(written) == [
+        _receipt(MEMORY, "n", "served", 7, SHA),
+        _receipt(MEMORY, "n", "copied", 7, SHA),
+    ]
+    assert [
+        (h.memory_key, h._guidance_head_version, h._guidance_content_sha256, bool(h.use_guidance))
+        for h in out.results
+    ] == [("served", 7, SHA, True), ("copied", 9, SHA, True)]
 
 
 def test_a_matched_procedure_records_the_stored_revision_of_its_body(

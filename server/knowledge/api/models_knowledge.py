@@ -23,6 +23,7 @@ from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.memory.domain.rerank_names import RerankName
+from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 
@@ -150,6 +151,7 @@ class _SyncedFrom(BaseModel):
 
 
 class _SearchHit(BaseModel):
+    use_guidance: UseGuidance | None = None
     source_uri: str
     chunk_idx: int
     content: str
@@ -347,7 +349,9 @@ class KnowledgeBulkAddInput(BaseModel):
 
     Same per-doc behavior as `knowledge.add`: under the ClickHouse authority no
     supersede; under the Postgres authority a source's earlier chunk versions are retired.
-    Chunking still applies per-doc per the configured policy.
+    With `replace` each entry replaces the document at its `source_uri` under both
+    authorities, as `knowledge.upsert` does, and an entry its live document already
+    matches is not written. Chunking still applies per-doc per the configured policy.
     """
 
     org: str
@@ -365,6 +369,11 @@ class KnowledgeBulkAddInput(BaseModel):
     # wrote it from other content), `external` (fetched: a page, a tool's
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
+    # True replaces the document at each entry's `source_uri`: its earlier versions stop
+    # being searched, and an entry whose live document has the same title, description,
+    # content, tags and metadata is skipped and named in `unchanged`. False (the default)
+    # adds each entry as `knowledge.add` does.
+    replace: bool = False
 
 
 class _KnowledgeBulkEntryResult(BaseModel):
@@ -374,8 +383,12 @@ class _KnowledgeBulkEntryResult(BaseModel):
 
 
 class KnowledgeBulkAddOutput(BaseModel):
-    # One result per entry, in input order: its `source_uri`, new `doc_id` and chunk count.
+    # One result per entry written, in input order: its `source_uri`, new `doc_id` and
+    # chunk count.
     written: list[_KnowledgeBulkEntryResult]
+    # With `replace`: the `source_uri` of each entry skipped because its live document
+    # already matches it, in input order. Empty without `replace`.
+    unchanged: list[str] = Field(default_factory=list)
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
@@ -577,6 +590,12 @@ class KnowledgeGetOutput(BaseModel):
     # stewardship.review and compare it with no other hash. None on a row stored
     # without one.
     content_sha256: str | None = None
+    # The https link to where the document came from, as its `metadata` holds it under
+    # `source_link`; None when it holds none, or one that is not such a link.
+    source_link: str | None = None
+    # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
+    # it under `source_modified_at`; None when it holds none, or no such time.
+    source_modified_at: str | None = None
 
 
 class KnowledgeListInput(BaseModel):
@@ -603,7 +622,8 @@ class KnowledgeListInput(BaseModel):
     cursor: str | None = None  # opaque keyset cursor
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
-    # every field. `namespace` and `source_uri` always ride. The Library page names the
+    # every field. `namespace` and `source_uri` always ride, and so do the
+    # `source_link` and `source_modified_at` a document has. The Library page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = None
 
@@ -627,6 +647,11 @@ class _KnowledgeListEntry(ProjectedRow):
     original_filename: str = ""
     # First ~200 chars of extracted text, for list snippets.
     content_preview: str = ""
+    # The https link to where the document came from; None when it has none.
+    source_link: str | None = None
+    # When the document's source last changed, ISO 8601 in UTC; None when it has no
+    # source date.
+    source_modified_at: str | None = None
 
 
 class KnowledgeListOutput(BaseModel):

@@ -273,11 +273,15 @@ bench-quality-gate:
 
 # Corrections and time: four harnesses on one generated corpus, the episodes of
 # bench/pi_llm.py. A real-provider run, never CI: the defaults write 400
-# namespaces and send 4,200 memory.ask calls.
+# namespaces and send 8,400 memory.ask calls, each question once right after
+# the last write and once after the store settled, and at least 2,000
+# memory.statuses reads.
 #   make bench-revision EPISODES=5        # what ran, before the full run
 #   make bench-revision OUT=/tmp/revision ORG=dev DEPTHS=1,2,5,10 REPEATS=3
-# The legs run in one shell that continues past a leg with failed cases and
-# exits non-zero at the end if any leg did. pi_llm.py and fama_forgetting.py
+# The legs run in one shell that continues past a leg that exits non-zero,
+# prints each leg's exit code on its last line and exits 1 if any was not 0.
+# pi_llm.py exits 0 only when the settled arm's gate reads pass: 1 for fail,
+# 3 for unresolved or withheld. pi_llm.py and fama_forgetting.py
 # call the server (LOOM_BASE_URL, and an org-admin LOOM_API_KEY for the
 # erasure); models_used, forget_switch_eval.py and the audit inside pi_llm.py
 # read the server's .env at the repository root. The audit's judge needs
@@ -289,17 +293,20 @@ REVISION_PI_LLM = bench/pi_llm.py --namespace bench-revision \
 	--repeats $(or $(REPEATS),3) --gate --gate-min-delta -4
 
 bench-revision:
-	@out=$(or $(OUT),/tmp/loom_revision_$$(date +%s)); mkdir -p $$out; rc=0; \
-	$(BENCH_PYTHON) -m bench.models_used --out $$out/models.json || rc=1; \
+	@out=$(or $(OUT),/tmp/loom_revision_$$(date +%s)); mkdir -p $$out; \
+	$(BENCH_PYTHON) -m bench.models_used --out $$out/models.json; models=$$?; \
 	$(BENCH_PYTHON) $(REVISION_PI_LLM) \
 		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) --org $(or $(ORG),dev) \
-		--out $$out/pi_llm.jsonl --audit-out $$out/supersession_audit.json || rc=1; \
+		--out $$out/pi_llm.jsonl --audit-out $$out/supersession_audit.json; pi=$$?; \
 	$(BENCH_PYTHON) bench/fama_forgetting.py \
 		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) --org $(or $(ORG),dev) \
-		--episodes $(or $(EPISODES),100) --out $$out/fama_forgetting.csv || rc=1; \
+		--episodes $(or $(EPISODES),100) --out $$out/fama_forgetting.csv; fama=$$?; \
 	$(BENCH_PYTHON) bench/forget_switch_eval.py --corpus-episodes $(or $(EPISODES),100) \
-		--runs $(or $(REPEATS),3) --out $$out/forget_switch_eval.json || rc=1; \
-	echo "bench-revision: artifacts in $$out"; exit $$rc
+		--runs $(or $(REPEATS),3) --out $$out/forget_switch_eval.json; switch=$$?; \
+	echo "bench-revision: artifacts in $$out"; \
+	echo "bench-revision: exit codes models_used=$$models pi_llm=$$pi" \
+		"fama_forgetting=$$fama forget_switch_eval=$$switch"; \
+	[ "$$models$$pi$$fama$$switch" = 0000 ]
 
 # The pi_llm.py leg with scripted readers in place of the server: the flags,
 # the scorer, the gate and the artifact writer, offline.

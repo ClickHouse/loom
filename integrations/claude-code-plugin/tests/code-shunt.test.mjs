@@ -50,6 +50,25 @@ test("repoSlug normalises remote shapes", () => {
   assert.equal(repoSlug(""), "");
 });
 
+test("repoSlug reads a remote that ends in a slash as the repository it names without one", () => {
+  // git accepts the address with a trailing slash; a slug of "" drops the remote from the lookup.
+  for (const url of [
+    "https://github.com/ClickHouse/ClickHouse/",
+    "https://github.com/ClickHouse/ClickHouse.git/",
+    "https://github.com/ClickHouse/ClickHouse//",
+    "git@github.com:ClickHouse/ClickHouse.git/",
+    " https://github.com/ClickHouse/ClickHouse/ ",
+  ]) {
+    assert.equal(repoSlug(url), "clickhouse/clickhouse", url);
+  }
+  assert.equal(repoSlug("/srv/app/var/code_repos/clickhouse.git/"), "code_repos/clickhouse");
+  // the shapes without a slash keep their value
+  assert.equal(repoSlug("https://github.com/ClickHouse/ClickHouse"), "clickhouse/clickhouse");
+  assert.equal(repoSlug("ssh://git@git.example.com:7999/Team/App.git"), "team/app");
+  // slashes alone, or one path segment, name no owner and name
+  for (const url of ["/", "///", "name/", "/name/", "name.git/"]) assert.equal(repoSlug(url), "", url);
+});
+
 test("pathUnder and prefixes", () => {
   assert.equal(pathUnder("/r", "/r/src/a.cpp"), "src/a.cpp");
   assert.equal(pathUnder("/r", "/elsewhere/x"), null);

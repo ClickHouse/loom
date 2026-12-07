@@ -346,6 +346,34 @@ def _own_bookmark(block: Any, mine: str) -> bool:
 STACK_ROW_LAYERS = frozenset({"pinned", "recent_recall", "procedure"})
 
 
+def served_item_counts(
+    rendered: str, section_names: list[str], *, require_citation: bool = False
+) -> dict[str, int]:
+    """Count the rendered item lines that survived each section and pack budget.
+
+    Items are one '- ' bullet each, followed by optional continuation lines.
+    Trimming preserves a prefix and can leave part of its last item.
+    Guidance requires the item's closing citation bracket to survive the cut.
+    """
+    counts: dict[str, int] = {}
+    cursor = 0
+    for name in section_names:
+        start = rendered.find(f"<{name}>\n", cursor)
+        if start < 0:
+            break  # the pack's budget cut it off, and every section after it
+        start += len(name) + 3
+        end = rendered.find(f"\n</{name}>", start)
+        end = len(rendered) if end < 0 else end
+        counts[name] = sum(
+            1
+            for line in rendered[start:end].split("\n")
+            if line.startswith("- ")
+            and (not require_citation or (line.startswith("- [") and "]" in line))
+        )
+        cursor = end
+    return counts
+
+
 def served_rows[Row](
     rendered: str,
     section_names: list[str],
@@ -359,18 +387,11 @@ def served_rows[Row](
     still names its receipts (see `_pack_memories`). Each section's item lines start with
     `- ` (`one_item` indents a continuation), in the order of its `item_rows`; a trim keeps
     a prefix, so the first n rows of a section whose n item lines `rendered` still holds
-    were shown, a cut one included. `section_names` are the present sections in pack
-    order."""
-    shown: list[Row] = []
-    cursor = 0
-    for name in section_names:
-        start = rendered.find(f"<{name}>\n", cursor)
-        if start < 0:
-            break  # the pack's budget cut it off, and every section after it
-        start += len(name) + 3
-        end = rendered.find(f"\n</{name}>", start)
-        end = len(rendered) if end < 0 else end
-        lines = sum(1 for line in rendered[start:end].split("\n") if line.startswith("- "))
-        shown += [row for row in item_rows.get(name, [])[:lines] if row is not None]
-        cursor = end
-    return shown
+    (`served_item_counts`) were shown, a cut one included. `section_names` are the present
+    sections in pack order."""
+    return [
+        row
+        for name, lines in served_item_counts(rendered, section_names).items()
+        for row in item_rows.get(name, [])[:lines]
+        if row is not None
+    ]

@@ -653,6 +653,28 @@ the age that clears an entry (660 s), so the pass that retires the copies of an 
 earlier pass queued also clears it. An entry the queue reaches in the pass that queued
 it is read a second time, by the next sweep.
 
+**A sync write reads its own source's copies, not the namespace.** A worker's `put` and
+the sync worker's write of an item it fetched store the document as `knowledge.upsert`
+does, without its two duplicate hints: those read the document hashes and the chunk
+hashes of the whole namespace, and no caller reads a sync write's answer. A caller's
+`knowledge.upsert` still runs both. In the same test file,
+`test_a_puts_read_rows_do_not_grow_with_the_namespace` uploads 40 documents of one source
+beside the documents another writer holds in its namespace and sums each upload's reads
+from `system.query_log`. The most one upload read:
+
+| Other writer's documents | Rows read by statements over `loom.documents` alone | Rows read by every statement |
+| ------------------------ | --------------------------------------------------- | ---------------------------- |
+| 2,000                    | 284                                                 | 3,489                        |
+| 10,000                   | 457                                                 | 5,728                        |
+
+The second row is `LOOM_LOAD_OTHERS=10000` on that test. The first figure sums the
+statements whose only table is `loom.documents`; a statement that also reads
+`loom.chunks`, such as the read of the copy at the upload's address, counts in the
+second figure alone. The test fails when the first figure is above the source's copies
+plus 1,000. It does not bound the second: an upload's two point reads of `loom.chunks`
+each read one index granule of a merged part, the chunks of its neighbours in the sort
+order included, so those rows follow the granule and not what the namespace holds.
+
 The run embeds with the fake embedder, so it does not cover embedding latency or an
 embedding budget that refuses (`over_budget`). Two legs of the test run on request and
 state no number here: `LOOM_LOAD_LEG=saturation` (50 sources of 200 documents against an
@@ -1887,15 +1909,15 @@ requests. That design has to answer what this page found:
 
 ClickHouse, additive migrations:
 
-| Table                              | Key                                                           | Holds                                                                                                                                                                                                             |
-| ---------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`), `secret_enc`                   |
-| `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                             |
-| `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It stays in ClickHouse and holds no memory content.                                                                    |
-| `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration |
-| `loom.knowledge_source_listings`   | `(org, namespace, source_id)`                                 | `name`, `started_at` (the start of the source's last complete listing), `version`; `namespace` is the mirror                                                                                                      |
-| `loom.knowledge_group_members`     | `(org, namespace, source_id, group)`                          | `name`, `members`, `read_at`, `deleted`, `version`; `namespace` is the mirror                                                                                                                                     |
-| `loom.connected_accounts`          | `(org, subject, kind)`                                        | `connection_id`, `account_id`, `workspace_id`, `account_email_enc`, `scopes`, `credential_enc`, `active`, `refresh_id`, `connected_at`, `disconnected_at`, `version`                                              |
+| Table                              | Key                                                           | Holds                                                                                                                                                                                                                                                           |
+| ---------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off), `secret_enc` |
+| `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                                                                           |
+| `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It stays in ClickHouse and holds no memory content.                                                                                                                  |
+| `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration                                               |
+| `loom.knowledge_source_listings`   | `(org, namespace, source_id)`                                 | `name`, `started_at` (the start of the source's last complete listing), `version`; `namespace` is the mirror                                                                                                                                                    |
+| `loom.knowledge_group_members`     | `(org, namespace, source_id, group)`                          | `name`, `members`, `read_at`, `deleted`, `version`; `namespace` is the mirror                                                                                                                                                                                   |
+| `loom.connected_accounts`          | `(org, subject, kind)`                                        | `connection_id`, `account_id`, `workspace_id`, `account_email_enc`, `scopes`, `credential_enc`, `active`, `refresh_id`, `connected_at`, `disconnected_at`, `version`                                                                                            |
 
 This is an authentication control registry, keyed by canonical sign-in owner across
 namespaces, like the sign-in and revocation registries. It is not a memory-content row:
@@ -2474,7 +2496,11 @@ Each implementing pull request lists its own; these pin the model:
 - Integration: `tests/integration/test_document_worker_load.py`: 200 assigned sources of
   one org import, expire together, are retired by the queue and import again with no
   request refused by an org bucket; an org whose write bucket is empty does not refuse
-  another org's sources.
+  another org's sources; the statements of an upload that read `loom.documents` alone
+  read at most its source's copies plus 1,000 rows beside 2,000 documents of another
+  writer.
+- Unit: `tests/unit/test_sync_write_hints.py`: a worker's `put` and the sync's own write
+  run neither duplicate hint, and a caller's `knowledge.upsert` runs both.
 
 ## Related
 

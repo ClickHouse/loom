@@ -1216,7 +1216,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "knowledge.bulk_add": (
         "Ingest many documents in one call. Use for genuine bulk "
         "imports (a folder of policies, a docs site dump) — not for "
-        "individual snippets. Each source_uri at most once."
+        "individual snippets. Each source_uri at most once. To load a corpus "
+        "again, set replace=true: each entry replaces the document at its "
+        "source_uri, and one whose document is unchanged is skipped and named "
+        "in `unchanged`."
     ),
     "knowledge.bulk_delete": (
         "Delete many documents by source_uri in one call. DESTRUCTIVE. "

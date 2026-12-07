@@ -1809,7 +1809,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      A client that needs them during a rollout writes with `knowledge.add` or
      `knowledge.upsert` and reads `ignored_args`, or reads the document's `metadata`
      back with `knowledge.get`. A `metadata` that names the two keys is
-     stored as it is by both builds. The migration adds three `MATERIALIZED` columns,
+     stored as it is by both builds. N answers both on `knowledge.get` and on each
+     `knowledge.list` row; N-1 answers neither, and refuses (422) a `knowledge.list`
+     whose `fields` names one. So N sends a link or a date the document has with its
+     list row, named or not, and a client reading through a mixed fleet leaves them out
+     of `fields`. The dashboard does: in front of N-1 it shows no link and no source
+     date, and a replace it makes from such a read sends neither back.
+     The migration adds three `MATERIALIZED` columns,
      `loom.chunks.dated_at`, `loom.documents.source_link` and
      `loom.documents.dated_at`, computed from the metadata and the row's write time.
      Neither build names them in an insert, so ClickHouse computes them for N-1's rows
@@ -1822,6 +1828,72 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      it. After a rollback N-1 keeps the columns and the stored keys and reads neither.
      `tests/unit/test_document_dated_at.py` runs the migration's statements over rows
      written before and after them; the mixed-version gate does not check this rule.
+
+107. **A replacing bulk load** (`replace` on `knowledge.bulk_add`, `unchanged` on its
+     answer): with the flag N replaces the document at each entry's address and skips
+     an entry its live document already matches. N-1 does not know the field: it adds
+     every entry as it does without the flag, which under the ClickHouse authority
+     keeps the earlier version searchable beside the new one, embeds every entry again,
+     answers no `unchanged` and names `replace` in `ignored_args`. So a load replaces
+     only once every replica runs N. A script that reloads during a rollout reads
+     `ignored_args` on each answer and sends a batch that names `replace` there again
+     once every replica runs N: N writes those entries once more, because their
+     addresses serve two versions, and that write retires the earlier ones. The change
+     adds no column and no gate holds the rollout. After a rollback N-1 serves what N
+     wrote as any other document. `tests/unit/test_bulk_add_replace.py` checks N's
+     side; the mixed-version gate does not check this rule.
+
+108. **A document's tags, source link and date in the analyst's grants** (no
+     migration): N's allowlist for `insights.query` adds `tags` of `loom.documents`
+     and its `source_link` and `dated_at`, the two columns of rule 106, and the
+     analyst entity version is 8. A build writes the entities only when its version is at least the
+     stored one, so N-1 (version 7) never puts its narrower grants back over N's. The
+     grants are ClickHouse's and every replica runs a statement as the one analyst
+     user: until the first N process has written the entities, a statement that names
+     one of the three columns is refused on every replica (422, ClickHouse's
+     `ACCESS_DENIED`), and after it both builds run it. N-1's `insights.catalog` lists
+     `documents` without the three columns until that replica is upgraded. After a
+     rollback the entities stay at version 8: N-1's probe checks its key canary and
+     leaves the grants to the newer version, a statement that names the columns still
+     runs, and `loom ch-setup` from N-1 refuses to write over them.
+     `tests/unit/test_analysis_boundary.py` pins the version to the digest of the
+     grants, and the mixed-version gate checks that the stored entities are at N's
+     version while both builds answer `insights.query`.
+
+109. **Memory links written during a recheck**: Migration
+     `144_memory_code_link_covered.sql` adds `memory_code_links.covered` with a default
+     of 0, and no setting is added. A build that takes the repository's recheck lease
+     inserts its links covered. The previous build omits the column, so its links are
+     not covered, and it inserts without the lease, so a link can arrive after a pass
+     read the table. Guidance on a link that is neither checked at the checked head nor
+     covered is unknown until the next pass covers it, whether or not a previous-build
+     replica is still running. A page parked by the previous build answers
+     `page_expired` on this one, and a page this build parks is served by the previous
+     build without use guidance. An erasure the previous build runs does not rewrite
+     the `seen/<org>/<code namespace>` cursor of the pass that covers its links, so the
+     cursor can name an erased memory's id until that pass writes its next page or
+     clears the cursor at its end.
+
+110. **A shared source's mining switch** (`mine_decisions` on `knowledge.source.add`
+     and `knowledge.source.update`; no migration): N stores `"mine_decisions": false`
+     in the `options_json` of a shared source's row in `loom.knowledge_sources`, and
+     no key while mining is on, which is the `{}` N-1 writes for such a row. N-1 does
+     not know the field. On the two ops it names it in `ignored_args` and applies the
+     rest of the call: an add registers a source that mines, and an update changes
+     only the items or `include` it names (the field alone is refused: `BAD_CONFIG`,
+     or `BAD_KIND` on a `recording` source; on a source of the `crawl` credential mode
+     N-1 applies it as an update that names nothing, which registers the source again,
+     where N refuses it). It lists and inspects the source without the value. Its sync pass
+     mines the source's documents whatever the row holds, and a row it writes again
+     (an update of the items, a rotation, a removal) loses the key, which reads as on.
+     So mining stays off only once every replica runs N: an operator who turned it off
+     during a rollout reads `mine_decisions` from `knowledge.source.list` after it and
+     turns it off again where it reads `true`. Decisions an N-1 pass mined meanwhile
+     stay, as every mined decision does. After a rollback N-1 mines every shared
+     source and keeps the key on the rows it does not write.
+     `tests/unit/test_source_mining_switch.py` checks that a row without the key
+     mines and that N writes `{}` while mining is on; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

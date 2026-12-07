@@ -39,7 +39,13 @@ from server.operations.base import MCP_HIDDEN
 EDIT_TEST_CONTEXT_LINES = 10
 # not a setting: the request schema and exact clue batching share this maximum.
 EDIT_CONTEXT_MAX_NAMES = 8
-_EditName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
+EDIT_NAME_CHARS = 1024  # the longest name or `path:line` code.edit_context takes
+# not a setting: bounds a response field, 32 calls' worth of names, so no diff answers
+# with more than about 256 KB of them; `names_not_listed` counts the rest.
+DIFF_NAMES_LISTED = 32 * EDIT_CONTEXT_MAX_NAMES
+_EditName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=EDIT_NAME_CHARS)
+]
 
 
 class CodeEditContextInput(_CodeIdentity, _ResultLessons):
@@ -74,6 +80,14 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
         pattern=r"^([0-9a-fA-F]{4,40})?$",
         json_schema_extra=MCP_HIDDEN,
     )
+    # A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines
+    # is named `path:line` by the file's old path and line, on the revision the index holds
+    # or at `at_commit` (for a merged PR's diff, its merge base), and the first eight names
+    # are read as `names`; the rest are listed in `names_not_read`. A file it adds, copies
+    # or deletes names no line, nor does a file the index reads no definitions from (docs,
+    # plain config) or a path a `path:line` name cannot spell. Not with `name`, `names` or
+    # `clues`.
+    diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
 
 
 # ============================================================
@@ -280,6 +294,10 @@ class CodeSymbolOutput(BaseModel):
             data.pop("read_sources", None)
         if not data.get("at_commit"):
             data.pop("at_commit", None)
+        if not data.get("names_not_read"):
+            data.pop("names_not_read", None)
+        if not data.get("names_not_listed"):
+            data.pop("names_not_listed", None)
         return _lead_first(data)
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
@@ -384,6 +402,14 @@ class CodeSymbolOutput(BaseModel):
     # than git's rename limit pairs, a file renamed and edited reads so too. Off the wire
     # otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
+    # code.edit_context with a `diff`: the names of its changed lines past the eight it
+    # read, in the diff's order and at most 256, to send as `names`, eight per call, with
+    # the same `at_commit`. Off the wire otherwise.
+    names_not_read: list[str] = Field(default_factory=list)
+    # code.edit_context with a `diff`: how many names past `names_not_read` (one per run
+    # of changed lines) the answer does not list; send a smaller diff for them. Off the
+    # wire when 0.
+    names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
 

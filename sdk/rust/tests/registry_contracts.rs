@@ -468,6 +468,11 @@ fn memory_list() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["rows_read"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.list:rows_read"
+    );
+    assert_eq!(
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.list:total"
@@ -3638,6 +3643,16 @@ fn knowledge_get() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:content_sha256"
     );
+    assert_eq!(
+        encoded["source_link"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:source_link"
+    );
+    assert_eq!(
+        encoded["source_modified_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:source_modified_at"
+    );
 }
 #[test]
 fn knowledge_outline() {
@@ -3790,6 +3805,11 @@ fn knowledge_bulk_add() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["unchanged"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.bulk_add:unchanged"
+    );
 }
 #[test]
 fn knowledge_bulk_delete() {
@@ -4307,6 +4327,11 @@ fn knowledge_source_inspect() {
         encoded["uri_prefix"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:uri_prefix"
+    );
+    assert_eq!(
+        encoded["mine_decisions"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:mine_decisions"
     );
     assert_eq!(
         encoded["worker"],
@@ -5498,6 +5523,11 @@ fn context_pack() {
         encoded["blocks"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "context.pack:blocks"
+    );
+    assert_eq!(
+        encoded["use_guidance"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "context.pack:use_guidance"
     );
     assert_eq!(
         encoded["section_meta"],
@@ -9502,6 +9532,16 @@ fn code_symbol() {
         "code.symbol:at_commit"
     );
     assert_eq!(
+        encoded["names_not_read"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.symbol:names_not_read"
+    );
+    assert_eq!(
+        encoded["names_not_listed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.symbol:names_not_listed"
+    );
+    assert_eq!(
         encoded["read_sources"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.symbol:read_sources"
@@ -9620,6 +9660,16 @@ fn code_edit_context() {
         encoded["at_commit"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.edit_context:at_commit"
+    );
+    assert_eq!(
+        encoded["names_not_read"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.edit_context:names_not_read"
+    );
+    assert_eq!(
+        encoded["names_not_listed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.edit_context:names_not_listed"
     );
     assert_eq!(
         encoded["read_sources"],

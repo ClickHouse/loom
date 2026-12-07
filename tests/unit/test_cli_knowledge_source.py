@@ -31,6 +31,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
 def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
+    base |= {"no_mining": False, "mining": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -237,6 +238,28 @@ def _run(argv: list[str]) -> int:
     cli.register_knowledge_source_cli(parser.add_subparsers())
     args = parser.parse_args(["source", *argv, "--server-url", "http://x", "--token", "t"])
     return int(args.func(args))
+
+
+def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A flag that sent nothing would leave mining on; an update without a flag that sent
+    a value would change a switch nobody named."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert _run(add) == 0 and "mine_decisions" not in calls[-1][1]
+    assert _run([*add, "--no-mining"]) == 0 and calls[-1][1]["mine_decisions"] is False
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    assert _run([*update, "--link", LINK]) == 0 and "mine_decisions" not in calls[-1][1]
+    assert _run([*update, "--no-mining"]) == 0 and calls[-1][1]["mine_decisions"] is False
+    assert _run([*update, "--mining"]) == 0 and calls[-1][1]["mine_decisions"] is True
+    sent = len(calls)
+    with pytest.raises(SystemExit) as refused:
+        _run([*update, "--mining", "--no-mining"])
+    assert refused.value.code == 2 and len(calls) == sent
+    assert "not allowed with" in capsys.readouterr().err
 
 
 def test_remove_without_confirm_sends_nothing(

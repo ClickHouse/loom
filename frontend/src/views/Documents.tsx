@@ -60,6 +60,8 @@ import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
 import { captureFileDrop } from "../lib/folderUpload";
 import { ListTime } from "../components/ui/ListTime";
+import { ExternalLink } from "../components/ui/ExternalLink";
+import { displayLink } from "../lib/displayLink";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { DatasetsDialog } from "../flows/DatasetsDialog";
@@ -124,7 +126,8 @@ const SORTS: ReadonlyArray<{ value: SortBy; label: string }> = [
 ];
 // The eleven fields a Library row and its dialogs read. Unprojected, a page of a hundred
 // is 72 kB, a third of it the content_preview no row renders (the row shows the
-// description).
+// description). A document's source link and source date come with its row and are
+// not named: a server that predates them refuses a name it does not know.
 const LIBRARY_LIST_FIELDS = [
   "source_uri",
   "title",
@@ -1012,6 +1015,7 @@ export function Documents() {
   const previewNs = previewEntry ? placeOf(previewEntry).namespace : identity.namespace;
   const previewCollection = byName.get(previewNs);
   const previewIn = previewCollection ? collectionTitle(previewCollection) : previewNs;
+  const previewLink = displayLink(previewEntry?.source_link);
   const rowByKey = useMemo(() => new Map((rows ?? []).map((r) => [rowKeyOf(r, across), r])), [rows, across]);
   const dialogOpen =
     !!previewEntry || addOpen || addingSource || !!replaceEntry || !!editEntry || !!moving || !!stewardOf;
@@ -1753,6 +1757,8 @@ export function Documents() {
             title: replaceEntry.title,
             description: replaceEntry.description,
             tags: replaceEntry.tags,
+            sourceLink: replaceEntry.source_link,
+            sourceModifiedAt: replaceEntry.source_modified_at,
           }}
         />
       )}
@@ -1929,6 +1935,23 @@ export function Documents() {
               <span>
                 Uploaded <ListTime time={previewEntry.ingested_at} quiet />
               </span>
+            )}
+            {previewEntry?.source_modified_at && (
+              <>
+                <span>·</span>
+                <span>
+                  Source date <ListTime time={previewEntry.source_modified_at} quiet />
+                </span>
+              </>
+            )}
+            {/* Only a link that passed the check is an `href`. */}
+            {previewLink && (
+              <>
+                <span>·</span>
+                <ExternalLink href={previewLink} size="sm">
+                  Source link
+                </ExternalLink>
+              </>
             )}
             {previewEntry?.has_blob && previewEntry.blob_size != null && (
               <>
@@ -2352,7 +2375,14 @@ const DocRow = memo(function DocRow({
           {/* The meta slot: flush right; under 640 px its own line. */}
           <span className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0">
             {(r.chunk_count ?? 0).toLocaleString()} chunk{r.chunk_count === 1 ? "" : "s"} ·{" "}
-            <ListTime time={r.ingested_at} quiet />
+            {/* The date of its source when it has one, else when it was uploaded. */}
+            {r.source_modified_at ? (
+              <>
+                Source date <ListTime time={r.source_modified_at} quiet />
+              </>
+            ) : (
+              <ListTime time={r.ingested_at} quiet />
+            )}
           </span>
         </span>
         {/* Line 2: the file it came from and what it is about. */}

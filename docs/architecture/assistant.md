@@ -491,7 +491,12 @@ timestamps, counts, statuses, op names and latencies, from the memory, conflict,
 document and request-ledger tables. Memory values, document text, chunks, prompts,
 search queries and ledger arguments are left out; a question about content goes through
 `memory.search`, `memory.ask` or `knowledge.search`, which apply their own scope and
-sensitivity rules. The allowlist admits a table only when what the
+sensitivity rules. A document's row carries its `tags`, `source_link` and `dated_at`, so
+a statement counts a namespace's documents per tag, per source link or per month; its
+`metadata` and `content_preview` are left out with the text. The rows are ClickHouse's
+copy: under the Postgres memory authority a statement can miss a commit ClickHouse does
+not hold yet ([knowledge documents](storage-authority.md#knowledge-documents)). The
+allowlist admits a table only when what the
 [erasure saga](memory-architecture.md#erasure-saga) removes from it is gone for the
 analyst too: its policy carries the census live predicate of a table the saga tombstones
 (`server/erasure/store/census.py`), the saga deletes or scrubs its rows in place (as
