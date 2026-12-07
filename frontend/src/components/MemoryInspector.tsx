@@ -78,6 +78,7 @@ import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import { hasWriterClaim } from "../lib/role";
 import { historyChange, previousVersion } from "../lib/historyChange";
+import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
 import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";
 import { RestoreVersionDialog } from "../flows/RestoreVersionDialog";
 import { MenuTrigger } from "./ui/Menu";
@@ -437,6 +438,9 @@ export function MemoryInspector({
   }, [identity, memoryKey, readMemory]);
 
   const loadHistory = (key: string) => memoryHistory(identity, key, 8).then((r) => r.rows || []);
+  // The History section reads the key at the times its control holds in the address.
+  const [pastTime, setPastTime] = usePastTime();
+  const pastRead = usePastRead(identity, memoryKey, pastTime, sections.history);
   useEffect(() => {
     const k = memoryKey;
     const mine = inspection.current;
@@ -1555,7 +1559,16 @@ export function MemoryInspector({
                   onToggle={toggleSection}
                   count={history && history.length > 1 ? `${history.length} versions` : undefined}
                 >
-                  {!done.has("history") || history === null ? (
+                  <div className="mb-3">
+                    <PastTimeControl
+                      time={pastTime}
+                      onChange={setPastTime}
+                      coverage={pastRead.state === "answered" ? pastRead.coverage : null}
+                    />
+                  </div>
+                  {timeChosen(pastTime) ? (
+                    <PastTimeAnswer read={pastRead} />
+                  ) : !done.has("history") || history === null ? (
                     <LoadingSkeleton label="Loading history">
                       <SkeletonText lines={2} />
                     </LoadingSkeleton>
