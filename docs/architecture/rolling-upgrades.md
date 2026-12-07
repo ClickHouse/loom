@@ -1854,11 +1854,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      grants, and the mixed-version gate checks that the stored entities are at N's
      version while both builds answer `insights.query`.
 
-109. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
-     `instance_transfer_orgs`, migration `143_instance_transfers.sql`): N-1's erasure
+109. **Memory links written during a recheck**: Migration
+     `144_memory_code_link_covered.sql` adds `memory_code_links.covered` with a default
+     of 0, and no setting is added. A build that takes the repository's recheck lease
+     inserts its links covered. The previous build omits the column, so its links are
+     not covered, and it inserts without the lease, so a link can arrive after a pass
+     read the table. Guidance on a link that is neither checked at the checked head nor
+     covered is unknown until the next pass covers it, whether or not a previous-build
+     replica is still running. A page parked by the previous build answers
+     `page_expired` on this one, and a page this build parks is served by the previous
+     build without use guidance. An erasure the previous build runs does not rewrite
+     the `seen/<org>/<code namespace>` cursor of the pass that covers its links, so the
+     cursor can name an erased memory's id until that pass writes its next page or
+     clears the cursor at its end.
+
+110. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
+     `instance_transfer_orgs`, migration `145_instance_transfers.sql`): N-1's erasure
      saga has no step for a stored bundle, nor for an import's map and plan, which name
      subjects. So while any live replica, in every deployment sharing the database, has
-     a schema version below 143, or no heartbeat has been read, `instance.export`,
+     a schema version below 145, or no heartbeat has been read, `instance.export`,
      `instance.import` and an upload's first part answer 503, as knowledge reports do
      under rule 101, and N's worker runs no transfer: it waits, with no run counted, and
      one under way, or cut off, goes back to the queue, up to its last check of the

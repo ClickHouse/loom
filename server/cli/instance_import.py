@@ -907,7 +907,9 @@ async def _held_uri(ch: Any, org: str, namespace: str, uri: str) -> bool:
         params={"org": org, "ns": namespace, "uri": uri},
     ):
         return True
-    return pg.enabled() and bool(await pg_documents.head_versions(org, namespace, [uri]))
+    return pg.enabled() and bool(
+        await pg_documents.heads(org, namespace, [uri], columns=("version",))
+    )
 
 
 async def _memories(run: _Run) -> None:

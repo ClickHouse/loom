@@ -192,7 +192,8 @@ def test_the_journal_files() -> None:
         "139_curator_draft_evidence.sql",
         "140_conflict_allowlist_hashes.sql",
         "142_document_source_columns.sql",
-        "143_instance_transfers.sql",
+        "144_memory_code_link_covered.sql",
+        "145_instance_transfers.sql",
     ]
 
 
