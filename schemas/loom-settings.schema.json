@@ -3335,7 +3335,7 @@
           "default": 21600,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds one export or import may run before its pass is cancelled; a cancelled transfer is run again, at most three times."
+          "description": "Seconds one export or import may run before its pass is cancelled; a transfer runs at most three times in all, a cancelled run counted."
         },
         "jwt_audience": {
           "default": "loom-platform",

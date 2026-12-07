@@ -4449,8 +4449,8 @@ class NamespaceSettings(BaseModel):
     instance_bundle_retention_hours: int = Field(default=72, ge=1, le=8760)
     # Seconds between instance-transfer passes. A pass runs one queued transfer.
     instance_transfer_interval_seconds: int = Field(default=30, ge=1)
-    # Seconds one export or import may run before its pass is cancelled; a cancelled
-    # transfer is run again, at most three times.
+    # Seconds one export or import may run before its pass is cancelled; a transfer runs
+    # at most three times in all, a cancelled run counted.
     instance_transfer_max_pass_seconds: int = Field(default=21600, ge=60)
 
     # ---- namespace write marks ----

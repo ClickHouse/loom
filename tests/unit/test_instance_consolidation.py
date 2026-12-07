@@ -1635,7 +1635,8 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
 
     class Local:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return run(setup, sql, params)
+            # A count as the server's client reads it, a number: JSON quotes 64-bit ones.
+            return run(setup, f"{sql} SETTINGS output_format_json_quote_64bit_integers = 0", params)
 
     def got(only: dict[str, list[str]] | None) -> list[tuple[str, str, int]]:
         return [(r["kind"], r["namespace"], r["n"]) for r in left[str(only)]["rows"]]

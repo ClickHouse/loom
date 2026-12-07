@@ -133,8 +133,8 @@ connection: it replaces its copy, and the last part of an upload that already en
 answers with the upload. The SDK and the dashboard resend a part on their own. A run
 needs room for the bundle twice, as files and as its tar, in the worker host's temporary
 directory (`TMPDIR`). A refusal (an erasure not yet finished, a plan that changed) fails
-the transfer with what settles it; any other error runs it again, at most three times,
-and a run cut off by `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as one.
+the transfer with what settles it; any other error runs it again, up to three runs in
+all, and a run cut off by `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as one.
 
 `instance.transfer.list` leaves out each transfer's map and result, which
 `instance.transfer.get` has. `instance.transfer.delete` drops the stored bundle, the map,

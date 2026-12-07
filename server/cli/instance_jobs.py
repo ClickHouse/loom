@@ -37,7 +37,7 @@ log = logging.getLogger("server.cli.instance_jobs")
 _LEASE_S = 120.0  # not a setting: renewed while the transfer runs
 # A transfer stopped this often before it ended (its process died, its pass ran out of
 # time) is failed rather than run again.
-_ATTEMPTS = 3  # not a setting: a bound on retries of one admin's request
+_ATTEMPTS = 3  # not a setting: a bound on the runs of one admin's request
 _SCAN = 20  # not a setting: open transfers are a platform admin's few
 
 
