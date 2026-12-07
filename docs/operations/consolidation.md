@@ -30,8 +30,10 @@ platform admin who asked the server for the import, as `actor`. A
 document lands with its text and original, and its `ingested_at` is the import's time;
 the source's record of how it extracted them (`format`, `parser`, `coverage`,
 `artifact_sha256` and its ingestion) stays behind. `memory.bulk_set` embeds a merged
-namespace's memories as it writes them; a created namespace's memories reach vector
-search once the embedding worker's next full pass embeds them
+namespace's memories as it writes them; a created namespace's are queued for the
+embedding worker as each batch reaches ClickHouse. Under the Postgres memory authority, a
+batch whose publication was owed keeps the source's `created_at`, so its rows reach
+vector search once the worker's full orphan pass finds them
 (`LOOM_EMBEDDING_WORKER_ORPHAN_FULL_SCAN_SECONDS`).
 
 ## Procedure
