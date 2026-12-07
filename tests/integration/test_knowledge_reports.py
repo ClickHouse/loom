@@ -486,6 +486,17 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     upd = {"org": org, "namespace": NS, "report_id": report_id, "action": "resolve"}
     written: set[str] = set()
     lost: list[str] = []
+    # Every resolve that reached the table, a 503 answered after its write included.
+    # The table replaces on the report, so a merge folds rows a count would read.
+    stored: list[str] = []
+    insert = reports_store.insert_version
+
+    async def recorded(row: dict[str, Any], **kwargs: Any) -> None:
+        await insert(row, **kwargs)
+        if row["state"] == "resolved":
+            stored.append(row["resolution_revision"])
+
+    monkeypatch.setattr(reports_store, "insert_version", recorded)
 
     async def write() -> None:
         try:
@@ -527,11 +538,4 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     assert row is not None
     assert (row["state"], row["version"]) == ("resolved", 2)
     assert row["resolution_revision"] in written
-    # A merge may already have folded the open row into the resolved one (the table
-    # replaces on the report), so only the rows a resolve wrote are counted.
-    stored = await get_client().query_one(
-        "SELECT count() AS n FROM loom.knowledge_reports"
-        " WHERE org = {org:String} AND report_id = {id:String} AND version >= 2",
-        {"org": org, "id": report_id},
-    )
-    assert stored is not None and stored["n"] == 1
+    assert stored == [row["resolution_revision"]]
