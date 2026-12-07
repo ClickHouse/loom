@@ -76,7 +76,7 @@ describe("bundle parts", () => {
   });
 
   it("does not send a part again after a refusal", async () => {
-    post.mockRejectedValue(new ApiError({ status: 412, code: "PRECONDITION_FAILED", detail: { retryable: false } }));
+    post.mockRejectedValue(new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { retryable: false } }));
     await expect(uploadBundle(new Blob([new Uint8Array([1])]))).rejects.toBeInstanceOf(ApiError);
     expect(post).toHaveBeenCalledTimes(1);
   });

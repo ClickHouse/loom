@@ -16,7 +16,13 @@ const api = vi.hoisted(() => ({
 vi.mock("../../api/instance", async (orig) => ({ ...(await orig<typeof import("../../api/instance")>()), ...api }));
 // The confirm dialog renders in the app shell, not here: every confirmation says yes.
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn().mockResolvedValue(true) }));
+vi.mock("../../components/Toast", async (orig) => ({
+  ...(await orig<typeof import("../../components/Toast")>()),
+  toastError: vi.fn(),
+}));
 
+import { toastError } from "../../components/Toast";
+import { ApiError } from "../../lib/errors";
 import { Transfers } from "./Transfers";
 
 const transfer = (over: Partial<Transfer>): Transfer => ({
@@ -97,12 +103,27 @@ describe("Transfers", () => {
     expect(items).toEqual(["Details", "Delete"]);
   });
 
-  it("offers a running transfer's delete, which ends a run cut off", async () => {
+  it("offers a running transfer's delete, which a live run refuses and a run cut off ends", async () => {
     api.listTransfers.mockResolvedValue([transfer({ status: "running" })]);
+    const live = new ApiError({
+      status: 409,
+      code: "PRECONDITION_FAILED",
+      detail: { message: "transfer t1 is running: delete it once it ends" },
+    });
+    api.deleteTransfer.mockRejectedValueOnce(live).mockResolvedValueOnce(transfer({ status: "deleted" }));
     render(<Transfers />);
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for export t1" }));
-    const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
-    expect(items).toEqual(["Details", "Delete"]);
+    const remove = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for export t1" }));
+      const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
+      expect(items).toEqual(["Details", "Delete"]);
+      await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    };
+    await remove(); // the run is live: refused, and the toast says why
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Delete failed", live));
+    await remove(); // the run was cut off: deleted
+    await waitFor(() => expect(api.deleteTransfer).toHaveBeenCalledTimes(2));
+    expect(api.deleteTransfer).toHaveBeenNthCalledWith(2, "t1");
+    expect(toastError).toHaveBeenCalledTimes(1);
   });
 
   it.each([
