@@ -820,12 +820,13 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
 
 async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> list[str]:
     """The `path:line` names in files the index reads definitions from (`is_lane`): by the
-    language the index recorded for the file, or, for a file the index does not hold, by
-    its path where the namespace's repository entry takes it (`takes_path`: its path
-    prefixes and its config's denylist, without the ignore and attributes files; a file
-    refused only as generated is kept, since the ingest still declares its definitions).
-    Docs, plain config and paths the repository entry leaves out take none of the reads
-    a diff's names get."""
+    language the index recorded for the file, or by its path for a file whose last ingest
+    failed (a file over the size cap records no language) and for a file the index does
+    not hold, which counts only where the namespace's repository entry takes it
+    (`takes_path`: its path prefixes and its config's denylist, without the ignore and
+    attributes files; a file refused only as generated is kept, since the ingest still
+    declares its definitions). Docs, plain config and paths the repository entry leaves
+    out take none of the reads a diff's names get."""
     from server.code.app.index.denylist import default_denylist, denylist_for, takes_path
     from server.code.app.index.ingest_parse import detect_lang, is_lane
     from server.code.domain.index.repos import repo_for_namespace
@@ -837,8 +838,6 @@ async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> 
     prefixes = tuple(cfg.path_prefixes) if cfg is not None else ()
 
     def source(path: str) -> bool:
-        # a row whose last ingest failed (a file over the size cap) records no language
-        # the file's definitions were read in: the path decides, as for a file not held
         if path in rows and not rows[path].get("index_error"):
             return is_lane(path, rows[path]["lang"])
         in_scope = path in rows or takes_path(prefixes, deny, path, declared=True)
