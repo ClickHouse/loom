@@ -317,8 +317,37 @@ has no more requests in flight than that limit, registration included. An episod
 registration is not confirmed sends no write, because the server registers a namespace on
 its first write with its own defaults and not the settings the run registers. Each of its
 questions is a broken run: the question's line in `pi_llm.jsonl` carries
-`"error": {"_err": "namespace_not_registered"}`, the gate counts it under that reason, and
-the namespace is still erased when the run ends.
+`"error": {"status": 0, "code": "namespace_not_registered"}`, the gate counts it under that
+code, and the namespace is still erased when the run ends.
+
+`pi_llm.py` sends its requests under the
+[HTTP policy](./methodology.md#http-policy) of `bench/_http.py`:
+
+| Call                                                     | A 5xx                                                              |
+| -------------------------------------------------------- | ------------------------------------------------------------------ |
+| `memory.set_from_messages`                               | is the answer: the write is sent once                              |
+| `namespace.register`, `memory.ask` and `erasure.request` | is resent after 0.5, 1 and 2 s, until four requests have been sent |
+
+The write is not idempotent: each call runs extraction and writes versions, and a 5xx may
+follow the write, so a second request could store an episode's session twice. A 429 on any
+call waits out `Retry-After`. No other refusal is resent. A transport error is not resent
+either: the shared helper propagates it, and a write that timed out may have landed. The
+harness sends no session-protection header: a write the server refuses with
+`SESSION_PROTECTION_REQUIRED` is not sent again, and its episode is a broken run under
+that code.
+
+A refused write ends its episode, and each of the episode's questions is a broken run. A
+refused ask is a failed repeat, and a question with no answered repeat is a broken run.
+The `error` of the row or the repeat names the refusal:
+
+| Refusal                   | `error`                                                                                          |
+| ------------------------- | ------------------------------------------------------------------------------------------------ |
+| a response with a detail  | `{"status": 503, "code": "OVERLOADED", "retryable": true}`, read from the response's JSON detail |
+| a response with no detail | `{"status": 502, "code": "", "retryable": null}`                                                 |
+| a transport error         | `{"status": 0, "code": "NETWORK"}`                                                               |
+
+The gate counts a broken run under its `code`, or under `request_error` when the answer
+carried none.
 
 `pi_llm.py` asks four kinds of question on one ingest: the project's module today
 (`current`); the module of "the project owned by team …" (`current_2hop`), which never
@@ -337,8 +366,26 @@ unresolved run needs more episodes, not more repeats.
 
 Each repeat keeps the reply's `entity_followed`, `superseded_dropped` and
 `stale_sentences_masked`, which show whether the second hop and the supersession filter
-ran. The audit pairs versions of one key: a value retired behind another key is not a
-pair, and both audit rates are null when no key was rewritten.
+ran.
+
+The audit pairs versions of one key, across sessions: a value retired behind another key
+is not a pair. A stored row is one session's row of a key, and a change of its status
+(flagged, retired, returned to active) writes a version with the same text. A version
+with the text of the previous version of its own stored row is a re-version: nothing
+replaced anything. A session that writes its own row again with the text it already
+holds, after another session wrote the key, is also a re-version (`superseded>active`
+when its row had been retired) and is not rated as a return to the earlier value. A
+re-version is found against its own row, not its neighbour, because a row retired by a
+later session's write gets its retired version after that write. The record counts
+re-versions under `reversions`, by status move (`active>conflicted`, or `none` when the
+status did not change); they are never sent to the judge, are neither side of a rated
+pair and are in neither rate. `rated_pairs` counts the pairs of the
+other versions, in order: those between two stored rows and a row's own versions when
+the text changed. `--sample` draws from the rated pairs, `sampled` counts the ones
+drawn, and `false_supersession_rate` and `omission_rate` are over the ones of them that
+got a label; every re-version is counted. A pair of two stored rows with the same text
+is labelled `restates` without a judge call. Both rates are null when no pair was
+labelled, as in a namespace whose keys were each written once.
 
 ### Code index
 

@@ -314,6 +314,12 @@ def _denylist(inp: BriefInputs) -> Any:
         return Denylist()
 
 
+def impact_failure(cause: str) -> str:
+    """The symbols section's `failed` entry for a `code.impact` cause a later build may not
+    meet (`review_brief._rebuild` reads `placement_pending`'s)."""
+    return f"code.impact:{cause}"
+
+
 def _paths_section(
     impact: dict[str, Any] | None,
     paths: list[str],
@@ -443,7 +449,7 @@ async def _symbols_section(
     for cause in (CAUSE_NEW_SIDE_FAILED, CAUSE_PLACEMENT_PENDING):
         if cause in causes:
             causes.remove(cause)
-            failed.append(f"code.impact:{cause}")
+            failed.append(impact_failure(cause))
     drifted = sum(1 for p in inp.drifted if kinds.get(p))
     if drifted:
         causes.append(f"{DRIFTED}:{drifted}")
@@ -858,13 +864,13 @@ async def _run_first_row(
     call: CallOp, inp: BriefInputs, paths: list[str], diff: str, *, moved: bool
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """(the `run_first` row of the tests section, the read of it that raised): the first
-    tests code.test_gate lists for the PR's diff (`run_first`), None when it lists and
-    counts none. The gate reads a diff's old side as the revision the index holds, so `diff`
-    is the one code.impact reads: a merged PR's reversed, an open PR's as written; `moved`
-    says it may have mapped a source file's lines onto rows of another revision. A test file
-    the PR deletes or renames away is no test to run, and its row is neither listed nor
-    counted. A read that raised only keeps the brief unstored, and a refused one leaves the
-    row out."""
+    `must_run` tests code.test_gate lists for the PR's diff (`run_first`), None when it
+    lists and counts none. The gate reads a diff's old side as the revision the index holds,
+    so `diff` is the one code.impact reads: a merged PR's reversed, an open PR's as written;
+    `moved` says it may have mapped a source file's lines onto rows of another revision. A
+    test file the PR deletes or renames away is no test to run, and its row is neither
+    listed nor counted. A read that raised only keeps the brief unstored, and a refused one
+    leaves the row out."""
     if not (paths or diff):
         return None, []
     try:

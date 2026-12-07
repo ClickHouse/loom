@@ -250,8 +250,9 @@ values are tried in this order:
     definition that the brief does not exempt (below), and `symbols:new_side_unread` for
     a changed source file whose new side impact did not read to place the lines the diff
     adds (below), with `symbols:code.impact:new_side_failed` when that read failed and a
-    later read may succeed, and `symbols:code.impact:placement_pending` when impact
-    placed no line because the namespace's rows may not be the running parser's (below);
+    later read may succeed, and `symbols:code.impact:placement_pending` when impact did not
+    place a line because rows of a file the request reads may not be the running parser's
+    (below);
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
     side and the commit the index rows are at;
   - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
@@ -334,9 +335,13 @@ names `code.review_brief: stale_brief_served` with the reason. That happens when
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository, its mirror does not hold the merge commit
   or git cannot read it; a later read builds the brief once a mirror holds the merge;
-- `code.impact` places no line in the namespace (`placement pending`: its rows may not be
-  the running parser's, below); the read builds nothing and marks nothing, and a later
-  read builds the brief once placement runs;
+- placement is pending (`placement pending`): `code.impact` may not place a line of the
+  files the stored brief lists, as their rows may not be the running parser's (below), or
+  the namespace has not converged and the brief lists none or may list only part of its
+  paths; the read builds nothing and marks nothing, and a later read builds the brief once
+  placement runs on them. A listed file the PR deletes waits for the heal too. A build that
+  finds another file held back is not stored and marks nothing either, and the replica
+  serves that brief without building it for five minutes;
 - an open PR's brief is found by its number on a merged read;
 - the build raised, found nothing (a merge commit whose subject names another PR
   included) or was not stored.
@@ -546,20 +551,34 @@ uncovered one answers `gaps`.
   gives no row (one defined in a class body's `for`, `while` or `match` block) sits in
   the class body by the rows, so a line of its body shaped as an attribute is placed on
   the class. The rules are as good as the rows of the running parser: while the ingest
-  re-extracts after a parser change, `code.impact` places no line (the namespace's
-  recorded `symbol` stage stamp is not the running one, or the state cannot be read, or
-  the state records a re-extraction of the symbol stage under way; the state is read at
-  most five minutes late). It then names `placement_pending` beside `unmapped_changes`,
-  and a review brief built then is served and not stored, so a read after the
-  re-extraction builds it again; a brief of an older payload version is not rebuilt then
-  (`placement pending`, above). An older build serving beside this one during an upgrade
-  is a known gap: the rows it writes before it records a re-extraction, and those of the
-  commits it ingests, are its parser's under this build's stamp, so in those files a line
-  of a nested type's body may be placed on the class around it until the file is extracted
-  again. With `code_extractor_rechunk_enabled` off no re-extraction runs: a namespace
-  places lines only while its recorded symbol stage stamp is the running one (a bootstrap
-  or a full `loom code backfill` writes the stage stamps when the namespace records no
-  extractor stamp), and names no `placement_pending`.
+  re-extracts after a parser change, `code.impact` places no line of a file the
+  re-extraction has not healed yet (the namespace's recorded `symbol` stage stamp is not the
+  running one, or the state cannot be read, or the state records a re-extraction of the
+  symbol stage under way; the state is read at most five minutes late). The re-extraction
+  heals, in sorted path order, the files of the language families whose extractor moved, and
+  records the last path it healed, so a file up to that path, or of a family it does not
+  heal, is placed as soon as the state says so, while the rest of the namespace is still
+  re-extracted. While any file the request reads is held, whether the diff changes it,
+  deletes it (the file is at the index's head until the deletion merges) or the request only
+  reads it, no prototype is placed: a held file may lack a row the running parser writes (a
+  nested type's method of the prototype's name) or hold one that makes the name ambiguous. A
+  member line that declares no function is still placed on its class. A file a commit
+  changed during the heal is extracted by the running parser too, and is still held until
+  the heal passes it. With a file the request reads held, a line placed on nothing names
+  `placement_pending` beside `unmapped_changes`, and a review brief built then is served and
+  not stored, so a read after the heal builds it again; a brief of an older payload version
+  is not rebuilt then (`placement pending`, above). A file whose heal failed keeps its rows,
+  as it does once the namespace converges. An older build serving beside this one during an
+  upgrade is a known gap: the rows it writes before it records a re-extraction, those of the
+  commits it ingests, and those of a heal it starts again onto its own stamp over files this
+  build's progress already records as healed, are its parser's under this build's stamp, so
+  in those files a line of a nested type's body may be placed on the class around it until
+  the file is extracted again. With `code_extractor_rechunk_enabled` off no re-extraction
+  runs: a namespace places the lines of a file only while its recorded symbol stage stamp is
+  the running one, or a re-extraction onto the running stamps recorded before the switch
+  healed the file or leaves its family alone (a bootstrap or a full `loom code backfill`
+  writes the stage stamps when the namespace records no extractor stamp), and names no
+  `placement_pending`.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.
@@ -601,34 +620,39 @@ its head's, which the index rows are not at, so its brief collapses nothing. The
 section's `note` gives both counts.
 
 The first `tests` row, `kind: "run_first"`, names the tests to run first: the first five
-tests `code.test_gate` lists for the PR's diff, in its order, so every test that says
-`must_run` comes before a lead and the strongest evidence comes first. Files that share a
-run command are one test, and a file with no run command joins the first test that holds a
-file of its directory and name up to the first dot (a case's expected output beside its
-script; a dotfile's whole name); files with different run commands are never one test. A
-test of several files names its first five in `test_paths` and counts them in
-`test_paths_total`. Each test carries its run command (`run`, with `run_unknown: true` when
-the gate knows none) and the gate's `why`, `evidence` and `must_run` for its first file. The
-brief reads the gate's first 200 rows. `left_out` counts the test files the gate holds under
-none of the five, and `must_run_left_out` how many of them say `must_run`. A file past those
-200 rows and a lead the gate cut are counted whatever their run command, and the gate's
-count of cut leads is a lower bound. The row says `cut: true` when the gate did not read the
-whole change, or read a changed source file on another revision: a changed file is missing
-from the gate's `changed_files` (the files it read), the diff is longer than 200,000
-characters, the gate's causes say `truncated` (its call-graph walk or coverage read was
-cut), or a changed source file is drifted (the index holds it at another revision than the
-diff's old side, so its lines may map onto other definitions) or the drift read failed, or
-the brief was built with no diff (from its changed paths alone), when its list may name a
-file the PR deletes. Its list and counts are then of what it read. The gate reads test links
-at the revision the index holds, as the claim rows do, so the brief of a merged PR built
-after the index moved past it can name a test added since. A test file the PR deletes or
-renames away is no test to run: with the diff, its row among those the brief reads is
-neither listed nor counted. The row is advice no verdict rests on: a read of the gate that
-raised keeps the brief unstored, and a refused read, or a gate that lists and counts no
-test, leaves the row out. A gate that names no test, or only deleted ones, but counts other
-tests or the leads it cut gives a row with no tests and their count in `left_out`. A brief
-stored with no `run_first` row says nothing of the tests to run first: `code.test_gate`
-lists them.
+tests `code.test_gate` lists for the PR's diff that say `must_run`, in its order, the
+strongest evidence first. A lead is listed only inside such a test, as a file its run
+command runs too. Files that share a run command are one test, and a file with no run
+command joins the first test that holds a file of its directory and name up to the first dot
+(a case's expected output beside its script; a dotfile's whole name); files with different
+run commands are never one test. A test of several files names its first five in
+`test_paths` and counts them in `test_paths_total`. Each test carries its run command
+(`run`, with `run_unknown: true` when the gate knows none) and the gate's `why` and
+`evidence` for its first file. The brief reads the gate's first 200 rows.
+`must_run_left_out` counts the `must_run` files the gate holds under none of the five, and
+`others_left_out` the gate's other test files under none of them, every one that does not
+say `must_run` (its leads, and the stem partners that are not named after an edited module),
+which `code.test_gate` lists or counts. `note` says both, and says plainly when no test is
+tied to the change itself. A file past those 200 rows and a lead the gate cut are counted
+whatever their run command, and the gate's count of cut leads is a lower bound. The row says
+`cut: true` when the gate did not read the whole change, or read a changed source file on
+another revision: a changed file is missing from the gate's `changed_files` (the files it
+read), the diff is longer than 200,000 characters, the gate's causes say `truncated` (its
+call-graph walk or coverage read was cut), or a changed source file is drifted (the index
+holds it at another revision than the diff's old side, so its lines may map onto other
+definitions) or the drift read failed, or the brief was built with no diff (from its changed
+paths alone), when its list may name a file the PR deletes. Its list and counts are then of
+what it read. The gate reads test links at the revision the index holds, as the claim rows
+do, so the brief of a merged PR built after the index moved past it can name a test added
+since. A test file the PR deletes or renames away is no test to run: with the diff, its row
+among those the brief reads is neither listed nor counted. The row is advice no verdict
+rests on: a read of the gate that raised keeps the brief unstored, and a refused read, or a
+gate that lists and counts no test, leaves the row out. A gate that names no `must_run`
+test, or only deleted ones, but counts other tests or the leads it cut gives a row with no
+tests, their count in `others_left_out` and a `note` that no test is tied to the change
+itself, or, when it counts `must_run` files past the rows the brief reads, how many are left
+out with none listed. A brief stored with no `run_first` row says nothing of the tests to
+run first: `code.test_gate` lists them.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier
