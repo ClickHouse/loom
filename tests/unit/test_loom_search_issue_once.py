@@ -261,7 +261,9 @@ async def test_a_tracker_leg_that_times_out_leaves_every_knowledge_hit(
         return TrackerSimilarOutput()
 
     monkeypatch.setattr("server.tracker.app.similar.similar_in_namespace", never)
-    payload = await _search(_plan(0.01), top_k=100)
+    # The deadline is taken before the fan-out starts, so it leaves the legs time to
+    # start: the tracker search is then cancelled while it waits, not skipped.
+    payload = await _search(_plan(0.5), top_k=100)
     assert cancelled.is_set()
     assert "tracker" not in payload
     assert [hit["source_link"] for hit in payload["knowledge"]["results"]] == links

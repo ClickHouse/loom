@@ -208,9 +208,10 @@ def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -
     """The tracker section without the rows a served knowledge hit already names: in a
     `mode: "search"` section, a row whose `url` is the `source_link` of a hit of
     `knowledge`, with `duplicate_dropped` counting them. The hit is the form that stays:
-    it carries the passage, the link and the date, the row a title and a link. The section
-    is not refilled, and a duplicate-check section is returned as is: its rows answer
-    whether the issue is already reported."""
+    it carries the passage, the link and the date. The row carries the kind, number, title,
+    state and link, so the answer then names the issue's state only where the passage does.
+    The section is not refilled, and a duplicate-check section is returned as is: its rows
+    answer whether the issue is already reported."""
     rows, hits = tracker.get("results"), knowledge.get("results")
     if tracker.get("mode") != "search" or not isinstance(rows, list) or not isinstance(hits, list):
         return tracker
