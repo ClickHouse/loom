@@ -276,7 +276,8 @@ too.
 
 A run made with the change stashed is not a run of it: between `git stash` and
 `git stash pop` the tests run on the tree without the change. The last `git stash` command
-before a runner decides, in a script handed to a shell too: `pop`, `apply` and `branch`
+before a runner decides, in a script handed to a shell and in quoted text that holds the
+run (`echo "$(git stash; pytest -q; git stash pop)"`) too: `pop`, `apply` and `branch`
 bring the change back, `list`, `show`, `drop`, `clear`, `create` and `store` leave the
 tree as it is, and any other is read as putting the change away, a stash of a part of it
 (`--keep-index`, a path) too. A command whose every runner follows a stash that put the
@@ -287,9 +288,9 @@ have run its tests before or after any of its stash commands, so it has no verdi
 one of them puts the change away. Where the client reports the changed files,
 `git stash pop` writes them again: a pass seen before that command is then before the last
 change, and only a run after the pop bears a record out. Only the command that runs the
-tests is read: a stash made by an earlier tool call is not followed, and neither is a
-`git checkout`, `git restore` or `git reset` that takes the change out of the tree, so a
-run after one is listed.
+tests is read, without the text of a here-document: a stash made by an earlier tool call
+is not followed, and neither is a `git checkout`, `git restore` or `git reset` that takes
+the change out of the tree, so a run after one is listed.
 
 The last run must show the summary a runner closes a clean run with: `2 passed`,
 unittest's `OK`, `# fail 0`, `Tests: 2 passed`, `3 examples, 0 failures`, or counts with a

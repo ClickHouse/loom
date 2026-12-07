@@ -266,6 +266,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 # the stash that was dropped or listed brought nothing back
                 "git stash; git stash list; pytest -q tests; git stash pop",
                 "git stash; git stash drop; pytest -q tests",
+                # the run and its stash stand in quoted text
+                'echo "$(git stash -q; pytest -q tests 2>&1 | tail -3; git stash pop -q)"',
                 # a word on the next line is no word of the stash command
                 "git stash\nclear\npytest -q tests\ngit stash pop",
             )
@@ -278,6 +280,7 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 (_PASS, "git stash -u && bin/test sympy/core; git stash pop"),
                 (_PASS, "git stash; bin/test core"),
                 (_FAIL, "bin/test core; git stash"),
+                (_PASS, "bin/test core; git stash"),
             )
         ),
         # A command with a run on each side of the stash has no verdict, and takes the
@@ -287,6 +290,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
             for sides in (
                 "git stash -q; pytest -q a.py | tail -1; git stash pop -q; pytest -q a.py",
                 "pytest -q a.py | tail -1; git stash -q; pytest -q a.py",
+                # one run in a script a shell is handed, the other after it
+                'bash -lc "git stash -q; pytest -q a.py; git stash pop -q"; pytest -q a.py',
             )
         ),
         # The command goes on after a run that failed and runs the tests again: the end
@@ -1451,9 +1456,13 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
     ):
         activity = fix_record.session_activity([_edit(), _run(_PASS, command)])
         assert activity is not None and activity.commands == (command,), command
-    # a part that only waits is no second run of a command that names no runner
-    waited = _ended(_SECOND_PASSED, "[ -f .env ]; bin/test core")
-    assert fix_record.session_activity([_edit(), waited]) is not None
+    # a part that only waits is no second run of a command, named or not
+    for command in (
+        "[ -f .env ]; bin/test core",
+        "if [ -x ./runtests.py ]; then ./runtests.py; fi",
+    ):
+        waited = _ended(_SECOND_PASSED, command)
+        assert fix_record.session_activity([_edit(), waited]) is not None, command
     # a stash brought back on the next line: the run's own line is listed
     lines = _run(_PASS, "git stash\ngit stash apply\npytest -q tests")
     activity = fix_record.session_activity([_edit(), lines])
