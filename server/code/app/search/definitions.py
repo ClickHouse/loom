@@ -181,14 +181,15 @@ def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
 
 
 def _named_after_owner(function: str, types: dict[str, list[str]]) -> bool:
-    """Whether the qualified name `function` is a member named after its type: a type
-    of `types`, `::` or `.`, and that type's name. A member defined outside its type
-    writes the type whole or without its leading namespaces, which a C++ file that
-    opens them with `using namespace` leaves out (`Quota::Quota` of `DB::Quota`). A
-    qualified name does not tell that owner from any other function whose owner is the
-    type's name alone, a Python function named after its top-level module (`Quota` of
-    `Quota.py`) among them, which is dropped where a type of the name is indexed. The
-    owner is compared with the end of each type's name, so a name of many parts is
+    """Whether the qualified name `function` is a member named after its type: a type of
+    `types`, `::` or `.`, and that type's name. A member defined outside its type writes
+    the type whole or without its leading namespaces, which a C++ file that opens them
+    with `using namespace` leaves out (`Quota::Quota` of `DB::Quota`). A qualified name
+    does not tell that owner from any other function whose owner is the type's name
+    alone, a Python function named after its top-level module (`Quota` of `Quota.py`)
+    among them, which is dropped where a type of the name is indexed under no owner or
+    behind `::` (a class nested in a Java class is joined with a dot and drops none).
+    The owner is compared with the end of each type's name, so a name of many parts is
     read once and not once for each part."""
     for name, qualified in types.items():
         for sep in ("::", "."):
