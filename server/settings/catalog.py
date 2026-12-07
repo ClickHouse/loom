@@ -1748,8 +1748,7 @@ class CodeSettings(BaseModel):
     # tests or docs only among the first 16 lexemes, the functions_first kind
     # prior ranks functions first, and a name that a report with a pasted block
     # writes without an owner places no class, struct or record). Under the cap
-    # nothing changes.
-    # 0 = off.
+    # nothing changes. 0 = off.
     code_search_query_max_tokens: int = 48
     # Search an issue body (a question past code_search_query_max_tokens) by its
     # prose, without the code blocks, indented code and form lines it pastes, when

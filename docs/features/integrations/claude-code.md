@@ -1225,7 +1225,7 @@ its own, and neither does a member function that has its name. To have the class
 placed, spell it with the stem of the file that defines it (`quota.QuotaCache` for a
 Python `quota.py`), an outer class or a namespace: a Java package, an import alias and
 the path of a re-export name no definition
-([the same block as the plugins](../../guides/issue-code-pointers.md#the-same-block-as-the-plugins)).
+([query patterns](../../architecture/code-index-architecture.md#query-patterns)).
 A server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the
 prose of that text, without the code it pastes.
 

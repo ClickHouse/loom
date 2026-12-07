@@ -197,8 +197,7 @@ What the plugins do and the SDKs do not:
   constructor in C++ or Java, and in any language a method named after its type): a
   bug report names the class as a noun, and its skeleton does not say where the fault
   is. A request written in prose alone, and a shorter one, keep the class they name.
-  With
-  `LOOM_CODE_SEARCH_REPORT_PROSE` on it also searches a long report by the prose of
+  With `LOOM_CODE_SEARCH_REPORT_PROSE` on it also searches a long report by the prose of
   that text, whose line breaks tell a pasted code block from a sentence
   ([query patterns](../architecture/code-index-architecture.md#query-patterns)). The
   SDKs send the query alone, so for such a task the two searches can answer

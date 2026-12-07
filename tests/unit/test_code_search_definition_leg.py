@@ -4,13 +4,13 @@ first other one, are served directly after the first unit of the ranking, never 
 it. The innermost frames of a pasted Python traceback are read by file and name and
 served there first, each as the chunk that holds its source line, and the names are
 then read outside the traceback. A caller that searches with the opening of a report
-sends the report for the leg to read, and a name a long report writes without an
-owner places no class. A plain word is never looked up, an owner is
-kept as written, an ambiguous name is dropped, a name the text only calls from pasted
-Python names no method, and the fusion, every stage that orders the ranking and the
-confidence of the other units are those of the same search without the leg. The
-functions that hold a hyphenated literal or a long option the text marks as code,
-read from chunk content as whole tokens, take the places the frames and names leave."""
+sends the report for the leg to read, and a name a long report writes without an owner
+places no class. A plain word is never looked up, an owner is kept as written, an
+ambiguous name is dropped, a name the text only calls from pasted Python names no
+method, and the fusion, every stage that orders the ranking and the confidence of the
+other units are those of the same search without the leg. The functions that hold a
+hyphenated literal or a long option the text marks as code, read from chunk content as
+whole tokens, take the places the frames and names leave."""
 
 from __future__ import annotations
 

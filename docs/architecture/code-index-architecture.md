@@ -966,17 +966,16 @@ A search that read the prose says so. `retrieval_work` carries
 counts the prose: `query_trimmed_tokens_in`, and `tokens_in` in the
 `query_trimmed(...)` fragment of `score_explanation`, are the prose's lexemes.
 
-A bug report names a class as a noun (`a Dataset with ...`), and the skeleton of a
-class does not say where the fault is. When a request sends as `report` a text that
-pastes a block (a fenced block, a `{{{ }}}` block, a `<details>` block or an HTML
-comment, opened at the start of a line) beside a query past the cap, a class, a
-struct or a Java record the text writes without an owner, in its prose or in a pasted
-call, takes no definition place. A struct is also what the schema parsers index as
-one: a proto message, a Thrift struct, union or exception, a GraphQL object or input
-type, a FlatBuffers table. A
+A bug report names a class as a noun (`a Dataset with ...`), and the skeleton of a class
+does not say where the fault is. When a request sends as `report` a text that pastes a
+block (a fenced block, a `{{{ }}}` block, a `<details>` block or an HTML comment, opened
+at the start of a line) beside a query past the cap, a class, a struct or a Java record
+the text writes without an owner, in its prose or in a pasted call, takes no definition
+place. A struct is also what the schema parsers index as one: a proto message, a Thrift
+struct, union or exception, a GraphQL object or input type, a FlatBuffers table. A
 member function that has the name of its type takes no place either, in any language:
-the constructor of a C++ or Java class (`Quota::Quota`), and a Go method named after
-its struct (`func (l *Limiter) Limiter()`). This holds under every kind prior, `flat`
+the constructor of a C++ or Java class (`Quota::Quota`), and a Go method named after its
+struct (`func (l *Limiter) Limiter()`). This holds under every kind prior, `flat`
 included, and whether or not the prose is searched. A class spelled with an owner is
 placed when the owner is what its qualified name holds before the class
 (`pkg.quota::QuotaCache`): the stem of the defining file in a language that names a
@@ -985,13 +984,13 @@ Java class spelled with its package, and a Python class spelled with an import a
 the path of a re-export, place nothing. A function another file defines under the same
 name is placed, and so are a constant, a macro and a symbol of kind `interface`, `enum`
 or `type` (a type alias). The kind is the one the parser writes: a Python `enum.Enum`
-subclass and a `typing.Protocol` class are `class` symbols and take no place. A
-function that shares its file and its name with a struct, as C allows
-(`struct stat` and `stat()`), loses its place with the struct. A request written in
-prose alone keeps the class it names at any length, and so do a shorter request and a
-text sent as the query alone. The pasted block is all that tells a report from a task:
-a task prompt past the cap that pastes one loses the place of a class it names alone,
-and the ranked legs can still return that chunk.
+subclass and a `typing.Protocol` class are `class` symbols and take no place. A function
+that shares its file and its name with a struct, as C allows (`struct stat` and
+`stat()`), loses its place with the struct. A request written in prose alone keeps the
+class it names at any length, and so do a shorter request and a text sent as the query
+alone. The pasted block is all that tells a report from a task: a task prompt past the
+cap that pastes one loses the place of a class it names alone, and the ranked legs can
+still return that chunk.
 
 Under the `functions_first` kind prior (`LOOM_CODE_SEARCH_KIND_PRIOR`, or `kind_prior`
 on a request) a question that long is ranked functions first: the fix of a report most
