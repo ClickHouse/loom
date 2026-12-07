@@ -836,8 +836,7 @@ async def test_stream_and_response_background_cleanup_remain_counted(monkeypatch
     assert gate.active == 0
 
 
-@pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.usefixtures("_request_clock")
+@pytest.mark.asyncio
 async def test_websocket_lifetime_and_shutdown_refusal_share_the_same_counter():
     import asyncio
 
@@ -899,6 +898,8 @@ async def test_websocket_lifetime_and_shutdown_refusal_share_the_same_counter():
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def _request_clock():
+    """Loop time moves only while every task waits: these tests' waits span several
+    request task steps, which CPU load on the host must not expire."""
     import asyncio
 
     from tests.unit.clock_fake import ManualClock, idle_time
