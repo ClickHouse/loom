@@ -3790,6 +3790,11 @@ fn knowledge_bulk_add() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["unchanged"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.bulk_add:unchanged"
+    );
 }
 #[test]
 fn knowledge_bulk_delete() {
@@ -9575,6 +9580,16 @@ fn code_symbol() {
         "code.symbol:at_commit"
     );
     assert_eq!(
+        encoded["names_not_read"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.symbol:names_not_read"
+    );
+    assert_eq!(
+        encoded["names_not_listed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.symbol:names_not_listed"
+    );
+    assert_eq!(
         encoded["read_sources"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.symbol:read_sources"
@@ -9693,6 +9708,16 @@ fn code_edit_context() {
         encoded["at_commit"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.edit_context:at_commit"
+    );
+    assert_eq!(
+        encoded["names_not_read"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.edit_context:names_not_read"
+    );
+    assert_eq!(
+        encoded["names_not_listed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.edit_context:names_not_listed"
     );
     assert_eq!(
         encoded["read_sources"],

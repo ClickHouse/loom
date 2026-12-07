@@ -811,3 +811,42 @@ def test_mode_refuses_a_word_outside_the_set_and_a_namespace_with_no_row(
     assert (code, out) == (1, "")
     assert err == "loom curator: namespace 'support' is not registered\n"
     assert wire.calls == ["namespace.get"]
+
+
+def test_the_mode_help_names_questions_and_documents_among_what_assist_sends(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when `loom curator mode --help` says less of what `assist` sends than the
+    pass sends: an admin who sets the mode from the terminal would consent to the guide
+    and the proposals alone. The field's description and the dashboard's control list
+    the same four items after the same sentence."""
+    from server.identity.api.models import NamespaceRegisterInput
+    from server.memory.domain import curator as codes
+
+    with pytest.raises(SystemExit) as shown:
+        cli.main(["curator", "mode", "--help"])
+    assert shown.value.code == 0
+    said = " ".join(capsys.readouterr().out.split())
+    assert codes.MODEL_SCOPE in said
+    listed = said[said.index(codes.MODEL_SCOPE) :]
+    items = (
+        "the namespace's guide;",
+        "the text of each pending proposal of its shared scope that is not marked `high`, "
+        "cut to 2,000 characters;",
+        "the questions people keep asking that no search answered;",
+        "the passages of its shared documents that answer them.",
+    )
+    places = [listed.index(item) for item in items]
+    assert places == sorted(places)
+    assert "waits in the review queue until a namespace admin accepts it" in said
+
+    described = NamespaceRegisterInput.model_fields["curator_mode"].description or ""
+    control = (
+        Path(__file__).resolve().parents[2] / "frontend/src/flows/NamespaceCuratorControl.tsx"
+    ).read_text(encoding="utf-8")
+    for sent in (
+        "the questions people keep asking that no search answered",
+        "passages of its shared documents that answer them",
+    ):
+        assert sent in described and sent in control, sent
+    assert f"{codes.MODEL_SCOPE}: {codes.ASSIST_SENDS}." in described

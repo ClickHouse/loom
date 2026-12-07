@@ -403,7 +403,7 @@ test("the first result of a picked answer is a place when it is source outside t
   assert.deepEqual(picks([source, skeleton, create], "Derivative reports the wrong kind"), [skeleton, create]);
   assert.deepEqual(picks([source, skeleton, create]), [source, create]);
 
-  // By the model's word: `high` and `medium` send it, `low` nothing, and no word the answer under the plain rules.
+  // By the model's word: `high` and `medium` send it, `low` none, and no word the answer under the plain rules.
   const report = "why do uploaded files get the wrong permissions";
   const body = searchBody({ org: "o", namespace: "code-x" }, report, { token: "" });
   assert.equal(body.rerank, PICK);
@@ -1055,7 +1055,7 @@ test("a picked answer is sent by the model's word: high and medium its first thr
     assert.deepEqual(block.pointers, results.slice(0, 3), word);
     assert.match(block.text, /src\/upload3\.py:10-14 send3$/, word);
   }
-  // the model says probably none of its picks is the place: nothing is sent, the ranking it replaced included
+  // the model says probably none of its picks is the place: none is sent, the ranking it replaced included
   assert.deepEqual(sent(answer("low")), { pointers: [], text: "" });
   // no word (no pick model, a skipped, cut or failed call): the answer as served, under the plain rules
   for (const word of ["", undefined]) assert.deepEqual(sent(answer(word)).pointers, results, String(word));

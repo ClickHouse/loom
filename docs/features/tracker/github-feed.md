@@ -34,13 +34,15 @@ loom tracker-feed init --org acme --host record.example --database team_feed \
   --writer-user feed_writer
 ```
 
-Initialization creates `github_issues`, `github_prs` and `edges` as definer views.
-Grant the reader access only to those views:
+Initialization creates `github_issues`, `github_prs`, `edges` and
+[`documents`](#issue-documents) as definer views. Grant the reader access only to those
+views:
 
 ```sql
 GRANT SELECT ON team_feed.github_issues TO feed_reader;
 GRANT SELECT ON team_feed.github_prs TO feed_reader;
 GRANT SELECT ON team_feed.edges TO feed_reader;
+GRANT SELECT ON team_feed.documents TO feed_reader;
 ```
 
 [Register the tracker source](record-contract.md#adding-a-tracker-source) in views mode
@@ -99,9 +101,10 @@ sealed token.
   sealed token. `configure` given a token as well, by `--read-only-token`, `--token-env`
   or a set token variable, seals none and names the variable it did not read in one
   line on standard error.
-- A repository with no sealed token needs a record of schema version 3. Run the same
-  `init` command again to upgrade an older record, after every scheduled feed job runs
-  a build that reads version 3: an older job refuses the upgraded record.
+- A repository with no sealed token needs a record of schema version 3 or later. Run
+  the same `init` command again to upgrade an older record, after every scheduled feed
+  job runs a build that reads the current version, 4: an older job refuses the upgraded
+  record.
 - The three values apply to GitHub repositories. A [Linear team](linear-feed.md) given
   them is refused.
 
@@ -160,9 +163,81 @@ unknown when the source does not provide that evidence.
 The views' `updated_at` tracks item and comment publication in the record, so a comment
 imported after its item remains visible to incremental tracker reads.
 
+## Issue documents
+
+The tracker views serve a cut of each issue: enough to answer which issue is like
+another. The record also holds every issue whole. `feed_documents` has one row per
+issue, and the `documents` view serves it:
+
+| Column                        | Holds                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `item_id`                     | `<repository>#<number>`, the issue's one address                                                                    |
+| `repository`, `title`, `link` | the repository as the allowlist spells it, the title, the issue's page                                              |
+| `body`                        | the title, one line of state and labels, the whole body, then every comment under its author and time, oldest first |
+| `tags`                        | the labels, then `state:open` or `state:closed`                                                                     |
+| `created_at`, `updated_at`    | the issue's creation, and the latest change to it or to a comment                                                   |
+| `changed_at`                  | when the row was last written in the record; a reader lists by it                                                   |
+| `content_sha256`              | the SHA-256 of `body`; it changes when the text does and not otherwise                                              |
+| `is_private`                  | 1 when the repository, the issue or one of its comments was observed private                                        |
+| `deleted`                     | 1 for an issue retracted upstream, whose `body` is empty                                                            |
+| `fresh_until`                 | the repository's visibility expiry; after it, the rows are stale                                                    |
+
+`sync` composes the documents of the issues it changed in the same run: the issues it
+wrote and the issues whose comments it wrote. It makes no further request, because the
+text comes from the rows the record already holds. A pull request is not a document. A
+repository with no issue has no row.
+
+The only bound is the size of one document. The body is always kept whole. When the
+text would pass 3,900,000 bytes, the earliest comments are left out, one line before
+the comments says how many, and the row's `comments_omitted` holds that count. An issue
+is never split over several documents.
+
+A run that observes the repository private writes every document of that repository
+that is still stored public again as private, with the time of the observation, so
+`changed_at` moves for each. With none left it reads the documents' keys, no body, and
+writes nothing. A hidden repository keeps its rows; their `fresh_until` is in the past.
+
+`documents` reports on the rows and composes them again:
+
+```bash
+loom tracker-feed documents --org acme --source widgets --writer-user feed_writer
+loom tracker-feed documents --org acme --source widgets --repo acme/widgets \
+  --writer-user feed_writer --rebuild
+```
+
+The output names, for each configured repository of the source, the number of documents
+that are not deleted and the rebuild cursor, with the record's schema version. Without
+`--repo` it covers every configured repository in the source's allowlist. `--rebuild`
+composes every document again from the stored rows, 500 issues at a time, and keeps
+the last issue number it wrote as a cursor in the repository's row. A rebuild that is
+cut resumes after that number on the next `--rebuild`. It repeats at most the last
+batch, and a repeated document replaces itself. A finished rebuild removes the cursor.
+
+A rebuild and `sync` share the record's one writer lease, which a job takes without
+waiting. A `sync` that fetched before a rebuild batch publishes after it. A `sync`
+that publishes while a batch holds the lease is refused with `FenceUnavailableError`,
+for any repository of the record: it writes nothing, keeps its cursor and repeats the
+scan at its next turn. A rebuild that meets a publication is refused the same way and
+resumes from its cursor on the next `--rebuild`. A refused `sync` does not renew the
+repository's visibility, so a repository whose every turn is refused for 15 minutes is
+hidden until its next turn succeeds. A rebuild holds the lease for most of its run. On
+a large record, rebuild one repository at a time with `--repo`, and check between
+rebuilds that `sync` succeeds.
+
+The documents need a record of schema version 4. Run the same `init` command again to
+upgrade an older record, after every scheduled feed job runs a build that reads
+version 4, and grant the reader the `documents` view. Until then `sync` keeps writing
+the tracker rows and composes no document.
+
+The feed needs a registered tracker source. A deployment that wants the documents and
+not the tracker's own vectors sets `LOOM_TRACKER_EMBED_ENABLED=false`, which stops the
+tracker embedding pass.
+
 Incremental lists do not report deletions. To erase copied content, stop every scheduled
-writer, erase the affected raw rows, comments and repository configuration, cursors and
-provider marker (`feed_providers`), and exclude the repository before restarting.
+writer, erase the affected raw rows, comments, issue documents (`feed_documents`) and
+repository configuration, cursors and provider marker (`feed_providers`), and exclude
+the repository before restarting. `feed_documents` is the team's to erase: Loom's erasure
+does not reach the record.
 Dropping a Loom namespace removes Loom's derived data; it does not erase the team's
 database or backups. Initialization binds a record to one deployment and organization.
 Use a separate record for another deployment.

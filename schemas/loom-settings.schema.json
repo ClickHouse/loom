@@ -1173,7 +1173,7 @@
         "code_extractor_rechunk_concurrency": {
           "default": 4,
           "type": "integer",
-          "description": "Files a re-chunk re-derives at once. A re-derive waits mostly on its ClickHouse reads and writes, so raising this shortens a heal roughly in proportion, at that much more concurrent load on the cluster."
+          "description": "Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one interpreter, so raising this barely shortens a heal (32 at once healed at about the rate 4 does) and adds that much concurrent load on the cluster."
         },
         "code_extractor_rechunk_enabled": {
           "default": true,
@@ -1427,7 +1427,7 @@
         "code_ingest_max_file_bytes": {
           "default": 1000000,
           "type": "integer",
-          "description": "Files above this size are recorded (index_error) and not chunked. 0 = no cap."
+          "description": "Files above this size are recorded (index_error) and not chunked, and an open PR's overlay does not parse them. 0 = no cap."
         },
         "code_ingest_max_files_per_commit": {
           "default": 500,
@@ -5616,7 +5616,7 @@
         "memory_search_per_key_cap": {
           "default": 3,
           "type": "integer",
-          "description": "Rows of one memory_key kept by the final block, key-match and the entity follow (0 = no cap; the first two keep all for aggregational/temporal_diff), and one-per-key callers' over-fetch."
+          "description": "Rows of one memory_key kept by the final block, key-match and the entity follow (0 = no cap; the first two keep all for aggregational/temporal_diff), and one-per-key callers' over-fetch. Above 1, the newest of a key's ranked rows takes the last place the block keeps for the key when rank alone leaves it out; top_k can end before that place."
         },
         "memory_search_pool_multiplier_deep": {
           "default": 5,

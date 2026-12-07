@@ -69,10 +69,12 @@ const BINARY_EXT = new Set([
   ".ttf",
 ]);
 
-/** owner/name from any git remote URL shape, lower-cased; "" if unparseable. */
+/** owner/name from any git remote URL shape, lower-cased, without a trailing
+ *  `/` or `.git`; "" if unparseable. */
 export function repoSlug(remoteUrl) {
   const u = String(remoteUrl || "")
     .trim()
+    .replace(/\/+$/, "")
     .replace(/\.git$/, "");
   const m = u.match(/[:/]([^/:]+)\/([^/]+)$/);
   return m ? `${m[1]}/${m[2]}`.toLowerCase() : "";
