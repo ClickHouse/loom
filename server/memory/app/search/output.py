@@ -96,7 +96,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # or its first-page rows: it expires rather than count rows the caller may not read.
     if payload is None or "first_page_scope" not in payload:
         return empty
-    _degradations.restore(payload.get("degraded"))  # what the ranking's fallbacks left
+    # The ranking's notes, and the note of a failed head read for the tail.
+    _degradations.restore(payload.get("degraded"))
     readable = await _readable_namespaces(input.org, input.namespace, payload)
     hits, nxt, stale_dropped = await _parked_slice(input, payload, offset, readable)
     # Count authorized first-page hits as well as the tail when access changed.

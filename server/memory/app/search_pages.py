@@ -22,10 +22,10 @@ where `hits` is the tail in rank order, each a `_MemorySearchHit` dump, and
 the namespace lists are the first call's, so every page says what it covers.
 A hit is stored without its `unlinked` label, which is not a link state: the
 page that serves it labels it again (`unparked`, and `attach_search_guidance`
-after its own code read). A later page shows a fact hit's link state only when
-that read found one: a parked state it cannot confirm for this caller is left
-out, with `code_changed_since` and `code_moved`, and the hit's guidance reads
-the code state `unknown`.
+after its own code read). A later page carries no `code_changed_since` or
+`code_moved` for a fact hit. It shows a link state only when its own code read
+found one, and otherwise the hit's guidance reads the code state `unknown` or
+`not_applicable`.
 """
 
 from __future__ import annotations

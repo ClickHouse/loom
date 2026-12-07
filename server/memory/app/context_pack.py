@@ -585,7 +585,7 @@ _OTHER_NAMESPACES = 3  # not a setting: the section's token budget is the caller
 _OTHER_NAMESPACE_PINS = 5  # not a setting: the section's token budget is the caller's knob
 # The taken-up namespaces one pack reads to find the ones to serve, at a guide read and
 # a pin read each.
-_OTHER_NAMESPACES_READ = 9  # not a setting: bounds the section at eighteen statements
+_OTHER_NAMESPACES_READ = 9  # not a setting: bounds the guide and pin reads at eighteen statements
 # The namespaces the section's last line names of those it does not serve.
 _OTHER_NAMESPACES_NAMED = 5  # not a setting: keeps one line of the section short
 
@@ -717,8 +717,9 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     someone pins, unpins or edits a guide. The section's budget is split evenly between
     the namespaces served, and a guide takes at most half of its namespace's share; the
     namespaces whose pinned rows did not all fit are named in the section's `pins_cut`.
-    Nothing for a request narrowed to one user or session. A failed read raises, and the
-    section is left out whole."""
+    Nothing for a request narrowed to one user or session. A failed guide or pin read
+    raises, and the section is left out whole. A failed guidance read leaves the pin's
+    guidance `unknown` and is named in `degraded`."""
     from server.identity.app.request_scope import request_narrowed
 
     input = st.input

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../lib/state";
 import { HeaderSearch } from "./HeaderSearch";
 import { sharedMine } from "../lib/sharedReads";
-import { listMemories, searchMemory } from "../api";
+import { listKnowledge, listMemories, searchMemory } from "../api";
 
 // The header search is a WAI-ARIA combobox: focus stays in the input while ↑↓ move the
 // highlighted option, which the input names through aria-activedescendant.
@@ -376,7 +376,7 @@ describe("HeaderSearch", () => {
       expect(await screen.findByRole("option", { name: /notes\/one/ })).toBeInTheDocument();
     });
 
-    it("offers none of the previous namespace's documents or profile sections", async () => {
+    it("offers none of the previous namespace's profile sections", async () => {
       catalog.profile = [{ label: "timezone", value: "UTC" }];
       const user = userEvent.setup();
       render(<HeaderSearch />);
@@ -388,15 +388,20 @@ describe("HeaderSearch", () => {
       expect(screen.queryByRole("option", { name: /timezone/ })).toBeNull();
     });
 
-    it("offers none of the previous namespace's hits", async () => {
+    // A document is listed only under a query, so it is checked beside the hits.
+    it("offers none of the previous namespace's hits or documents", async () => {
+      catalog.docs = [{ source_uri: "doc://coffee", title: "coffee guide", tags: [], chunk_count: 1 }];
       const user = userEvent.setup();
       render(<HeaderSearch />);
       await user.type(screen.getByRole("combobox", { name: "Search Loom" }), "coffee");
       await screen.findByRole("option", { name: /coffee\/order/ });
+      await screen.findByRole("option", { name: /coffee guide/ });
       vi.mocked(searchMemory).mockImplementationOnce(never);
+      vi.mocked(listKnowledge).mockImplementationOnce(never);
       switchTo("other");
       expect(screen.queryByRole("option", { name: /coffee\/order/ })).toBeNull();
       expect(screen.queryByRole("option", { name: /coffee\/shop/ })).toBeNull();
+      expect(screen.queryByRole("option", { name: /coffee guide/ })).toBeNull();
     });
   });
 });
