@@ -75,7 +75,7 @@ def test_native_failure_reaches_the_owner_after_cleanup(kind: str, phase: str, t
                     await pg_migrate.migrate(Path(path), connect=connect, schema='test')
             except BaseException as error:
                 assert error is original, (type(error).__name__, events)
-                assert clock() - started <= 0.05, events
+                assert clock() - started <= (0 if phase == 'close' else 0.05), events
                 assert 'close' in events, events
                 if phase != 'close':
                     assert 'exit' in events, events
