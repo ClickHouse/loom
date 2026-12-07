@@ -28,12 +28,16 @@ The audit pairs versions of one key. A value retired behind another key
 (`superseded_by`) is not a pair and is not audited.
 
 A stored row is one session's row of a key, and a change of its status (flagged,
-retired, returned to active) writes a version with the same text. Such a pair,
-two versions of one stored row with one text, is a *re-version*: nothing replaced
-anything. It is counted apart by its status move (`active>conflicted`, or `none`
-when the status did not change), is never sent to the judge and is in neither
-rate. The rates are over the other pairs: those between two stored rows, and a
-row's own versions when the text changed.
+retired, returned to active) writes a version with the same text. A version
+with the text of the previous version of its own stored row is a *re-version*:
+nothing replaced anything. It is found against its own row, not its neighbour,
+because a row retired by a later session's write gets its retired version after
+that write. It is counted apart by its status move (`active>conflicted`, or
+`none` when the status did not change), is never sent to the judge, is neither
+side of another pair and is in neither rate. The rates are over the pairs of the
+other versions, in order: those between two stored rows, and a row's own
+versions when the text changed. `--sample` draws from those pairs; every
+re-version is counted.
 
     OPENAI_API_KEY=... python bench/supersession_audit.py --org <org> \\
         --namespace <namespace> --days 7 --sample 200 --out /tmp/audit.json
@@ -130,17 +134,41 @@ def _pct(rate: float | None) -> str:
     return "n/a" if rate is None else f"{100 * rate:.1f}%"
 
 
+def _pair(
+    ident: tuple[str, ...], older: dict[str, Any], newer: dict[str, Any], *, same_row: bool
+) -> VersionPair:
+    return VersionPair(
+        namespace=ident[0],
+        memory_key=ident[3],
+        older_version=int(older.get("version") or 0),
+        newer_version=int(newer.get("version") or 0),
+        older_value=str(older.get("value") or ""),
+        newer_value=str(newer.get("value") or ""),
+        older_at=str(older.get("created_at") or ""),
+        newer_at=str(newer.get("created_at") or ""),
+        same_row=same_row,
+        older_status=str(older.get("status") or ""),
+        newer_status=str(newer.get("status") or ""),
+    )
+
+
 def pair_versions(rows: list[dict[str, Any]]) -> list[VersionPair]:
-    """Consecutive (older, newer) version pairs per key. The identity is
+    """(older, newer) version pairs per key. The identity is
     (namespace, agent, user_id, memory_key) — NOT the session: a supersession
     in loom is a later session writing the same key,
     and the versions table keeps one row per (session, version), so the same
     key's history spans sessions. Ordered by `version` (the write clock).
     `rows` carry namespace, agent, user_id, session_id, memory_key, version,
     value, status, created_at; order and duplicates do not matter. A key with
-    one version yields nothing. Identical adjacent values are kept: between two
-    sessions' rows they are the `restates` the audit exists to count, inside
-    one session's row they are a re-version (`VersionPair.reversion`)."""
+    one version yields nothing.
+
+    Each version is first compared with the previous version of its own stored
+    row (its session's row of the key), not with its neighbour: a row retired by
+    a later session's write gets its retired version after that write. With the
+    same text it is a re-version of that row (`VersionPair.reversion`) and is
+    neither side of another pair. The other versions are paired in order.
+    Identical values of two sessions' rows are kept: they are the `restates`
+    the audit exists to count."""
     by_key: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for r in rows:
         ident = (
@@ -155,24 +183,22 @@ def pair_versions(rows: list[dict[str, Any]]) -> list[VersionPair]:
         seen: dict[int, dict[str, Any]] = {}
         for r in vs:
             seen[int(r.get("version") or 0)] = r  # last write per version wins
-        ordered = [seen[v] for v in sorted(seen)]
-        for older, newer in zip(ordered, ordered[1:], strict=False):
-            out.append(
-                VersionPair(
-                    namespace=ident[0],
-                    memory_key=ident[3],
-                    older_version=int(older.get("version") or 0),
-                    newer_version=int(newer.get("version") or 0),
-                    older_value=str(older.get("value") or ""),
-                    newer_value=str(newer.get("value") or ""),
-                    older_at=str(older.get("created_at") or ""),
-                    newer_at=str(newer.get("created_at") or ""),
-                    same_row=str(older.get("session_id") or "")
-                    == str(newer.get("session_id") or ""),
-                    older_status=str(older.get("status") or ""),
-                    newer_status=str(newer.get("status") or ""),
-                )
-            )
+        row_head: dict[str, dict[str, Any]] = {}  # each stored row's newest version so far
+        value: dict[str, Any] | None = None  # the newest version that is not a re-version
+        for v in sorted(seen):
+            r = seen[v]
+            session = str(r.get("session_id") or "")
+            own = row_head.get(session)
+            row_head[session] = r
+            if own is not None:
+                copy = _pair(ident, own, r, same_row=True)
+                if copy.reversion:
+                    out.append(copy)
+                    continue
+            if value is not None:
+                same_row = session == str(value.get("session_id") or "")
+                out.append(_pair(ident, value, r, same_row=same_row))
+            value = r
     return out
 
 
@@ -276,23 +302,25 @@ async def audit(
     judge: str = DEFAULT_JUDGE,
     concurrency: int = 4,
 ) -> dict[str, Any]:
-    """Label the version pairs of `namespaces` (`sample` of them; 0 = every pair),
-    print the summary and return the record `--out` writes."""
+    """Label the rated version pairs of `namespaces` (`sample` of them; 0 = every
+    one), print the summary and return the record `--out` writes."""
     import httpx
 
     ch = await connect()
     rows = await _fetch(org, namespaces, days, ch)
     pairs = pair_versions(rows)
-    rng = random.Random(seed)
-    if sample and len(pairs) > sample:
-        pairs = rng.sample(pairs, sample)
-    # A re-version replaced nothing: it gets no label and no judge call.
+    # A re-version replaced nothing: it gets no label and no judge call, so the
+    # sample, which bounds the judge calls, is drawn from the other pairs alone.
     rated = [p for p in pairs if not p.reversion]
-    identical = sum(1 for p in rated if _identical(p))
+    sampled = rated
+    if sample and len(rated) > sample:
+        sampled = random.Random(seed).sample(rated, sample)
+    identical = sum(1 for p in sampled if _identical(p))
     print(
         f"supersession audit: {org} namespaces={len(namespaces)} days={days} "
         f"version rows={len(rows)} pairs={len(pairs)} "
-        f"re-versions={len(pairs) - len(rated)} rated={len(rated)} byte-identical={identical}"
+        f"re-versions={len(pairs) - len(rated)} rated={len(rated)} "
+        f"sampled={len(sampled)} byte-identical={identical}"
     )
     api_key = os.environ.get("OPENAI_API_KEY", "")
     usage = {"tin": 0, "tout": 0, "calls": 0}
@@ -311,13 +339,13 @@ async def audit(
                 except Exception as e:  # noqa: BLE001 — one failed judge is an unlabelled pair
                     print(f"  judge failed for {p.memory_key}: {e}", file=sys.stderr)
 
-        await asyncio.gather(*[one(p) for p in rated])
+        await asyncio.gather(*[one(p) for p in sampled])
     s = summarize(pairs)
     false_rate, omission_rate = s.false_supersession_rate, s.omission_rate
     over = f" of {s.pairs} labelled pairs" if s.pairs else ""
     print(
-        f"\n# labelled pairs: {s.pairs} of {s.rated} rated  (judge calls {usage['calls']}, "
-        f"tokens in/out {usage['tin']}/{usage['tout']})"
+        f"\n# labelled pairs: {s.pairs} of {len(sampled)} sampled  (judge calls "
+        f"{usage['calls']}, tokens in/out {usage['tin']}/{usage['tout']})"
     )
     for k in LABELS:
         n = s.labels[k]
@@ -336,6 +364,7 @@ async def audit(
         "pairs": len(pairs),
         "reversions": {"total": s.reversions.total(), "by_move": dict(s.reversions)},
         "rated_pairs": s.rated,
+        "sampled": len(sampled),
         "labelled": s.pairs,
         "labels": dict(s.labels),
         "false_supersession_rate": None if false_rate is None else round(false_rate, 4),
@@ -380,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
         "--namespace", action="append", required=True, help="repeat to audit several namespaces"
     )
     p.add_argument("--days", type=int, default=7)
-    p.add_argument("--sample", type=int, default=200, help="0 = every pair")
+    p.add_argument("--sample", type=int, default=200, help="rated pairs to label; 0 = every one")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--judge", default=DEFAULT_JUDGE)
     p.add_argument("--concurrency", type=int, default=4)

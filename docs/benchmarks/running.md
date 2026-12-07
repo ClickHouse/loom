@@ -342,15 +342,18 @@ ran.
 The audit pairs consecutive versions of one key, across sessions: a value retired behind
 another key is not a pair. A stored row is one session's row of a key, and a change of
 its status (flagged, retired, returned to active) writes a version with the same text.
-Two versions of one stored row with one text are a re-version: nothing replaced
-anything. The record counts them under `reversions`, by status move
-(`active>conflicted`, or `none` when the status did not change); they are never sent to
-the judge and are in neither rate. `rated_pairs` counts the other pairs, those between
-two stored rows and a row's own versions when the text changed, and
-`false_supersession_rate` and `omission_rate` are over the ones of them that got a label.
-A pair of two stored rows with the same text is labelled `restates` without a judge
-call. Both rates are null when no pair was labelled, as in a namespace whose keys were
-each written once.
+A version with the text of the previous version of its own stored row is a re-version:
+nothing replaced anything. It is found against its own row, not its neighbour, because
+a row retired by a later session's write gets its retired version after that write. The
+record counts re-versions under `reversions`, by status move (`active>conflicted`, or
+`none` when the status did not change); they are never sent to the judge, are neither
+side of another pair and are in neither rate. `rated_pairs` counts the pairs of the
+other versions, in order: those between two stored rows and a row's own versions when
+the text changed. `--sample` draws from the rated pairs, `sampled` counts the ones
+drawn, and `false_supersession_rate` and `omission_rate` are over the ones of them that
+got a label; every re-version is counted. A pair of two stored rows with the same text
+is labelled `restates` without a judge call. Both rates are null when no pair was
+labelled, as in a namespace whose keys were each written once.
 
 ### Code index
 

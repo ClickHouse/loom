@@ -44,7 +44,10 @@ def _row(
 
 
 def _audit(
-    rows: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, label: str = "corrects"
+    rows: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    label: str = "corrects",
+    sample: int = 0,
 ) -> tuple[dict[str, Any], list[str]]:
     """`audit` over `rows` with no ClickHouse and no provider: the record, and the
     text of every pair that reached the judge, which answers `label`."""
@@ -69,7 +72,7 @@ def _audit(
         lambda **kw: _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(judge), **kw),
     )
     monkeypatch.setenv("OPENAI_API_KEY", "k")
-    return asyncio.run(supersession_audit.audit("dev", ["n"], sample=0)), judged
+    return asyncio.run(supersession_audit.audit("dev", ["n"], sample=sample)), judged
 
 
 def test_consecutive_versions_of_one_identity_become_pairs() -> None:
@@ -155,6 +158,9 @@ def test_versions_of_one_stored_row_are_reversions_not_restates(
         _row("k", 2, "the module is alpha", status="conflicted"),
         _row("k", 3, "the module is alpha", status="superseded"),
     ]
+    record, judged = _audit(rows, monkeypatch)
+    assert record["false_supersession_rate"] is None
+    assert record["labels"] == {}
     pairs = pair_versions(rows)
     assert [(p.same_row, p.reversion, p.move) for p in pairs] == [
         (True, True, "active>conflicted"),
@@ -163,15 +169,13 @@ def test_versions_of_one_stored_row_are_reversions_not_restates(
     s = summarize(pairs)
     assert (s.pairs, s.rated, dict(s.labels)) == (0, 0, {})
     assert s.false_supersession_rate is None and s.omission_rate is None
-    record, judged = _audit(rows, monkeypatch)
     assert judged == []
     assert record["reversions"] == {
         "total": 2,
         "by_move": {"active>conflicted": 1, "conflicted>superseded": 1},
     }
     assert (record["pairs"], record["rated_pairs"], record["labelled"]) == (2, 0, 0)
-    assert record["labels"] == {}
-    assert record["false_supersession_rate"] is None and record["omission_rate"] is None
+    assert record["omission_rate"] is None
 
 
 def test_a_reversion_with_no_status_change_is_counted_with_move_none(
@@ -179,11 +183,13 @@ def test_a_reversion_with_no_status_change_is_counted_with_move_none(
 ) -> None:
     # A version written for a change in a column the audit does not read.
     rows = [_row("k", 1, "a"), _row("k", 2, "a"), _row("k", 3, " a\n")]
-    assert [(p.reversion, p.move) for p in pair_versions(rows)] == [(True, "none")] * 2
     record, judged = _audit(rows, monkeypatch)
+    assert record["false_supersession_rate"] is None
+    assert record["labels"] == {}
+    assert [(p.reversion, p.move) for p in pair_versions(rows)] == [(True, "none")] * 2
     assert judged == []
     assert record["reversions"] == {"total": 2, "by_move": {"none": 2}}
-    assert (record["rated_pairs"], record["false_supersession_rate"]) == (0, None)
+    assert record["rated_pairs"] == 0
 
 
 def test_a_fixture_in_the_measured_shape_rates_only_cross_row_pairs(
@@ -228,6 +234,78 @@ def test_a_fixture_in_the_measured_shape_rates_only_cross_row_pairs(
     out = capsys.readouterr().out
     assert "re-versions=70 rated=20" in out
     assert "0.0% of 20 labelled pairs" in out
+
+
+def test_a_status_copy_written_after_another_rows_version_is_a_reversion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A later session's write retires the earlier row after it is stored, so the earlier
+    # row's retired version sorts after the write that replaced it. Paired with its
+    # neighbour, that copy reads as a second revision with the older value as the newer.
+    rows = [
+        _row("k", 10, "ships in March", "s1"),
+        _row("k", 20, "ships in March, in two regions", "s2"),
+        _row("k", 30, "ships in March", "s1", "superseded"),
+    ]
+    record, judged = _audit(rows, monkeypatch, label="extends")
+    assert record["labels"] == {"extends": 1}
+    assert (record["false_supersession_rate"], record["omission_rate"]) == (0.0, 0.0)
+    assert len(judged) == 1
+    assert judged[0].index("OLDER (v10)") < judged[0].index("NEWER (v20)")
+    assert record["reversions"] == {"total": 1, "by_move": {"active>superseded": 1}}
+    assert (record["pairs"], record["rated_pairs"], record["labelled"]) == (2, 1, 1)
+    assert [
+        (p.older_version, p.newer_version, p.same_row, p.reversion) for p in pair_versions(rows)
+    ] == [(10, 20, False, False), (10, 30, True, True)]
+
+
+def test_a_copy_of_a_row_that_restated_another_is_not_a_second_restates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The second session restated the first, and both rows were then re-versioned: the
+    # second row once, the first by its retirement and once more after it.
+    rows = [
+        _row("k", 10, "a", "s1"),
+        _row("k", 20, "a", "s2"),
+        _row("k", 25, "a", "s2"),
+        _row("k", 30, "a", "s1", "superseded"),
+        _row("k", 40, "a", "s1", "superseded"),
+        _row("k", 50, "b", "s3"),
+    ]
+    record, judged = _audit(rows, monkeypatch, label="corrects")
+    assert record["labels"] == {"restates": 1, "corrects": 1}
+    assert record["false_supersession_rate"] == 0.5
+    assert len(judged) == 1  # the third session's value against the second's
+    assert record["reversions"] == {"total": 3, "by_move": {"none": 2, "active>superseded": 1}}
+    assert [(p.older_version, p.newer_version) for p in pair_versions(rows) if not p.reversion] == [
+        (10, 20),
+        (20, 50),
+    ]
+
+
+def test_a_sample_is_drawn_from_the_rated_pairs_and_every_reversion_is_counted(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Four sessions wrote four texts and the first row was re-versioned twenty times:
+    # three rated pairs among twenty-three. A re-version costs no judge call, so the
+    # sample bounds the rated pairs alone.
+    rows = [_row("k", 1 + i, "a", "s1") for i in range(21)]
+    rows += [_row("k", 30, "b", "s2"), _row("k", 40, "c", "s3"), _row("k", 50, "d", "s4")]
+    record, judged = _audit(rows, monkeypatch, sample=5)
+    assert len(judged) == 3  # a sample above the rated pairs takes them all
+    assert record["reversions"] == {"total": 20, "by_move": {"none": 20}}
+    assert (record["pairs"], record["rated_pairs"], record["sampled"]) == (23, 3, 3)
+    assert (record["labelled"], record["labels"]) == (3, {"corrects": 3})
+    capsys.readouterr()
+    record, judged = _audit(rows, monkeypatch, sample=2)
+    assert len(judged) == 2
+    assert record["reversions"] == {"total": 20, "by_move": {"none": 20}}
+    assert (record["pairs"], record["rated_pairs"], record["sampled"]) == (23, 3, 2)
+    assert (record["labelled"], record["labels"]) == (2, {"corrects": 2})
+    assert record["false_supersession_rate"] == 0.0
+    out = capsys.readouterr().out
+    assert "pairs=23 re-versions=20 rated=3 sampled=2" in out
+    assert "labelled pairs: 2 of 2 sampled" in out
 
 
 def test_two_stored_rows_with_the_same_text_are_still_restates(
