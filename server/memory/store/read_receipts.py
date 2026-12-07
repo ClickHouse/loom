@@ -32,6 +32,8 @@ class Reader:
     agent: str = ""
     user_id: str = ""
     session_id: str = ""
+    # The client the request named, '' when it named none: a label, not an identity.
+    consumer: str = ""
 
 
 def build_rows(reader: Reader, served: Sequence[tuple[Item, Noted]]) -> list[dict[str, Any]]:
@@ -56,6 +58,7 @@ def build_rows(reader: Reader, served: Sequence[tuple[Item, Noted]]) -> list[dic
             "agent": named(reader.agent, wildcard=True) or SENTINEL,
             "user_id": reader.user_id or SENTINEL,
             "session_id": reader.session_id or SENTINEL,
+            "consumer": reader.consumer,
         }
         for item, noted in served
     ]

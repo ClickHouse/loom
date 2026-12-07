@@ -2039,6 +2039,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and a rollback leaves nothing behind. `tests/unit/test_knowledge_reports.py` checks
      N's side; the mixed-version gate does not check this rule.
 
+119. **The consumer of a read receipt** (`loom.read_receipts.consumer`, migration
+     `148_read_receipts_consumer.sql`): N stores the client each receipted read named,
+     and an empty string for a request that named none
+     ([read receipts](read-receipts.md#the-consumer)). N-1 inserts its receipts without
+     the column. The table is a plain MergeTree that only gains rows, so the column's
+     default fills each such row and it reads as naming no consumer for every reader: a
+     count of served reads takes it, and a person's look that N-1 served counts as a
+     served read until the receipt expires or is erased. N-1 never reads the column. No
+     gate holds the rollout: the receipts' own gate (rule 75) is unchanged. After a
+     rollback the column stays, N-1 writes beside it, and nothing is undone.
+     `tests/unit/test_read_receipts.py` checks the value N stores, and
+     `tests/integration/test_read_receipts.py` inserts a row with N-1's column list and
+     checks that it reads as empty and is counted; the mixed-version gate does not check
+     this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

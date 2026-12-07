@@ -693,6 +693,137 @@ async def test_no_receipt_holds_content_or_query_text(
         assert private not in text, private
 
 
+def _consumers(ch: Any, namespace: str, org: str = ORG) -> dict[str, list[str]]:
+    """The consumer of each of the namespace's receipts, by the item it names."""
+    rows = ch.query(
+        "SELECT item_key, consumer FROM loom.read_receipts"
+        " WHERE org = {org:String} AND namespace = {ns:String} ORDER BY ts, consumer",
+        parameters={"org": org, "ns": namespace},
+    ).result_rows
+    by_item: dict[str, list[str]] = {}
+    for item_key, consumer in rows:
+        by_item.setdefault(str(item_key), []).append(str(consumer))
+    return by_item
+
+
+async def test_a_dashboard_read_keeps_its_receipt_and_names_its_consumer(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    from loom import Agent
+
+    ns, looked, served = _ns("look"), _request_id("look"), _request_id("served")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("backup_window", FIRST, memory_type="semantic")
+        # the dashboard names itself on every op it sends
+        await _read(
+            a, "memory.get", request_id=looked, memory_key="backup_window", consumer="loom-ui"
+        )
+        await _read(a, "memory.get", request_id=served, memory_key="backup_window")
+
+    async def both() -> list[dict[str, Any]]:
+        rows = _receipts(ch_client, ns)
+        return rows if {looked, served} <= {r["request_id"] for r in rows} else []
+
+    rows = await eventually(both, description="the look and the served read are receipted")
+    # the look is receipted as the served read is: same item, same revision, its own request
+    by_request = {r["request_id"]: r for r in rows}
+    assert by_request[looked]["version"] == by_request[served]["version"] > 0
+    assert by_request[looked]["agent"] == by_request[served]["agent"] == "w"
+    consumers = dict(
+        ch_client.query(
+            "SELECT request_id, consumer FROM loom.read_receipts"
+            " WHERE org = {org:String} AND namespace = {ns:String}",
+            parameters={"org": ORG, "ns": ns},
+        ).result_rows
+    )
+    assert consumers == {looked: "loom-ui", served: ""}
+
+    from server.memory.store import receipt_reads
+
+    # a count of served reads takes the one and leaves the look out
+    [(counted,)] = ch_client.query(
+        "SELECT groupArray(request_id) FROM loom.read_receipts"
+        f" WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {receipt_reads.SERVED}",
+        parameters={"org": ORG, "ns": ns, **receipt_reads.served_params()},
+    ).result_rows
+    assert list(counted) == [served]
+
+
+async def test_two_hundred_concurrent_reads_store_each_requests_own_consumer(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """The sender carries the rows of many requests in one insert: each row keeps the
+    consumer of the request that read it."""
+    from loom import Agent
+
+    ns, reads = _ns("many"), 200
+    entries = [
+        # unrelated text for each key, so no write is folded into another
+        {"memory_key": f"k{i}", "value": f"{uuid.uuid4().hex} {i}", "memory_type": "semantic"}
+        for i in range(reads)
+    ]
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await _read(a, "memory.bulk_set", entries=entries)
+
+        async def stored() -> bool:
+            listed = await _read(
+                a, "memory.bulk_get", memory_keys=[e["memory_key"] for e in entries]
+            )
+            return len(listed["results"]) == reads
+
+        await eventually(stored, description="every key is readable")
+        answers = await asyncio.gather(
+            *(
+                _read(a, "memory.get", memory_key=f"k{i}", consumer=f"client-{i}")
+                for i in range(reads)
+            )
+        )
+    assert all(answer["found"] for answer in answers)
+
+    def named() -> dict[str, list[str]]:
+        # the setup's bulk read named no consumer; each key's own read named one
+        return {
+            key: [c for c in consumers if c] for key, consumers in _consumers(ch_client, ns).items()
+        }
+
+    async def every_read() -> dict[str, list[str]]:
+        by_item = named()
+        return by_item if sum(len(c) for c in by_item.values()) >= reads else {}
+
+    by_item = await eventually(every_read, max_wait=30.0, description="every read is receipted")
+    assert by_item == {f"k{i}": [f"client-{i}"] for i in range(reads)}
+
+
+async def test_a_row_written_without_the_column_reads_as_no_consumer(ch_client: Any) -> None:
+    """A build one release behind inserts a receipt without `consumer`: the row reads as
+    naming none, and a count of served reads takes it."""
+    from server.memory.domain.read_receipts import MEMORY, Item, Noted
+    from server.memory.store import read_receipts as store
+    from server.memory.store import receipt_reads
+
+    org, ns = unique_org("read-receipts-older"), _ns("older")
+    reader = store.Reader(org=org, operation="memory.get", request_id="older", actor="svc")
+    [row] = store.build_rows(reader, [(Item(MEMORY, ns, "k", 3), Noted(3))])
+    older = {column: value for column, value in row.items() if column != "consumer"}
+    looked = {**row, "request_id": "looked", "consumer": "loom-ui"}
+    ch_client.insert(store.TABLE, [list(older.values())], column_names=list(older))
+    # the filter is shown to leave a look out of the same count
+    ch_client.insert(store.TABLE, [list(looked.values())], column_names=list(looked))
+
+    where = "org = {org:String} AND namespace = {ns:String}"
+    stored = ch_client.query(
+        f"SELECT request_id, consumer FROM {store.TABLE} WHERE {where} ORDER BY request_id",
+        parameters={"org": org, "ns": ns},
+    ).result_rows
+    assert [tuple(r) for r in stored] == [("looked", "loom-ui"), ("older", "")]
+    [(served,)] = ch_client.query(
+        f"SELECT groupArray(request_id) FROM {store.TABLE}"
+        f" WHERE {where} AND {receipt_reads.SERVED}",
+        parameters={"org": org, "ns": ns, **receipt_reads.served_params()},
+    ).result_rows
+    assert list(served) == ["older"]
+
+
 @pytest.fixture
 async def admin(control_plane_url: str, mint_test_token: Any) -> Any:
     """The org's admin, who runs erasures (a saga's synchronous mutations outlast the
