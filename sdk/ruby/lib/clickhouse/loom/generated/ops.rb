@@ -181,11 +181,11 @@ module ClickHouse
         "knowledge.reads" => OpSpec.new("knowledge.reads", "knowledge", "reads", true, true, "viewer", "experimental", %w[org namespace days source_uris].freeze, %w[org namespace].freeze),
         "knowledge.reports.evidence" => OpSpec.new("knowledge.reports.evidence", "knowledge", "reports_evidence", false, false, "writer", "experimental", %w[org namespace report_id evidence].freeze, %w[org namespace report_id evidence].freeze),
         "knowledge.reports.get" => OpSpec.new("knowledge.reports.get", "knowledge", "reports_get", true, true, "viewer", "experimental", %w[org namespace report_id].freeze, %w[org namespace report_id].freeze),
-        "knowledge.reports.list" => OpSpec.new("knowledge.reports.list", "knowledge", "reports_list", false, false, "admin", "experimental", %w[org namespace states kinds target_kind target_key assignee reporter limit].freeze, %w[org namespace].freeze),
+        "knowledge.reports.list" => OpSpec.new("knowledge.reports.list", "knowledge", "reports_list", false, false, "viewer", "experimental", %w[org namespace states kinds target_kind target_key assignee reporter assigned_to_me filed_by_me limit].freeze, %w[org namespace].freeze),
         "knowledge.reports.submit" => OpSpec.new("knowledge.reports.submit", "knowledge", "reports_submit", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id kind target_kind target_key target_version target_sha256 target_doc_id problem suggested_correction evidence related].freeze, %w[org namespace kind problem].freeze),
         "knowledge.reports.update" => OpSpec.new("knowledge.reports.update", "knowledge", "reports_update", false, false, "admin", "experimental", %w[org namespace report_id action reason resolution_revision related expected_version].freeze, %w[org namespace report_id].freeze),
         "knowledge.restore" => OpSpec.new("knowledge.restore", "knowledge", "restore", true, false, "writer", "experimental", %w[org namespace source_uri if_revision].freeze, %w[org namespace source_uri].freeze),
-        "knowledge.search" => OpSpec.new("knowledge.search", "knowledge", "search", true, true, "viewer", "stable", %w[org namespace query tags tags_every since_seconds since until top_k namespace_scope namespaces search_mode lexical_weight narrow_spans collapse_sections uri_prefix session_ids source_classes formats block_types rerank].freeze, %w[org namespace query].freeze),
+        "knowledge.search" => OpSpec.new("knowledge.search", "knowledge", "search", true, true, "viewer", "stable", %w[org namespace query tags tags_every since_seconds since until top_k namespace_scope namespaces search_mode lexical_weight narrow_spans collapse_sections uri_prefix session_ids source_classes formats block_types rerank live_sources].freeze, %w[org namespace query].freeze),
         "knowledge.source.add" => OpSpec.new("knowledge.source.add", "knowledge", "source_add", false, false, "writer", "experimental", %w[org namespace name kind items links config include credential_mode crawl_options credential mine_decisions dry_run].freeze, %w[org namespace name kind].freeze),
         "knowledge.source.check" => OpSpec.new("knowledge.source.check", "knowledge", "source_check", true, false, "writer", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
         "knowledge.source.inspect" => OpSpec.new("knowledge.source.inspect", "knowledge", "source_inspect", true, true, "viewer", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
@@ -1611,8 +1611,8 @@ module ClickHouse
           call_op("knowledge.reports.get", body, fields, request_options)
         end
 
-        # `knowledge.reports.list` (admin, writes, experimental).
-        # The namespace's report queue for maintainers, newest change first. Rows carry no
+        # `knowledge.reports.list` (viewer, writes, experimental).
+        # The namespace's report queue, newest change first: every report for an admin, the
         # Required: org, namespace.
         def reports_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.reports.list", body, fields, request_options)

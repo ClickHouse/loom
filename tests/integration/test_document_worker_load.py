@@ -55,7 +55,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes
 from server.knowledge.app.assigned_sources import handle_knowledge_source_worker_assign
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL, has_live_chunks_sql
+from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL, has_live_chunks_sql
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, turn_lease_name
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
@@ -444,7 +444,7 @@ async def _import(call: _Call, sources: list[_Source], documents: int, **how: An
 
 def _copies(ch_client: Any, org: str) -> tuple[int, int]:
     """The live copies the sync wrote in `org`, and how many of them can be searched."""
-    searchable = has_live_chunks_sql("org = {org:String}")
+    searchable = has_live_chunks_sql("org = {org:String}", LIVE_CHUNK_SQL_ALL)
     (row,) = ch_client.query(
         f"SELECT count(), countIf({searchable}) FROM loom.documents FINAL "
         "WHERE org = {org:String} AND actor = {actor:String} AND superseded_at IS NULL",
@@ -459,7 +459,7 @@ def _live(ch_client: Any, org: str) -> tuple[set[tuple[str, str]], set[tuple[str
     held = []
     for table, live in (
         ("loom.documents FINAL", "superseded_at IS NULL"),
-        ("loom.chunks", LIVE_CHUNK_SQL),
+        ("loom.chunks", LIVE_CHUNK_SQL_ALL),
     ):
         rows = ch_client.query(
             f"SELECT DISTINCT namespace, source_uri FROM {table} "

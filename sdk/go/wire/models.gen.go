@@ -5986,6 +5986,23 @@ type KnowledgeListOutput struct {
 	NextCursor  Optional[string]     `json:"next_cursor,omitempty"`
 }
 
+// KnowledgeLiveHit is a model used by Loom operations.
+type KnowledgeLiveHit struct {
+	ID       string        `json:"id"`
+	Title    string        `json:"title"`
+	URL      string        `json:"url"`
+	Provider string        `json:"provider"`
+	Content  *string       `json:"content,omitempty"`
+	Source   LiveSourceRef `json:"source"`
+}
+
+// KnowledgeLiveResults is a model used by Loom operations.
+type KnowledgeLiveResults struct {
+	Results *[]KnowledgeLiveHit  `json:"results,omitempty"`
+	Sources *[]LiveSourceOutcome `json:"sources,omitempty"`
+	Reason  *string              `json:"reason,omitempty"`
+}
+
 // KnowledgeMoveInput is the request to knowledge.move.
 type KnowledgeMoveInput struct {
 	Org         string   `json:"org"`
@@ -6141,6 +6158,10 @@ type KnowledgeReportDetail struct {
 	Reason              *string   `json:"reason,omitempty"`
 	ResolutionRevision  *string   `json:"resolution_revision,omitempty"`
 	TargetReadable      *bool     `json:"target_readable,omitempty"`
+	FiledByMe           *bool     `json:"filed_by_me,omitempty"`
+	TargetAgent         *string   `json:"target_agent,omitempty"`
+	TargetUserID        *string   `json:"target_user_id,omitempty"`
+	TargetSessionID     *string   `json:"target_session_id,omitempty"`
 }
 
 // KnowledgeReportsEvidenceInput is the request to knowledge.reports.evidence.
@@ -6181,15 +6202,17 @@ type KnowledgeReportsGetOutput struct {
 
 // KnowledgeReportsListInput is the request to knowledge.reports.list.
 type KnowledgeReportsListInput struct {
-	Org        string    `json:"org"`
-	Namespace  string    `json:"namespace"`
-	States     *[]string `json:"states,omitempty"`
-	Kinds      *[]string `json:"kinds,omitempty"`
-	TargetKind *string   `json:"target_kind,omitempty"`
-	TargetKey  *string   `json:"target_key,omitempty"`
-	Assignee   *string   `json:"assignee,omitempty"`
-	Reporter   *string   `json:"reporter,omitempty"`
-	Limit      *int64    `json:"limit,omitempty"`
+	Org          string    `json:"org"`
+	Namespace    string    `json:"namespace"`
+	States       *[]string `json:"states,omitempty"`
+	Kinds        *[]string `json:"kinds,omitempty"`
+	TargetKind   *string   `json:"target_kind,omitempty"`
+	TargetKey    *string   `json:"target_key,omitempty"`
+	Assignee     *string   `json:"assignee,omitempty"`
+	Reporter     *string   `json:"reporter,omitempty"`
+	AssignedToMe *bool     `json:"assigned_to_me,omitempty"`
+	FiledByMe    *bool     `json:"filed_by_me,omitempty"`
+	Limit        *int64    `json:"limit,omitempty"`
 }
 
 // KnowledgeReportsListOutput is the response from knowledge.reports.list.
@@ -6199,6 +6222,7 @@ type KnowledgeReportsListOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Reports     *[]KnowledgeReport `json:"reports,omitempty"`
+	Truncated   *bool              `json:"truncated,omitempty"`
 }
 
 // KnowledgeReportsSubmitInput is the request to knowledge.reports.submit.
@@ -6300,19 +6324,21 @@ type KnowledgeSearchInput struct {
 	Formats          *[]string        `json:"formats,omitempty"`
 	BlockTypes       *[]string        `json:"block_types,omitempty"`
 	Rerank           *string          `json:"rerank,omitempty"`
+	LiveSources      *[]LiveSourceRef `json:"live_sources,omitempty"`
 }
 
 // KnowledgeSearchOutput is the response from knowledge.search.
 type KnowledgeSearchOutput struct {
-	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored          *bool              `json:"mirrored,omitempty"`
-	Degraded          *[]string          `json:"degraded,omitempty"`
-	Results           []SearchHit        `json:"results"`
-	RerankedBy        *string            `json:"reranked_by,omitempty"`
-	EmbeddingModel    string             `json:"embedding_model"`
-	NamespacesSkipped *[]string          `json:"namespaces_skipped,omitempty"`
-	StaleDropped      *int64             `json:"stale_dropped,omitempty"`
+	IgnoredArgs       *[]string                      `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string             `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                          `json:"mirrored,omitempty"`
+	Degraded          *[]string                      `json:"degraded,omitempty"`
+	Results           []SearchHit                    `json:"results"`
+	RerankedBy        *string                        `json:"reranked_by,omitempty"`
+	EmbeddingModel    string                         `json:"embedding_model"`
+	NamespacesSkipped *[]string                      `json:"namespaces_skipped,omitempty"`
+	StaleDropped      *int64                         `json:"stale_dropped,omitempty"`
+	Live              Optional[KnowledgeLiveResults] `json:"live,omitempty"`
 }
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
@@ -7317,6 +7343,21 @@ type LiveSearchHit struct {
 type LiveSearchResults struct {
 	Live    *bool            `json:"live,omitempty"`
 	Results *[]LiveSearchHit `json:"results,omitempty"`
+}
+
+// LiveSourceOutcome is a model used by Loom operations.
+type LiveSourceOutcome struct {
+	Namespace string  `json:"namespace"`
+	Name      string  `json:"name"`
+	Status    string  `json:"status"`
+	Hits      *int64  `json:"hits,omitempty"`
+	Reason    *string `json:"reason,omitempty"`
+}
+
+// LiveSourceRef is a model used by Loom operations.
+type LiveSourceRef struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
 }
 
 // LostName is a model used by Loom operations.

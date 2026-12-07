@@ -9,7 +9,7 @@ import {
   type ModelStatus,
 } from "../api/models";
 import { ModelsForm } from "./ModelsForm";
-import { Alert, Loading } from "../components/ui";
+import { Alert, Loading, Summary } from "../components/ui";
 import { errorLine } from "../lib/errorWords";
 
 const PHASES: Record<string, string> = {
@@ -45,7 +45,7 @@ function RebuildProgress({ pending }: { pending: NonNullable<ModelStatus["pendin
         </p>
       )}
       <details className="mt-2 text-sm text-text-muted">
-        <summary>Technical details</summary>
+        <Summary>Technical details</Summary>
         {pending.error_code && <p>error: {pending.error_code}</p>}
         {Object.entries(pending.progress).map(([name, value]) => (
           <p key={name}>
