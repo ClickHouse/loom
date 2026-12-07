@@ -293,6 +293,42 @@ describe("Library list", () => {
     expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ order: "ingested" });
   });
 
+  // A replica that does not know the order refuses the cursor of a list by date: the list
+  // of one place starts again from its first page, in the same order, and says so.
+  it("reads the list by date again from the top when Load more is refused", async () => {
+    const bySource = [doc({ source_uri: "docs/early-upload.md", title: "Changed last week" })];
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { order?: string; cursor?: string }) => {
+      if (opts.order !== "recent") return { rows: ROWS, next_cursor: null };
+      if (opts.cursor)
+        throw new ApiError({ status: 422, code: "VALIDATION_FAILED", message: "cursor is not one this op issued" });
+      return { rows: bySource, next_cursor: "s-2" };
+    });
+    render(
+      <>
+        <Documents />
+        <ToastViewport />
+      </>,
+    );
+    await screen.findByText("Refund escalation");
+    await pickSort("source");
+    await screen.findByText("Changed last week");
+    const firstPages = () =>
+      api.listKnowledge.mock.calls.filter(([, o]) => o.order === "recent" && o.cursor === undefined).length;
+    expect(firstPages()).toBe(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(
+      await screen.findByText(
+        "The list was read again from the top: the server that answered could not go on from there",
+      ),
+    ).toBeVisible();
+    await waitFor(() => expect(firstPages()).toBe(2));
+    const last = api.listKnowledge.mock.calls.at(-1)?.[1];
+    expect(last).toMatchObject({ order: "recent" });
+    expect(last.cursor).toBeUndefined();
+    expect(shownTitles()).toEqual(["Changed last week"]);
+  });
+
   // The reload after a delete is dropped when the namespace changes while it is in flight,
   // so the old namespace's documents never draw under the new one.
   it("drops a reload after a delete that lands once the namespace has changed", async () => {

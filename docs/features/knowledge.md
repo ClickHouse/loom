@@ -1569,12 +1569,13 @@ dashboard's Library offers it as the sort **Newest at the source**.
   `CURSOR_ORDER_CHANGED`: start again without a cursor to change the order. A cursor
   sent without `order` is read in the default order.
 - **Writes between pages.** Each page reads the list as it is then. A document written
-  again moves to the front of the `ingested` order, behind the pages already read, and
-  keeps its place in the `recent` order while its source date is the same. A document
+  again moves to the front of the `ingested` order, behind the pages already read. In the
+  `recent` order it keeps its place while its source date is the same; a document with no
+  source date is dated by its write time, so it moves to the front there too. A document
   whose source date is moved earlier after a page served it is served again by a later
   page, and one moved later before its page is read is not served by that walk.
 - **Cost.** Both orders are one statement over the namespaces' range of the table's sort
-  key, sorted by the order's time; `recent` reads one more column, `dated_at`.
+  key, sorted by the order's time, and both select the same columns.
 
 A server that does not know `order` names it in the answer's `ignored_args` and lists by
 write time ([rolling upgrades](../architecture/rolling-upgrades.md)).

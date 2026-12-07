@@ -703,8 +703,8 @@ class KnowledgeListInput(BaseModel):
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
     # Also list soft-deleted and superseded documents (their `superseded` is True).
     include_superseded: bool = False
-    # recent: newest first by the date `since` compares, so an import written in one
-    # hour lists by its sources' dates. Default ingested: newest first by write time.
+    # Newest first by write time (`ingested`, the default) or by the date `since` compares
+    # (`recent`), so an import written in one hour lists by its sources' dates.
     order: Literal["ingested", "recent"] = "ingested"
     # At most this many rows per page (1-500); `next_cursor` fetches the next page.
     limit: int = Field(default=50, ge=1, le=500)

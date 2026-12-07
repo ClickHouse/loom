@@ -328,20 +328,19 @@ def _list_position(
     """`_list_cursor` read back, for the same namespaces and `order`. A cursor made under
     the other order names a place in another list: it is refused as that, never read as
     a place in this one. A cursor that names no order is one by write time."""
-    refusal = ValidationError("cursor is not one this op issued")
-    # By date first: its one form is checked by a MAC, while the one-namespace form by
-    # write time reads any `<time>|<text>`.
-    for made_in in ("recent", "ingested"):
+    try:
+        return _read_cursor(cursor, org, namespaces, order)
+    except ValidationError:
+        other = "recent" if order == "ingested" else "ingested"
         try:
-            position = _read_cursor(cursor, org, namespaces, made_in)
-        except ValidationError as e:
-            if made_in == order:
-                refusal = e  # what this order's own form says of the text
-            continue
-        if made_in != order:
-            raise CursorOrderChangedError("Start again without a cursor to change the order.")
-        return position
-    raise refusal
+            _read_cursor(cursor, org, namespaces, other)
+        except ValidationError:
+            pass
+        else:
+            raise CursorOrderChangedError(
+                "Start again without a cursor to change the order."
+            ) from None
+        raise
 
 
 def _read_cursor(cursor: str, org: str, namespaces: list[str], order: str) -> Position:
@@ -353,7 +352,7 @@ def _read_cursor(cursor: str, org: str, namespaces: list[str], order: str) -> Po
     return at, namespace, uri
 
 
-def _cursor_scope(org: str, namespaces: list[str], order: str = "ingested") -> list[str]:
+def _cursor_scope(org: str, namespaces: list[str], order: str) -> list[str]:
     """What a bound cursor holds for: the op, in its order when that is not the default,
     the org and the namespaces listed."""
     op = "knowledge.list" if order == "ingested" else f"knowledge.list:{order}"
