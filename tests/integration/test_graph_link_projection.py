@@ -1,7 +1,7 @@
 """The `by_fact` projection of the row-link tables against ClickHouse: a read that
 asks which rows link a fact reads the projection, parts stored before the migration
-carry it once the migration ran, and a delete or an erasure of links leaves none of
-them in it."""
+carry it once the migration ran, without the links deleted from them before it, and
+a delete or an erasure of links leaves none of them in it."""
 
 from __future__ import annotations
 
@@ -167,19 +167,56 @@ async def _by_fact(ch: Any, db: str, table: str, org: str, fact: tuple) -> list[
     return sorted(str(r["id"]) for r in rows)
 
 
-async def _holders_of_a_triple(ch: Any, org: str, row: dict[str, Any]) -> None:
+async def _delete_some(ch: Any, db: str, table: str, org: str) -> tuple[int, list[str]]:
+    """Delete about half of the org's links, some of the fact's among them, with the
+    lightweight delete the server issues on `entity_edge_rows`: the rows stay in their
+    part behind a mask. Returns how many links are left and the ids of the rows still
+    linking the table's fact."""
+    fact = _FACTS[table]
+    params = {"org": org, "ns": NS, "fact": fact}
+    await ch.execute(
+        f"""
+        DELETE FROM {db}.{table}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND cityHash64(content_sha256) % 2 = 0
+        """,
+        params=params,
+    )
+    masked = await ch.query_all(
+        "SELECT count() AS n FROM system.parts WHERE database = {db:String}"
+        " AND table = {table:String} AND active AND has_lightweight_delete",
+        params={"db": db, "table": table},
+    )
+    assert masked[0]["n"] > 0
+    left = await ch.query_all(
+        f"""
+        SELECT count() AS n,
+               groupArrayIf(
+                   toString(memory_id),
+                   ({", ".join(_FACT_COLUMNS[table])})
+                       = {{fact:Tuple({", ".join(["String"] * len(fact))})}}
+               ) AS ids
+        FROM {db}.{table}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        """,
+        params=params,
+    )
+    return int(left[0]["n"]), sorted(str(i) for i in left[0]["ids"])
+
+
+async def _holders_of_a_triple(ch: Any, org: str) -> None:
     from server.memory.app import graph_holders
 
     await graph_holders.live_holders(org, NS, [PARIS], ch=ch)
 
 
-async def _unlinked_holders_of_a_triple(ch: Any, org: str, row: dict[str, Any]) -> None:
+async def _unlinked_holders_of_a_triple(ch: Any, org: str) -> None:
     from server.memory.app import graph_holders
 
     await graph_holders.held_by_unlinked_rows(org, NS, [PARIS], ch=ch)
 
 
-async def _holders_of_a_pair(ch: Any, org: str, row: dict[str, Any]) -> None:
+async def _holders_of_a_pair(ch: Any, org: str) -> None:
     from server.memory.app import projections
 
     await projections.end_edges(ch, org=org, namespace=NS, ends=[(*PAIR, _today())])
@@ -208,7 +245,7 @@ async def test_a_read_of_links_by_fact_uses_the_projection(ch: Any, org: str, re
     await _mentions(ch, org, row, *PAIR)
     tag = f"it.by_fact.{secrets.token_hex(4)}"
     with query_tag(tag):
-        await call(ch, org, row)
+        await call(ch, org)
     used = await _projections_used(ch, tag, fragment)
     assert used and all(u == [f"{database()}.{table}.by_fact"] for u in used), used
 
@@ -218,22 +255,20 @@ async def test_links_written_before_the_migration_are_read_through_the_projectio
     ch: Any, org: str, before: str, table: str
 ) -> None:
     # Fails when the migration adds the projection and leaves the stored parts
-    # without it: a read by fact would then scan them in the table's order.
+    # without it: a read by fact would then scan them in the table's order. Fails too
+    # when the projection written into a part holds the links a lightweight delete
+    # masked there: a read by fact would then answer links that were deleted.
     await _fill(ch, org, table, db=before)
-    assert await _in_projection_or_none(ch, before, table, org) is None
-    await _migrate(ch, _migration(before))
-    assert await _in_projection(ch, before, table, org) == _FILLER
-    assert len(await _by_fact(ch, before, table, org, _FACTS[table])) == _FILLER // _EVERY
-
-
-async def _in_projection_or_none(ch: Any, db: str, table: str, org: str) -> int | None:
-    """`_in_projection`, or None for a table with no such projection."""
-    rows = await ch.query_all(
-        "SELECT count() AS n FROM system.projections"
+    left, linking = await _delete_some(ch, before, table, org)
+    assert 0 < len(linking) < _FILLER // _EVERY and len(linking) < left < _FILLER
+    assert not await ch.query_all(
+        "SELECT name FROM system.projections"
         " WHERE database = {db:String} AND table = {table:String} AND name = 'by_fact'",
-        params={"db": db, "table": table},
+        params={"db": before, "table": table},
     )
-    return await _in_projection(ch, db, table, org) if rows[0]["n"] else None
+    await _migrate(ch, _migration(before))
+    assert await _in_projection(ch, before, table, org) == left
+    assert await _by_fact(ch, before, table, org, _FACTS[table]) == linking
 
 
 async def test_the_migration_can_be_run_twice(ch: Any, org: str, before: str) -> None:
