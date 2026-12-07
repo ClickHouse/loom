@@ -343,7 +343,8 @@ async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsLis
     read = await invites_repo.open_on(input.org, input.namespace, int(time.time()), _LISTED + 1)
     rows = read[:_LISTED]
     # A link whose maker does not stand now admits nobody, and admits again once they
-    # stand again, so it is listed, marked, for an admin to cancel.
+    # stand again (unless a cutoff of their tokens after it was made ended it), so it is
+    # listed, marked, for an admin to cancel.
     admin = {
         m: await _maker_admin(input.org, input.namespace, m) for m in {r.created_by for r in rows}
     }
