@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -39,6 +39,8 @@ export interface ReportDrawerProps {
   onClose: () => void;
   /** Open another report in this one's place. */
   onOpen: (reportId: string) => void;
+  /** Told whether the notice for a report that was not found stands in the dialog's place. */
+  onMissing?: (missing: boolean) => void;
 }
 
 /**
@@ -52,7 +54,7 @@ export interface ReportDrawerProps {
  * closed, since it would cover the drawer; the address keeps the report, so it opens again
  * when the drawer closes.
  */
-export function ReportDrawer({ org, namespace, reportId, onClose, onOpen }: ReportDrawerProps) {
+export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMissing }: ReportDrawerProps) {
   const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
   // Bumped by every write the memory drawer makes: the item may have changed under the report.
   const memoriesVersion = useStore((s) => s.memoriesVersion);
@@ -72,12 +74,18 @@ export function ReportDrawer({ org, namespace, reportId, onClose, onOpen }: Repo
     [org, namespace, reportId, retry, memoriesVersion],
   );
 
-  if (!reportId) return null;
   // Another report's answer is not this one's: it reads as loading.
-  const answer = read?.id === reportId ? read : null;
+  const answer = reportId && read?.id === reportId ? read : null;
+  const missing = !error && answer !== null && answer.report === null;
+  // The notice is no dialog: the list under it keeps its keys.
+  useEffect(() => {
+    onMissing?.(missing);
+  }, [missing, onMissing]);
+
+  if (!reportId) return null;
   // One state for a report that is not there and one the caller may not read, and nothing
   // of the address in it.
-  if (!error && answer && answer.report === null)
+  if (missing)
     return (
       <Alert
         role="status"
@@ -240,7 +248,7 @@ function ReportBody({
         <MetaRow label="Item">{item}</MetaRow>
         {reported && <MetaRow label="Reported revision">{reported}</MetaRow>}
       </MetaList>
-      {report.target_kind && !readable ? (
+      {!readable ? (
         <Alert state="info" text="This item was deleted, or you cannot read it." />
       ) : changed ? (
         <Alert state="info" text="This item changed after the report was filed." />

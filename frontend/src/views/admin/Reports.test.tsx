@@ -27,6 +27,7 @@ const SCOPE = { org: "acme", namespace: "team" };
 const OPEN = ["open", "taken", "needs_evidence"];
 const ROLE_LOADING = "Your role on this namespace is still loading.";
 const UPGRADE = "This filter is not available until the upgrade finishes";
+const TIED = "the directory ties the token to two accounts; a report needs one person";
 const CUT = "Showing the 200 changed most recently; narrow the filters to see the rest";
 
 const person: WhoAmI = {
@@ -266,6 +267,27 @@ describe("the Reports tab", () => {
     await waitFor(() => expect(screen.queryByText(UPGRADE)).toBeNull());
   });
 
+  // Fails when a refusal that "Assigned to me" caused replaces the panel, leaves the chip
+  // on, or hides the server's words: the queue read without the filter is still the caller's.
+  it("turns the filter off when the server refuses it", async () => {
+    seed("admin");
+    render(<ReportsPanel />);
+    await table();
+    vi.mocked(listReports).mockImplementation(async (_id, opts) => {
+      if (opts.assignedToMe) throw refused(403, "AUTH_INSUFFICIENT", TIED);
+      return { reports: [row("rep-3")] };
+    });
+    await userEvent.click(chip("Assigned to me"));
+    expect(await screen.findByText(new RegExp(TIED))).toHaveAttribute("role", "status");
+    expect(await screen.findByText("key-of-rep-3")).toBeVisible();
+    expect(screen.getByRole("group", { name: "Report filters" })).toBeVisible();
+    expect(chip("Assigned to me")).toHaveAttribute("aria-pressed", "false");
+    expect(lastAsk()).toMatchObject({ assignedToMe: false });
+    // As the upgrade notice: the person's next filter clears the line.
+    await userEvent.click(chip("Missing"));
+    await waitFor(() => expect(screen.queryByText(new RegExp(TIED))).toBeNull());
+  });
+
   // Fails when a writer sees the role line in place of the list, misses the heading or is
   // offered "Assigned to me"; when an administrator sees the heading; or when a caller whose
   // role the server decides is told the reports are theirs.
@@ -284,11 +306,17 @@ describe("the Reports tab", () => {
   });
 
   // Fails when the item in the address is not sent to the server, or removing the chip
-  // leaves it in the address.
+  // leaves it in the address or drops the focus to the page.
   it("filters to the item named in the address", async () => {
     window.history.replaceState(null, "", `${TAB}&key=refund-window`);
     seed("admin");
-    render(<ReportsPanel />);
+    // In <main> under the page's heading, as App draws the tab.
+    render(
+      <main id="main">
+        <h1>Review queue</h1>
+        <ReportsPanel />
+      </main>,
+    );
     await table();
     expect(lastAsk()).toMatchObject({ targetKey: "refund-window", states: OPEN });
     expect(screen.getByText("refund-window")).toBeVisible();
@@ -298,6 +326,8 @@ describe("the Reports tab", () => {
     expect(query("key")).toBeNull();
     expect(query("tab")).toBe("reports");
     expect(screen.queryByRole("button", { name: "Remove the item filter" })).toBeNull();
+    // The button pressed left with its chip: the focus is on the page's heading, not lost.
+    expect(screen.getByRole("heading", { name: "Review queue" })).toHaveFocus();
   });
 
   // Fails when either row's Item cell is empty or shows the other's words.

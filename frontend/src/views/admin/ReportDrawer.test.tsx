@@ -308,6 +308,20 @@ describe("one problem report", () => {
     expect(query("tab")).toBe("reports");
   });
 
+  // Fails when the rows under the notice cannot be reached with the arrow keys: a report
+  // that was not found is not open, and no dialog owns the keys.
+  it("leaves the rows to the keyboard under the notice", async () => {
+    vi.mocked(getReport).mockResolvedValue({ found: false });
+    const page = tab(`${TAB}&report=rep-gone`);
+    await screen.findByText(MISSING);
+    await screen.findByRole("table", { name: "Reports" });
+    const row = (id: string) => page.container.querySelector<HTMLElement>(`[data-focus-key="report:${id}"]`);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(row("rep-1")).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(row("rep-2")).toHaveFocus();
+  });
+
   // Fails when a report that cannot be read replaces the list, reads as an empty report or
   // as one that does not exist, offers no Retry, or Retry does not read again.
   it("keeps the list usable when one report cannot be read", async () => {

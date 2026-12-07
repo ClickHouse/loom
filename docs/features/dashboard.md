@@ -1000,8 +1000,8 @@ available there.
 
 The Reports tab lists the [problem reports](knowledge.md#knowledge-reports) filed about
 the namespace's memories and documents, the latest change first: every report for an
-admin, and for anyone else the reports they filed, under the heading **Reports you
-filed**. It opens on the reports that are open, taken or waiting for evidence, and
+admin, and for anyone else the reports they filed (under the heading **Reports you
+filed** where the dashboard knows the caller is below admin). It opens on the reports that are open, taken or waiting for evidence, and
 filters by state and by kind; an admin also filters to the reports assigned to them. A
 row opens the report in a dialog, read only: the item and the revision it is about,
 whether that item changed or went away since, the reporter's words, the evidence, the

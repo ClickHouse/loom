@@ -15,6 +15,7 @@ import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { focusViewHeading } from "../../lib/place";
 import {
   KIND_LABEL,
   kindLabel,
@@ -26,7 +27,7 @@ import {
 } from "../../lib/reportWords";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
-import { useRowNav } from "../../lib/useRowNav";
+import { openButtonRows, useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 import { ReportDrawer } from "./ReportDrawer";
 
@@ -48,11 +49,7 @@ const STATES = Object.keys(STATE_LABEL) as ReportState[];
 const KINDS = Object.keys(KIND_LABEL) as ReportKind[];
 const STARTING_STATES: ReportState[] = [...OPEN_STATES];
 
-const ROWS = {
-  key: (r: ReportRow) => r.report_id,
-  rows: (box: HTMLDivElement | null): Array<[string, HTMLElement]> =>
-    [...(box?.querySelectorAll<HTMLElement>("[data-row-open]") ?? [])].map((el) => [el.dataset.key ?? "", el]),
-};
+const ROWS = { key: (r: ReportRow) => r.report_id, rows: openButtonRows };
 
 const NOBODY = <span className="text-text-muted">—</span>;
 const UPGRADE = "This filter is not available until the upgrade finishes";
@@ -90,8 +87,10 @@ export function ReportsPanel() {
   const [kinds, setKinds] = useState<ReportKind[]>([]);
   const [mine, setMine] = useState(false);
   // Says why "Assigned to me" went off by itself; the next filter change clears it.
-  const [upgrade, setUpgrade] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [address, setAddress] = useState(readAddress);
+  // The report the address names was not found: a notice stands above the rows, no dialog.
+  const [missing, setMissing] = useState(false);
   const [list, setList] = useState<ReportList | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -130,7 +129,7 @@ export function ReportsPanel() {
           // A server a release behind names the filter among the inputs it ignored and lists
           // every report: the chip goes off, and the read that starts brings the rows.
           if (assigned && r.ignored_args?.includes("assigned_to_me")) {
-            setUpgrade(true);
+            setNotice(UPGRADE);
             setMine(false);
             return;
           }
@@ -139,6 +138,14 @@ export function ReportsPanel() {
         })
         .catch((e: unknown) => {
           if (!live()) return;
+          // The filter may be what was refused: the server resolves the caller's person only
+          // for it. The chip goes off with the server's words, and the read that starts
+          // answers for the queue without it.
+          if (assigned && e instanceof ApiError && e.status === 403) {
+            setNotice(errorLine(e, { read: true }));
+            setMine(false);
+            return;
+          }
           setError(e);
           setAnswered(asked);
         });
@@ -148,12 +155,16 @@ export function ReportsPanel() {
 
   const reports = list?.reports ?? NONE;
   const { shown, list: box, moreLabel, showMore } = useShowMore<ReportRow, HTMLDivElement>(reports, MORE_SHOWN, ROWS);
-  // The rows are one tab stop, as every row list (lib/useRowNav); a report or the memory
-  // drawer over them owns the keys while it is open.
-  const nav = useRowNav({ enabled: !inspectedMemoryKey && address.report === null && shown.length > 0 });
+  // The rows are one tab stop, as every row list (lib/useRowNav); a report's dialog or the
+  // memory drawer over them owns the keys while it is open. A report that was not found
+  // opens no dialog.
+  const nav = useRowNav({
+    enabled: !inspectedMemoryKey && (address.report === null || missing) && shown.length > 0,
+  });
 
   if (listReason) return <p className="m-0 text-sm text-text-muted">{listReason}</p>;
-  // The server's refusal, in its words: asking again would be refused again.
+  // The server's refusal of the queue itself, in its words: asking again would be refused
+  // again.
   if (error instanceof ApiError && error.status === 403)
     return <p className="m-0 text-sm text-text-muted">{errorLine(error, { read: true })}</p>;
 
@@ -167,7 +178,7 @@ export function ReportsPanel() {
   };
   // Each filter the person changes clears the notice; the chip going off by itself does not.
   const filter = (change: () => void) => {
-    setUpgrade(false);
+    setNotice(null);
     change();
   };
   const toggle =
@@ -191,6 +202,7 @@ export function ReportsPanel() {
         reportId={address.report}
         onClose={() => openReport(null)}
         onOpen={openReport}
+        onMissing={setMissing}
       />
       {reporterOnly && <SectionHeading label="Reports you filed" level={2} />}
       <ListToolbar label="Report filters" search={false}>
@@ -230,12 +242,21 @@ export function ReportsPanel() {
           )}
           {address.key !== null && (
             <span className="flex max-w-80 shrink-0">
-              <Chip label={address.key} mono onRemove={() => filter(dropKey)} removeLabel="Remove the item filter" />
+              <Chip
+                label={address.key}
+                mono
+                onRemove={() => {
+                  filter(dropKey);
+                  // The button pressed leaves with its chip.
+                  focusViewHeading();
+                }}
+                removeLabel="Remove the item filter"
+              />
             </span>
           )}
           {/* Mounted empty, so the line is announced when the chip goes off. */}
           <span role="status" className="shrink-0 whitespace-nowrap text-xs text-text-muted">
-            {upgrade && UPGRADE}
+            {notice}
           </span>
         </div>
       </ListToolbar>

@@ -337,7 +337,10 @@ The tab asks for 200 reports, and when the answer says more match (`truncated`) 
 that the 200 changed most recently are shown. The caller's role chooses only words and
 whether the assignment filter is offered: a caller the dashboard knows is below admin
 reads the heading **Reports you filed**, and a caller whose role only the server knows
-reads no heading.
+reads no heading. A read the server refuses with 403 replaces the tab with the server's
+words. A refused read that carried the assignment filter is the exception, since the
+server resolves the caller's person only for that filter: the tab turns the filter off,
+shows the server's words beside the filters and reads the queue without it.
 
 `/admin/review_queue?tab=reports&report=<id>` opens one report, and
 `/admin/review_queue?tab=reports&key=<target key>`, the key percent-encoded, lists the
