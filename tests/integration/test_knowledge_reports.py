@@ -527,9 +527,11 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     assert row is not None
     assert (row["state"], row["version"]) == ("resolved", 2)
     assert row["resolution_revision"] in written
+    # A merge may already have folded the open row into the resolved one (the table
+    # replaces on the report), so only the rows a resolve wrote are counted.
     stored = await get_client().query_one(
         "SELECT count() AS n FROM loom.knowledge_reports"
-        " WHERE org = {org:String} AND report_id = {id:String}",
+        " WHERE org = {org:String} AND report_id = {id:String} AND version >= 2",
         {"org": org, "id": report_id},
     )
-    assert stored is not None and stored["n"] == 2
+    assert stored is not None and stored["n"] == 1
