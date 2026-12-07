@@ -9,14 +9,17 @@ the erasure fence (an erasure still running, or just finished), the refusal prob
 text its writer deleted) and the label check (a key that is `high` in any version is
 `high` in every one).
 
-A read that serves a key under the identity asked sends four statements: the versions,
-the bounds with the heads and the namespace's directory row, the erasure ledger with
-the sizes of the refusal probe, and the probe's digest match. The digest match is one
-statement while its candidates fit one bound parameter (`server.core.ch_params.chunks`:
-64 KiB, about 780 candidates). Which lengths and anchors of the refusal scope make
-candidates, and when an anchor lookup or a passage lookup follows, is the probe's own
-rule (`server.memory.store.refusals`): a long served text in a scope that holds
-deletions may send more statements.
+With ClickHouse alone, a read that serves a key under the identity asked sends four
+statements: the versions, the bounds with the heads and the namespace's directory row,
+the erasure ledger with the sizes of the refusal probe, and the probe's digest match.
+The digest match is one statement while its candidates fit one bound parameter
+(`server.core.ch_params.chunks`: 64 KiB, about 780 candidates). Which lengths and
+anchors of the refusal scope make candidates, and when an anchor lookup or a passage
+lookup follows, is the probe's own rule (`server.memory.store.refusals`): a long served
+text in a scope that holds deletions may send more statements. Under the Postgres
+memory authority the heads and the refusal probe are the authority's own statements:
+the heads are read apart from the bounds, the ledger alone, and the probe matches its
+candidates in Postgres.
 
 A read of the past writes nothing: no touch, no recall count, no usage event.
 """
