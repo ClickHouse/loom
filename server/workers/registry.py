@@ -309,6 +309,14 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_conflict_resolver_interval_seconds",
         max_pass_setting="memory_conflict_resolver_max_pass_seconds",
     ),
+    # Always on: links the facts a row holds by its memory key's link alone to the row.
+    _Worker(
+        "graph_relink",
+        "server.memory.workers.graph_relink",
+        None,
+        "graph_relink_interval_s",
+        first_pass_due="first_pass_due",
+    ),
     _Worker(
         "orphan_vector_reconcile",
         "server.memory.workers.orphan_vector_reconcile",

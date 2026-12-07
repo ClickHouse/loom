@@ -407,6 +407,30 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pg_publish.held_documents(ORG, NS, [("a", "-", "-", "k1", 7)], ch=ch)
 
 
+async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The relink pass's reads: the namespaces holding key links, a page of key links
+    with no row link (the first page and one after a key), the rest of what a page's
+    keys name, the rows linking a triple at another value, and the write path's
+    judgement of the pairs a row holds by its key's link."""
+    from server.memory.app import projections
+    from server.memory.store import graph_relink as store
+
+    scope = {"org": ORG, "namespace": NS}
+    await store.namespaces_from(ch, org="", namespace="", limit=10)
+    for tables, after in (
+        (store.TRIPLES, ("alice", "know", "bob", "k1")),
+        (store.PAIRS, ("alice", "bob", "k1")),
+    ):
+        await store.unlinked_page(ch, tables, **scope, after=(), limit=10)
+        await store.unlinked_page(ch, tables, **scope, after=after, limit=10)
+        await store.unlinked_of_keys(ch, tables, **scope, keys=["k1"])
+    for row in ("", "7f4d7a5e-3a0e-4c53-9c0c-1f6d2b9d2a11"):
+        await store.rows_linking_another_value(ch, **scope, after=row, limit=10)
+    await projections.pairs_held_by_key(
+        ch, **scope, pairs=[("alice", "bob")], rows=["7f4d7a5e-3a0e-4c53-9c0c-1f6d2b9d2a11"]
+    )
+
+
 async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The keyed reads of a key's live vectors before an unembedded row retires them: the
     whole rows a copy needs, or only the sort key a bare tombstone keeps."""
@@ -584,6 +608,7 @@ def cases() -> list[Case]:
         ),
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
         Case("workers.held_documents", "server.memory.store.pg_publish", _held_documents, {}),
+        Case("workers.graph_relink", "server.memory.store.graph_relink", _graph_relink, {}),
         Case(
             "workers.vector_retirement",
             "server.memory.store.embeddings",

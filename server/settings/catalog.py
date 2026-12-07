@@ -3187,6 +3187,12 @@ class MemorySettings(BaseModel):
     # Seconds between usage-fold passes.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
 
+    # Seconds between passes of the graph relink worker, which links each fact a memory
+    # holds by its key's link alone to the memory's row and value
+    # (loom.integrity.graph_facts_unlinked counts what a pass found). A write served by
+    # the previous build during a rolling upgrade is linked by the next pass.
+    graph_relink_interval_s: int = Field(default=3600, ge=60)
+
     # Re-emit, with a tombstone, vector rows still live after their loom.memory
     # row was tombstoned or erased, so search stops offering them. Bounded per
     # pass; loom.integrity.orphan_vectors should read 0 between passes.
