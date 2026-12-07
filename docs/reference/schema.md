@@ -225,11 +225,11 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `entity_communities` | `ReplacingMergeTree(version)` | `(org, namespace, level, entity)` |  |  |  |
 | `entity_degree` | `SummingMergeTree` | `(org, namespace, entity)` |  |  |  |
 | `entity_edge_memories` | `ReplacingMergeTree(seen_at)` | `(org, namespace, entity_a, entity_b, memory_key)` | `toYYYYMM(seen_at)` |  |  |
-| `entity_edge_rows` | `ReplacingMergeTree` | `(org, namespace, memory_id, user_id, content_sha256, entity_a, entity_b)` |  |  | 1 skip index (bloom_filter) |
+| `entity_edge_rows` | `ReplacingMergeTree` | `(org, namespace, memory_id, user_id, content_sha256, entity_a, entity_b)` |  |  | 1 skip index (bloom_filter); 1 projection |
 | `entity_edges` | `MergeTree` | `(org, namespace, entity_a, entity_b)` | `toYYYYMM(last_seen)` |  | 3 skip index (minmax) |
 | `entity_summaries` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, entity, embedding_model)` | `toYYYYMM(created_at)` |  |  |
 | `entity_triple_memories` | `ReplacingMergeTree(seen_at)` | `(org, namespace, subject, relation, object, memory_key)` | `toYYYYMM(seen_at)` |  |  |
-| `entity_triple_rows` | `ReplacingMergeTree` | `(org, namespace, memory_id, user_id, content_sha256, subject, relation, object, inferred)` |  |  | 1 skip index (bloom_filter) |
+| `entity_triple_rows` | `ReplacingMergeTree` | `(org, namespace, memory_id, user_id, content_sha256, subject, relation, object, inferred)` |  |  | 1 skip index (bloom_filter); 1 projection |
 | `entity_triples` | `MergeTree` | `(org, namespace, subject, relation, object)` | `toYYYYMM(last_seen)` |  | 3 skip index (minmax) |
 | `entity_vectors` | `ReplacingMergeTree(created_at)` | `(org, namespace, agent, user_id, entity_text, memory_key)` | `toYYYYMM(created_at)` |  |  |
 | `erasure_requests` | `ReplacingMergeTree(version)` | `id` |  | `requested_at + toIntervalDay(90)` |  |
