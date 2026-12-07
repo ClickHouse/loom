@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"sync"
 	"testing"
@@ -161,6 +163,16 @@ func TestGzipErrorClassificationUsesTypedErrors(t *testing.T) {
 		if ambiguousNetwork(err) {
 			t.Fatalf("unrelated error allowed: %v", err)
 		}
+	}
+}
+
+func TestBodyWriteCutThroughReadFromIsAmbiguous(t *testing.T) {
+	// The transport's error when the server closes while the body is copied in.
+	cut := &url.Error{Op: "Post", URL: "http://127.0.0.1/v1/memory.get", Err: &net.OpError{
+		Op: "readfrom", Net: "tcp", Err: &net.OpError{Op: "write", Net: "tcp", Err: net.ErrClosed},
+	}}
+	if !ambiguousNetwork(cut) {
+		t.Fatalf("a body write cut short is not ambiguous: %v", cut)
 	}
 }
 

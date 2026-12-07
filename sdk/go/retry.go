@@ -210,7 +210,9 @@ func ambiguousNetwork(err error) bool {
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum) || errors.As(err, &corrupt) ||
 		errors.As(err, &network) && network.Timeout() ||
-		errors.As(err, &socket) && (socket.Op == "read" || socket.Op == "write") ||
+		// "readfrom" is a write: TCPConn.ReadFrom copying a request body into the socket, whose
+		// OpError wraps the failed write and is the one errors.As finds.
+		errors.As(err, &socket) && (socket.Op == "read" || socket.Op == "write" || socket.Op == "readfrom") ||
 		http2PeerReset(err)
 }
 
