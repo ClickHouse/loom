@@ -1555,7 +1555,9 @@ descending order of namespace, then of `source_uri`. A document's hit is the fir
 matching chunk of its newest version. The hits are not scored: `score`, `lexical_score`
 and `similarity` are 0, `distance` is 1, and `source` is `knowledge_recent` in place of
 `knowledge`, so the retrieval-quality metrics record no similarity for the page. A query
-that matches no document answers an empty page.
+that matches no document answers an empty page. `order` applies to the stored documents:
+the `live` section of a request that names
+[`live_sources`](#searching-named-live-sources) keeps its sources' order.
 
 A hit's `source_modified_at` is read from its live document after the page is ordered,
 so a document rewritten with another date while the search runs can show a date its
