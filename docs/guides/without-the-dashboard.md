@@ -58,8 +58,10 @@ $ loom token revoke --name ci
   `tags:='["a","b"]'`). `--data` takes a whole JSON object, `@file` or `-`
   for stdin.
 - **Output:** the answer prints as JSON. An error from the server prints one
-  line with its code on stderr and exits 1; a mistake in the command itself
-  (an unknown operation, a malformed field) exits 2.
+  line with its code on stderr and exits 1; when the error's detail holds a
+  `reason`, a `reason:` line repeats it (a code on a refused resolve). A
+  mistake in the command itself (an unknown operation, a malformed field)
+  exits 2.
 
 The fields of each operation are listed in the
 [operations reference](../reference/operations.md).
