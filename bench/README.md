@@ -360,6 +360,15 @@ Latency, throughput and storage at scale.
   org, Postgres sizes, vacuum and a one-org dump, and `memory.set` at fixed rates over
   several servers. Free with the fake providers; point it only at a private ClickHouse
   and Postgres ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`documents_scale.py`** — documents at scale: loads a synthetic document corpus
+  straight into ClickHouse (`loom.chunks`, `loom.documents`,
+  `loom.chunk_supersessions`) in one of two sizes, merges it, then sends each
+  `knowledge.search` leg through a server at one and at ten searches a second and holds
+  its p95 and its statement's reads (`system.query_log`) to fixed bars. A leg the build
+  under test does not have prints "not built"; a missed bar exits 1. Free: the server
+  runs the fake 3,072-dimension embedder, and the run refuses a ClickHouse that holds
+  another organization's rows
+  ([results](../docs/benchmarks/results.md#documents-at-scale)).
 - **`source_worker_copies.py`** — how many owner-only source worker copies one Loom
   process keeps served: sources set up through the worker setup operations, then fixed
   sync passes, recording per-copy and per-check latency, copies confirmed per pass,

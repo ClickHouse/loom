@@ -30,7 +30,20 @@ test runner.
 | Latency and index health | Where does search time go; would a vector index return what brute force does?                            | `search_latency.py`, `vector_tenant_recall.py`, `ann_final_staleness.py`, `vector_index_vs_exact.py`, `scripts/ops/benchmark.py`     |
 | Write load               | What latency and how many ClickHouse parts does a sustained write rate cost?                             | `write_rate.py`                                                                                                                      |
 | Scale                    | Which ceiling does memory hit first as namespaces, orgs and keys grow?                                   | `scale_load.py`                                                                                                                      |
+| Document scale           | Does each document search leg hold its bar in one large namespace?                                       | `documents_scale.py`                                                                                                                 |
 | Consumer acceptance      | Does one kind of deployment get precise answers at an acceptable cost?                                   | `acceptance/{code_agent,memory_app,plugin,harness}.py`                                                                               |
+
+`documents_scale.py` loads a synthetic document corpus straight into ClickHouse in one
+of two sizes and holds each `knowledge.search` leg to a bar fixed before any run
+([documents at scale](./results.md#documents-at-scale)):
+
+| Size           | Searched namespace                       | Beside it                                                                                                                | Needs                                     |
+| -------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| `--size full`  | 300,000 documents, 1,500,000 live chunks | 60,000 documents with two retired versions each (900,000 chunk rows), the same without them, 1,120,000 supersession rows | 60 GB of free disk and 32 GB of memory    |
+| `--size fifth` | 60,000 documents, 300,000 live chunks    | every count divided by five                                                                                              | a smaller host; the result names the size |
+
+A time bar of the `fifth` size is one fifth of the full bar plus 150 ms, and a bar on
+rows or bytes follows the size's own counts.
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)
