@@ -162,7 +162,10 @@ def absent_quote(case: dict[str, Any], _: Path) -> None:
         (id_twice, "document id 'active-account-definition'"),
         (no_file, "the document 'weekly-report-rule' cannot be read"),
         (long_document, "the document 'weekly-report-rule' is longer than 2000 characters"),
-        (file_outside_the_folder, "names the file '../data-dictionary.md'"),
+        (
+            file_outside_the_folder,
+            "the document 'weekly-report-rule' names the file '../data-dictionary.md'",
+        ),
         (file_by_full_path, "the document 'weekly-report-rule' names the file"),
         (two_documents, "the collection 'hr-private' holds 2 documents, not one"),
         (long_quote, "part 'threshold' of the question 'weekly-report' is longer than 300"),
@@ -170,7 +173,7 @@ def absent_quote(case: dict[str, Any], _: Path) -> None:
     ],
     ids=lambda value: getattr(value, "__name__", None),
 )
-def test_a_duplicate_id_or_a_missing_file_is_refused_by_name(
+def test_a_collection_document_or_quote_that_breaks_a_rule_is_refused_by_name(
     two_source: ModuleType, tmp_path: Path, change: Change, named: str
 ) -> None:
     refused(two_source, tmp_path, change, named)
@@ -273,13 +276,21 @@ def test_a_field_of_another_type_or_an_empty_list_is_refused_by_the_fields_name(
     refused(two_source, tmp_path, replaced, f"lacks the field '{name}'")
 
 
-@pytest.mark.parametrize("text", [None, "{", "[]"], ids=["missing", "not JSON", "not an object"])
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        (None, "case.json: cannot be read (FileNotFoundError)"),
+        ("{", "case.json: cannot be read (JSONDecodeError)"),
+        ("[]", "case.json: the case lacks the field 'collections'"),
+    ],
+    ids=["missing", "not JSON", "not an object"],
+)
 def test_a_case_file_that_is_missing_or_malformed_is_refused(
-    two_source: ModuleType, tmp_path: Path, text: str | None
+    two_source: ModuleType, tmp_path: Path, text: str | None, named: str
 ) -> None:
     if text is not None:
         (tmp_path / "case.json").write_text(text)
-    with pytest.raises(two_source.CaseError, match=r"^case\.json: "):
+    with pytest.raises(two_source.CaseError, match=re.escape(named)):
         two_source.load_case(tmp_path)
 
 
