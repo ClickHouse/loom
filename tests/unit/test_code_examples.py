@@ -326,7 +326,13 @@ async def test_edit_read_sources_verify_a_shared_root_once(monkeypatch) -> None:
     monkeypatch.setattr(edit_reads, "symbol_body", body)
     repo: Any = SourceRecords()
     sources = await edit_reads._hydrate_read_sources(
-        repo, "org", "scope", {(caller.path, caller.symbol): caller}, destinations, groups
+        repo,
+        "org",
+        "scope",
+        {(caller.path, caller.symbol): caller},
+        destinations,
+        groups,
+        asyncio.Semaphore(8),
     )
     assert [source.qualified_name for source in sources] == names
     assert sorted(reads) == sorted([caller.symbol, *names])
@@ -817,6 +823,6 @@ async def test_edit_read_sources_read_at_most_eight_bodies_at_once(monkeypatch) 
     repo: Any = SourceRecords()
     anchors = {(caller.path, caller.symbol): caller for caller in callers}
     sources = await edit_reads._hydrate_read_sources(
-        repo, "org", "scope", anchors, destinations, groups
+        repo, "org", "scope", anchors, destinations, groups, asyncio.Semaphore(8)
     )
     assert len(sources) == 20 and peak == 8

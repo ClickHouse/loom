@@ -263,11 +263,11 @@ moves down past the decorators the hunk shows to the definition they decorate. T
 is the revision the index holds, as for a working tree's diff, or `at_commit`, such as a
 merged PR's merge base. The first `LOOM_CODE_EDIT_CONTEXT_DIFF_NAMES` names (64, live) are
 read in one call, as one batch of `names`, so names of one definition share a read; the
-batch reads at most eight definitions, files and git diffs at a time. A call that reads more
-than eight names is priced by its `diff_batch` budget (12,800 ms), one of eight or fewer by
-`named_batch`. The response's `names_not_read` lists any past the setting, up to 256, to
-send as `names`, eight per call, with the same `at_commit`; `names_not_listed` counts any
-past the 256 it lists. As in a batch of `names`, a name whose read fails (a git diff under
+batch reads at most eight names, files, git diffs and caller lessons at a time. A call that
+reads more than eight names is priced by its `diff_batch` budget (12,800 ms), one of eight
+or fewer by `named_batch`. The response's `names_not_read` lists any past the setting, up
+to 256, to send as `names`, eight per call, with the same `at_commit`; `names_not_listed`
+counts any past the 256 it lists. As in a batch of `names`, a name whose read fails (a git diff under
 `at_commit` that times out, a file it refuses) fails the whole call. A file the diff adds,
 copies or deletes names no line, and neither does a file the index reads no definitions
 from, such as docs or plain config (by the language the index recorded for the file, or by

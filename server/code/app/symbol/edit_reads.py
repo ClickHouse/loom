@@ -89,9 +89,15 @@ async def edit_read_sources(
     if not ids or len(ids) > 500:
         return []
     remaining = max(0.0, until - time.monotonic())
+    # the bodies both reads fetch: at most eight at once, as a batch's own reads
+    gate = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)
     reads, forwarding = await asyncio.gather(
-        bounded(_member_read_sources(repo, org, ns, definitions, anchors, ids), [], remaining),
-        bounded(_forward_source(repo, org, ns, definitions, anchors, ids_by_name), [], remaining),
+        bounded(
+            _member_read_sources(repo, org, ns, definitions, anchors, ids, gate), [], remaining
+        ),
+        bounded(
+            _forward_source(repo, org, ns, definitions, anchors, ids_by_name, gate), [], remaining
+        ),
     )
     return _append_forward_source(reads, forwarding)
 
@@ -103,6 +109,7 @@ async def _member_read_sources(
     definitions: list[CodeUnit],
     anchors: dict[_AnchorKey, CodeUnit],
     ids: list[str],
+    gate: asyncio.Semaphore,
 ) -> list[CodeEditReadSource]:
     edges = await repo.edges_for_symbols(
         org,
@@ -132,7 +139,7 @@ async def _member_read_sources(
     }
     if not any(groups.values()):
         return []
-    return await _hydrate_read_sources(repo, org, ns, anchors, destinations, groups)
+    return await _hydrate_read_sources(repo, org, ns, anchors, destinations, groups, gate)
 
 
 def _one_forwarder(
@@ -160,6 +167,7 @@ async def _forward_source(
     definitions: list[CodeUnit],
     anchors: dict[_AnchorKey, CodeUnit],
     ids_by_name: dict[str, list[str]],
+    gate: asyncio.Semaphore,
 ) -> list[CodeEditReadSource]:
     from server.code.app.grep_dependencies import _helper_edges, _one_target
 
@@ -192,7 +200,7 @@ async def _forward_source(
         return []
     key = edge["to_symbol_id"], name, revision
     site = CodeEditReadSite(path=unit.path, symbol=unit.symbol, line=line)
-    return await _hydrate_read_sources(repo, org, ns, anchors, {key: row}, {key: [site]})
+    return await _hydrate_read_sources(repo, org, ns, anchors, {key: row}, {key: [site]}, gate)
 
 
 def _safe_forward_destination(
@@ -238,6 +246,7 @@ async def _hydrate_read_sources(
     anchors: dict[_AnchorKey, CodeUnit],
     destinations: dict[_TargetKey, dict[str, Any]],
     groups: dict[_TargetKey, list[CodeEditReadSite]],
+    gate: asyncio.Semaphore,
 ) -> list[CodeEditReadSource]:
     files = await repo.file_rows_for_paths(
         org, ns, [*(path for path, _ in anchors), *(destinations[key]["path"] for key in groups)]
@@ -257,9 +266,6 @@ async def _hydrate_read_sources(
             for site in current:
                 identity = site.path, site.symbol
                 required_anchors[identity] = anchors[identity], revision
-
-    # the bodies both reads fetch: at most eight at once, as a batch's own reads
-    gate = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)
 
     async def read_member(key: _TargetKey) -> str:
         async with gate:

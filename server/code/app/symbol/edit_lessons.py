@@ -72,15 +72,13 @@ async def attach_verified_caller_lessons(
     if not input.include_lessons or request_narrowed():
         return
     callers = _verified_callers(definitions)
-    remaining = settings.code_enrich_timeout_s - (time.monotonic() - started)
-    if not callers or remaining <= 0:
+    deadline = started + settings.code_enrich_timeout_s
+    if not callers or deadline <= time.monotonic():
         return
     seen = {_key(note) for unit in definitions for note in unit.lessons}
     gate = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)  # a diff's batch has many callers
 
-    deadline = time.monotonic() + remaining
-
-    async def lessons(path: str, caller: str, revision: str) -> Any:
+    async def lessons(path: str, caller: str, revision: str) -> list[dict[str, Any]] | None:
         async with gate:
             left = deadline - time.monotonic()  # a queued read gets what time is left
             if left <= 0:

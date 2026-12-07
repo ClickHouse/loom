@@ -1140,13 +1140,21 @@ async def _read_edit_targets(
     them once (`_shared_read_key`)."""
     from server.code.app.enrich import share_edit_example_reads
 
-    # a diff's batch holds more names than a caller's: read at most eight at once
+    # a diff's batch holds more names than a caller's: read at most eight at once, and
+    # start none once a read failed, since the batch fails with it
     reading = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)
+    failed: list[BaseException] = []
 
     async def read_target(name: str) -> CodeSymbolOutput:
         async with reading:
-            with code_span("edit_context.target"):
-                return await _edit_context_for_target(input, lookups[name], in_batch=True)
+            if failed:
+                raise failed[0]
+            try:
+                with code_span("edit_context.target"):
+                    return await _edit_context_for_target(input, lookups[name], in_batch=True)
+            except Exception as e:
+                failed.append(e)
+                raise
 
     keys = {name: _shared_read_key(lookups[name]) for name in names}
     first: dict[str, str] = {}

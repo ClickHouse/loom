@@ -249,3 +249,34 @@ async def test_verified_caller_requires_matching_fingerprint(
     direct = await code_plane_reads.lessons_for_symbol("org", "repo", **scope)
     assert [row["code_state"] for row in direct] == [ordinary]
     assert [row["code_state"] for row in verified] == (["fresh"] if confirmed else [])
+
+
+@pytest.mark.asyncio
+async def test_caller_lessons_are_read_eight_at_a_time_within_the_bound(monkeypatch):
+    """Twenty verified callers read their lessons at most eight at once; a read that waited
+    for its turn gets only the time left of the enrichment bound, and none once it ran out."""
+    import asyncio
+
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.3)
+    reading = peak = 0
+    given: list[float] = []
+
+    async def read(*_args: Any, seconds: float, **_kw: Any) -> list[dict[str, Any]]:
+        nonlocal reading, peak
+        reading += 1
+        peak = max(peak, reading)
+        given.append(seconds)
+        try:
+            await asyncio.sleep(0.2)
+            return []
+        finally:
+            reading -= 1
+
+    monkeypatch.setattr(enrich, "lessons_for_symbol", read)
+    definitions = [_unit(f"App.m{n}") for n in range(20)]
+    await edit_lessons.attach_verified_caller_lessons(
+        CodeEditContextInput(), "org", "repo", definitions, started=time.monotonic()
+    )
+    # two rounds of eight start within 0.3 s; the third round's four find no time left
+    assert peak == 8 and len(given) == 16
+    assert all(later < earlier for earlier, later in zip(given[:8], given[8:], strict=True))

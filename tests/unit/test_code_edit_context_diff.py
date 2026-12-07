@@ -13,7 +13,7 @@ from server.code.api.models_symbol import DIFF_NAMES_LISTED
 from server.code.app.index.ingest_parse import detect_lang, is_lane
 from server.code.app.symbol.diff import changed_line_names
 from server.code.domain.index import repos
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.observability.budget_shape import current_budget_shape
 from server.settings import settings
 from tests.unit.code_edit_fakes import GET_IN_X, EditRepo, code_plane_on, edit_row, run_edit_context
@@ -336,3 +336,30 @@ def test_names_past_the_listed_bound_are_counted() -> None:
     )
     assert len(out.names_not_read) == DIFF_NAMES_LISTED and out.names_not_listed == 5
     assert out.model_dump()["names_not_listed"] == 5
+
+
+def test_a_failed_read_starts_none_of_the_queued_ones(monkeypatch) -> None:
+    """A diff's batch fails with its first failed read; the reads still queued for the
+    gate do not start."""
+    from server.code.app.symbol import symbol
+
+    started: list[str] = []
+    read = symbol._edit_context_for_target
+
+    async def first_fails(input, target, **kwargs):
+        started.append(target.name)
+        if target.name == "pkg/a/x.py:1":
+            await asyncio.sleep(0.01)  # the first round has started
+            raise BackendUnavailableError("the index did not answer")
+        await asyncio.sleep(0.05)
+        return await read(input, target, **kwargs)
+
+    monkeypatch.setattr(symbol, "_edit_context_for_target", first_fails)
+    rows = [
+        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
+        for n in range(1, 41, 2)
+    ]
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 41, 2))
+    with pytest.raises(BackendUnavailableError):
+        run_edit_context(EditRepo(rows), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}")
+    assert len(started) == 8  # the first round; the twelve queued never started
