@@ -771,7 +771,7 @@ restore that states it again each write one. Links are only added: one at a valu
 was revised from stays, and the row's erasure deletes them all. A value written without
 such a link (by a build one release behind, which links only what a write states) is
 judged by the link at the value it was revised from, as under Revisions
-([rolling upgrades](rolling-upgrades.md), rule 114).
+([rolling upgrades](rolling-upgrades.md), rule 115).
 
 `loom.derived_facts` is retracted by the read under the same rule. The search's aggregate
 (`fetch_derived_aggregate`) keeps an operand only while the row at its
