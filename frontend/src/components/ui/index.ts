@@ -18,6 +18,7 @@ export { TipTarget } from "./TipTarget";
 export { PageHeader, type PageHeaderProps } from "./PageHeader";
 export { fieldError } from "./fieldError";
 export { Alert, type AlertProps } from "./Alert";
+export { Summary } from "./Summary";
 export { Stat, type StatProps } from "./Stat";
 export { Loading, LoadingSkeleton } from "./Loading";
 export { ListRow, type ListRowProps } from "./ListRow";

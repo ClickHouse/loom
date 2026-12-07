@@ -74,7 +74,14 @@ describe("ProblemsBanner", () => {
     const one = [{ code: "fake_llm", severity: "warn", message: "The LLM is fake.", fix: "Set it." }];
     vi.stubGlobal("fetch", health({ status: "ok", problems: one }));
     const { container, unmount } = await act(async () => render(<ProblemsBanner />));
-    expect(container.querySelector("details")?.open).toBe(false);
+    const fold = container.querySelector("details");
+    expect(fold?.open).toBe(false);
+    // The headline opens it, and its marker is Click UI's chevron, not the browser's.
+    const summary = container.querySelector("summary") as HTMLElement;
+    expect(summary.className).toContain("list-none");
+    expect(summary.querySelector("svg")).not.toBeNull();
+    await act(async () => summary.click());
+    expect(fold?.open).toBe(true);
     unmount();
     invalidateShared();
     vi.stubGlobal("fetch", health({ status: "degraded", problems: one }));

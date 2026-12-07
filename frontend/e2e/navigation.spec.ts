@@ -41,6 +41,14 @@ test("the account menu is named after who is signed in", async ({ page }) => {
   await expect(page.getByRole("menu", { name: /^Signed in as .+, org / })).toBeVisible();
 });
 
+test("the rail's brand is Click UI's ClickHouse logo, which the build keeps", async ({ page }) => {
+  // The build swaps Click UI's logo maps for one holding this logo alone (vite.config.ts).
+  await open(page, "/memories");
+  const logo = page.locator(".workspace-rail-brand svg[aria-label='clickhouse']");
+  await expect(logo).toBeVisible();
+  expect(await logo.evaluate((el) => el.querySelectorAll("rect").length)).toBe(5);
+});
+
 test("Settings titles the document after its open tab", async ({ page }) => {
   await open(page, "/settings");
   await expect(page).toHaveTitle("Tokens · Settings · Loom");

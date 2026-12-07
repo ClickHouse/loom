@@ -1132,7 +1132,7 @@ export function MemoryInspector({
         >
           <header className="flex items-center justify-between px-6 py-5 border-b border-border shrink-0 gap-3">
             <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-              {detail?.pinned && <Icon name="star" size="sm" color="var(--color-warn)" aria-hidden="true" />}
+              {detail?.pinned && <Icon name="star" size="sm" aria-hidden="true" />}
               <Dialog.Title asChild>
                 <h2 className="font-mono text-text truncate m-0">{memoryKey}</h2>
               </Dialog.Title>

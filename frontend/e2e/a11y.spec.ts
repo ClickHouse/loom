@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { boxOf, installApi, MIN_TARGET_PX, ROUTES } from "./fixtures";
+import { boxOf, HEALTH_WARNING, installApi, MIN_TARGET_PX, ROUTES } from "./fixtures";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
 // and the shell's dialog and menu open. Any violation fails. Contrast is only measurable
@@ -25,6 +25,27 @@ for (const width of [1400, 375]) {
     }
   });
 }
+
+test.describe("a health warning on a 375 px touch screen", () => {
+  test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
+
+  test("the banner's headline opens its problems, is a whole target, and holds its dismiss", async ({ page }) => {
+    await installApi(page, { memoryRows: 8 });
+    await page.route("**/v1/health", (r) => r.fulfill({ json: HEALTH_WARNING }));
+    await page.goto("/memories");
+    const banner = page.getByTestId("problems-banner");
+    const headline = banner.locator("summary");
+    await expect(headline).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect((await boxOf(headline)).height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
+    const box = await boxOf(banner.locator("[class*='alert']").first());
+    const dismiss = await boxOf(banner.getByRole("button", { name: "Dismiss for this session" }));
+    expect(dismiss.y + dismiss.height).toBeLessThanOrEqual(box.y + box.height);
+    await headline.tap();
+    await expect(banner.getByText("1 code-index tier is failing.")).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+});
 
 test("the New menu has no WCAG A/AA violations", async ({ page }) => {
   await open(page, "/memories");

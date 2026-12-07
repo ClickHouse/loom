@@ -60,10 +60,24 @@ export default defineConfig({
         ),
       },
       // Click UI's Icon resolves a name against its flag, logo and payment-mark maps too,
-      // importing them whole (~1 MB); the dashboard draws only interface icons.
+      // importing them whole (~1 MB); the dashboard draws interface icons and one logo,
+      // ClickHouse's, which `logoMap.ts` takes from Click UI's own module.
       {
-        find: /^.*\/(Flags|Logos|Payments)(Light|Dark)\.js$/,
+        find: /^.*\/(Flags|Payments)(Light|Dark)\.js$/,
         replacement: fileURLToPath(new URL("./src/lib/emptyAssetMap.ts", import.meta.url)),
+      },
+      {
+        find: /^.*\/Logos(Light|Dark)\.js$/,
+        replacement: fileURLToPath(new URL("./src/lib/logoMap.ts", import.meta.url)),
+      },
+      {
+        find: "click-ui-logo-clickhouse",
+        replacement: fileURLToPath(
+          new URL(
+            "./node_modules/@clickhouse/click-ui/dist/esm/components/Assets/Logos/Clickhouse.js",
+            import.meta.url,
+          ),
+        ),
       },
     ],
   },

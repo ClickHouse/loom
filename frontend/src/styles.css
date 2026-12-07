@@ -250,13 +250,6 @@ body {
     border-bottom: 1px solid var(--color-border);
   }
 
-  .workspace-brand-mark {
-    flex: none;
-    /* The glyph draws at 26 px in its 32 px box. */
-    padding: 3px;
-    color: var(--color-accent);
-  }
-
   .workspace-nav-item {
     background: var(--click-sidebar-main-navigation-item-color-background-default);
     color: var(--click-sidebar-main-navigation-item-color-text-default);
@@ -324,8 +317,8 @@ body {
     min-height: 100dvh;
     place-items: center;
     padding: var(--spaces-8) var(--spaces-4);
-    /* The ClickHouse site's page, in Click UI's neutrals. */
-    background: linear-gradient(275deg, var(--palette-neutral-725), var(--palette-neutral-900));
+    /* Click UI's base gradient, the ClickHouse site's page. */
+    background: var(--palette-gradients-base);
   }
 
   .gate-shell h1 {
@@ -508,6 +501,10 @@ body {
       min-height: var(--spacing-hit);
       min-width: var(--spacing-hit);
     }
+    /* A disclosure's summary is a button too. */
+    summary {
+      min-height: var(--spacing-hit);
+    }
   }
 }
 
@@ -568,15 +565,6 @@ body {
   }
 }
 
-@keyframes shimmer {
-  0% {
-    background-position: -200% 0;
-  }
-  100% {
-    background-position: 200% 0;
-  }
-}
-
 /* Top-bar network progress — indeterminate slide. Keeps moving as long
    as the parent is visible; CSS-only so it adds zero JS overhead. */
 @keyframes networkSlide {
@@ -615,19 +603,6 @@ body {
   animation: fadeIn 240ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Skeleton shimmer */
-.skeleton {
-  background: linear-gradient(
-    90deg,
-    var(--color-surface-2) 0%,
-    var(--color-surface-3) 50%,
-    var(--color-surface-2) 100%
-  );
-  background-size: 200% 100%;
-  animation: shimmer 1.4s ease-in-out infinite;
-  border-radius: var(--radius-md);
-}
-
 /* Reduced motion: the stylesheet's animations, Click UI's entrance animations and
    every transition stop for a reader who asks the OS for less motion, so a
    component needs no `motion-reduce:` variant; a spinner keeps turning, it is a
@@ -636,8 +611,7 @@ body {
   .animate-network-slide,
   .animate-view-in,
   .animate-slide-in,
-  .animate-fade-in,
-  .skeleton {
+  .animate-fade-in {
     animation: none;
   }
   /* Click UI's own entrances: dialogs, popovers, menus, selects and tooltips. */
@@ -1825,8 +1799,8 @@ textarea[aria-invalid="true"]:focus-visible {
   }
 }
 
-/* The document dialogs' drop zones: most touch screens have no file drag, so there the hint
-   goes and the picker stays. */
+/* The drop zones (the document dialogs, the Library's empty state): most touch screens have
+   no file drag, so there the hint goes and the picker stays. */
 @layer components {
   @media (pointer: coarse) {
     .drop-hint {

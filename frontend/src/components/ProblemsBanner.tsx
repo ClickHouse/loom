@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { sharedHealth } from "../lib/sharedReads";
 import { Alert } from "./ui/Alert";
+import { Summary } from "./ui/Summary";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { IconButton } from "./IconButton";
 
@@ -101,13 +102,13 @@ export function ProblemsBanner() {
         state={degraded ? "danger" : "warning"}
         size="medium"
         text={
-          <details className="pr-8" open={degraded}>
-            <summary className="cursor-pointer">
+          <details className="group pr-8" open={degraded}>
+            <Summary>
               <strong>
                 {degraded ? "Loom is degraded" : "Loom is running with warnings"} — {problems.length}{" "}
                 {problems.length === 1 ? "problem" : "problems"}.
               </strong>
-            </summary>
+            </Summary>
             <ul className="mt-1.5 space-y-1.5">
               {problems.map((p) => (
                 <li key={p.code} className="text-xs" data-severity={p.severity}>

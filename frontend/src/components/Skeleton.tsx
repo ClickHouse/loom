@@ -1,8 +1,10 @@
+import { Skeleton as ClickSkeleton } from "@clickhouse/click-ui/Skeleton";
 import { LoadingSkeleton } from "./ui/Loading";
 
-/** Skeleton placeholders that shimmer while data loads. */
+/** A placeholder bar while data loads: Click UI's rectangle skeleton, sized by `className`
+ *  (its height and width). */
 export function Skeleton({ className = "" }: { className?: string }) {
-  return <div className={`skeleton ${className}`} />;
+  return <ClickSkeleton shape="rectangle" className={className} />;
 }
 
 export function SkeletonText({ lines = 3 }: { lines?: number }) {
