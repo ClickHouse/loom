@@ -1231,15 +1231,16 @@ def test_reprobe_moves_to_a_new_key_only_once_its_canary_reads(
 ) -> None:
     new = (bytes(range(1, 33)), "pw2")
 
-    async def canary(secrets_: tuple[bytes, str]) -> tuple[str, str]:
-        assert secrets_ == new, "only the stored pair that differs is tried"
-        return (
-            ("", "") if reads else ("the analyst's policies do not accept this replica's key", "")
-        )
+    # The real canary runs: it must sign in with the new pair, not the one held.
+    async def run(sql: str, *, password: str, **_: Any) -> Any:
+        assert boundary.CANARY_TABLE in sql
+        if reads and password == new[1]:
+            return [], [], [(1,)]
+        raise RuntimeError(_REFUSED_LOGIN)
 
     monkeypatch.setattr(app.store, "sealed_secrets", _returns("sealed"))
     monkeypatch.setattr(app, "_opened", lambda _: new)
-    monkeypatch.setattr(app, "_canary_refusal", canary)
+    monkeypatch.setattr(app.store, "run_statement", run)
     monkeypatch.setattr(app, "_probe", _returns(("", False, "")))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
     asyncio.run(app.reprobe())
