@@ -214,6 +214,22 @@ def test_a_diff_of_eight_runs_or_fewer_is_priced_as_a_batch() -> None:
     assert shapes == ["named_batch"]
 
 
+@pytest.mark.parametrize(("runs", "shape"), [(8, "named_batch"), (9, "diff_batch")])
+def test_a_diff_past_eight_runs_is_priced_as_a_diff_batch(runs: int, shape: str) -> None:
+    rows = [
+        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
+        for n in range(1, 2 * runs, 2)
+    ]
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * runs, 2))
+    shapes: list[str] = []
+    out = run_edit_context(
+        EditRepo(rows),
+        after=lambda: shapes.append(current_budget_shape()),
+        diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}",
+    )
+    assert len(out.edit_targets) == runs and shapes == [shape]
+
+
 def test_a_diff_over_many_files_reads_at_most_eight_files_at_once() -> None:
     """The definitions of a diff's files are read one file per statement, at most eight
     statements at a time."""
@@ -363,3 +379,35 @@ def test_a_failed_read_starts_none_of_the_queued_ones(monkeypatch) -> None:
     with pytest.raises(BackendUnavailableError):
         run_edit_context(EditRepo(rows), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}")
     assert len(started) == 8  # the first round; the twelve queued never started
+
+
+def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -> None:
+    """Each round of eight targets reads its sources with the caps one call of eight has;
+    a source two rounds read is listed once, with both rounds' sites."""
+    from server.code.api.models_symbol import (
+        CodeEditContextTarget,
+        CodeEditReadSite,
+        CodeEditReadSource,
+    )
+    from server.code.app.symbol import edit_reads
+
+    rounds: list[set[int]] = []
+
+    async def read(org, ns, definitions, resolved):
+        rounds.append(resolved)
+        site = CodeEditReadSite(path="a.py", symbol="f", line=min(resolved))
+        body = {"path": "m.py", "start_line": 1, "end_line": 2, "commit": "c", "body": "x"}
+        return [CodeEditReadSource(qualified_name="M.get", sites=[site], **body)]
+
+    monkeypatch.setattr(edit_reads, "read_sources_for_definitions", read)
+    targets = [
+        CodeEditContextTarget(name=f"a.py:{n}", status="resolved", definition_indices=[n])
+        for n in range(20)
+    ]
+    sources = asyncio.run(edit_reads.batch_read_sources("org", "ns", [], targets))
+    assert sorted(map(sorted, rounds)) == [
+        list(range(0, 8)),
+        list(range(8, 16)),
+        list(range(16, 20)),
+    ]
+    assert len(sources) == 1 and [s.line for s in sources[0].sites] == [0, 8, 16]

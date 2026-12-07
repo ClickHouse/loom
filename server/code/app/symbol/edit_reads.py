@@ -9,6 +9,7 @@ from typing import Any
 
 from server.code.api.models_common import _safe_path
 from server.code.api.models_symbol import (
+    EDIT_CONTEXT_MAX_NAMES,
     CodeEditContextTarget,
     CodeEditReadSite,
     CodeEditReadSource,
@@ -34,14 +35,29 @@ async def batch_read_sources(
     definitions: list[CodeUnit],
     targets: list[CodeEditContextTarget],
 ) -> list[CodeEditReadSource]:
-    """Only resolved targets in a batch can supply member-read anchors."""
-    resolved = {
-        index
-        for target in targets
-        if target.status == "resolved"
-        for index in target.definition_indices
-    }
-    return await read_sources_for_definitions(org, ns, definitions, resolved)
+    """Only resolved targets in a batch can supply member-read anchors. A diff's batch reads
+    them for each round of eight targets, each round with the caps and bound one call of
+    eight names has, and merges a source two rounds read."""
+    rounds = [
+        {
+            index
+            for target in targets[start : start + EDIT_CONTEXT_MAX_NAMES]
+            if target.status == "resolved"
+            for index in target.definition_indices
+        }
+        for start in range(0, len(targets), EDIT_CONTEXT_MAX_NAMES)
+    ]
+    read = await asyncio.gather(
+        *(read_sources_for_definitions(org, ns, definitions, resolved) for resolved in rounds)
+    )
+    merged: dict[tuple[str, str, int], CodeEditReadSource] = {}
+    for source in (source for sources in read for source in sources):
+        key = (source.qualified_name, source.path, source.start_line)
+        if (kept := merged.get(key)) is None:
+            merged[key] = source
+        else:
+            kept.sites += [site for site in source.sites if site not in kept.sites]
+    return list(merged.values())
 
 
 async def read_sources_for_definitions(
