@@ -1513,14 +1513,16 @@ _SINCE_HUNKS = 10_000
 async def _hunks_since(
     git_dir: str, side: str, rows_at: str, paths: tuple[str, ...]
 ) -> dict[str, list[lines_since.Hunk]]:
-    """The `-U0` hunks of each of the first `_SINCE_FILES` of `paths` from `side` to
-    `rows_at`, by path. A path `rows_at` holds no file at (deleted or renamed since), or
-    one whose change has more than `_SINCE_HUNKS` hunks, is left out: its lines are not
-    placed, and it stays drifted. A read that fails leaves its path out too, and keeps the
-    brief unstored, as a later build may read it."""
+    """The `-U0` hunks from `side` to `rows_at` of each of the first `_SINCE_FILES` source
+    files of `paths` (`is_graphed_path`: only their lines are placed on rows), by path. A
+    path either commit holds no file at (deleted, renamed or added back since), or one
+    whose change has more than `_SINCE_HUNKS` hunks, is left out: its lines are not
+    placed, and it stays drifted. A read that fails places no file and keeps the brief
+    unstored, as a later build may read it."""
     from server.code.app.index import gitrepo
+    from server.code.domain.index.verdicts import is_graphed_path
 
-    wanted = paths[:_SINCE_FILES]
+    wanted = [p for p in paths if is_graphed_path(p)][:_SINCE_FILES]
     if not wanted:
         return {}
     gate = asyncio.Semaphore(_SINCE_READS)
@@ -1532,15 +1534,20 @@ async def _hunks_since(
             )
         return None if cut else lines_since.hunks("\n".join(headers))
 
+    failed: list[Exception] = []
     try:
-        held = (await gitrepo.blob_ids_at(git_dir, [rows_at], set(wanted))).get(rows_at, {})
-        present = [p for p in wanted if p in held]
-        reads = await asyncio.gather(*(read(p) for p in present))
-    except (gitrepo.GitError, OSError) as e:
-        degradations.partial("git_mirror", "drift_unread", e)
-        logger.info("review_brief: lines since %s not read: %s", side[:12], e)
+        held = await gitrepo.blob_ids_at(git_dir, [side, rows_at], set(wanted))
+        present = [p for p in wanted if all(p in held.get(c, {}) for c in (side, rows_at))]
+        # one failed read cancels the others
+        async with asyncio.TaskGroup() as group:
+            reads = [group.create_task(read(p)) for p in present]
+    except* (gitrepo.GitError, OSError) as e:
+        failed = list(e.exceptions)
+    if failed:
+        degradations.partial("git_mirror", "drift_unread", failed[0])
+        logger.info("review_brief: lines since %s not read: %s", side[:12], failed[0])
         return {}
-    return {p: h for p, h in zip(present, reads, strict=True) if h is not None}
+    return {p: h for p, r in zip(present, reads, strict=True) if (h := r.result()) is not None}
 
 
 def _placeable(

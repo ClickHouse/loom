@@ -370,8 +370,9 @@ failed read keeps the brief unstored. For a merged PR, such a file's diff lines 
 placed at the rows' commit, from one `git diff -U0` of the file between the merge commit
 and that commit, when that change rewrote no line of the diff's hunks (context lines
 included) and inserted none between two of them; a failed read keeps the brief
-unstored. Any other such file is `drifted`: the brief reads it as unread and places no
-line. A diff the caller sends (`pr_diff`) may name a base the mirror does not
+unstored. At most 50 such source files of a brief are read, and a file is not placed
+when either commit holds no file at its path or its change has more than 10,000 hunks.
+Any other such file is `drifted`: the brief reads it as unread and places no line. A diff the caller sends (`pr_diff`) may name a base the mirror does not
 hold, so its drift is read off the blobs it names: a file is drifted when the old blob
 its `index` line names is not the file at the path its lines are placed on (its new
 path; its old one for a file the diff deletes) at the commit the rows are at (one `git

@@ -2714,6 +2714,51 @@ async def test_a_failed_read_of_the_lines_since_the_merge_keeps_the_brief_unstor
     assert "symbols:drifted:1" in verdict[1] and payload["stored"] is False
 
 
+@pytest.mark.parametrize("held_at", ["merge", "head", "both"])
+@pytest.mark.asyncio
+async def test_a_drifted_file_is_placed_only_when_both_commits_hold_it_and_its_change_fits(
+    monkeypatch: pytest.MonkeyPatch, held_at: str
+) -> None:
+    """A file one of the two commits holds no file at (the head deleted it, or the PR
+    deleted it and the head added it back) has no change to place by, nor does one whose
+    change has more hunks than are read: it stays drifted, and the brief is stored, as a
+    later build reads the same. Only a source file is read: a drifted doc spends no read."""
+    from server.code.app.index import gitrepo
+
+    run, _ = _mirror(_SHIFT_DIFF, [_SHIFT, "docs/shift.md"])
+    monkeypatch.setattr(gitrepo, "run", run)
+    read: list[str] = []
+
+    async def headers(git_dir: str, a: str, path: str, *rest: Any, **kw: Any) -> Any:
+        read.append(path)
+        return ["@@ -11,0 +12,5 @@"], held_at == "both"
+
+    async def held(git_dir: str, shas: list[str], paths: set[str]) -> dict[str, Any]:
+        at = {"merge": shas[:1], "head": shas[1:], "both": shas}[held_at]
+        return {sha: {p: "b" * 40 for p in paths} if sha in at else {} for sha in shas}
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", headers)
+    monkeypatch.setattr(gitrepo, "blob_ids_at", held)
+    repo = _MovedShiftRepo()
+    with degradations.unit():
+        payload = await review_brief_build.build_for_merge(
+            repo,
+            ORG,
+            NS,
+            git_dir="/mirror",
+            pr_number=7,
+            title="t",
+            merge_sha="m" * 40,
+            parent_sha=PARENT,
+            changed_paths=[_SHIFT, "docs/shift.md"],
+            call=_WiringCalls(covered=True, repo=repo),
+        )
+    verdict = rb.brief_verdict({**payload["sections"], "rationale": {"verdict": "none"}})
+    assert "symbols:drifted:1" in verdict[1] and payload.get("stored", True)
+    # both held, the change cut at the hunk cap
+    assert read == ([_SHIFT] if held_at == "both" else [])
+
+
 class _MovedGetFooRepo(_WiringRepo):
     """`_GetFooRepo` at a head three lines past the file's line 2."""
 
@@ -2784,7 +2829,7 @@ def test_placed_old_side_moves_whole_files_only() -> None:
         "@@ -20 +19,0 @@\n-w\n"
         "--- a/b.py\n+++ b/b.py\n@@ -5 +5 @@\n-p\n+q\n"
     )
-    out, unplaced = rb.placed_old_side(diff, {"a.py": [Hunk(1, 0, 2, 4)]})
+    out, unplaced = rb.placed_old_side(diff, {"a.py": [Hunk(1, 0, 2, 4)], "b.py": []})
     assert unplaced == set()
     assert out.split("\n")[2] == "@@ -7,2 +3 @@ f" and out.split("\n")[6] == "@@ -24 +19,0 @@"
     assert out.split("\n")[-4] == "@@ -5 +5 @@"

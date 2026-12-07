@@ -472,11 +472,10 @@ def reversed_diff(diff: str) -> str:
 def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[str]]:
     """(`diff` with the old side of each hunk of a file in `since` moved to where its
     lines are at a later commit, the files of `since` that cannot be placed so). `since`
-    holds a file's `-U0` hunks from the diff's old side to that later commit. A hunk
-    is placed when the later commit changed none of its old lines, context lines
-    included, and inserted no line between two of them; a file with a hunk that is not
-    keeps its line numbers. Other
-    files pass unchanged."""
+    holds a file's `-U0` hunks from the diff's old side to that later commit. A hunk is
+    placed when the later commit changed none of its old lines, context lines included,
+    and inserted no line between two of them; a file with a hunk that is not keeps its
+    line numbers. Other files pass unchanged."""
     out: list[str] = []
     moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
     unplaced: set[str] = set()
