@@ -5986,8 +5986,8 @@ settings:
 
   # --- tracker record, read live ---
 
-  # `max_execution_time` on the remote of a point read, seconds (a text-index or edge
-  # read sends its own budget); the client's receive timeout is this plus 5 s. [restart]
+  # `max_execution_time` on the remote of a read that sends no budget of its own (a
+  # point read), seconds; the client's receive timeout is this plus 5 s. [restart]
   # tracker_live_timeout_s: 1.5
 
   # Caller-side budget per point read, ms: past it the read is `tracker_unavailable`; a
@@ -6006,7 +6006,8 @@ settings:
   # tracker_live_bisect_budget_ms: 6000
 
   # Budget of the text-index reads (similar bugs, threads, changelog, PRs by path, area
-  # escalations / incidents by term), ms; above the 300 ms interactive budget. [restart]
+  # escalations / incidents by term) and the edge graph read, ms; above the 300 ms
+  # interactive budget. [restart]
   # tracker_live_text_budget_ms: 900
 
   # Consecutive failures of a tracker source's credential that open its breaker.

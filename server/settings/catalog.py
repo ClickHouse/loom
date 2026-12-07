@@ -6180,8 +6180,8 @@ class TrackerSettings(BaseModel):
     """The tracker plane: records, duplicate checks, bisect."""
 
     # --- tracker record, read live -------------------------
-    # `max_execution_time` on the remote of a point read, seconds (a text-index or edge
-    # read sends its own budget); the client's receive timeout is this plus 5 s.
+    # `max_execution_time` on the remote of a read that sends no budget of its own (a point
+    # read), seconds; the client's receive timeout is this plus 5 s.
     tracker_live_timeout_s: float = 1.5
     # Caller-side budget per point read, ms: past it the read is `tracker_unavailable`; a
     # cut does not count against the breaker.
@@ -6195,8 +6195,8 @@ class TrackerSettings(BaseModel):
     # triage step, not an interactive one.
     tracker_live_bisect_budget_ms: int = 6000
     # Budget of the text-index reads (similar bugs, threads, changelog, PRs by
-    # path, area escalations / incidents by term), ms; above the 300 ms interactive
-    # budget.
+    # path, area escalations / incidents by term) and the edge graph read, ms; above the
+    # 300 ms interactive budget.
     tracker_live_text_budget_ms: int = 900
     # Consecutive failures of a tracker source's credential that open its breaker.
     tracker_circuit_failure_threshold: int = 3
