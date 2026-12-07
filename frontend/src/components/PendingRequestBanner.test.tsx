@@ -114,6 +114,31 @@ describe("PendingRequestBanner", () => {
     expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(onWithdraw);
   });
 
+  it("names a repository's maintainers on a request with no grant beside it", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", namespaces: [] } });
+    vi.mocked(listMine).mockResolvedValue([
+      {
+        ...pending,
+        kind: "code",
+        status: "pending",
+        pending_role: undefined,
+        pending_admins: ["ann"],
+      } as MyNamespaceEntry,
+    ]);
+    vi.mocked(confirmAction).mockResolvedValue(false);
+    const user = userEvent.setup();
+    render(<PendingRequestBanner />);
+    await settle();
+    expect(await screen.findByText(/request on/)).toHaveTextContent(
+      "Your reader request on alerts is awaiting approval. The request itself gives no access until a maintainer approves it.",
+    );
+    expect(screen.getByText(/who can approve/)).toHaveTextContent("Maintainers who can approve: ann");
+    await user.click(screen.getByRole("button", { name: "Withdraw request" }));
+    expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(
+      "The maintainers stop seeing it. You can ask again any time.",
+    );
+  });
+
   it("names a repository's roles reader and maintainer", async () => {
     vi.mocked(listMine).mockResolvedValue([{ ...pending, kind: "code", pending_role: "admin" } as MyNamespaceEntry]);
     render(<PendingRequestBanner />);

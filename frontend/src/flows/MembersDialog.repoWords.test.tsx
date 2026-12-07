@@ -103,7 +103,7 @@ describe("MembersDialog on a repository", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Withdrew maintainer request", "ok"));
     expect(confirm.mock.calls[0][0].title).toMatch(/^Withdraw your maintainer request on /);
     expect(confirm.mock.calls[0][0].message).toBe(
-      "Keeps your current access; the request just leaves the admin queue.",
+      "Keeps your current access; the request just leaves the maintainer queue.",
     );
   });
 });

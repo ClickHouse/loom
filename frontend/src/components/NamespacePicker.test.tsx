@@ -122,11 +122,25 @@ describe("NamespacePicker withdraw", () => {
     await waitFor(() =>
       expect(confirmAction).toHaveBeenCalledWith({
         title: "Withdraw your maintainer request on code-x?",
-        message: "Keeps your current access; the request just leaves the admin queue.",
+        message: "Keeps your current access; the request just leaves the maintainer queue.",
         confirmLabel: "Withdraw",
       }),
     );
     expect(await screen.findByText("Withdrew maintainer request")).toBeInTheDocument();
+  });
+
+  it("labels a token's claim and a repository's roles in words", async () => {
+    const rows: MyNamespaceEntry[] = [
+      { ...pending, namespace: "team", role: "jwt", pending_role: null, status: "active" },
+      { ...pending, namespace: "code-x", kind: "code", role: "admin", pending_role: null, status: "active" },
+    ] as unknown as MyNamespaceEntry[];
+    vi.mocked(listMine).mockResolvedValueOnce(rows);
+    useStore.setState({ myNamespaces: rows });
+    render(<NamespacePicker />);
+    fireEvent.click(screen.getByRole("button", { name: /team/ }));
+    expect(await screen.findByLabelText("Your token's access")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /Repositories/ }));
+    expect(await screen.findByLabelText("You're maintainer")).toBeInTheDocument();
   });
 
   it("keeps the withdraw's read over the panel's first read that fails after it", async () => {

@@ -306,13 +306,13 @@ export function NamespacePickerList({
     ? (allRows || []).filter((r) => isSystemShaped(r) && r.namespace !== current).length
     : 0;
 
-  const onCancelPending = async (ns: string, role: string) => {
+  const onCancelPending = async (ns: string, role: string, kind?: string) => {
     if (!identity) return;
     if (
       !(await confirmAction({
         title: `Withdraw your ${role} request on ${ns}?`,
         // Only a member's request carries a pending role: it waits beside their grant.
-        message: withdrawWords({ held: true }),
+        message: withdrawWords({ held: true, kind }),
         confirmLabel: "Withdraw",
       }))
     )
@@ -678,7 +678,7 @@ function NamespaceRow({
   r: MyNamespaceEntry;
   current: string;
   onPick: (ns: string) => void;
-  onCancelPending: (ns: string, role: string) => void;
+  onCancelPending: (ns: string, role: string, kind?: string) => void;
   tabIndexOf: (key: string) => number;
   /** A grouped row (a code index, a tracker record, a member of a name family): its name is
    *  an identifier, in code, on the second line under its description when it has one. */
@@ -717,7 +717,7 @@ function NamespaceRow({
           <Button
             type="secondary"
             htmlType="button"
-            onClick={() => onCancelPending(r.namespace, pendingRole)}
+            onClick={() => onCancelPending(r.namespace, pendingRole, r.kind)}
             // 4 px of room on its right for its focus ring: the list clips its overflow.
             className="shrink-0 mr-1"
           >

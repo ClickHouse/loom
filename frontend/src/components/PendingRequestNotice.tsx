@@ -29,6 +29,7 @@ export function PendingRequestNotice({
 
   const word = (role: string) => roleWord(entry.kind, role);
   const requested = word(entry.pending_role || entry.role);
+  const admin = word("admin");
   // A member's request waits beside the role they hold; a pending row is the request itself.
   const held = entry.status !== "pending";
   const admins = entry.pending_admins || [];
@@ -38,7 +39,7 @@ export function PendingRequestNotice({
     if (
       !(await confirmAction({
         title: `Withdraw your ${requested} request on ${entry.namespace}?`,
-        message: withdrawWords({ held, claimed: !!named?.includes(entry.namespace) }),
+        message: withdrawWords({ held, claimed: !!named?.includes(entry.namespace), kind: entry.kind }),
         confirmLabel: "Withdraw",
       }))
     )
@@ -70,11 +71,11 @@ export function PendingRequestNotice({
               awaiting approval.{" "}
               {held
                 ? `You keep your ${word(entry.role)} access meanwhile.`
-                : "The request itself gives no access until an admin approves it."}
+                : `The request itself gives no access until ${admin === "admin" ? "an" : "a"} ${admin} approves it.`}
             </p>
             {admins.length > 0 && (
               <p className="text-xs mt-1">
-                Admins who can approve:{" "}
+                {admin === "admin" ? "Admins" : "Maintainers"} who can approve:{" "}
                 {admins
                   .map((a) => (
                     <span key={a} className="font-mono">

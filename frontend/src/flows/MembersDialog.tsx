@@ -615,7 +615,7 @@ export function MembersDialog({
                             !(await confirmAction({
                               title: `Withdraw your ${roleWord(r.requested_role)} request on ${name}?`,
                               // Reading the members takes a role held here: the request waits beside it.
-                              message: withdrawWords({ held: true }),
+                              message: withdrawWords({ held: true, kind }),
                               confirmLabel: "Withdraw",
                             }))
                           )
