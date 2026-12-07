@@ -9,8 +9,8 @@ words, and a table that declares it outscores the function that emits or reads i
 A name the text only calls in a fenced Python block names no method of a Python file.
 The lexical leg scores a chunk that defines a name like any chunk that calls it. A
 caller that searches with the opening of a longer text hands the leg the whole text
-(`report`); when that text is a bug report, a name it writes without an owner places
-no class."""
+(`report`); when that text pastes a block beside a long query, a name it writes without
+an owner places no class, struct or record (`_nouns`)."""
 
 from __future__ import annotations
 
@@ -56,13 +56,14 @@ _MAX_FRAME_DEFINITIONS = 2  # not a setting: where the measured rate falls off
 # and the chunks one read returns for them.
 _MAX_FRAMES = 64  # not a setting: a bound on one query's reads
 _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
-# The symbol kinds a long report names as nouns (`a Dataset with a variable of type
-# ...`): measured on Python classes, and a struct is the class of a language that has
-# one, as a Java record is a class of fields. The schema parsers write a struct symbol
-# too, for a proto message, a Thrift struct, union or exception, a GraphQL object or
-# input type and a FlatBuffers table or struct. The other kinds chunked as a skeleton,
-# such as a constant, a macro, an interface, a trait, an enum, a type alias, a module or
-# a Prisma model, are placed like any definition.
+# The symbol kinds a long report names as nouns ("a `Dataset` with a variable of type
+# ..."): measured on Python classes; a struct, which is also what the C, C++ and Rust
+# parsers write for a union, is the class of a language that has structs, as a Java
+# record is a class of fields. The schema parsers write a struct symbol too, for a proto
+# message, a Thrift struct, union or exception, a GraphQL object or input type and a
+# FlatBuffers table or struct. The other kinds chunked as a skeleton, such as a
+# constant, a macro, an interface, a trait, an enum, a type alias, a module or a Prisma
+# model, are placed like any definition.
 _NOUN_KINDS = frozenset({"class", "struct", "record"})
 # Literals read from one query, and the chunks one read returns for each. A literal
 # with that many chunks is held by more definitions than say where, or by one function
@@ -323,8 +324,8 @@ async def _name_leg(
     that has one (a field or a constant has a symbol row and no chunk of its own). One
     bare name, because the order of mention ranks nothing among them and each
     definition takes a place from the legs' answers. In a `long_report` a class is no
-    definition of a bare name (`_nouns`): the text names it as a noun (`a Dataset with
-    a variable of type ...`), and its skeleton does not say where the fault is. The
+    definition of a bare name (`_nouns`): the text names it as a noun ("a `Dataset` with
+    a variable of type ..."), and its skeleton does not say where the fault is. The
     name's other definitions were counted with it and stay. A name of `pasted_calls`
     is read as `named_definitions` reads one. Two keyed reads; `scope` filters the
     chunks after the names are counted."""
@@ -479,13 +480,13 @@ async def _definition_leg(
     (`_literal_leg`); each is read outside the traceback, whose first code-shaped name
     is its outermost frame. That holds whether or not a frame resolved: a traceback
     whose frames name nothing in the index adds no name of its own. `long_report` says
-    the request sent a bug report: a `report` that pastes a block
+    the request reads as a bug report: it sent a `report` that pastes a block
     (`query_trim.pastes_block`) beside a query long enough to be an issue body
-    (`priors._is_long`). A bare name then places no class. Whether tests are asked for
-    is read from `query`, as the ranking reads it: a place must not undo the noise
-    penalty. Keyed reads and the literal read under its own bound, which a leg window
-    of `leg_ms` shortens (`_literal_seconds`), no embedding; `scope` is the
-    constraint's predicate, None when unconstrained."""
+    (`priors._is_long`). A bare name then places no class, struct or record (`_nouns`).
+    Whether tests are asked for is read from `query`, as the ranking reads it: a place
+    must not undo the noise penalty. Keyed reads and the literal read under its own
+    bound, which a leg window of `leg_ms` shortens (`_literal_seconds`), no embedding;
+    `scope` is the constraint's predicate, None when unconstrained."""
     if not run:
         return []
     traces, prose = _traces(report or query)

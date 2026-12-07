@@ -1280,7 +1280,7 @@ def test_a_class_counts_among_the_definitions_of_a_name_before_a_long_report_dro
     assert _framed_leg(repo, text, long_report=False)[0] == ["pkg.timing::stop_timer"]  # type: ignore[arg-type]
 
 
-def test_a_long_report_places_a_constant_or_a_macro_and_no_constructor_of_its_class() -> None:
+def test_a_long_report_places_a_constant_and_a_macro_but_no_struct_and_no_constructor() -> None:
     repo = _Defined(
         ("src/retry.ts", "src.retry::DEFAULT_RETRY_OPTIONS"),
         ("src/log.rs", "log::my_macro"),
