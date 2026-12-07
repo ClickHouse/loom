@@ -141,7 +141,8 @@ supports multi-agent workflows and autonomous bots.
 [Software factory memory workflow](https://loom.clickhouse.com/docs/use-cases/multi-agent#memory-for-a-software-factory) ·
 [Autonomous-agent memory](https://loom.clickhouse.com/docs/use-cases/autonomous-agents)
 
-Every use case: [use cases](./docs/use-cases/index.md).
+Every use case, and when another tool fits better: [use cases](./docs/use-cases/index.md) ·
+[Compare memory tools for coding agents](./docs/guides/compare-coding-agent-memory.md).
 [Choosing memory for a software factory](https://github.com/ClickHouse/loom/discussions/939)
 covers memory architecture, data ownership and operating responsibilities.
 

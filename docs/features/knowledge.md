@@ -98,6 +98,14 @@ Loom stores the link and never fetches it. Both values are kept in the document'
 https, a time with no offset or outside the range, or a `metadata` that names either key
 with another value than its field is refused (422) and nothing is written.
 
+`knowledge.get` and each `knowledge.list` row answer both, as `source_link` and
+`source_modified_at` (ISO 8601 in UTC), `null` for a document without one. A read checks
+what is stored again: a link that is not https with a host and no user name, or a text
+that is no such time, is answered as `null`, and `metadata` still shows what the document
+holds. On `knowledge.list` a link or a date the document has comes with its row
+whether `fields` names it or not; a row of a document without one carries its key only
+when `fields` is unset or names it.
+
 A write replaces a document's metadata whole, so an upsert that omits a field stores a
 document without it: send the link and the date with every upsert of a document that
 has them. `knowledge.update_metadata` has no field for either and keeps both, as do its

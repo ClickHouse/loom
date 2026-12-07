@@ -42,7 +42,9 @@ an assistant that remembers a person's preferences, test whether storage can sco
 recall and deletion to that user. For an agent that needs approved policy, test whether
 document search returns a passage from the current revision. For a team of agents,
 test whether a decision survives a client switch and whether a reader on another
-project is refused. The [self-hosted comparison](../guides/compare-coding-agent-memory.md)
+project is refused. The [comparison of memory tools](../guides/compare-coding-agent-memory.md)
+names what each tool's own docs say it is for, and its
+[measured fixture](../guides/self-hosted-memory-setups.md#three-setups-on-the-same-repository)
 shows what a fresh reader could retrieve in one coding example.
 
 ## Choosing a memory tool for coding agents
@@ -64,13 +66,13 @@ definition that implements the change. When the policy comes from a document, us
 
 Check these requirements before choosing Loom:
 
-| Requirement                    | What to check                                                                                                                                                              |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Recall after a fresh session   | Save a fact, start another session and require the stored value and writer in the tool response.                                                                           |
-| Shared context across tools    | Connect both clients to the same deployment and grant access to the intended namespace. A tool connection alone does not capture a transcript.                             |
-| Corrections and source changes | Inspect memory history and conflicts; recheck a code-linked lesson when its source changes. A changed link does not prove the lesson false.                                |
-| Access and operations          | Test denied access separately, decide what each client may capture, and account for running the server and its configured providers.                                       |
-| Data portability               | [Compare what a fresh reader recovers](../guides/compare-coding-agent-memory.md#move-a-saved-decision-to-a-fresh-setup) after copying the files or importing the decision. |
+| Requirement                    | What to check                                                                                                                                                            |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Recall after a fresh session   | Save a fact, start another session and require the stored value and writer in the tool response.                                                                         |
+| Shared context across tools    | Connect both clients to the same deployment and grant access to the intended namespace. A tool connection alone does not capture a transcript.                           |
+| Corrections and source changes | Inspect memory history and conflicts; recheck a code-linked lesson when its source changes. A changed link does not prove the lesson false.                              |
+| Access and operations          | Test denied access separately, decide what each client may capture, and account for running the server and its configured providers.                                     |
+| Data portability               | [Compare what a fresh reader recovers](../guides/self-hosted-memory-setups.md#move-a-saved-decision-to-a-fresh-setup) after copying the files or importing the decision. |
 
 Follow [coding-agent setup](../getting-started/connect-a-coding-agent.md) for the plugin
 or MCP connection your client supports. Read its capture settings before using private

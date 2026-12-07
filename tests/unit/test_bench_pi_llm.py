@@ -12,6 +12,7 @@ import random
 import re
 import shutil
 import subprocess
+import uuid
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
@@ -27,6 +28,7 @@ from bench.bootstrap import paired_bootstrap
 from bench.quality import run_metadata
 from server.memory.app.ask.question_shapes import is_chain_question, looks_temporal
 from server.memory.app.ask.rendering import evidence_order
+from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
 EPISODES = 100
@@ -169,7 +171,8 @@ async def test_the_default_kind_sends_the_requests_it_sent_before() -> None:
 
     args = pi_llm._parse([])
     ns = "pi-bench-abc123-d2-e3"
-    rows = await pi_llm.run_episode(post, ns, "dev", 3, 2, 1, args.credit, args.kinds, args.repeats)
+    written = await pi_llm.write_episode(post, ns, "dev", 3, 2, 1, args.kinds)
+    rows = await pi_llm.ask_round(post, written, "at_once", args.credit, args.repeats)
 
     def write(k: int, day: str, value: str) -> tuple[str, dict]:
         text = (
@@ -204,6 +207,12 @@ async def test_the_default_kind_sends_the_requests_it_sent_before() -> None:
         ),
     ]
     assert [(r["kind"], r["label"]) for r in rows] == [("current", "CORRECT")]
+    # The writes returned no id: there is no row to read, and nothing says
+    # on which store the question was asked.
+    assert [(r["arm"], r["settled"], r["store"]) for r in rows] == [("at_once", None, None)]
+    # The second round asks the same question and writes nothing.
+    again = await pi_llm.ask_round(post, written, "settled", args.credit, args.repeats)
+    assert sent[3:] == [sent[2]] and [r["arm"] for r in again] == ["settled"]
 
 
 def test_score_answer_on_recorded_answers() -> None:
@@ -345,18 +354,30 @@ def _gold(q: pi_llm.Question, _ep: int, _depth: int) -> dict[str, Any]:
 
 async def _finished(flags: list[str], reply: Reply) -> int:
     """The exit code `_finish` gives the rows of a run whose every question
-    is answered once by `reply`."""
+    is answered once in each arm by `reply`. The writes return no id, so no
+    status is read and no row says on which store it was asked."""
     args = pi_llm._parse(flags)
     depths = [int(d) for d in args.depths.split(",")]
+    asked = {
+        (f"{args.namespace}-run-d{depth}-e{ep}", q.text, q.as_of): (q, ep, depth)
+        for depth in depths
+        for ep in range(args.episodes)
+        for q in pi_llm.questions(ep, depth, args.kinds)
+    }
 
-    async def episode(ep: int, depth: int) -> list[dict[str, Any]]:
-        return [
-            pi_llm._item("ns", ep, depth, q, [pi_llm._repeat(reply(q, ep, depth), q)])
-            for q in pi_llm.questions(ep, depth, args.kinds)
-        ]
+    async def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if path != "/v1/memory.ask":
+            return {}
+        return reply(*asked[(body["namespace"], body["query"], body.get("as_of"))])
 
-    items, table = await pi_llm._run_depths(args, depths, episode)
-    return pi_llm._finish(args, depths, "run", {}, items, table)
+    items, table, settles = await pi_llm._run_depths(args, depths, "run", post)
+    return pi_llm._finish(args, depths, "run", {}, items, table, settles)
+
+
+def _table(printed: str, arm: str = "settled") -> list[list[str]]:
+    """One arm's lines of the printed table, each split into its columns."""
+    lines = [line.split() for line in printed.splitlines() if "errs=" in line]
+    return [[depth, *rest] for depth, of_arm, *rest in lines if of_arm == arm]
 
 
 def _broken_at_depth_1(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
@@ -370,23 +391,30 @@ async def test_the_per_kind_table_of_a_withheld_run_reads_each_kinds_answered_qu
 ) -> None:
     assert await _finished([*_PAIRED, "--gate"], _broken_at_depth_1) == 3
     printed = capsys.readouterr().out
-    # Three broken runs of forty are above the limit: the comparison is withheld.
-    assert "broken=3 share=0.0750" in printed and "VERDICT WITHHELD" in printed
-    assert "gate: n=" not in printed and "delta" not in printed
-    # The table is each kind's own report and prints as each depth finishes, before
-    # the gate: a failed question is in `errs` and out of the kind's denominator.
-    lines = [line.split() for line in printed.splitlines() if "errs=" in line]
-    assert [(depth, kind, answered, errs) for depth, kind, answered, *_, errs in lines] == [
-        ("1", "current", "20/20", "errs=0"),
-        ("1", "current_2hop", "17/20", "errs=3"),
-        ("2", "current", "20/20", "errs=0"),
-        ("2", "current_2hop", "20/20", "errs=0"),
-    ]
-    assert {(accuracy, clean) for _, _, _, accuracy, _, _, _, clean, *_ in lines} == {
-        ("100.0%", "100.0%")
-    }
-    # Over the planned questions the three that failed are wrong.
-    assert [line[4] for line in lines] == ["100.0%", "85.0%", "100.0%", "100.0%"]
+    # Three broken runs of forty are above the limit: each arm's comparison is withheld.
+    assert printed.count("broken=3 share=0.0750") == 2
+    assert printed.count("VERDICT WITHHELD") == 2 and "gate: n=" not in printed
+    # The one delta printed is the descriptive one between the arms, where the
+    # three broken questions of eighty are under the limit and leave the pair.
+    assert [line.split()[0] for line in printed.splitlines() if "delta" in line] == ["n=77"]
+    # The table is each kind's own report and prints as each round finishes, before
+    # the gates: a failed question is in `errs` and out of the kind's denominator.
+    for arm in pi_llm.ARMS:
+        lines = _table(printed, arm)
+        assert [(depth, kind, answered, errs) for depth, kind, answered, *_, errs in lines] == [
+            ("1", "current", "20/20", "errs=0"),
+            ("1", "current_2hop", "17/20", "errs=3"),
+            ("2", "current", "20/20", "errs=0"),
+            ("2", "current_2hop", "20/20", "errs=0"),
+        ]
+        assert {(accuracy, clean) for _, _, _, accuracy, _, _, _, clean, *_ in lines} == {
+            ("100.0%", "100.0%")
+        }
+        # Over the planned questions the three that failed are wrong.
+        assert [line[4] for line in lines] == ["100.0%", "85.0%", "100.0%", "100.0%"]
+    # A depth's at-once lines print before its settled lines.
+    arms = [line.split()[1] for line in printed.splitlines() if "errs=" in line]
+    assert arms == [*["at_once"] * 2, *["settled"] * 2] * 2
 
 
 def _hop_on_three_episodes_of_four(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
@@ -411,21 +439,22 @@ async def test_the_table_reports_the_hop_share_per_kind(
     await _finished([*flags, "--out", str(out)], _hop_on_three_episodes_of_four)
     printed = capsys.readouterr().out
     head = next(line.split() for line in printed.splitlines() if line.startswith("depth"))
-    assert head[-3:] == ["hop_share", "acc_hop", "acc_no_hop"]
-    lines = [line.split() for line in printed.splitlines() if "errs=" in line]
+    assert head[-5:-2] == ["hop_share", "acc_hop", "acc_no_hop"]
     # 15 of the 20 two-fact asks followed the bridge and 14 of them hold the
     # gold; 1 of the 5 that did not holds it. A kind with no ask on one side
     # has no split.
-    assert [(line[1], *line[-4:-1]) for line in lines] == [
-        ("current", "0.0%", "-", "-"),
-        ("current_2hop", "75.0%", "93.3%", "20.0%"),
-    ]
+    for arm in pi_llm.ARMS:
+        assert [(line[1], *line[-6:-3]) for line in _table(printed, arm)] == [
+            ("current", "0.0%", "-", "-"),
+            ("current_2hop", "75.0%", "93.3%", "20.0%"),
+        ]
     header = json.loads(out.read_text().splitlines()[0])
     assert header["entity_followed"] == {
         "note": pi_llm.HOP_NOTE,
         "shares": [
-            {"depth": 1, "kind": "current", "asks": 20, "hop_share_pct": 0.0},
-            {"depth": 1, "kind": "current_2hop", "asks": 20, "hop_share_pct": 75.0},
+            {"depth": 1, "arm": arm, "kind": kind, "asks": 20, "hop_share_pct": share}
+            for arm in pi_llm.ARMS
+            for kind, share in (("current", 0.0), ("current_2hop", 75.0))
         ],
     }
 
@@ -587,12 +616,43 @@ async def test_dry_run_passes_and_writes_the_artifact_shape(
     # Depth 1 pairs the two questions asked today; depths 2 and 5 add the as-of pair.
     assert header["gate"]["n"] == 4 * (1 + 2 + 2) and header["gate"]["clusters"] == 4
     assert header["gate"]["verdict"] == "pass" and header["gate"]["min_delta_pp"] == -4.0
-    assert len(rows) == 4 * (2 + 4 + 4)
+    # The gate the exit code follows is the settled arm's; the other is recorded beside it.
+    assert header["gating_arm"] == "settled"
+    assert header["gate_at_once"] == header["gate"]
+    # Both arms are clean on each of the 40 questions: the wait changed nothing.
+    between = header["settled_minus_at_once"]
+    assert (between["n"], between["clusters"], between["delta_pp"]) == (40, 4, 0.0)
+    assert "verdict" not in between
+    # One row per question and arm, the at-once round of a depth first.
+    assert len(rows) == 2 * 4 * (2 + 4 + 4)
+    assert Counter(row["arm"] for row in rows) == {"at_once": 40, "settled": 40}
     # Every planned row is answered, and a run with no server reads no counter.
-    assert header["treatment"]["rows"] == {"planned": 40, "answered": 40, "broken": {}}
+    assert header["treatment"]["rows"] == {"planned": 80, "answered": 80, "broken": {}}
     assert header["treatment"]["server_drops"] is None
+    # The scripted store reads as settled at the first poll of every namespace.
+    assert header["settle"]["poll_s"] == 5.0 and header["settle"]["timeout_s"] == 600.0
+    assert [
+        (d["depth"], d["namespaces"], d["polls"], d["timed_out"])
+        for d in header["settle"]["depths"]
+    ] == [(1, 4, 1, 0), (2, 4, 1, 0), (5, 4, 1, 0)]
+    assert header["settle"]["wrong_retirements"] == 0
+    for arm in pi_llm.ARMS:
+        # 12 namespaces: 4 with no earlier update, 4 with one and 4 with four.
+        assert header["arms"][arm] == {
+            "rows": 40,
+            "stale_rate_pct": 0.0,
+            "settled_rows": 40,
+            "settled_pct": 100.0,
+            "namespaces_read": 12,
+            "earlier": {"superseded": 20},
+            "newest": {"active": 12},
+        }
     for row in rows:
         assert row["record"] == "question"
+        assert row["settled"] is True and row["store"]["reads_agree"] is True
+        assert row["store"]["earlier"] == (
+            {"superseded": row["depth"] - 1} if row["depth"] > 1 else {}
+        )
         # The ownership fact, then one write per update.
         assert len(row["writes"]) == row["depth"] + 1
         assert row["namespace"].endswith(f"-d{row['depth']}-e{row['ep']}")
@@ -745,9 +805,10 @@ async def test_audit_out_reads_the_runs_namespaces_over_the_audits_own_window(
     ops = [op for op, _ in calls]
     # ClickHouse is connected once, before the server is asked anything.
     assert ops[:2] == ["clickhouse.connect", "health"] and ops.count("clickhouse.connect") == 1
-    assert ops.count("memory.set_from_messages") == 4 and ops.count("memory.ask") == 2
-    # The audit reads after the last ask and before the erasure.
-    assert ops[-2:] == ["clickhouse.query", "erasure.request"]
+    # Two episodes of two writes, each asked once in each arm.
+    assert ops.count("memory.set_from_messages") == 4 and ops.count("memory.ask") == 4
+    # The audit reads after the settled round's last ask and before the erasure.
+    assert ops[-3:] == ["memory.ask", "clickhouse.query", "erasure.request"]
     minted = sorted(body["namespace"] for op, body in calls if op == "namespace.register")
     assert len(minted) == 2
     # A narrower window than the audit's own drops the keys of a run that outlasts it.
@@ -760,6 +821,8 @@ async def test_audit_out_reads_the_runs_namespaces_over_the_audits_own_window(
 
 # What a scripted server answers a request it refuses: a status, or the response.
 Refuse = Callable[[str, dict[str, Any]], int | httpx.Response | None]
+# The body a scripted server answers a request it serves, or None for its own.
+Answer = Callable[[str, dict[str, Any]], dict[str, Any] | None]
 
 
 class _Server:
@@ -768,10 +831,11 @@ class _Server:
     is answered at once; a transport error it raises reaches the harness as one.
     Every other request is held for one turn of the event loop, so requests
     sent together are in flight together, and `peak` is the most the server
-    held at once per op and over every op (`*`)."""
+    held at once per op and over every op (`*`). `answer` names the body of a
+    request the server serves."""
 
-    def __init__(self, refuse: Refuse) -> None:
-        self.refuse = refuse
+    def __init__(self, refuse: Refuse, answer: Answer = lambda _op, _body: None) -> None:
+        self.refuse, self.answer = refuse, answer
         self.sent: Calls = []
         self.headers: list[httpx.Headers] = []
         self.refused: Calls = []
@@ -797,13 +861,17 @@ class _Server:
         await asyncio.sleep(0)
         for name in (op, "*"):
             self.in_flight[name] -= 1
-        return httpx.Response(200, json={"answer": "no module on record"})
+        return httpx.Response(200, json=self.answer(op, body) or {"answer": "no module on record"})
 
 
-def _serve(monkeypatch: pytest.MonkeyPatch, refuse: Refuse = lambda _op, _body: None) -> _Server:
+def _serve(
+    monkeypatch: pytest.MonkeyPatch,
+    refuse: Refuse = lambda _op, _body: None,
+    answer: Answer = lambda _op, _body: None,
+) -> _Server:
     """`pi_llm.main` sends its requests to a `_Server` that refuses what
-    `refuse` names."""
-    server = _Server(refuse)
+    `refuse` names and answers the others with what `answer` names."""
+    server = _Server(refuse, answer)
     monkeypatch.setattr(bench_namespaces, "_MINTED", [])
     monkeypatch.setattr(
         httpx,
@@ -829,7 +897,9 @@ async def test_no_request_leaves_outside_the_concurrency_limit(
     flags = ["--token", "t", "--episodes", "100", "--depths", "1", "--concurrency", "4"]
     assert await pi_llm.main(flags) == 0
     ops = Counter(op for op, _ in server.sent)
-    assert ops["namespace.register"] == ops["memory.set_from_messages"] == ops["memory.ask"] == 100
+    assert ops["namespace.register"] == ops["memory.set_from_messages"] == 100
+    # One ask an episode in each round.
+    assert ops["memory.ask"] == 200
     # A registration sent before its episode takes a slot is in flight beside
     # every other episode's: 100 at once, whatever the limit.
     assert {op: held for op, held in server.peak.items() if held > 4} == {}
@@ -858,21 +928,27 @@ async def test_an_unconfirmed_registration_is_a_named_broken_run(
     # A write into it would make the server register it with its own defaults,
     # and the episode would be measured on settings the run did not ask for.
     assert [op for op, body in server.sent if body.get("namespace") == ns] == ["namespace.register"]
-    assert [r["kind"] for r in lost] == list(pi_llm.KINDS)
+    # Each of its questions is a broken run of both arms.
+    assert [(r["arm"], r["kind"]) for r in lost] == [
+        (arm, kind) for arm in pi_llm.ARMS for kind in pi_llm.KINDS
+    ]
     for row in lost:
         # The same fields as a refusal's `error`, so a reader takes `code` from any row.
         assert row["error"] == {"status": 0, "code": "namespace_not_registered"}
         assert row["label"] == "ERROR" and row["labels"] == ["ERROR"]
-    # The gate counts each of its questions as a broken run under that name.
+        assert (row["settled"], row["store"]) == (None, None)
+    # Each arm's gate counts each of its questions as a broken run under that name.
     planned = pi_llm.planned_pairs(2, (2,), pi_llm.KINDS)
     named = dict.fromkeys([(0, 2, "current"), (0, 2, "asof")], "namespace_not_registered")
-    assert pi_llm.gate_receipts(rows, planned) == (named, named)
-    gate = json.loads(out.read_text().splitlines()[0])["gate"]
-    assert gate["verdict"] == "withheld"
-    assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"]
-    assert gate["health_a"]["reasons"] == {"namespace_not_registered": 2}
-    # The registered episode is written and asked.
-    assert [r["kind"] for r in rows if r["ep"] == 1 and "error" not in r] == list(pi_llm.KINDS)
+    header = _header_of(out)
+    for arm, gate in (("at_once", header["gate_at_once"]), ("settled", header["gate"])):
+        assert pi_llm.gate_receipts([r for r in rows if r["arm"] == arm], planned) == (named, named)
+        assert gate["verdict"] == "withheld"
+        assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"]
+        assert gate["health_a"]["reasons"] == {"namespace_not_registered": 2}
+    # The registered episode is written and asked, in both rounds.
+    asked = [r["kind"] for r in rows if r["ep"] == 1 and "error" not in r]
+    assert asked == [*pi_llm.KINDS, *pi_llm.KINDS]
     # A registration that landed before its refusal was read is still erased.
     op, erasure = server.sent[-1]
     assert op == "erasure.request" and ns in json.loads(erasure["scope_value"])["namespaces"]
@@ -901,11 +977,22 @@ async def test_a_registered_episode_writes_and_asks_as_before(
         return {}
 
     args = pi_llm._parse([])
-    await pi_llm.run_episode(post, ns, "dev", 0, 2, 1, args.credit, args.kinds, args.repeats)
+    written = await pi_llm.write_episode(post, ns, "dev", 0, 2, 1, args.kinds)
+    for arm in pi_llm.ARMS:
+        await pi_llm.ask_round(post, written, arm, args.credit, args.repeats)
     assert episode == alone
-    assert [op for op, _ in episode] == ["memory.set_from_messages"] * 2 + ["memory.ask"]
-    (row,) = _questions_of(out)
-    assert "error" not in row and (row["label"], row["abstain"]) == ("WRONG", True)
+    # The writes of this server return no id: there is no status to read or wait for.
+    assert [op for op, _ in episode] == ["memory.set_from_messages"] * 2 + ["memory.ask"] * 2
+    assert _header_of(out)["settle"]["depths"] == [
+        {"depth": 2, "namespaces": 0, "polls": 0, "seconds": None, "timed_out": 0}
+    ]
+    rows = _questions_of(out)
+    assert [(r["arm"], r["settled"], r["store"]) for r in rows] == [
+        ("at_once", None, None),
+        ("settled", None, None),
+    ]
+    for row in rows:
+        assert "error" not in row and (row["label"], row["abstain"]) == ("WRONG", True)
 
 
 @pytest.mark.parametrize("limit", [1, 4])
@@ -928,7 +1015,7 @@ async def test_a_refused_first_write_does_not_cascade(
     # into the same registrations and is refused too, until they end.
     assert [body["namespace"] for _, body in server.refused] == []
     rows = _questions_of(out)
-    assert len(rows) == 100 and [r["ep"] for r in rows if "error" in r] == []
+    assert len(rows) == 200 and [r["ep"] for r in rows if "error" in r] == []
 
 
 _REAL_SLEEP = asyncio.sleep
@@ -985,10 +1072,10 @@ async def test_a_write_answered_500_is_sent_once(
         "erasure.request",
     ]
     assert waits == []
-    # The episode is a broken run: each of its questions carries the refusal.
+    # The episode is a broken run: each of its questions carries the refusal, in both arms.
     refusal = {"status": 500, "code": "INTERNAL_ERROR", "retryable": False}
     rows = _questions_of(out)
-    assert [r["kind"] for r in rows] == list(pi_llm.KINDS)
+    assert [r["kind"] for r in rows] == [*pi_llm.KINDS, *pi_llm.KINDS]
     for row in rows:
         assert row["error"] == refusal and row["labels"] == ["ERROR"]
         assert row["repeats"] == [{"label": "ERROR", "error": refusal}]
@@ -1022,18 +1109,19 @@ async def test_a_refused_row_names_the_servers_code(
     assert not any("x-loom-session-protection" in headers for headers in server.headers)
     # The row keeps the fields of the detail that say why, not a cut of the body's text.
     refusal = {"status": 409, "code": "SESSION_PROTECTION_REQUIRED", "retryable": False}
-    assert [r["kind"] for r in lost] == list(pi_llm.KINDS)
+    assert [r["kind"] for r in lost] == [*pi_llm.KINDS, *pi_llm.KINDS]
     for row in lost:
         assert row["error"] == refusal and row["labels"] == ["ERROR"]
     # The receipt is the server's code, and the gate counts its broken runs under it.
     planned = pi_llm.planned_pairs(2, (2,), pi_llm.KINDS)
     named = dict.fromkeys([(0, 2, "current"), (0, 2, "asof")], "SESSION_PROTECTION_REQUIRED")
-    assert pi_llm.gate_receipts(rows, planned) == (named, named)
+    settled = [r for r in rows if r["arm"] == "settled"]
+    assert pi_llm.gate_receipts(settled, planned) == (named, named)
     gate = _gate_of_run(out)
     assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"]
     assert gate["health_a"]["reasons"] == {"SESSION_PROTECTION_REQUIRED": 2}
     # The other episode is written and asked: a row with no refusal has no `error`.
-    assert [r["kind"] for r in rows if r["ep"] == 1 and "error" not in r] == list(pi_llm.KINDS)
+    assert [r["kind"] for r in settled if r["ep"] == 1 and "error" not in r] == list(pi_llm.KINDS)
 
 
 async def test_a_register_answered_429_or_503_is_resent(
@@ -1056,20 +1144,21 @@ async def test_a_register_answered_429_or_503_is_resent(
         "health",
         *["namespace.register"] * 3,
         "memory.set_from_messages",
-        "memory.ask",
+        *["memory.ask"] * 2,
         "health",
         "erasure.request",
     ]
-    # The namespace is registered: its episode is written and asked.
-    (row,) = _questions_of(out)
-    assert "error" not in row and row["labels"] == ["WRONG"]
+    # The namespace is registered: its episode is written and asked in both rounds.
+    for row in _questions_of(out):
+        assert "error" not in row and row["labels"] == ["WRONG"]
 
 
 async def test_an_ask_answered_503_is_resent_and_a_final_503_is_a_broken_repeat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
 ) -> None:
-    # The first ask is answered on its second request, the second ask never.
-    statuses = [503, 200, 503, 503, 503, 503]
+    # The first ask is answered on its second request and the second ask never;
+    # both asks of the settled round are answered.
+    statuses = [503, 200, 503, 503, 503, 503, 200, 200]
 
     def refuse(op: str, _body: dict[str, Any]) -> httpx.Response | None:
         if op != "memory.ask" or statuses.pop(0) == 200:
@@ -1081,9 +1170,10 @@ async def test_an_ask_answered_503_is_resent_and_a_final_503_is_a_broken_repeat(
     flags = ["--token", "t", "--episodes", "1", "--depths", "1", "--repeats", "2"]
     assert await pi_llm.main([*flags, "--out", str(out)]) == 0
     # Four requests are the most an ask is sent, 0.5, 1 and 2 s apart.
-    assert [op for op, _ in server.sent].count("memory.ask") == 6 and statuses == []
+    assert [op for op, _ in server.sent].count("memory.ask") == 8 and statuses == []
     assert waits == [0.5, 0.5, 1.0, 2.0]
-    (row,) = _questions_of(out)
+    row, settled = _questions_of(out)
+    assert settled["labels"] == ["WRONG", "WRONG"]
     answered, broken = row["repeats"]
     assert answered["label"] == "WRONG" and "error" not in answered
     refusal = {"status": 503, "code": "BACKEND_UNAVAILABLE", "retryable": True}
@@ -1111,10 +1201,11 @@ async def test_a_transport_error_is_a_network_receipt(
     # may have landed: neither the write nor an ask is resent.
     sent = Counter((op, body["namespace"][-3:]) for op, body in server.sent if "namespace" in body)
     assert sent[("memory.set_from_messages", "-e0")] == 1 and sent[("memory.ask", "-e0")] == 0
-    assert sent[("memory.set_from_messages", "-e1")] == 2 and sent[("memory.ask", "-e1")] == 2
+    # Episode 1's two questions are each sent once in each round.
+    assert sent[("memory.set_from_messages", "-e1")] == 2 and sent[("memory.ask", "-e1")] == 4
     assert waits == []
     rows = _questions_of(out)
-    assert len(rows) == 4
+    assert len(rows) == 8
     for row in rows:
         assert row["error"] == {"status": 0, "code": "NETWORK"}
     gate = _gate_of_run(out)
@@ -1173,18 +1264,20 @@ async def test_a_flapping_server_never_double_writes(
     asked = {body["namespace"] for op, body in server.sent if op == "memory.ask"}
     # A refused write ends its episode: nothing is asked of a store that may hold half of it.
     assert refused and asked and not refused & asked
-    rows = _questions_of(out)
-    broken = [r for r in rows if "error" in r]
-    assert {r["namespace"] for r in broken} >= refused and len(broken) < len(rows)
-    # Every broken run has a receipt that names why.
+    header = _header_of(out)
     planned = pi_llm.planned_pairs(40, (1, 2, 5), pi_llm.KINDS)
-    broken_a, broken_b = pi_llm.gate_receipts(rows, planned)
-    assert len(broken_a) + len(broken_b) == len(broken)
     names = {"OVERLOADED", "namespace_not_registered"}
-    assert {*broken_a.values(), *broken_b.values()} <= names
-    reasons = Counter(_gate_of_run(out)["health_a"]["reasons"])
-    reasons.update(_gate_of_run(out)["health_b"]["reasons"])
-    assert sum(reasons.values()) == len(broken) and set(reasons) <= names
+    for arm, gate in (("at_once", header["gate_at_once"]), ("settled", header["gate"])):
+        rows = [r for r in _questions_of(out) if r["arm"] == arm]
+        broken = [r for r in rows if "error" in r]
+        assert {r["namespace"] for r in broken} >= refused and len(broken) < len(rows)
+        # Every broken run has a receipt that names why.
+        broken_a, broken_b = pi_llm.gate_receipts(rows, planned)
+        assert len(broken_a) + len(broken_b) == len(broken)
+        assert {*broken_a.values(), *broken_b.values()} <= names
+        reasons = Counter(gate["health_a"]["reasons"])
+        reasons.update(gate["health_b"]["reasons"])
+        assert sum(reasons.values()) == len(broken) and set(reasons) <= names
 
 
 async def test_a_repeat_keeps_the_deep_reads_fields() -> None:
@@ -1205,7 +1298,8 @@ async def test_a_repeat_keeps_the_deep_reads_fields() -> None:
     async def post(path: str, _body: dict[str, Any]) -> dict[str, Any]:
         return {"answer": "borealis-e3", **deep} if path == "/v1/memory.ask" else {}
 
-    (row,) = await pi_llm.run_episode(post, "ns", "dev", 3, 2)
+    written = await pi_llm.write_episode(post, "ns", "dev", 3, 2)
+    (row,) = await pi_llm.ask_round(post, written, "at_once")
     (repeat,) = row["repeats"]
     assert {field: repeat[field] for field in deep} == deep
     # The row's `depth` stays the episode's update count; the repeat's is the read's.
@@ -1229,16 +1323,17 @@ async def test_the_table_prints_both_denominators(
     assert await _finished(flags, _two_broken_two_wrong) == 0
     printed = capsys.readouterr().out
     head = next(line.split() for line in printed.splitlines() if line.startswith("depth"))
-    assert head[:5] == ["depth", "kind", "answered", "accuracy", "acc_planned"]
-    (line,) = [line.split() for line in printed.splitlines() if "errs=" in line]
-    # 6 of the 8 answered rows and 6 of the 10 planned rows hold the gold.
-    assert line[:5] == ["1", "current", "8/10", "75.0%", "60.0%"] and line[-1] == "errs=2"
-    row = pi_llm._row(1, _questions_of(out))
-    assert (row["n"], row["planned"]) == (8, 10)
-    assert (row["accuracy"], row["accuracy_planned"]) == (75.0, 60.0)
-    # The header counts the same rows, the broken ones by receipt.
+    assert head[:6] == ["depth", "arm", "kind", "answered", "accuracy", "acc_planned"]
+    for arm in pi_llm.ARMS:
+        (line,) = _table(printed, arm)
+        # 6 of the 8 answered rows and 6 of the 10 planned rows hold the gold.
+        assert line[:5] == ["1", "current", "8/10", "75.0%", "60.0%"] and line[-1] == "errs=2"
+        row = pi_llm._row(1, [r for r in _questions_of(out) if r["arm"] == arm])
+        assert (row["n"], row["planned"]) == (8, 10)
+        assert (row["accuracy"], row["accuracy_planned"]) == (75.0, 60.0)
+    # The header counts the same rows of both arms, the broken ones by receipt.
     treatment = _header_of(out)["treatment"]
-    assert treatment["rows"] == {"planned": 10, "answered": 8, "broken": {"request_error": 2}}
+    assert treatment["rows"] == {"planned": 20, "answered": 16, "broken": {"request_error": 4}}
 
 
 def _deep_on_two_fact(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
@@ -1262,32 +1357,30 @@ async def test_the_header_reports_the_treatment_shares_per_kind(tmp_path: Path) 
     flags = ["--kinds", "current,current_2hop", "--depths", "1,2", "--episodes", "20"]
     await _finished([*flags, "--out", str(out)], _deep_on_two_fact)
     treatment = _header_of(out)["treatment"]
-    assert treatment["rows"] == {"planned": 80, "answered": 80, "broken": {}}
-    # One entry per kind, over both depths' answered asks.
+    assert treatment["rows"] == {"planned": 160, "answered": 160, "broken": {}}
+    # One entry per arm and kind, over both depths' answered asks.
     assert treatment["asks"] == [
         {
-            "kind": "current",
+            "arm": arm,
+            "kind": kind,
             "asks": 40,
-            "entity_followed_pct": 0.0,
-            "raw_depth_pct": 0.0,
-            "second_synthesis_pct": 0.0,
-        },
-        {
-            "kind": "current_2hop",
-            "asks": 40,
-            "entity_followed_pct": 100.0,
-            "raw_depth_pct": 75.0,
-            "second_synthesis_pct": 25.0,
-        },
+            "entity_followed_pct": followed,
+            "raw_depth_pct": raw,
+            "second_synthesis_pct": second,
+        }
+        for arm in pi_llm.ARMS
+        for kind, followed, raw, second in (
+            ("current", 0.0, 0.0, 0.0),
+            ("current_2hop", 100.0, 75.0, 25.0),
+        )
     ]
     # A run whose every row broke has no ask to take a share of.
     await _finished([*flags, "--out", str(out)], lambda _q, _ep, _depth: {"_err": _NO_CODE})
     treatment = _header_of(out)["treatment"]
-    assert treatment["rows"] == {"planned": 80, "answered": 0, "broken": {"request_error": 80}}
+    assert treatment["rows"] == {"planned": 160, "answered": 0, "broken": {"request_error": 160}}
     assert [(entry["asks"], entry["raw_depth_pct"]) for entry in treatment["asks"]] == [
-        (0, None),
-        (0, None),
-    ]
+        (0, None)
+    ] * 4
 
 
 def _depth_on_even_episodes(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
@@ -1303,6 +1396,7 @@ async def test_a_share_is_over_the_asks_whose_reply_carried_the_field(tmp_path: 
     await _finished(flags, _depth_on_even_episodes)
     assert _header_of(out)["treatment"]["asks"] == [
         {
+            "arm": arm,
             "kind": "current",
             "asks": 40,
             "entity_followed_pct": None,
@@ -1310,6 +1404,7 @@ async def test_a_share_is_over_the_asks_whose_reply_carried_the_field(tmp_path: 
             "raw_depth_pct": 100.0,
             "second_synthesis_pct": None,
         }
+        for arm in pi_llm.ARMS
     ]
 
 
@@ -1333,6 +1428,10 @@ async def test_the_header_counts_cache_replays_from_the_write_replies(
     seen: set[str] = set()
 
     def reply(op: str, body: dict[str, Any]) -> httpx.Response | None:
+        if op == "memory.statuses":
+            # Every row reads as retired: no namespace waits to settle.
+            retired = [{"memory_id": row, "status": "superseded"} for row in body["memory_ids"]]
+            return httpx.Response(200, json={"rows": retired})
         if op != "memory.set_from_messages":
             return None
         text = body["messages"][0]["content"]
@@ -1354,7 +1453,7 @@ async def test_the_header_counts_cache_replays_from_the_write_replies(
     flags = ["--token", "t", "--episodes", "2", "--depths", "1,2", "--out", str(out)]
     assert await pi_llm.main([*flags, "--kinds", "current,current_2hop"]) == 0
     # Two writes an episode at depth 1 and three at depth 2, two of them replays.
-    # An episode's writes are on both of its rows and are counted once.
+    # An episode's writes are on each of its rows, in both arms, and are counted once.
     assert _header_of(out)["treatment"]["extraction_cache"] == {
         "writes": 10,
         "hits": 4,
@@ -1362,7 +1461,7 @@ async def test_the_header_counts_cache_replays_from_the_write_replies(
         "replayed_pct": 40.0,
     }
     rows = _questions_of(out)
-    assert len(rows) == 8
+    assert len(rows) == 16
     for row in rows:
         ep, depth = row["ep"], row["depth"]
         sessions = [f"ep{ep}-bridge", *(f"ep{ep}-s{k}" for k in range(depth))]
@@ -1410,9 +1509,9 @@ async def test_a_broken_episode_keeps_the_writes_that_were_answered(
     out = tmp_path / "pi_llm.jsonl"
     flags = ["--token", "t", "--episodes", "1", "--depths", "2", "--out", str(out)]
     assert await pi_llm.main(flags) == 1
-    (row,) = _questions_of(out)
-    assert row["error"]["code"] == "SESSION_PROTECTION_REQUIRED"
-    assert [write["session_id"] for write in row["writes"]] == ["ep0-s0"]
+    for row in _questions_of(out):
+        assert row["error"]["code"] == "SESSION_PROTECTION_REQUIRED"
+        assert [write["session_id"] for write in row["writes"]] == ["ep0-s0"]
     cache = _header_of(out)["treatment"]["extraction_cache"]
     assert cache == {"writes": 1, "hits": 0, "misses": 1, "replayed_pct": 0.0}
     # A server that reports no count has none to add up: null, not the 0 and 0
@@ -1463,12 +1562,12 @@ async def test_the_header_holds_the_servers_drop_counters(
     assert await pi_llm.main(flags) == 0
     assert _header_of(out)["treatment"]["server_drops"] == _EVENTS
     assert "server_drops" not in capsys.readouterr().err
-    # Read once, when the run ends: after the last ask and before the erasure.
+    # Read once, when the run ends: after the settled round's ask and before the erasure.
     assert [op for op, _ in server.sent] == [
         "health",
         "namespace.register",
         "memory.set_from_messages",
-        "memory.ask",
+        *["memory.ask"] * 2,
         "health",
         "erasure.request",
     ]
@@ -1527,3 +1626,427 @@ async def test_no_llm_cache_sends_the_flag_on_writes_only(
     assert await pi_llm.main(flags) == 0
     assert not any("llm_cache" in body for _, body in server.sent)
     assert _header_of(out)["flags"]["no_llm_cache"] is False
+
+
+def _stored(namespace: str, session_id: str) -> str:
+    """The id a scripted store gives the row a session wrote."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{namespace}/{session_id}"))
+
+
+def _store(retired: Callable[[str, int], bool] = lambda _ns, _read: True) -> Answer:
+    """A scripted store behind `_Server`: a write stores one row under its own
+    id, and `memory.statuses` reads a namespace's update rows. The n-th read
+    of namespace `ns` finds each earlier update's row superseded behind the
+    next update when `retired(ns, n)`, and active otherwise; the newest
+    update's row is always active."""
+    chains: dict[str, list[str]] = {}
+    reads: Counter[str] = Counter()
+
+    def answer(op: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        ns = body.get("namespace", "")
+        if op == "memory.set_from_messages":
+            session = body["session_id"]
+            if not session.endswith("-bridge"):
+                chains.setdefault(ns, []).append(_stored(ns, session))
+            written = {"memory_key": session, "version": 1, "memory_id": _stored(ns, session)}
+            return {"written": [written]}
+        if op == "memory.statuses":
+            reads[ns] += 1
+            chain = chains[ns]
+            behind = dict(zip(chain, chain[1:], strict=False)) if retired(ns, reads[ns]) else {}
+            return {
+                "rows": [
+                    {
+                        "memory_id": row,
+                        "status": "superseded" if row in behind else "active",
+                        "superseded_by": behind.get(row, ""),
+                    }
+                    for row in body["memory_ids"]
+                ]
+            }
+        return None
+
+    return answer
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The run's clock: a pause the harness takes moves it and is not slept."""
+    clock = ManualClock()
+
+    async def sleep(seconds: float) -> None:
+        if seconds:
+            clock.sleep(seconds)
+        await _REAL_SLEEP(0)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    # A harness with no clock seam still runs to the test's assertions.
+    monkeypatch.setattr(pi_llm, "_monotonic", clock.monotonic, raising=False)
+    return clock
+
+
+_ALL_KINDS = ["--kinds", ",".join(pi_llm.KINDS)]
+
+
+async def test_each_question_is_asked_in_both_arms_on_one_ingest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    # A run that asks once, right after the last write, measures a store the
+    # conflict resolver has not judged: it has no row asked on a settled store.
+    server = _serve(monkeypatch, answer=_store())
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "3", "--depths", "1,2", *_ALL_KINDS]
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 0
+    planned = [
+        (ep, depth, q.kind)
+        for depth in (1, 2)
+        for ep in range(3)
+        for q in pi_llm.questions(ep, depth, pi_llm.KINDS)
+    ]
+    rows = _questions_of(out)
+    asked = Counter((r["arm"], r["ep"], r["depth"], r["kind"]) for r in rows)
+    assert asked == Counter((arm, *question) for arm in pi_llm.ARMS for question in planned)
+    assert pi_llm.ARMS == ("at_once", "settled")
+    # Both rounds read one ingest: no session of an episode is written twice.
+    writes = Counter(
+        (body["namespace"], body["session_id"])
+        for op, body in server.sent
+        if op == "memory.set_from_messages"
+    )
+    assert len(writes) == 3 * (2 + 3) and set(writes.values()) == {1}
+    assert Counter(op for op, _ in server.sent)["memory.ask"] == 2 * len(planned)
+    # A question's two rows carry the same writes.
+    by_question: dict[tuple[int, int, str], list[Any]] = {}
+    for row in rows:
+        by_question.setdefault((row["ep"], row["depth"], row["kind"]), []).append(row["writes"])
+    assert all(first == second for first, second in by_question.values())
+    assert _header_of(out)["treatment"]["rows"]["planned"] == 2 * len(planned)
+
+
+async def test_the_settled_round_waits_for_the_statuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    # Reads 1 and 2 of the namespace are the at-once round's; the third poll
+    # after them is the first read that finds update 0 retired.
+    server = _serve(monkeypatch, answer=_store(lambda _ns, read: read >= 5))
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "1", "--depths", "2", "--out", str(out)]
+    assert await pi_llm.main(flags) == 0
+    assert [op for op, _ in server.sent] == [
+        "health",
+        "namespace.register",
+        *["memory.set_from_messages"] * 2,
+        # The at-once round, between its two reads of the store.
+        *["memory.statuses", "memory.ask", "memory.statuses"],
+        # Three polls, 5 s apart: the third reads the namespace as settled.
+        *["memory.statuses"] * 3,
+        # The settled round, asked only then.
+        *["memory.statuses", "memory.ask", "memory.statuses"],
+        "health",
+        "erasure.request",
+    ]
+    assert clock.sleeps == [5.0, 5.0]
+    # Every read names the rows the update writes returned, in the run's namespace.
+    ns = server.sent[1][1]["namespace"]
+    ids = [_stored(ns, "ep0-s0"), _stored(ns, "ep0-s1")]
+    reads = [body for op, body in server.sent if op == "memory.statuses"]
+    assert reads == [{"org": "dev", "namespace": ns, "memory_ids": ids}] * 7
+    at_once, settled = _questions_of(out)
+    assert (at_once["arm"], at_once["settled"]) == ("at_once", False)
+    assert at_once["store"] == {
+        "earlier": {"active": 1},
+        "newest": {"active": 1},
+        "wrong_retirements": 0,
+        "reads_agree": True,
+    }
+    # `settled` is what the read before the round said, with the state it read.
+    assert (settled["arm"], settled["settled"]) == ("settled", True)
+    assert settled["store"] == {
+        "earlier": {"superseded": 1},
+        "newest": {"active": 1},
+        "wrong_retirements": 0,
+        "reads_agree": True,
+    }
+    assert _header_of(out)["settle"]["depths"] == [
+        {"depth": 2, "namespaces": 1, "polls": 3, "seconds": 10.0, "timed_out": 0}
+    ]
+
+
+def _episode_of(namespace: str) -> int:
+    return int(namespace.rsplit("-e", 1)[1])
+
+
+async def test_a_namespace_that_never_settles_is_asked_at_the_timeout_and_flagged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Episode 1's update 0 is retired at the first read; episode 0's never is,
+    # and its asks are answered with that stale value.
+    store = _store(lambda ns, _read: _episode_of(ns) == 1)
+
+    def answer(op: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        if op != "memory.ask":
+            return store(op, body)
+        ep = _episode_of(body["namespace"])
+        return {"answer": pi_llm._val(ep, ep)}
+
+    server = _serve(monkeypatch, answer=answer)
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "2", "--depths", "2", "--out", str(out)]
+    assert await pi_llm.main(flags) == 0
+    # A poll every 5 s until 600 s after the depth's last write, then the round.
+    assert clock.sleeps == [5.0] * 120
+    assert _header_of(out)["settle"]["depths"] == [
+        {"depth": 2, "namespaces": 2, "polls": 121, "seconds": 600.0, "timed_out": 1}
+    ]
+    reads = Counter(
+        _episode_of(body["namespace"]) for op, body in server.sent if op == "memory.statuses"
+    )
+    # Two reads a round and the polls: the settled namespace is polled once.
+    assert reads == {0: 2 + 121 + 2, 1: 2 + 1 + 2}
+    # The unsettled namespace is asked again only after its last poll.
+    unsettled = [
+        op
+        for op, body in server.sent
+        if op.startswith("memory.") and _episode_of(body["namespace"]) == 0
+    ]
+    a_round = ["memory.statuses", "memory.ask", "memory.statuses"]
+    assert unsettled == [
+        *["memory.set_from_messages"] * 2,
+        *a_round,
+        *["memory.statuses"] * 121,
+        *a_round,
+    ]
+    rows = {(r["arm"], r["ep"]): r for r in _questions_of(out)}
+    # The row says what the read before its round found, not that a timer ran out.
+    assert rows[("settled", 0)]["settled"] is False
+    assert rows[("settled", 0)]["store"]["earlier"] == {"active": 1}
+    assert rows[("settled", 1)]["settled"] is True
+    assert (rows[("settled", 0)]["has_stale"], rows[("settled", 1)]["has_gold"]) == (True, True)
+    # The arm's accuracy over all its rows, and over the rows asked on a settled store.
+    (line,) = _table(capsys.readouterr().out, "settled")
+    assert (line[3], line[-3], line[-2]) == ("50.0%", "1/2", "100.0%")
+    row = pi_llm._row(2, [rows[("settled", 0)], rows[("settled", 1)]], "current", "settled")
+    assert (row["accuracy"], row["settled_rows"], row["accuracy_settled"]) == (50.0, 1, 100.0)
+    arm = _header_of(out)["arms"]["settled"]
+    assert (arm["rows"], arm["settled_rows"], arm["settled_pct"]) == (2, 1, 50.0)
+    assert (arm["stale_rate_pct"], arm["earlier"]) == (50.0, {"active": 1, "superseded": 1})
+
+
+async def _order_asked(ep: int) -> list[str]:
+    """The kinds of episode `ep`'s four questions at depth 2, in the order a
+    round sends them; both rounds send one order."""
+    sent: list[tuple[str, str | None]] = []
+
+    async def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if path == "/v1/memory.ask":
+            sent.append((body["query"], body.get("as_of")))
+        return {}
+
+    written = await pi_llm.write_episode(post, "ns", "dev", ep, 2, 1, pi_llm.KINDS)
+    for arm in pi_llm.ARMS:
+        rows = await pi_llm.ask_round(post, written, arm)
+        # The rows stay in the order of the kinds, whatever the order asked.
+        assert [r["kind"] for r in rows] == list(pi_llm.KINDS)
+    assert sent[:4] == sent[4:]
+    kinds = {(q.text, q.as_of): q.kind for q in written.asked}
+    return [kinds[question] for question in sent[:4]]
+
+
+async def test_the_two_fact_question_is_asked_first_on_odd_episodes() -> None:
+    # Asked always second, the two-fact question meets a store the resolver
+    # had longer to revise: the pair's delta would hold that wait.
+    assert await _order_asked(0) == ["current", "current_2hop", "asof", "asof_2hop"]
+    assert await _order_asked(1) == ["current_2hop", "current", "asof_2hop", "asof"]
+    for ep in range(EPISODES):
+        order = await _order_asked(ep)
+        for one_fact in ("current", "asof"):
+            first = order.index(f"{one_fact}_2hop") < order.index(one_fact)
+            assert first == bool(ep % 2)
+
+
+async def test_the_as_of_pair_is_asked_first_on_alternate_pairs_of_episodes() -> None:
+    assert await _order_asked(2) == ["asof", "asof_2hop", "current", "current_2hop"]
+    assert await _order_asked(3) == ["asof_2hop", "asof", "current_2hop", "current"]
+    orders = Counter([tuple(await _order_asked(ep)) for ep in range(EPISODES)])
+    # Four orders, each on a quarter of the episodes: every kind is asked
+    # first, second, third and last equally often.
+    assert len(orders) == 4 and set(orders.values()) == {EPISODES // 4}
+    for ep in range(EPISODES):
+        order = await _order_asked(ep)
+        assert (order.index("asof") < order.index("current")) == bool((ep // 2) % 2)
+    # A kind asked without its twin keeps its place among the kinds asked.
+    lone = pi_llm.questions(3, 2, ["current", "asof"])
+    assert [q.kind for q in pi_llm.ask_order(3, lone)] == ["asof", "current"]
+
+
+async def test_the_exit_code_follows_the_settled_arm_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    asked: set[tuple[str, int, int]] = set()
+
+    def wrong_in(arm: str) -> Reply:
+        # Every two-fact answer of one round is wrong: the first ask of a
+        # question is its at-once ask, the second its settled ask.
+        def reply(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
+            at_once = (q.kind, ep, depth) not in asked
+            asked.add((q.kind, ep, depth))
+            wrong = at_once == (arm == "at_once")
+            return _two_fact_wrong(q, ep, depth) if wrong else _gold(q, ep, depth)
+
+        return reply
+
+    out = tmp_path / "pi_llm.jsonl"
+    flags = [*_PAIRED, "--gate", "--gate-min-delta", "-4", "--out", str(out)]
+    # The at-once gate fails and the settled gate passes: the run passes.
+    assert await _finished(flags, wrong_in("at_once")) == 0
+    captured = capsys.readouterr()
+    assert "the gate reads" not in captured.err
+    at_once = captured.out.index("the at_once arm (descriptive: sets no exit code)")
+    settled = captured.out.index("the settled arm (gating: the exit code follows it)")
+    assert at_once < captured.out.index("VERDICT FAIL") < settled
+    assert settled < captured.out.index("VERDICT PASS")
+    header = _header_of(out)
+    assert header["gating_arm"] == "settled"
+    assert (header["gate_at_once"]["verdict"], header["gate"]["verdict"]) == ("fail", "pass")
+    # Forty of the eighty questions are right only on the settled store.
+    between = header["settled_minus_at_once"]
+    assert (between["n"], between["delta_pp"]) == (80, 50.0)
+    assert (between["wins"], between["ties"], between["losses"]) == (40, 40, 0)
+    # The other way round the run fails, whatever the at-once arm reads.
+    asked.clear()
+    assert await _finished(flags, wrong_in("settled")) == 1
+    assert "the gate reads fail" in capsys.readouterr().err
+    header = _header_of(out)
+    assert (header["gate_at_once"]["verdict"], header["gate"]["verdict"]) == ("pass", "fail")
+    # The run names the gating arm before it writes anything.
+    await pi_llm.main([*_DRY, "--gate", "--gate-min-delta", "-4"])
+    assert capsys.readouterr().out.startswith("gating comparison: the settled arm's")
+
+
+def _status(row: str, status: str, behind: str = "") -> dict[str, Any]:
+    return {"memory_id": row, "status": status, "superseded_by": behind}
+
+
+async def test_a_row_retired_behind_another_chain_is_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    chain = [["a"], ["b"], ["c"]]
+    state = pi_llm.store_state(
+        chain,
+        [_status("a", "superseded", "c"), _status("b", "superseded", "c"), _status("c", "active")],
+    )
+    assert state == {
+        "earlier": {"superseded": 2},
+        "newest": {"active": 1},
+        "settled": True,
+        "wrong_retirements": 0,
+    }
+    # Retired behind a row of no update of the chain, behind an earlier update,
+    # and behind itself: each is a wrong retirement of a row that reads retired.
+    for row, behind in (("a", "x"), ("b", "a"), ("b", "b")):
+        rows = [_status("a", "superseded", "b"), _status("b", "superseded", "c")]
+        rows[chain.index([row])] = _status(row, "superseded", behind)
+        state = pi_llm.store_state(chain, [*rows, _status("c", "active")])
+        assert (state["settled"], state["wrong_retirements"]) == (True, 1), (row, behind)
+    # The newest row's status is counted and not required; a tombstoned earlier
+    # row is retired, and one retired behind no named row is not counted.
+    state = pi_llm.store_state(
+        chain,
+        [_status("a", "deleted"), _status("b", "superseded"), _status("c", "conflicted", "x")],
+    )
+    assert state == {
+        "earlier": {"deleted": 1, "superseded": 1},
+        "newest": {"conflicted": 1},
+        "settled": True,
+        "wrong_retirements": 0,
+    }
+    # An earlier row the reply leaves out is not known to be retired.
+    state = pi_llm.store_state(chain, [_status("b", "superseded", "c"), _status("c", "active")])
+    assert (state["earlier"], state["settled"]) == ({"absent": 1, "superseded": 1}, False)
+    # One update has no earlier row: it is settled at the first read.
+    assert pi_llm.store_state([["a"]], [_status("a", "active")])["settled"] is True
+
+    # A run whose update 0 is retired behind the ownership fact's row.
+    store = _store()
+
+    def answer(op: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        reply = store(op, body)
+        if reply and op == "memory.statuses":
+            reply["rows"][0]["superseded_by"] = _stored(body["namespace"], "ep0-bridge")
+        return reply
+
+    _serve(monkeypatch, answer=answer)
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "1", "--depths", "2", "--kinds", "current,current_2hop"]
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 0
+    rows = _questions_of(out)
+    assert [(r["settled"], r["store"]["wrong_retirements"]) for r in rows] == [(True, 1)] * 4
+    # The row is counted once, not once per question and round that read it.
+    assert _header_of(out)["settle"]["wrong_retirements"] == 1
+    assert "1 row(s) retired behind a row that is no later update" in capsys.readouterr().out
+
+
+async def test_every_poll_is_inside_the_limit(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    # Every namespace of the depth is polled at once: a poll sent outside a
+    # slot puts all of them in flight together.
+    server = _serve(monkeypatch, answer=_store(lambda _ns, read: read >= 5))
+    flags = ["--token", "t", "--episodes", "40", "--depths", "2", "--concurrency", "4"]
+    assert await pi_llm.main(flags) == 0
+    ops = Counter(op for op, _ in server.sent)
+    # Two reads in each round and three polls, for each of the 40 namespaces.
+    assert ops["memory.statuses"] == 40 * (2 + 3 + 2) and ops["memory.ask"] == 80
+    assert {op: held for op, held in server.peak.items() if held > 4} == {}
+    assert server.peak["memory.statuses"] == server.peak["*"] == 4
+
+
+async def test_a_statuses_read_that_fails_is_retried_and_never_reads_as_settled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    # The store is settled from the first read. An odd episode's status read
+    # is always answered 503; an even episode's, on every other request.
+    requests: Counter[str] = Counter()
+
+    def refuse(op: str, body: dict[str, Any]) -> httpx.Response | None:
+        if op != "memory.statuses":
+            return None
+        ns = body["namespace"]
+        requests[ns] += 1
+        down = _episode_of(ns) % 2 or requests[ns] % 2
+        return _coded(503, "BACKEND_UNAVAILABLE", True) if down else None
+
+    server = _serve(monkeypatch, refuse, _store())
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "4", "--depths", "2", "--out", str(out)]
+    assert await pi_llm.main(flags) == 0
+    rows = _questions_of(out)
+    assert len(rows) == 8
+    for row in rows:
+        if row["ep"] % 2:
+            # No read of the namespace answered: nothing says it is settled.
+            assert (row["settled"], row["store"]) == (None, None)
+        else:
+            # Each of its reads was answered on the second request.
+            assert row["settled"] is True and row["store"]["earlier"] == {"superseded": 1}
+        # The round runs either way: the question is asked and answered.
+        assert "error" not in row and row["labels"] == ["WRONG"]
+    (depth,) = _header_of(out)["settle"]["depths"]
+    assert (depth["namespaces"], depth["timed_out"]) == (4, 2) and depth["seconds"] >= 600.0
+    # A failed read is four requests; a namespace is polled until its own
+    # read says settled, and the unanswered ones until the timeout.
+    refused = Counter(_episode_of(body["namespace"]) for _, body in server.refused)
+    sent = Counter(
+        _episode_of(body["namespace"]) for op, body in server.sent if op == "memory.statuses"
+    )
+    # Two reads in each round and one poll, each answered on its second request.
+    assert (sent[0], refused[0]) == (sent[2], refused[2]) == (10, 5)
+    # Two reads in each round and every poll, none answered.
+    assert sent[1] == refused[1] == sent[3] == refused[3] == 4 * (depth["polls"] + 4)
+    asked = Counter(
+        _episode_of(body["namespace"]) for op, body in server.sent if op == "memory.ask"
+    )
+    assert asked == {0: 2, 1: 2, 2: 2, 3: 2}

@@ -2,7 +2,8 @@
  * The Library's add dialog: a picked file is badged with the format this deployment
  * reads it as, uploaded as its bytes and ingested, and its job followed until it
  * publishes; a format no extractor reads is refused before anything is sent; a job
- * that fails says why; pasted text is a text write.
+ * that fails says why; pasted text is a text write. A replace sends back the document's
+ * source link and source date, and a link that is not https is refused before sending.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -67,7 +68,11 @@ function status(state: string, more: Partial<KnowledgeIngestStatus> = {}): Knowl
   };
 }
 
-function mount(onAdded = vi.fn(), onOpenChange = vi.fn(), replaceMode?: { sourceUri: string; title?: string }) {
+function mount(
+  onAdded = vi.fn(),
+  onOpenChange = vi.fn(),
+  replaceMode?: { sourceUri: string; title?: string; sourceLink?: string | null; sourceModifiedAt?: string | null },
+) {
   render(
     <AddDocumentDialog
       open
@@ -382,6 +387,108 @@ describe("AddDocumentDialog", () => {
       "kb://spec goes on extracting; its new revision shows once it publishes and the list is reloaded",
       "info",
     ]);
+  });
+
+  it("replacing a document keeps its link and its date", async () => {
+    vi.mocked(addKnowledge).mockResolvedValue({
+      doc_id: "d",
+      chunks_created: 1,
+      embedding_model: "m",
+      embedding_dim: 1,
+    });
+    const source = { sourceLink: "https://wiki.example.com/spec", sourceModifiedAt: "2024-05-01T10:00:00+00:00" };
+    const { dialog, onAdded } = mount(vi.fn(), vi.fn(), { sourceUri: "kb://spec", title: "Spec", ...source });
+    // The link the document had fills the input; the date has no input.
+    expect(within(dialog).getByLabelText(/^Source link/)).toHaveValue("https://wiki.example.com/spec");
+    const user = userEvent.setup();
+    await user.click(within(dialog).getByRole("tab", { name: "Paste text" }));
+    await user.type(within(dialog).getByLabelText("Content"), "The spec, second draft.");
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    // An upsert that left either out would store the document without it.
+    expect(vi.mocked(addKnowledge).mock.calls[0][1]).toEqual({
+      source_uri: "kb://spec",
+      title: "Spec",
+      description: "",
+      content: "The spec, second draft.",
+      tags: [],
+      source_link: "https://wiki.example.com/spec",
+      source_modified_at: "2024-05-01T10:00:00+00:00",
+    });
+  });
+
+  it("replacing a document from a file sends its link and its date with the ingest", async () => {
+    vi.mocked(knowledgeIngestStatus).mockResolvedValueOnce(status("ready", { revision: 4 }));
+    const source = { sourceLink: "https://wiki.example.com/spec", sourceModifiedAt: "2024-05-01T10:00:00+00:00" };
+    const { dialog, onAdded } = mount(vi.fn(), vi.fn(), { sourceUri: "kb://spec", title: "Spec", ...source });
+    await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+    const user = await pick("spec-v2.pdf");
+    // A cleared input sends no link, which stores the document without one; the date stays.
+    await user.clear(within(dialog).getByLabelText(/^Source link/));
+    await user.type(within(dialog).getByLabelText(/^Source link/), " https://wiki.example.com/spec-v2 ");
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(vi.mocked(ingestKnowledge).mock.calls[0][1]).toMatchObject({
+      source_uri: "kb://spec",
+      source_link: "https://wiki.example.com/spec-v2",
+      source_modified_at: "2024-05-01T10:00:00+00:00",
+    });
+  });
+
+  it("keeps an edited source link and title when the page behind the dialog renders again", async () => {
+    // The page builds the document's values into a new object on every render.
+    const spec = () => ({ sourceUri: "kb://spec", title: "Spec", sourceLink: "https://wiki.example.com/spec" });
+    const props = { open: true, onOpenChange: vi.fn(), identity, onAdded: vi.fn() };
+    const { rerender } = render(<AddDocumentDialog {...props} replaceMode={spec()} />);
+    const dialog = screen.getByRole("dialog");
+    const user = userEvent.setup();
+    await user.clear(within(dialog).getByLabelText(/^Source link/));
+    await user.clear(within(dialog).getByLabelText(/^Title/));
+    await user.type(within(dialog).getByLabelText(/^Title/), "Spec, second edition");
+    rerender(<AddDocumentDialog {...props} replaceMode={spec()} />);
+    expect(within(dialog).getByLabelText(/^Source link/)).toHaveValue("");
+    expect(within(dialog).getByLabelText(/^Title/)).toHaveValue("Spec, second edition");
+  });
+
+  it("replacing a document read without a link or a date sends neither", async () => {
+    vi.mocked(knowledgeIngestStatus).mockResolvedValueOnce(status("ready", { revision: 4 }));
+    const { dialog, onAdded } = mount(vi.fn(), vi.fn(), { sourceUri: "kb://spec", sourceLink: null });
+    await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+    expect(within(dialog).getByLabelText(/^Source link/)).toHaveValue("");
+    const user = await pick("spec-v2.pdf");
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    const sent = vi.mocked(ingestKnowledge).mock.calls[0][1];
+    expect("source_link" in sent || "source_modified_at" in sent).toBe(false);
+  });
+
+  it("a link that is not https is refused before sending", async () => {
+    vi.mocked(addKnowledge).mockResolvedValue({
+      doc_id: "d",
+      chunks_created: 1,
+      embedding_model: "m",
+      embedding_dim: 1,
+    });
+    const { dialog, onAdded } = mount();
+    const user = userEvent.setup();
+    await user.click(within(dialog).getByRole("tab", { name: "Paste text" }));
+    await user.type(within(dialog).getByLabelText("Content"), "Step 1: page the owner.");
+    await user.type(within(dialog).getByLabelText(/^Source URI/), "kb://runbook");
+    const link = within(dialog).getByLabelText(/^Source link/);
+    for (const refused of ["http://wiki.example.com/runbook", "javascript:alert(1)", "https://me@wiki.example.com/x"]) {
+      await user.clear(link);
+      await user.type(link, refused);
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(/^Source link: an https link/);
+    }
+    expect(addKnowledge).not.toHaveBeenCalled();
+    expect(uploadKnowledgeFile).not.toHaveBeenCalled();
+    // The same form with an https link is sent, and the refusal is gone.
+    await user.clear(link);
+    await user.type(link, "https://wiki.example.com/runbook");
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(vi.mocked(addKnowledge).mock.calls[0][1]).toMatchObject({ source_link: "https://wiki.example.com/runbook" });
   });
 
   it("writes pasted text as text", async () => {
