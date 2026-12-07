@@ -11275,17 +11275,20 @@ type OntologyEntry struct {
 
 // OpCapability is a model used by Loom operations.
 type OpCapability struct {
-	Name           string    `json:"name"`
-	Path           string    `json:"path"`
-	MCPTool        string    `json:"mcp_tool"`
-	MCPTier        string    `json:"mcp_tier"`
-	RequiredRole   string    `json:"required_role"`
-	BudgetP99Ms    int64     `json:"budget_p99_ms"`
-	Idempotent     bool      `json:"idempotent"`
-	Audit          bool      `json:"audit"`
-	RequestFields  *[]string `json:"request_fields,omitempty"`
-	ResponseFields *[]string `json:"response_fields,omitempty"`
-	Toolsets       *[]string `json:"toolsets,omitempty"`
+	Name               string            `json:"name"`
+	Path               string            `json:"path"`
+	MCPTool            string            `json:"mcp_tool"`
+	MCPTier            string            `json:"mcp_tier"`
+	RequiredRole       string            `json:"required_role"`
+	BudgetP99Ms        int64             `json:"budget_p99_ms"`
+	ShapeBudgetsP99Ms  *map[string]int64 `json:"shape_budgets_p99_ms,omitempty"`
+	HeldBudgetMs       *int64            `json:"held_budget_ms,omitempty"`
+	HeldShapeBudgetsMs *map[string]int64 `json:"held_shape_budgets_ms,omitempty"`
+	Idempotent         bool              `json:"idempotent"`
+	Audit              bool              `json:"audit"`
+	RequestFields      *[]string         `json:"request_fields,omitempty"`
+	ResponseFields     *[]string         `json:"response_fields,omitempty"`
+	Toolsets           *[]string         `json:"toolsets,omitempty"`
 }
 
 // OpsCapabilitiesInput is the request to ops.capabilities.
