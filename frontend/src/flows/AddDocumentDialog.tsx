@@ -173,10 +173,8 @@ export function AddDocumentDialog({
     };
   }, [open]);
 
-  // When opening in Replace mode, hydrate the form with the existing
-  // document's metadata so the user only has to pick the new file. Once per opening and
-  // document: the parent passes a new `replaceMode` object on each of its renders, and
-  // filling the form again would put back what the user has edited since.
+  // Replace mode fills the form from the document, once per opening and document: the
+  // parent passes a new `replaceMode` object on each render, and a second fill would undo edits.
   const hydrated = useRef<string | null>(null);
   useEffect(() => {
     if (!open) {

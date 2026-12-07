@@ -435,18 +435,17 @@ describe("AddDocumentDialog", () => {
     });
   });
 
-
   it("keeps an edited source link and title when the page behind the dialog renders again", async () => {
     // The page builds the document's values into a new object on every render.
-    const held = () => ({ sourceUri: "kb://spec", title: "Spec", sourceLink: "https://wiki.example.com/spec" });
+    const spec = () => ({ sourceUri: "kb://spec", title: "Spec", sourceLink: "https://wiki.example.com/spec" });
     const props = { open: true, onOpenChange: vi.fn(), identity, onAdded: vi.fn() };
-    const { rerender } = render(<AddDocumentDialog {...props} replaceMode={held()} />);
+    const { rerender } = render(<AddDocumentDialog {...props} replaceMode={spec()} />);
     const dialog = screen.getByRole("dialog");
     const user = userEvent.setup();
     await user.clear(within(dialog).getByLabelText(/^Source link/));
     await user.clear(within(dialog).getByLabelText(/^Title/));
     await user.type(within(dialog).getByLabelText(/^Title/), "Spec, second edition");
-    rerender(<AddDocumentDialog {...props} replaceMode={held()} />);
+    rerender(<AddDocumentDialog {...props} replaceMode={spec()} />);
     expect(within(dialog).getByLabelText(/^Source link/)).toHaveValue("");
     expect(within(dialog).getByLabelText(/^Title/)).toHaveValue("Spec, second edition");
   });
