@@ -256,11 +256,14 @@ async def test_pipeline_records_each_fact_the_verifier_drops(
         ),
         {},
     )
-    rows = [(r["stage"], r["reason"], r["item"], r["n"]) for r in drops._peek_for_tests()]
+    rows = [
+        (r["org"], r["namespace"], r["stage"], r["reason"], r["item"], r["n"])
+        for r in drops._peek_for_tests()
+    ]
     assert rows == [
-        ("extract.verify", "non_durable", "k0", 1),
-        ("extract.verify", "same_claim", "k1", 1),
-        ("extract.verify", "already_stored", "k3", 1),
+        ("o", "n", "extract.verify", "non_durable", "k0", 1),
+        ("o", "n", "extract.verify", "same_claim", "k1", 1),
+        ("o", "n", "extract.verify", "already_stored", "k3", 1),
     ]
     # Recording changes nothing else: one fact goes on to the write, and the stored
     # memory the last fact restated is reinforced.
