@@ -32,9 +32,9 @@ async def database() -> AsyncIterator[tuple[Any, Any]]:
         try:
             cleanup.push_async_callback(drop_database, admin, name)
             conn = await asyncpg.connect(dsn, server_settings={"statement_timeout": "10000"})
-            cleanup.push_async_callback(conn.close, timeout=1)
+            cleanup.push_async_callback(conn.close, timeout=CLEANUP_S)
             observer = await asyncpg.connect(dsn)
-            cleanup.push_async_callback(observer.close, timeout=1)
+            cleanup.push_async_callback(observer.close, timeout=CLEANUP_S)
             await conn.execute(
                 "CREATE TABLE probe(id int PRIMARY KEY); INSERT INTO probe VALUES(1)"
             )

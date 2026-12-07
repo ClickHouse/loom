@@ -255,7 +255,8 @@ async def test_expired_phase_does_not_receive_another_exit_allowance(monkeypatch
     assert "TERMINATE" in conn.executed
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("pg_clock")
 async def test_late_connection_is_discarded_without_starting_command_work(monkeypatch):
     import asyncpg
 

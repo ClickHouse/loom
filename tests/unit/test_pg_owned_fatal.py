@@ -59,7 +59,8 @@ def test_native_failure_reaches_the_owner_after_cleanup(kind: str, phase: str, t
             raise original
 
         # A manual clock that moves only while every task waits: a paused process cannot
-        # spend the 50 ms cleanup end before the cleanup starts.
+        # spend the cleanup's time before it starts. The migration cases get the 50 ms release
+        # end; the close case, given 1 s, must fail at once.
         clock = ManualClock()
         pg.time = pg_migrate.time = clock
 
