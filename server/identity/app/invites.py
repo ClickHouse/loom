@@ -452,6 +452,9 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
             role = None if invite is None else _role(invite.role)
             if invite is None or role is None:
                 raise NotFoundError(_GONE)
+            kind = await namespaces_repo.active_kind(input.org, input.namespace)
+            if kind is None:
+                raise NotFoundError(_GONE)
             if invite.accepted_by == subject:
                 # The accepter again, after a reply that was lost (and maybe a cancel since):
                 # the role they hold now, writing nothing, while it is at least the link's.
@@ -460,16 +463,10 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
                 current = await _grant_now(invite, subject)
                 if current is None or grant_rank(current.role) < grant_rank(role):
                     raise NotFoundError(_GONE)
-                kind = await namespaces_repo.active_kind(input.org, input.namespace)
-                if kind is None:
-                    raise NotFoundError(_GONE)
                 return GrantsAcceptInviteOutput(
                     namespace=input.namespace, role=current.role, kind=kind
                 )
             if not invite.is_open(int(time.time())):
-                raise NotFoundError(_GONE)
-            kind = await namespaces_repo.active_kind(input.org, input.namespace)
-            if kind is None:
                 raise NotFoundError(_GONE)
             made_at = int(invite.created_at.timestamp())
             if not await _maker_stands(invite.org, invite.namespace, invite.created_by, made_at):

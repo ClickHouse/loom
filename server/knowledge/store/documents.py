@@ -230,10 +230,14 @@ async def get_many_by_uris(
     commit adopts (`pg_documents.commit`). A head that owes nothing while ClickHouse
     holds no row at its version, read where every write is, was erased by such a build:
     it is dropped, not served."""
-    newest = await _newest(org, namespace, source_uris, include_superseded, ch, lean=False)
+    newest = await _newest(org, namespace, source_uris, include_superseded, ch)
     return [
         _hydrate(r) for r in newest.values() if include_superseded or r.get("superseded_at") is None
     ]
+
+
+# What a read that only asks whether a source has a document selects.
+_SOURCE_VERSION = ("source_uri", "version")
 
 
 async def known_uris(
@@ -243,7 +247,32 @@ async def known_uris(
     `get_many_by_uris` finds them but without reading any text: the version of each row
     and head is all it reads. A head it finds erased is left in place, as in
     `revision_heads`: the text read drops it."""
-    return set(await _newest(org, namespace, source_uris, True, ch, lean=True))
+    return set(await _newest(org, namespace, source_uris, True, ch, _SOURCE_VERSION))
+
+
+_SOURCE_METADATA = (
+    "source_uri",
+    "version",
+    "superseded_at",
+    "access_json",
+    "tags",
+    "blob_erased_at",
+)
+
+
+async def ordinary_live_source_uris(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Live sources that need only the caller's namespace grant."""
+    newest = await _newest(org, namespace, source_uris, False, ch, _SOURCE_METADATA)
+    return {
+        uri
+        for uri, row in newest.items()
+        if row.get("superseded_at") is None
+        and not row.get("access_json")
+        and not any(tag.startswith("source-id:") for tag in row.get("tags") or [])
+        and row.get("blob_erased_at") is None
+    }
 
 
 async def _newest(
@@ -252,24 +281,24 @@ async def _newest(
     source_uris: list[str],
     include_superseded: bool,
     ch: _CHClient | None,
-    *,
-    lean: bool,
+    columns: tuple[str, ...] = (),
 ) -> dict[str, dict[str, Any]]:
-    """Each source's newest row as `get_many_by_uris` finds it. With `lean` a row holds its
-    source and version alone, and a head is never dropped."""
+    """Each source's newest row as `get_many_by_uris` finds it. With `columns` a row holds
+    those columns alone (`source_uri` and `version` among them), and a head is never
+    dropped: the text read drops it."""
     from server.core import pg
 
     if not source_uris:
         return {}
     if not pg.enabled():
-        rows = await _read(org, namespace, source_uris, include_superseded, ch, lean)
+        rows = await _read(org, namespace, source_uris, include_superseded, ch, columns)
         return {str(r["source_uri"]): r for r in rows}
     from server.knowledge.store import pg_documents
 
-    heads = await (pg_documents.head_versions if lean else pg_documents.heads)(
-        org, namespace, source_uris
-    )
-    newest = {r["source_uri"]: r for r in await _read(org, namespace, source_uris, True, ch, lean)}
+    heads = await pg_documents.heads(org, namespace, source_uris, columns=columns)
+    newest = {
+        r["source_uri"]: r for r in await _read(org, namespace, source_uris, True, ch, columns)
+    }
     # A head that owes nothing is published: a replica showing nothing at its version is
     # behind, or a build that keeps no heads erased it (a purge leaves older writers'
     # rows). Confirmed where every write is, then dropped.
@@ -281,14 +310,14 @@ async def _newest(
     if unbacked:
         with sequential_reads():
             confirmed = {
-                r["source_uri"]: r for r in await _read(org, namespace, unbacked, True, ch, lean)
+                r["source_uri"]: r for r in await _read(org, namespace, unbacked, True, ch, columns)
             }
         for uri in unbacked:
             got = confirmed.get(uri)
             if got is not None and int(got["version"]) >= int(heads[uri].row["version"]):
                 newest[uri] = got
                 continue
-            if not lean:
+            if not columns:
                 await pg_documents.drop_unbacked(
                     org, namespace, uri, int(heads[uri].row["version"])
                 )
@@ -311,10 +340,10 @@ async def _read(
     source_uris: list[str],
     include_superseded: bool,
     ch: _CHClient | None,
-    lean: bool = False,
+    columns: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
     """The sources' latest loom.documents rows in ClickHouse (only live ones unless
-    `include_superseded`); with `lean`, their source and version alone."""
+    `include_superseded`); with `columns`, those columns alone."""
     ch = ch or _default_client()
     where = [
         "org = {org:String}",
@@ -323,9 +352,9 @@ async def _read(
     ]
     if not include_superseded:
         where.append("superseded_at IS NULL")
-    columns = (
-        "source_uri, version"
-        if lean
+    projection = (
+        ", ".join(columns)
+        if columns
         else """org, namespace, source_uri, doc_id, title, description, content,
                tags, metadata, version, superseded_at, ingested_at, blob_path, blob_size,
                toString(blob_content_type) AS blob_content_type,
@@ -336,7 +365,7 @@ async def _read(
     )
     return await ch.query_all(
         f"""
-        SELECT {columns}
+        SELECT {projection}
         FROM loom.documents FINAL
         WHERE {" AND ".join(where)}
         """,
@@ -524,6 +553,10 @@ class DocumentListRow(TypedDict):
     blob_content_type: str
     original_filename: str
     content_preview: str
+    # What the document's `metadata` holds under `source_link` and `source_modified_at`,
+    # '' for none: unchecked, so a read serves them through `source_fields.served`.
+    source_link: str
+    source_modified_at: str
     chunk_count: int
 
 
@@ -583,7 +616,8 @@ async def list_with_chunk_counts(
         SELECT namespace, source_uri, title, description, tags, ingested_at,
                superseded_at, blob_path, blob_size,
                toString(blob_content_type) AS blob_content_type,
-               original_filename, content_preview
+               original_filename, content_preview, source_link,
+               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at
         FROM loom.documents FINAL
         WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
               {extra_where}
@@ -917,13 +951,19 @@ def _versions(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
 
 
 class OlderNotRetired(BackendUnavailableError):
-    """503 — the document rows are in loom.documents, and retiring their sources' older
-    chunk versions failed: the new version is published, and the old one still serves
-    beside it until the retirement runs again (a repeat of the write, or the delivery
-    worker under the Postgres authority). `cause` is the error."""
+    """503 — the document rows are in loom.documents, and a retirement of chunks at
+    their sources did not finish. Of the sources' older versions: the new version is
+    published, and the old one serves beside it until the retirement runs again (a
+    repeat of the write, or the delivery worker under the Postgres authority). Or of
+    the write's own, which it retires where it finds a newer tombstone once its row is
+    in: a write that retires no older version (an add, a load without `replace`, under
+    the ClickHouse authority) stores a further version beside the first when repeated.
+    `cause` is the error."""
 
     def __init__(self, cause: Exception) -> None:
-        super().__init__("the document is written; its earlier version still serves")
+        super().__init__(
+            "the document is written; a retirement of chunks at its source did not finish"
+        )
         self.cause = cause
 
     @staticmethod

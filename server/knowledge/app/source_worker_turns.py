@@ -95,7 +95,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_uri,
     decode_assigned_source,
 )
-from server.knowledge.domain.source_fields import display_link
+from server.knowledge.domain.source_fields import stored_date, stored_link
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
@@ -737,17 +737,18 @@ async def handle_knowledge_source_worker_stored(
     return answer
 
 
-def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str]:
-    """The stored link and the stored title of an upload, or invalid input. No message
-    echoes a field."""
+def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str]:
+    """The stored link, the stored source date ('' for none) and the stored title of an
+    upload, or invalid input. No message echoes a field."""
     for field in ("document_id", "revision"):
         if len(getattr(input, field).encode("utf-8", "replace")) > MAX_ITEM_ID_BYTES:
             raise ValidationError(f"{field}: at most {MAX_ITEM_ID_BYTES} bytes")
     link = ""
     if input.source_link:
-        link = display_link(input.source_link) or ""
+        link = stored_link(input.source_link) or ""
         if not link:
             raise ValidationError("source_link: '' or an https link with a host and no user name")
+    date = ""
     if input.modified_at:
         try:
             aware = datetime.fromisoformat(input.modified_at).tzinfo is not None
@@ -755,7 +756,13 @@ def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str]:
             aware = False
         if not aware:
             raise ValidationError("modified_at: '' or an ISO 8601 time with an offset")
-    return link, observations.clean_title(input.title)
+        # A time outside the range a document stores costs the copy its date, not the
+        # document: the worker counts a refused put as a failed document.
+        date = stored_date(input.modified_at) or ""
+    if any(map(observations.reserved_tag, input.tags)):
+        # The three tags that mark a copy are the server's to set.
+        raise ValidationError("tags: no tag starts with `source:`, `source-id:` or `source-kind:`")
+    return link, date, observations.clean_title(input.title)
 
 
 async def handle_knowledge_source_worker_put(
@@ -773,7 +780,7 @@ async def handle_knowledge_source_worker_put(
         raise ValidationError(e.rule) from None
     if sha256_text(text) != input.text_sha256:
         raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
-    link, title = _checked_upload(input)
+    link, modified_at, title = _checked_upload(input)
     uri = assigned_uri(src.source_id, input.document_id)
     with sequential_reads():  # a replica behind a person's write would say free
         held = await store.document_at(src.org, src.namespace, uri)
@@ -805,8 +812,8 @@ async def handle_knowledge_source_worker_put(
         "ingested_from": input.document_id,
         "ingested_format": observations.MIME_TYPES[input.mime_type],
     }
-    if input.modified_at:
-        metadata["source_modified_at"] = input.modified_at
+    if modified_at:
+        metadata["source_modified_at"] = modified_at
     request = KnowledgeUpsertInput(
         org=src.org,
         namespace=src.namespace,
@@ -818,6 +825,7 @@ async def handle_knowledge_source_worker_put(
             "source-kind:design_doc",
             domain.source_tag(src.name),
             domain.source_id_tag(src.source_id),
+            *input.tags,
         ],
         metadata=metadata,
         source_class="imported",
@@ -828,6 +836,7 @@ async def handle_knowledge_source_worker_put(
                 request,
                 author=src.worker_subject,
                 commit_guard=functools.partial(_commit_guard, turn),
+                duplicate_hints=False,  # no caller reads a sync write's answer
             )
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put

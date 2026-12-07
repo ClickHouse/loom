@@ -14,6 +14,7 @@ import {
   removeKnowledgeSource,
   rotateKnowledgeSource,
   syncKnowledgeSourceNow,
+  updateKnowledgeSource,
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
@@ -21,10 +22,12 @@ import { listTimeTitle } from "../lib/format";
 import {
   sourceAddBody,
   type AccessRule,
+  type KnowledgeSource,
   type KnowledgeSourceSyncNowResult,
   type SourceForm,
 } from "../lib/knowledgeSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
+import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import {
   AddSourceDialog,
   CheckSourceDialog,
@@ -42,6 +45,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => {
     removeKnowledgeSource: vi.fn(),
     rotateKnowledgeSource: vi.fn(),
     syncKnowledgeSourceNow: vi.fn(),
+    updateKnowledgeSource: vi.fn(),
   };
 });
 vi.mock("../components/Toast", async (importOriginal) => {
@@ -317,7 +321,96 @@ describe("AddSourceDialog", () => {
     expect(screen.getByText(FORM_CHANGED)).toBeInTheDocument();
     expect(screen.queryByText(NO_RULE)).toBeNull();
   });
+
+  // A switch the request dropped would leave mining on; one shown for a source that is
+  // never mined would offer a choice the server refuses.
+  it("the switch is sent on add and on edit and is absent for an assigned source", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const mining = screen.getByRole("switch", { name: MINING });
+    expect(mining).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    // On is the server's default: the body names the switch only when it is off.
+    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    await userEvent.click(mining);
+    expect(mining).not.toBeChecked();
+    // The check answered for the form with mining on.
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(3));
+    expect(sentBody(2)).toMatchObject({ mine_decisions: false, dry_run: false });
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+    // A connected account's copies are mirrored and never mined: no switch.
+    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    cleanup();
+
+    const shared = { ...EDITED, credential_mode: "shared", access: "namespace", mine_decisions: true };
+    vi.mocked(updateKnowledgeSource).mockResolvedValue({
+      ...addResult(false),
+      items: [],
+      include: [],
+      added: [],
+      removed: [],
+    });
+    const edit = (source: KnowledgeSource) =>
+      render(<EditSourceItemsDialog {...NS} source={source} canManage onClose={() => {}} onUpdated={() => {}} />);
+    edit(shared);
+    await userEvent.click(screen.getByRole("switch", { name: MINING }));
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(await screen.findByText(/decision mining turned off\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "decks", { mine_decisions: false });
+    cleanup();
+    // An assigned source, a mirrored one and an older server's answer have no switch.
+    edit({
+      ...shared,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:w",
+      managed_by: "sa:h",
+      mine_decisions: false,
+    });
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    cleanup();
+    edit({ ...shared, access: "mirrored", mine_decisions: false });
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    cleanup();
+    edit({ ...shared, mine_decisions: undefined });
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+  });
 });
+
+const MINING = "Mine decisions from these documents";
+/** A source as the list answers it, for the item editor. */
+const EDITED: KnowledgeSource = {
+  name: "decks",
+  kind: "gdrive",
+  credential_mode: "shared",
+  access: "namespace",
+  items: [{ type: "folder", id: FOLDER, recursive: true }],
+  include: ["docs"],
+  config: {},
+  created_by: "",
+  created_at: "",
+  sync: {
+    requested_at: "",
+    last_synced_at: "",
+    status: "",
+    documents_seen: 0,
+    changed: 0,
+    removed: 0,
+    unconverted: 0,
+    unconverted_reasons: {},
+    skipped: 0,
+    error: "",
+  },
+};
 
 /** The request body the dialog's `n`th add call sends. */
 function sentBody(n: number) {

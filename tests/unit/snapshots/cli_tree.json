@@ -4044,7 +4044,8 @@
                 "item_json",
                 "include",
                 "credential_file",
-                "dry_run"
+                "dry_run",
+                "no_mining"
                ]
               }
              ],
@@ -4230,6 +4231,21 @@
                "required": false,
                "help": "Probe and store nothing",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--no-mining"
+               ],
+               "dest": "no_mining",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Do not mine decisions from this source's documents.",
+               "metavar": null
               }
              ]
             },
@@ -4264,11 +4280,21 @@
                 "item_json",
                 "include",
                 "remove_link",
-                "remove_item_json"
+                "remove_item_json",
+                "mining",
+                "mining"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "mining",
+                "mining"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -4434,6 +4460,36 @@
                "type": null,
                "required": false,
                "help": "An item to remove as JSON, such as {\"type\": \"folder\", \"id\": \"...\"}; repeatable",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--mining"
+               ],
+               "dest": "mining",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Mine decisions from this source's documents.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--no-mining"
+               ],
+               "dest": "mining",
+               "action": "_StoreFalseAction",
+               "default": null,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Do not mine decisions from this source's documents.",
                "metavar": null
               }
              ]
@@ -6494,7 +6550,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items or change its file kinds, the added items probed with the stored credential (knowledge.source.update).",
+             "help": "Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential (knowledge.source.update).",
              "metavar": "update"
             },
             {
@@ -17751,13 +17807,187 @@
            "metavar": null
           }
          ]
+        },
+        "ignore": {
+         "prog": "loom tracker-feed ignore",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.tracker_feed:_command"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org",
+            "writer_user",
+            "writer_password_env",
+            "source",
+            "label",
+            "login",
+            "remove_label",
+            "remove_login"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-user"
+           ],
+           "dest": "writer_user",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "ClickHouse user that writes the record",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-password-env"
+           ],
+           "dest": "writer_password_env",
+           "action": "_StoreAction",
+           "default": "LOOM_TRACKER_FEED_WRITER_PASSWORD",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--source"
+           ],
+           "dest": "source",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Name of the tracker source",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--label"
+           ],
+           "dest": "label",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Ignore issues that carry this label; repeat for more",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--login"
+           ],
+           "dest": "login",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Ignore issues and comments by this login; repeat for more",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--remove-label"
+           ],
+           "dest": "remove_label",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Take this label off the list; repeat for more",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--remove-login"
+           ],
+           "dest": "remove_login",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Take this login off the list; repeat for more",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
         "init": "loom tracker-feed init",
         "configure": "loom tracker-feed configure",
         "sync": "loom tracker-feed sync",
-        "documents": "loom tracker-feed documents"
+        "documents": "loom tracker-feed documents",
+        "ignore": "loom tracker-feed ignore"
        },
        "choices_help": [
         {
@@ -17779,6 +18009,11 @@
          "dest": "documents",
          "help": "Show the issue documents of the feed; --rebuild composes them again from the stored rows.",
          "metavar": "documents"
+        },
+        {
+         "dest": "ignore",
+         "help": "Leave issues with these labels, and issues and comments by these logins, out of the feed's documents. The tracker's own rows keep everything.",
+         "metavar": "ignore"
         }
        ]
       }

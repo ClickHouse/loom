@@ -143,9 +143,12 @@ built from it is right.
 - **`pi_llm.py`** — proactive interference: an attribute updated n times,
   then asked for its value; reports the stale-retrieval rate. `--kinds` adds
   a question that needs two facts (the project's owning team, then the latest
-  update) and both questions as of the day of an earlier update; `--gate`
-  pairs one-fact with two-fact questions inside an episode, and the exit code
-  follows its verdict (0 pass, 1 fail, 3 unresolved or withheld); `--out` writes
+  update) and both questions as of the day of an earlier update. Every
+  question is asked right after the last write and again once
+  `memory.statuses` reads the earlier rows as retired; `--gate`
+  pairs one-fact with two-fact questions inside an episode in each of the two
+  arms, and the exit code follows the settled arm's verdict (0 pass, 1 fail,
+  3 unresolved or withheld); `--out` writes
   every answer; `--dry` checks the scorer offline. `make bench-revision` runs
   it with `fama_forgetting.py`, `forget_switch_eval.py` and the supersession
   audit on the one generated corpus.
@@ -360,6 +363,15 @@ Latency, throughput and storage at scale.
   org, Postgres sizes, vacuum and a one-org dump, and `memory.set` at fixed rates over
   several servers. Free with the fake providers; point it only at a private ClickHouse
   and Postgres ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`documents_scale.py`** — documents at scale: loads a synthetic document corpus
+  straight into ClickHouse (`loom.chunks`, `loom.documents`,
+  `loom.chunk_supersessions`) in one of two sizes, merges it, then sends each
+  `knowledge.search` leg through a server at one and at ten searches a second and holds
+  its p95 and its statement's reads (`system.query_log`) to fixed bars. A leg the build
+  under test does not have prints "not built"; a missed bar exits 1. Free: the server
+  runs the fake 3,072-dimension embedder, and the run refuses a ClickHouse that holds
+  another organization's rows
+  ([results](../docs/benchmarks/results.md#documents-at-scale)).
 - **`source_worker_copies.py`** — how many owner-only source worker copies one Loom
   process keeps served: sources set up through the worker setup operations, then fixed
   sync passes, recording per-copy and per-check latency, copies confirmed per pass,

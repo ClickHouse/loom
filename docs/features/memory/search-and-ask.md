@@ -94,6 +94,16 @@ query parser reads its intent, matched on the predicate without LLM synonyms; wh
 parser cannot, the search answers from recall alone. `context.pack` runs its memory search the
 same way in every mode, keeping its recipe's planes.
 
+A computed count or sum (`derived_aggregate`) covers live memories only. The amounts and
+dates a memory was written with stop counting, and leave the listed items, once the
+memory is deleted, retired, expired, past its `valid_to` or marked `high`, and they count
+again after `memory.restore`. When no live memory is left behind the answer, the search
+answers as if those memories had never been written: it returns no computed answer and
+serves its other results. A question that names a category is the exception. When the
+predicate has live memories in other categories, the search computes over those and marks
+the answer `[category filter broadened]`. A revised memory is live: the amounts written
+with the value it replaced still count beside those of its current value.
+
 `LOOM_READS_LLM_FREE=true` applies the same rule to every search, whatever its recipe or budget, and
 to every other read: a search also skips the spelling-fix and set-expansion embeddings and runs no
 namespace reranker (a reranker is a model call, so only one the request names runs, and never
@@ -459,3 +469,5 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
 - [Writing memory](./writing.md)
 - [Runs](../runs.md): reporting which memories a task relied on.
 - [Performance tuning](../../guides/performance-tuning.md)
+
+See [Using retrieved guidance](history-and-provenance.md#using-retrieved-guidance) for the next step on a maintained result.

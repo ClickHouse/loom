@@ -177,6 +177,7 @@ reproduction command.
 | [Document parsing](#document-parsing)                                                 | Read a PDF, DOCX or PPTX into text, headings, tables and page locators without losing content; then serve `knowledge.search` hits cited by page and quotes decision extraction can ground.                                 | Committed corpus of 54 files (6 public-domain PEPs, the rest synthetic), split dev and held-out by a fixed alternation within each category recorded in `gold.jsonl`; parse scores on the held-out 27; 212 search queries and 12 mined documents from both splits.                                                                                                                                                                                                             | The reference extractor reading a PDF's text layer, and with its layout reader and OCR, and a layout-model baseline, through one normalizer; artifacts ingested through a stub extractor, fake n-gram embedder; `knowledge.search` top 5 within each document; decision extraction with `gpt-6-luna`, dry run. | Parse fidelity against gold labels from the specs the files were rendered from (text recall and precision, heading F1 and level, table cell F1, locators, silent loss) and efficiency (time and memory); retrieval (search found and cited at 1 and 5) and extraction quote match. Paired against the text layer with 95% bootstrap intervals over files.                                                                    |
 | [Document search reranking](#document-search-with-and-without-a-model-reranker)       | Find the passages that answer a question about a small document corpus, from the fused order of the search and from that order with its first hits reordered by a model.                                                   | Committed synthetic fixture: 21 documents in 97 chunks; 81 queries, 76 scored in 5 kinds and 36 clusters and 5 with no answer in the corpus; two baseline passes and three rerank passes on one ingest.                                                                                                                                                                                                                                                                        | `knowledge.search`, hybrid, the fixture's namespace alone, top 10; `rerank` `none` against `builtin:openai`, which reorders the first 30 fused hits with `gpt-6-luna`; `text-embedding-3-large`.                                                                                                               | Hit@1, hit@5 and hit@10 (a hit from the gold document that holds the gold text), all-gold@10, MRR and passage-level nDCG@10; mean of the rerank passes minus the baseline per query, with a 95% paired bootstrap interval over clusters; no reader or judge model; retrieval, not answer quality.                                                                                                                            |
 | [Memory at scale](#memory-at-scale)                                                   | Load synthetic memories straight into the stores, then run the memory ops through one server under each authority.                                                                                                         | Synthetic, offline: one namespace of 250,000 and 500,000 keys, and 200,000 keys Zipf-sized over 10,000 namespaces in 1,000 orgs; 2.4 versions per key.                                                                                                                                                                                                                                                                                                                         | `memory.get`, `memory.set` and `memory.search` (top 10), 400 calls each, and 40 `memory.bulk_set` calls of 20 entries, at concurrency 5; `erasure.request` by user and by an org's namespaces; `memory.set` at fixed rates over several processes; fake 3072-dimension embedder.                               | p50 and p99 latency and refusals, ClickHouse bytes, CPU and memory per call from `system.query_log`, parts and merges from `system.part_log` and `system.parts`, store bytes and list-price cost per million memories; not a capacity promise (one shared host).                                                                                                                                                             |
+| [Documents at scale](#documents-at-scale)                                             | Load a synthetic document corpus straight into ClickHouse, then send each `knowledge.search` mode through one server at one and at ten searches a second.                                                                  | Synthetic, offline, `--size fifth`: one searched namespace of 60,000 documents in 300,000 live chunks of about 1.6 KB over 12 sources; beside it 240,000 chunk rows and 224,000 supersession rows of other namespaces.                                                                                                                                                                                                                                                         | `knowledge.search` (top 10) in semantic, lexical and hybrid mode over the namespace, and semantic inside its largest source; 300 searches at one a second and 3,000 at ten a second a leg, open loop; fake 3072-dimension embedder, random stored vectors.                                                     | p95 latency and failed searches against bars fixed before the run, and the rows, bytes, CPU and memory each leg's statements read, from `system.query_log`; cost, not ranking quality; not a capacity promise (one shared host).                                                                                                                                                                                             |
 | [Source worker copies](#source-worker-copies)                                         | Copy owner-only worker sources' selected resources through the bundled source worker and keep each stored copy confirmed within the stale window, with six resources faulted on purpose.                                   | Synthetic fixture upstreams on one hosted runner: 24 sources of 10 resources at copy concurrency 1 and 2 (8 passes each), one pair on each of two builds; 100 sources of 20 resources at document bounds of 400 (4 passes) and 2,000 (5 passes); and 1,000 sources of 1 resource among 10,000 registered over 64 collections, at copy concurrency 2 (4 passes), at turn concurrency 1 and 4 on one build, and at turn concurrency 4 over 4 orgs on two builds (3 passes each). | `knowledge_source_sync` passes run by the driver against one Loom process, setup through the worker setup operations; fake embedder and LLM.                                                                                                                                                                   | Sources served within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, lapses, copy and check latency, turn time, sources not reached, pass-bound marks, `overloaded` and worker 429s; setup, seeding and source-scan time; per-org served counts; concurrency 2 against 1, and turn concurrency 4 against 1, within each same-build pair; no reader or judge model; efficiency, not a capacity promise (one process, one worker). |
 | [Local entity and relation extraction](#local-entity-and-relation-extraction)         | Read a service note and return the entities and relations of declared types that a writer passes on `memory.set`; check that revising, deleting and erasing the note retires its relations.                                | Synthetic corpus of 240 notes in 6 categories, generated from templates; Loom's own extraction on the first 10 notes of each category (60); 30 notes for the retirement check.                                                                                                                                                                                                                                                                                                 | Span models and a chat model run outside Loom; GLiNER2 large's candidates written with `memory.set`; Loom's extractor through `memory.set_from_messages`; both read back with `facts.list`; `memory.update_by_id`, `memory.delete` and `erasure.request` read with `facts.list` and `facts.traverse`.          | Entity and relation precision and recall against the labels, wrong-direction and denied relations, corrections per note; throughput, CPU, cold start and peak memory on 8 CPUs; three runs per model arm. No held-out split.                                                                                                                                                                                                 |
 
@@ -1423,6 +1424,104 @@ which a deployment never does. `measure --ops` and `--calls` narrow a run (the b
 read rounds ran `--ops memory.bulk_set,memory.set --calls 100`, alternating the server's
 `LOOM_MEMORY_BULK_PEER_READ`), `pg` without `--dead-fraction` times a vacuum of the rows
 as loaded, and `load-ch --offset` grows a load (the 500k run grew the 250k one).
+
+### Documents at scale
+
+`bench/documents_scale.py` loads a synthetic document corpus straight into ClickHouse
+(`loom.chunks`, `loom.documents`, `loom.chunk_supersessions`), merges each table to one
+part per partition, and sends `knowledge.search` through one server built from source.
+Each leg sends one search a second for five minutes, `top_k` 10, then ten a second for
+five minutes; a search is sent at its time whatever earlier ones are doing, with at most
+128 in flight. A leg's bars are fixed in the harness before any run, and a missed bar
+exits 1. The stored vectors are random and the server embeds each query with the fake
+3072-dimension embedder, so the run measures what a search costs, not what it ranks.
+
+The corpus, at `--size full` (`--size fifth`, the size published here, divides every
+count by five):
+
+- a chunk is about 1.6 KB of text from a 50,000-word vocabulary drawn with a Zipf skew,
+  five chunks a document; one chunk of every 10,000 carries four planted literals. A
+  query is six words drawn with the same skew, so most queries hold a word that nearly
+  every chunk has;
+- namespace `a`, the one searched: 300,000 documents in 1,500,000 live chunks, twelve
+  sources by `uri_prefix`, the largest 100,000 documents;
+- namespace `b`: 60,000 documents of class `imported` in 300,000 live chunks, with two
+  retired versions each (600,000 retired chunk rows, 120,000 supersession rows);
+  namespace `b0`: the same documents without retired versions;
+- namespace `c`: 1,000,000 supersession rows and no chunk.
+
+The run used local containers on a shared host: one machine with 8 cores and 31 GB,
+ClickHouse 26.11 capped at 12 GiB, one server process with background workers off and
+auth off, other workloads beside them (1-minute load 10 to 53, recorded with every row).
+Compare rows of one setup, not absolute times. Every figure below is in
+[`bench/results/documents_scale_fifth.json`](../../bench/results/documents_scale_fifth.json).
+
+**Load.** The `fifth` size is 540,000 chunk rows, 84,000 documents and 224,000
+supersession rows. It loaded in 177 s into one monthly partition of `loom.chunks` (10
+parts as inserted, 45 MiB of text index) and merged in 128 s to one part with no text
+index: a merge leaves the two text indexes out.
+
+**One search a second**, 300 searches a leg. A time bar of the `fifth` size is one fifth
+of the full bar plus 150 ms; a bar on rows or bytes follows the size's counts (1.1 rows
+and 1.0 KB a live chunk the statement may rank):
+
+| Leg                                   | Answered | p50    | p95    | p95 bar | The leg's statement: p95, rows, bytes | Rows bar | Bars held                |
+| ------------------------------------- | -------: | ------ | ------ | ------- | ------------------------------------- | -------: | ------------------------ |
+| `semantic`, all of `a`                |      300 | 397 ms | 620 ms | 650 ms  | 332 ms, 525,086 rows, 129 MiB         |  330,000 | time and bytes; not rows |
+| `semantic-source`, the largest source |      300 | 488 ms | 787 ms | 350 ms  | 319 ms, 325,086 rows, 48 MiB          |  110,000 | none                     |
+| `lexical`, ranked, all of `a`         |      130 | 17.0 s | 30.9 s | 650 ms  | 24.6 s, 556,580 rows, 2.64 GiB        |        — | none                     |
+| `hybrid`, all of `a`                  |      133 | 15.0 s | 28.2 s | 950 ms  | 1.83 s, 526,172 rows, 139 MiB         |        — | none                     |
+
+The statement is the vector leg's for `semantic`, `semantic-source` and `hybrid`, and
+the ranked lexical one for `lexical`. Per search sent, ClickHouse used 456 ms of CPU for
+`semantic`, 279 ms for `semantic-source`, 4.1 s for `lexical` and 4.2 s for `hybrid`;
+the largest statement held 69 MiB, 68 MiB, 463 MiB and 502 MiB.
+
+- **The codes-first scan holds.** The vector statement reads 452 bytes a live chunk,
+  under the 1.0 KB bar; a stored vector is 6 KB.
+- **The rows bar is missed by the supersession read.** The vector statement reads
+  525,086 rows: the 300,000 live chunks of `a`, to the end of their last granule, and
+  the 224,000 rows of `loom.chunk_supersessions`, every one of which belongs to `b` or
+  `c`. Inside the largest source the same supersession rows are read beside 100,000
+  chunks, and the statement takes as long (319 ms against 332 ms) though it reads 48 MiB
+  in place of 129 MiB.
+- **Lexical and hybrid search are not sustained at one a second at this size on this
+  host.** The ranked lexical statement reads 2.64 GiB, 9.5 KB a live chunk: each
+  matching chunk's text and its full vector. Searches queue behind each other, and 170
+  of the 300 lexical searches and 167 of the 300 hybrid ones failed, all but six with
+  503 `BACKEND_UNAVAILABLE`.
+
+**Ten searches a second**, 3,000 searches a leg, where a leg may take three times its
+p95 bar and no search may fail. No leg held:
+
+| Leg               | Answered | 503 `BACKEND_UNAVAILABLE` | Not sent at 128 in flight | p95    | Bar      |
+| ----------------- | -------: | ------------------------: | ------------------------: | ------ | -------- |
+| `semantic`        |      500 |                     2,500 |                         0 | 6.2 s  | 1,950 ms |
+| `semantic-source` |      374 |                     2,626 |                         0 | 6.1 s  | 1,050 ms |
+| `lexical`         |      120 |                     2,494 |                       386 | 23.2 s | 1,950 ms |
+| `hybrid`          |      126 |                     2,795 |                        79 | 22.1 s | 2,850 ms |
+
+The vector statement stayed at a p95 of 703 ms (`semantic`) and 519 ms
+(`semantic-source`). The refusals come from the session-protection check each search
+runs: the server log shows its proof passing its five-second deadline, most often while
+waiting for its coordination session, and such a search answers 503.
+
+What the result says about size: on this host one namespace of 300,000 chunks answers a
+vector search in 620 ms at p95 at one search a second, and neither lexical nor hybrid
+search at that rate, nor any mode at ten a second. A larger corpus is split over
+namespaces or searched one source at a time. The harness's other legs (`hit-read`,
+`date-filter`, `recent`, `literal`, `upload`, `retired`, `purge`, `backfill`) are not
+part of this result.
+
+Reproduce, on a private ClickHouse the run may load and merge, with a server from source
+with background workers off, auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072`. The
+first call loads and merges the corpus; `--size full` needs about 60 GB of free disk and
+32 GB of memory:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size fifth \
+    --leg semantic --leg semantic-source --leg lexical --leg hybrid
+```
 
 ### Source worker copies
 

@@ -37,9 +37,9 @@ while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
-# Forward discover/filter/merge/paths to the real helpers; stub only the converter.
+# Forward discover/filter/merge/paths/utf8 to the real helpers; stub only the converter.
 case "${1-}" in
-  *scip_ts_projects.py|*scip_merge_indexes.py|*scip_ts_paths.py) exec "$REAL_PYTHON" "$@" ;;
+  *scip_ts_projects.py|*scip_merge_indexes.py|*scip_ts_paths.py|*utf8_paths.py) exec "$REAL_PYTHON" "$@" ;;
 esac
 {
   printf 'convert'
