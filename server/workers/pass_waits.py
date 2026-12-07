@@ -5,9 +5,9 @@ are the evidence of what it waited on: the supervisor logs each one's chain of a
 just before it cancels them. A pass's tasks are the supervisor's own and every task
 started under it (gather, TaskGroup, create_task), which inherit its pass context.
 
-A chain ends where Python keeps no link to the next frame: at the primitive a coroutine
-waits on (a future, a lock's waiter), at a thread hand-off (`to_thread`), and at an async
-generator or `asynccontextmanager` being entered or stepped, whose own frame is not
+A chain ends at the last coroutine frame Python links to: the one awaiting a future (an
+event, a lock, a sleep, a socket read, another task, a thread hand-off by `to_thread`), or
+entering or stepping an async generator or `asynccontextmanager`, whose own frame is not
 reachable from the coroutine awaiting it.
 """
 
@@ -24,24 +24,30 @@ _MAX_TASKS = 32  # the supervisor's task, then the others by name
 
 
 def await_chain(task: asyncio.Task[Any]) -> list[str]:
-    """`path:line function` of each coroutine `task` is suspended in, outermost first,
-    then the type of what the innermost one awaits."""
+    """`path:line function` of each coroutine `task` is suspended in, outermost first.
+    A chain deeper than `_MAX_DEPTH` keeps its innermost frames after a marker of how
+    many outer ones it left out."""
     out: deque[str] = deque(maxlen=_MAX_DEPTH)
+    seen = 0
     aw: Any = task.get_coro()
     while aw is not None:
         frame = getattr(aw, "cr_frame", None) or getattr(aw, "gi_frame", None)
         if frame is None:
-            out.append(f"awaits {type(aw).__name__}")
             break
         code = frame.f_code
         out.append(f"{code.co_filename}:{frame.f_lineno} {code.co_qualname}")
+        seen += 1
         aw = getattr(aw, "cr_await", None) or getattr(aw, "gi_yieldfrom", None)
-    return list(out)
+    cut = [f"... {seen - len(out)} outer frames"] if seen > len(out) else []
+    return [*cut, *out]
 
 
-def pass_waits(ctx: pass_context.PassContext, first: asyncio.Task[Any] | None) -> list[str]:
+def pass_waits(
+    ctx: pass_context.PassContext, first: asyncio.Task[Any] | None
+) -> tuple[list[str], int]:
     """One line per running task of the pass `ctx` names, `first` (the supervisor's task)
-    first: the task's name and its await chain."""
+    first, each the task's name and its await chain; and how many tasks past
+    `_MAX_TASKS` it leaves out."""
     mine = sorted(
         (
             t
@@ -51,6 +57,4 @@ def pass_waits(ctx: pass_context.PassContext, first: asyncio.Task[Any] | None) -
         key=lambda t: (t is not first, t.get_name()),
     )
     lines = [f"{t.get_name()}: {' -> '.join(await_chain(t))}" for t in mine[:_MAX_TASKS]]
-    if len(mine) > _MAX_TASKS:
-        lines.append(f"... and {len(mine) - _MAX_TASKS} more tasks")
-    return lines
+    return lines, max(0, len(mine) - _MAX_TASKS)

@@ -79,8 +79,11 @@ def _log_waits(name: str, ctx: pass_context.PassContext, first: asyncio.Task[Any
     logs nothing: its work stays out of shared diagnostics."""
     if ctx.private_work:
         return
-    for line in pass_waits(ctx, first):
+    lines, more = pass_waits(ctx, first)
+    for line in lines:
         log.error("%s: pass a second before its deadline waits in %s", name, line)
+    if more:
+        log.error("%s: pass a second before its deadline has %d more tasks", name, more)
 
 
 async def _bounded_pass(spec: WorkerSpec, ctx: pass_context.PassContext, deadline: float) -> None:
