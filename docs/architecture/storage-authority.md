@@ -1541,6 +1541,31 @@ The server's own `synchronous_commit` default does not matter: Loom's sessions s
 
 Both are the operator's configuration, not code ([Postgres operations](../operations/postgres.md)).
 
+## The source worker's secret mount
+
+One store holds state outside Postgres, ClickHouse and the document bucket: the KV v2
+mount of a [source worker](mcp-source-worker.md#credentials), which keeps the upstream
+credential of each account the worker reads through. Loom has no client for it. A worker
+account row names a connection and its generation and never a credential, and every read
+needs a grant Loom signs from that row.
+
+- **Writers.** An operator writes a connection's record by hand. A worker whose profile
+  has an authorization block writes a binding record, created once, and a token record
+  beside it, both under its own worker id; it deletes only token records and revokes
+  only binding records it wrote. Loom writes nothing there.
+- **Erasure.** A namespace erasure and an owner's deletion remove the account rows, the
+  challenges and the reader links in Loom's stores
+  ([worker account stores](mcp-source-worker-boundary.md#worker-account-stores)) and send
+  the worker nothing. The record and its token stay in the mount until the operator
+  revokes or deletes them at the backend; with the account row gone, Loom signs no grant
+  for the connection and the worker reads nothing through it.
+- **A restore of Postgres.** No Postgres or ClickHouse backup holds the mount, and a
+  restore changes nothing in it. A record written after the recovery point has no
+  account row, so no grant names it. An account row the restore brings back answers by
+  the record's present state: `denied` for one revoked since, `reconnect` for one
+  deleted since
+  ([restores](../operations/backup-and-recovery.md#connected-account-authority-after-a-restore)).
+
 ## Cells
 
 A deployment can spread its orgs over several cells, each a complete deployment with its
