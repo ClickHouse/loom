@@ -102,9 +102,9 @@ async def refuse_erased(row: dict[str, Any]) -> None:
     if not row["orgs"] or not (erased := await store.erased_since(row["orgs"], row["created_at"])):
         return
     await store.drop_parts(row["id"])
-    error = f"erasures of its orgs were requested since it was stored ({', '.join(erased)})"
+    error = f"erasures of its orgs were requested since the transfer began ({', '.join(erased)})"
     await store.write(store.next_row(row, status="failed", error=error))
-    raise PreconditionFailedError(f"transfer {row['id']}: {error}; export it again")
+    raise PreconditionFailedError(f"transfer {row['id']}: {error}; export or upload it again")
 
 
 async def fleet_ready() -> bool:

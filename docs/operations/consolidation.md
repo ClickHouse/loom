@@ -160,9 +160,10 @@ its bundle or map names was requested for since it was queued ends unapplied, wi
 map or plan. An export or an import waits until every erasure in an org it names has
 completed and is a few minutes old (503, `retry_after_s` 300), and an upload whose
 bundle holds such an org fails: upload it again once each completes and is a few
-minutes old. A failed erasure runs again only when an operator resumes it: `loom
-erasure-re-verify` lists the failed ones, `--resume` runs each once more, and one
-waiting for a replay after a restore runs with `loom reconcile`. An import already
+minutes old. A failed erasure that has used up its attempts runs again only when an
+operator resumes it: `loom erasure-re-verify` lists the failed ones, `--resume` runs
+each once more, and one waiting for a replay after a restore runs with `loom
+reconcile`. An import already
 applying when such an erasure is requested still writes the rest of its bundle, as any
 write after an erasure lands: the worker logs the erasures to request again. During a
 rolling upgrade, `instance.export`, `instance.import` and an upload's first part answer
