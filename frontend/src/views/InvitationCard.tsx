@@ -32,6 +32,12 @@ function stashed(): InviteLink | null {
   return takeInviteLink(person()) ?? keptInviteLink(person());
 }
 
+/** The server's words as a sentence: capitalised, with a full stop. */
+function sentence(words: string): string {
+  const t = words.trim();
+  return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}`;
+}
+
 /** The invitation link this tab opened, for the signed-in person to accept. */
 export function InvitationCard() {
   const [link, setLink] = useState(stashed);
@@ -109,11 +115,16 @@ export function InvitationCard() {
     } catch (e) {
       // Only the server's refusal of the link drops it: an ended session, a rate limit or a
       // replica that does not serve the op yet keeps it for a retry.
-      if (e instanceof ApiError && (e.code === "RESOURCE_NOT_FOUND" || e.code === "VALIDATION_FAILED")) {
+      const refusal =
+        e instanceof ApiError && (e.code === "RESOURCE_NOT_FOUND" || e.code === "VALIDATION_FAILED") ? e : null;
+      if (refusal) {
         drop(current.secret);
         setRefusedSecret(current.secret);
       }
-      setError({ secret: current.secret, text: humanizeError(e) });
+      // The server's words say why this link is refused; a generic "not found" lead-in before
+      // them would say it may have been deleted.
+      const text = refusal?.serverMessage ? sentence(refusal.serverMessage) : humanizeError(e);
+      setError({ secret: current.secret, text });
     } finally {
       // The card stays mounted after an accept, and the next pasted link reuses it.
       inFlight.current.delete(current.secret);

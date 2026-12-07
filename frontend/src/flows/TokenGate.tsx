@@ -12,6 +12,7 @@ import { SIGN_IN_FROM, markSignInStarted, type TokenClaims } from "../lib/boot";
 import { goToSso } from "../lib/navigation";
 import { errorRequestId } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
+import { invitedNamespace } from "../lib/inviteLink";
 import type { GateReason } from "../lib/state";
 import { Alert } from "../components/ui";
 import { DOCS_QUICKSTART_URL, DOCS_TOKENS_URL } from "../lib/docsLinks";
@@ -268,11 +269,18 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
     }
   };
 
+  // Opened from an invitation link, which waits in the address until the person is in.
+  const invited = invitedNamespace();
+  const to = invited ? `your invitation to ${invited}` : "your invitation";
   return (
     <GateShell
       title={mode === "signin" ? "Sign in to Loom" : "Create a Loom account"}
       description={
-        mode === "signin" ? "Open your agent memory workspace." : "Create a private namespace for your agents."
+        invited !== null
+          ? `${mode === "signin" ? "Sign in" : "Create an account"} to accept ${to}.`
+          : mode === "signin"
+            ? "Open your agent memory workspace."
+            : "Create a private namespace for your agents."
       }
     >
       <Panel className="gate-panel">

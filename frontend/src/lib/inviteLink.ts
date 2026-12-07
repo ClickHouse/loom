@@ -2,6 +2,8 @@
 // into this tab's session by Namespaces in your org, which offers to accept it. A password
 // sign-in reloads the page, fragment and all; single sign-on makes no link.
 
+import { NAMESPACE_NAME } from "./namespace";
+
 /** The session key for an invitation link's `{ secret, org, namespace, keeper }`. */
 export const INVITE_LINK = "loom_invite_v1";
 
@@ -20,6 +22,16 @@ export interface InviteLink {
 
 // Where session storage refuses the link, the page holds it until it reloads.
 let held: InviteLink | null = null;
+
+/** The namespace an invitation link in the address names, leaving the link there: the
+ *  name when it has a namespace's shape (the link is anyone's to make up), "" when it has
+ *  not, null with no link. */
+export function invitedNamespace(): string | null {
+  const { hash } = window.location;
+  if (!hash.startsWith("#invite=")) return null;
+  const namespace = new URLSearchParams(hash.slice(1)).get("namespace") ?? "";
+  return NAMESPACE_NAME.test(namespace) ? namespace : "";
+}
 
 /** Take an invitation link out of the address into this tab's session, kept for `keeper`,
  *  the person signed in, and return it. */

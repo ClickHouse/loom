@@ -119,13 +119,13 @@ describe("Browse: a full page", () => {
     await userEvent.type(screen.getByLabelText("Search namespaces"), "team");
     await waitFor(() => expect(browseNamespaces).toHaveBeenCalledTimes(2));
     expect(await screen.findByTestId("search-cut")).toHaveTextContent(/More namespaces may match “team”/);
-    expect(screen.getByText("200+ namespaces")).toBeInTheDocument();
+    expect(screen.getByText("200+ public namespaces")).toBeInTheDocument();
     expect(screen.queryByTestId("browse-cut")).toBeNull();
 
     // A search that holds every match says nothing more.
     browseNamespaces.mockResolvedValueOnce([row("team-ops")]);
     await userEvent.type(screen.getByLabelText("Search namespaces"), "-ops");
-    expect(await screen.findByText("1 namespace")).toBeInTheDocument();
+    expect(await screen.findByText("1 public namespace")).toBeInTheDocument();
     expect(screen.queryByTestId("search-cut")).toBeNull();
   });
 
@@ -190,7 +190,7 @@ describe("Browse: Show all", () => {
     expect(await screen.findByText("team-049")).toBeInTheDocument();
     expect(screen.queryByText("team-050")).toBeNull();
     // The count is every namespace, not the rows drawn.
-    expect(screen.getByText("60 namespaces")).toBeInTheDocument();
+    expect(screen.getByText("60 public namespaces")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Show all 60" }));
     expect(await screen.findByText("team-059")).toBeInTheDocument();

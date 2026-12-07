@@ -34,6 +34,22 @@ describe("TokenGate", () => {
     expect(screen.queryByText(/session expired/)).not.toBeInTheDocument();
   });
 
+  it("says an invitation link waits to be accepted, on both tabs", async () => {
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+    try {
+      render(<TokenGate onLogin={() => undefined} reason={null} />);
+      expect(screen.getByText("Sign in to accept your invitation to alerts.")).toBeInTheDocument();
+      await userEvent.setup().click(screen.getByRole("tab", { name: "Sign up" }));
+      expect(screen.getByText("Create an account to accept your invitation to alerts.")).toBeInTheDocument();
+      // A name out of a namespace's shape is not printed: the link is anyone's to make up.
+      history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=Click%20here");
+      render(<TokenGate onLogin={() => undefined} reason={null} />);
+      expect(screen.getByText("Sign in to accept your invitation.")).toBeInTheDocument();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
   it("labels every input on both tabs and passes axe", async () => {
     const { container } = render(<TokenGate onLogin={() => undefined} />);
     expect(screen.getByLabelText("Email or namespace")).toBeInstanceOf(HTMLInputElement);

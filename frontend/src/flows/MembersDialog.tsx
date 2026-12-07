@@ -471,7 +471,8 @@ export function MembersDialog({
 
   type PendingEntry = GrantEntry & { requested_role: GrantRole };
   const isPending = (r: GrantEntry) => r.status === "pending" || !!r.pending_role;
-  const activeRows = (rows || []).filter((r) => !isPending(r));
+  // A member whose request for more waits holds their role meanwhile: listed as a member too.
+  const activeRows = (rows || []).filter((r) => r.status !== "pending");
   const pendingRows: PendingEntry[] = (rows || []).filter(isPending).map((r) => ({
     ...r,
     requested_role: r.pending_role || r.role,

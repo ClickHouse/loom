@@ -221,7 +221,9 @@ describe("InvitationCard", () => {
     const user = userEvent.setup();
     opened();
     await user.click(screen.getByRole("button", { name: "Accept invitation" }));
-    expect(await screen.findByText(message, { exact: false })).toBeInTheDocument();
+    // The server's reason alone, as a sentence, with no generic lead-in before it.
+    expect(await screen.findByText(`${message.charAt(0).toUpperCase()}${message.slice(1)}.`)).toBeInTheDocument();
+    expect(screen.queryByText(/Not found/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
     expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
     expect(useStore.getState().identity?.namespace).toBe("home");

@@ -72,7 +72,7 @@ describe("Browse: a failed read", () => {
     expect(await screen.findByText("Couldn't load namespaces")).toBeInTheDocument();
     expect(screen.getByText(/req-9/)).toBeInTheDocument();
     expect(screen.queryByText("No public namespaces yet")).toBeNull();
-    expect(screen.queryByText(/0 namespaces/)).toBeNull();
+    expect(screen.queryByText(/0 public namespaces/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("alpha")).toBeInTheDocument();
     expect(screen.queryByText("Couldn't load namespaces")).toBeNull();

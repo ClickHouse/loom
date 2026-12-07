@@ -58,8 +58,10 @@ describe("MembersDialog on a repository", () => {
     const bob = (await screen.findByText("bob")).closest("li") as HTMLElement;
     expect(within(bob).getByLabelText("Reader")).toBeInTheDocument();
     expect(screen.getByRole("dialog")).toHaveTextContent(/currently reader · requesting maintainer ·/);
-    const dan = screen.getByText("dan").closest("li") as HTMLElement;
-    expect(within(dan).getByLabelText("Maintainer")).toBeInTheDocument();
+    // dan's request card comes first; dan is listed as a member too, a reader meanwhile.
+    const [asking, member] = screen.getAllByText("dan").map((e) => e.closest("li") as HTMLElement);
+    expect(within(asking).getByLabelText("Maintainer")).toBeInTheDocument();
+    expect(within(member).getByLabelText("Reader")).toBeInTheDocument();
     await user.click(screen.getByLabelText("Role for bob"));
     // Click UI's Select items carry no option role; the item is its label.
     await user.click(await screen.findByText("Maintainer"));

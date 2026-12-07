@@ -445,11 +445,12 @@ export function Browse() {
       {/* The Repositories hint: under the description, or inside the folded code section when there is one. */}
       {managedCode.length === 0 && repoHint && <div className="mb-3">{repoHint}</div>}
 
+      {/* It counts the public namespaces to join, not the ones you manage listed above them. */}
       <ListToolbar
         label="Namespaces"
         count={
           rows
-            ? `${filtered.length}${cut ? "+" : ""} ${filtered.length === 1 && !cut ? "namespace" : "namespaces"}`
+            ? `${filtered.length}${cut ? "+" : ""} public ${filtered.length === 1 && !cut ? "namespace" : "namespaces"}`
             : undefined
         }
       >
