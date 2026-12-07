@@ -254,12 +254,15 @@ is outside the sort key of `feed_comments`, so a filter on it does not narrow wh
 comments, a read that names no body and takes the key columns of every conversation
 comment of the repository. It then reads the rows by key in ascending order, 500 keys
 in one statement whose filter is in `PREWHERE`. The bodies read are those of the
-granules that hold the keys: at most one granule for each comment and one more for
-each statement after the first. A granule holds at most 8,192 rows or about 10 MB of
-rows by the ClickHouse defaults. An issue whose comments were written together reads
-one or two granules. An issue whose comments are spread through a repository of few
-granules reads most of them, as a batch of a rebuild does. With no comment on the
-batch's issues the key read is the whole cost.
+granules that can hold the keys: in each part whose key range covers a key, at most
+one granule for each comment and one more for each statement after the first. Each
+insert writes a part and an edited comment is a second version of its key in a later
+part, so a record that is being synced holds several until they merge. A granule holds
+at most 8,192 rows or about 10 MB of rows by the ClickHouse defaults. An issue whose
+comments were written together reads one or two granules of each such part. An issue
+whose comments are spread through a repository of few granules reads most of them, as
+a batch of a rebuild does. With no comment on the batch's issues the key read is the
+whole cost.
 
 A row's `is_private` is the most restrictive of the turn's observation, the issue row
 and its comments, and `visibility_checked_at` is the time of that observation. A turn
