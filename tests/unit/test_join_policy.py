@@ -257,42 +257,76 @@ async def test_a_repository_restricted_by_its_entry_alone_holds_a_request_for_an
     assert (row["status"], row["role"]) == ("pending", "viewer")
 
 
-def test_browse_leaves_out_a_repository_restricted_by_its_entry_alone(
+# (namespace, kind, visibility, join_policy, requires_approval, classification): every shape
+# a restricted row can take, by its row or, for the `code-e-*` rows, by a repository's entry.
+_SHAPES = [
+    ("mem-r", "memory", "public", "approval", 0, "restricted"),
+    ("code-r-approval", "code", "private", "approval", 0, "restricted"),
+    ("code-r-inherit", "code", "private", "inherit", 0, "restricted"),
+    ("code-r-open", "code", "private", "open", 0, "restricted"),
+    ("code-r-public-inherit", "code", "public", "inherit", 0, "restricted"),
+    ("code-r-public-asks", "code", "public", "inherit", 1, "restricted"),
+    ("code-e-approval", "code", "private", "approval", 0, "standard"),
+    ("code-e-inherit", "code", "private", "inherit", 0, "standard"),
+    ("code-e-open", "code", "private", "open", 0, "standard"),
+    ("code-plain", "code", "private", "open", 0, "standard"),
+    ("mem-public", "memory", "public", "inherit", 0, "standard"),
+]
+_ENTRIES = {"code-e-approval", "code-e-inherit", "code-e-open"}
+
+
+def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stranger(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Its row still reads standard, so the SQL keeps it: listed on `open`, it would
-    offer a join that answers as for an absent name. On `approval` it is listed."""
+    """Browse decides in SQL, before the LIMIT; the join in Python, by
+    `listed_when_restricted` over the resolved rule. For each shape the two agree, and a
+    page as long as the listed rows holds every one of them."""
     import asyncio
+    from types import SimpleNamespace
 
     from server.identity.api.models import NamespaceBrowseInput
     from server.identity.app import namespace as ns_app
-    from tests.unit.ch_fake import RecordingCH
+    from server.identity.store import namespace_guides
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
-    _restricted_entry(monkeypatch)
-    rows = [
-        {
-            "namespace": name,
-            "description": "",
-            "kind": "code",
-            "owner_email": "",
-            "requires_approval": False,
-            "visibility": "private",
-            "join_policy": policy,
-            "created_at": datetime(2026, 1, 1),
-            "member_count": 0,
-        }
-        for name, policy in (("code-open", "open"), ("code-asked", "approval"))
-    ]
-    (
-        RecordingCH()
-        .on("FROM (SELECT * FROM loom.namespaces FINAL)", rows)
-        .on("classification = 'restricted'", [])
-        .on("LIMIT 1 BY namespace", [])
-        .install(monkeypatch, "server.identity.app.namespace")
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    values = ", ".join(
+        f"('o', '{name}', '{kind}', '{vis}', '{policy}', {asks}, '{cls}', 1, now(), now())"
+        for name, kind, vis, policy, asks, cls in _SHAPES
     )
+    ch = LocalCH(
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, visibility, join_policy, "
+        f"requires_approval, classification, active, created_at, updated_at) VALUES {values}",
+    )
+
+    async def _none(*_a: Any) -> set[str]:
+        return set()
+
+    async def _no_guides(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    for target in ("server.core.ch", "server.identity.app.namespace"):
+        monkeypatch.setattr(f"{target}.get_client", lambda: ch)
+    # The repository entries every reader of a classification reads.
+    entries = [SimpleNamespace(org="o", namespace=n, classification="restricted") for n in _ENTRIES]
+    monkeypatch.setattr("server.code.domain.index.repos.config_entries", lambda: entries)
+    monkeypatch.setattr(ns_app, "_restricted_names", _none)
+    monkeypatch.setattr(namespace_guides, "summaries", _no_guides)
     monkeypatch.setattr(ns_app, "resolve_subject", lambda _: None)
-    out = asyncio.run(ns_app.handle_namespace_browse(NamespaceBrowseInput(org="o")))
-    assert [r.namespace for r in out.rows] == ["code-asked"]
+
+    def joinable(name: str, kind: str, vis: str, policy: str, asks: int, cls: str) -> bool:
+        row = {"visibility": vis, "join_policy": policy, "requires_approval": bool(asks)}
+        restricted = cls == "restricted" or name in _ENTRIES
+        return not restricted or jp.listed_when_restricted(kind, jp.effective_join_policy(row))
+
+    listed = sorted(s[0] for s in _SHAPES if joinable(*s))
+    for limit in (100, len(listed)):
+        body = NamespaceBrowseInput(org="o", limit=limit)
+        out = asyncio.run(ns_app.handle_namespace_browse(body))
+        assert sorted(r.namespace for r in out.rows) == listed
 
 
 @pytest.mark.asyncio

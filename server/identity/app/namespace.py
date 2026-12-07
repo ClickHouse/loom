@@ -44,7 +44,6 @@ from server.identity.api.models import (
     _NamespaceEntry,
 )
 from server.identity.app import registration
-from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
@@ -797,6 +796,14 @@ def _guide_shown(
     return row.get("visibility") == "public" or standing[0] == "member"
 
 
+# `join_policy.effective_join_policy` resolving to approval: the word itself, or `inherit` on a
+# row that is not public or asks for approval.
+_APPROVAL_SQL = (
+    "(toString(n.join_policy) = 'approval' OR (toString(n.join_policy) = 'inherit' "
+    "AND NOT (toString(n.visibility) = 'public' AND NOT n.requires_approval)))"
+)
+
+
 async def handle_namespace_browse(
     input: NamespaceBrowseInput,
 ) -> NamespaceBrowseOutput:
@@ -805,9 +812,10 @@ async def handle_namespace_browse(
 
     Discoverable rows are `visibility = public` plus every standard code namespace (a code
     index is joined, not inherited, so it must be findable even where an operator left the
-    row private). A `closed` row is omitted unless `include_closed`; a restricted row is not
-    listed (its existence is part of what is kept), except a restricted repository whose
-    rule is approval, which a person may find and ask for. Each row carries the resolved
+    row private). A `closed` row is omitted unless `include_closed`; a restricted namespace,
+    by its row or a repository by its entry, is not listed (its existence is part of what is
+    kept), except a restricted repository whose rule resolves to approval, which a person
+    may find and ask for. Each row carries the resolved
     join policy and the caller's standing on it, so a client can render Join / Request /
     Pending without a second call. Member counts come from a LEFT JOIN against `namespace_grants
     FINAL`, so an empty namespace shows `0` rather than omitting the row.
@@ -816,11 +824,15 @@ async def handle_namespace_browse(
         "n.org = {org:String}",
         "n.active = true",
         "(toString(n.visibility) = 'public' OR (ifNull(n.kind, 'memory') = 'code'))",
-        # Restricted rows stay out of the directory, except a restricted *repository* whose
-        # rule is approval, so a person can find it and ask — its contents stay behind the
-        # grant.
-        "(toString(n.classification) != 'restricted' "
-        "OR (ifNull(n.kind, 'memory') = 'code' AND toString(n.join_policy) = 'approval'))",
+        # A restricted namespace stays out of the directory, as the join answers a stranger
+        # there, except a restricted *repository* whose rule resolves to approval
+        # (`join_policy.listed_when_restricted`), so a person can find it and ask; its
+        # contents stay behind the grant. A repository's entry can say restricted before an
+        # ingest pass writes it to the row. Decided before the LIMIT, so whether a page fills
+        # does not spell out a row the caller may not see.
+        "((toString(n.classification) != 'restricted' "
+        "AND n.namespace NOT IN {restricted_entries:Array(String)}) "
+        f"OR (ifNull(n.kind, 'memory') = 'code' AND {_APPROVAL_SQL}))",
     ]
 
     # A collection is never joined (its grants open it), so it is not in the directory.
@@ -830,11 +842,13 @@ async def handle_namespace_browse(
         "lim": input.limit,
         "col_prefix": COLLECTION_PREFIX,
     }
+    from server.auth.directory import directory
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
 
     # the restricted names, then each code row is asked for its entry
     with derived_once():
         hidden = await _restricted_names(input.org)
+        params["restricted_entries"] = sorted(directory().restricted_code_namespaces(input.org))
         if input.query:
             match = [
                 "positionCaseInsensitive(n.namespace, {q:String}) > 0",
@@ -892,15 +906,8 @@ async def handle_namespace_browse(
             policy = _jp.effective_join_policy(r)
             if policy == _jp.CLOSED and not input.include_closed:
                 continue
-            kind = str(r.get("kind") or "memory")
-            # A repository's entry can say restricted before an ingest pass writes it to the
-            # row the SQL reads; the join answers a stranger there as an absent name does.
-            if config_classification(
-                input.org, r["namespace"]
-            ) == RESTRICTED and not _jp.listed_when_restricted(kind, policy):
-                continue
             standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
-            is_code = kind == "code"
+            is_code = str(r.get("kind") or "memory") == "code"
             try:  # a label: none until the registry is read and skipped entries are known
                 cfg = repo_for_namespace(input.org, r["namespace"]) if is_code else None
             except RegistryUnread:
@@ -908,7 +915,7 @@ async def handle_namespace_browse(
             guide = guides.get(r["namespace"]) if _guide_shown(r, standing, hidden) else None
             out.append(
                 _BrowseEntry(
-                    kind=kind,
+                    kind=str(r.get("kind") or "memory"),
                     namespace=r["namespace"],
                     description=r["description"],
                     owner_email=r["owner_email"],
