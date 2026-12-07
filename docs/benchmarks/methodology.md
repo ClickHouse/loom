@@ -416,9 +416,10 @@ Harnesses that seed data create throwaway namespaces (`lme-…`, `locomo-…`, `
 
 - registers each before its first write with `traffic_class = "bench"`, `kind = "bench"`
   and `capture_generation_io = True` (default);
-- runs the work inside `erase_on_exit`, which erases every minted name with one purging
-  erasure when the run ends, fails or is interrupted. The body sets `external: false`, so
-  no external backend is touched;
+- runs the work inside `erase_on_exit`, which erases the minted names 50 per purging
+  `erasure.request` when the run ends, fails or is interrupted, so no request waits on a
+  whole run's namespaces. The body sets `external: false`, so no external backend is
+  touched;
 - with `--keep-namespaces`, keeps them for a later re-score (`--namespaces-json`) and
   registers them `kind = "memory"` so the idle collector leaves them.
 
