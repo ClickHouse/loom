@@ -11,7 +11,11 @@ text its writer deleted) and the label check (a key that is `high` in any versio
 
 A read that serves a key under the identity asked sends four statements: the versions,
 the bounds with the heads and the namespace's directory row, the erasure ledger with
-the sizes of the refusal probe, and the probe's digest match.
+the sizes of the refusal probe, and the probe's digest match. That count holds where
+the refusal scope holds no anchor. A deletion of a text longer than
+`server.memory.domain.refusals.ANCHOR` tokens records one, and the digest match of a
+served text longer than that then sends up to two more statements: the anchor lookup,
+and the passage lookup when an anchor hits.
 
 A read of the past writes nothing: no touch, no recall count, no usage event.
 """
