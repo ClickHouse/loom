@@ -305,6 +305,18 @@ class Successor(NamedTuple):
         return (self.subject, self.relation, self.object)
 
 
+class RowLink(NamedTuple):
+    """A link to write for a triple a row holds with none at its current value: the
+    row's id, the hash of that value, its writer, and whether the triple plane wrote
+    the link for the row (`inferred`) or its extractor stated the triple."""
+
+    memory_id: str
+    content_sha256: str
+    user_id: str
+    triple: Triple
+    inferred: bool
+
+
 @dataclass(frozen=True)
 class FollowPlan:
     # (subject, relation, object) of the open triples to close
@@ -317,6 +329,8 @@ class FollowPlan:
     # When each triple a loser's row linked stopped holding there, open or not: the
     # latest `loser_valid_to` of the losers linking it.
     ends: dict[Triple, datetime | None] = field(default_factory=dict)
+    # The row links written with the plan: a winner's to each triple it keeps.
+    links: list[RowLink] = field(default_factory=list)
 
 
 def _later(a: Any, b: Any) -> Any:
@@ -599,6 +613,15 @@ def _winner_attests(pair: RowSupersession, triple: Triple) -> bool:
     return _attests(pair.winner_words, pair.winner_triples, pair.winner_inferred, triple)
 
 
+def _kept_link(pair: RowSupersession, triple: Triple) -> list[RowLink]:
+    """The link saying the pair's winner holds `triple` at its current value, as the
+    follow links a successor: none when the winner's extractor stated it for that
+    value (it is linked already), or when no live row ends the winner's chain."""
+    if not pair.winner_id or not pair.winner_sha256 or triple in pair.winner_triples:
+        return []
+    return [RowLink(pair.winner_id, pair.winner_sha256, pair.winner_user_id, triple, True)]
+
+
 def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]) -> FollowPlan:
     """Which open triples each superseded row attests and its successor does
     not, and which successor triples the substituted span yields.
@@ -612,7 +635,8 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
     closed triple's object or subject — the relation name and direction are the
     predecessor's. A successor already open is
     listed too, for the winner's links to it; the writer does not write it again.
-    Facet edges are the agent's, not a row's: no retirement closes them."""
+    A triple the loser attests or links and the winner keeps is linked to the winner
+    (`links`). No retirement closes a facet edge."""
     have_open = {
         (str(t.get("subject", "")), str(t.get("relation", "")), str(t.get("object", "")))
         for t in open_triples
@@ -623,6 +647,7 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
     seen_close: set[Triple] = set()
     closed_at: dict[Triple, Any] = {}
     seen_insert: set[tuple[Triple, str, str]] = set()
+    links: list[RowLink] = []
     for pair in pairs:
         spans = substituted_spans(pair.loser_text, pair.winner_text)
         for t in open_triples:
@@ -636,9 +661,11 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
             if not _loser_attests(pair, (s, r, o)):
                 continue
             if _winner_attests(pair, (s, r, o)):
+                links += _kept_link(pair, (s, r, o))
                 continue  # the successor still attests it
             if _still_says(pair, (s, r, o)):
                 kept.add((s, r, o))
+                links += _kept_link(pair, (s, r, o))
                 continue
             if (s, r, o) not in seen_close:
                 seen_close.add((s, r, o))
@@ -678,22 +705,39 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
             )
     closes = [t for t in closes if t not in kept]
     closed_at = {t: at for t, at in closed_at.items() if t not in kept}
+    ends = _linked_ends(pairs, kept, links)
+    return FollowPlan(
+        closes=closes,
+        inserts=inserts,
+        closed_at=closed_at,
+        kept=kept,
+        ends=ends,
+        links=sorted(set(links)),
+    )
+
+
+def _linked_ends(
+    pairs: list[RowSupersession], kept: set[Triple], links: list[RowLink]
+) -> dict[Triple, datetime | None]:
+    """When each triple a loser's row linked stopped holding there (`FollowPlan.ends`).
+    One not open ("until December") the winner still says is added to `kept`, and its
+    winner link to `links`."""
     ends: dict[Triple, datetime | None] = {}
     for pair in pairs:
         for linked in pair.loser_triples | pair.loser_inferred:
             end = pair.loser_valid_to
             ends[linked] = _later(ends[linked], end) if linked in ends else end
-            # One not open ("until December") the winner still says is kept as well.
             if _winner_attests(pair, linked) or _still_says(pair, linked):
                 kept.add(linked)
-    return FollowPlan(closes=closes, inserts=inserts, closed_at=closed_at, kept=kept, ends=ends)
+                links += _kept_link(pair, linked)
+    return ends
 
 
 def merge_plans(plans: list[FollowPlan], kept: frozenset[Triple] = frozenset()) -> FollowPlan:
     """One plan for several: a triple any of them keeps, `kept` names (a live row
     outside the follow still states it), or writes as a live row's successor, is
-    not closed; one several close ends at the latest date; and each successor is
-    listed once per winner key and row."""
+    not closed; one several close ends at the latest date; and each successor and
+    each link is listed once."""
     all_kept = set(kept) | {t for p in plans for t in p.kept}
     never_closed = all_kept | {s.triple for p in plans for s in p.inserts}
     closes: list[Triple] = []
@@ -716,7 +760,14 @@ def merge_plans(plans: list[FollowPlan], kept: frozenset[Triple] = frozenset()) 
             if (ins.triple, ins.memory_key, ins.memory_id) not in written:
                 written.add((ins.triple, ins.memory_key, ins.memory_id))
                 inserts.append(ins)
-    return FollowPlan(closes=closes, inserts=inserts, closed_at=closed_at, kept=all_kept, ends=ends)
+    return FollowPlan(
+        closes=closes,
+        inserts=inserts,
+        closed_at=closed_at,
+        kept=all_kept,
+        ends=ends,
+        links=sorted({link for p in plans for link in p.links}),
+    )
 
 
 def edge_ends(

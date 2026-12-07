@@ -1939,6 +1939,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_redact_decision_records.py` checks the purge and the replay
      of a recorded redaction; the mixed-version gate does not check this rule.
 
+113. **Row links at a row's current value** (`loom.entity_triple_rows`; no migration):
+     N links a triple a revision carries, a triple a follow keeps for its winner and a
+     facet edge to the row that holds it, at the row's current value. N-1 writes none
+     of the three: a row it revises, or a winner it follows to, holds such a triple
+     only through the link at the value it was revised from or through its text, which
+     is how both builds judge it, so both leave the same triples open. N-1 reads a
+     facet link as the link of a stated triple: when it revises a row that N linked to
+     a facet edge, it closes that edge unless another row links it at its current
+     value, and the edge opens again with the next write that names the facet. N never
+     closes a facet edge. After a rollback the links N wrote stay, and N-1 reads them
+     the same way. `tests/integration/test_graph_links_at_current_value.py` checks the
+     links N writes; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

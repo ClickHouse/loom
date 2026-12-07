@@ -1,5 +1,5 @@
-"""The triple writer links each triple a row's value stated to that row, and no
-facet edge, which is the agent's and shared by every row that names it."""
+"""The triple writer links each triple a row's value stated to that row, and each
+facet edge to every row that names it."""
 
 from __future__ import annotations
 
@@ -31,7 +31,8 @@ class _CH:
         return []
 
 
-async def test_a_row_links_its_stated_triples_and_no_facet() -> None:
+async def test_a_row_links_its_stated_triples_and_its_facets() -> None:
+    # Fails when a facet edge is written with no link to the row that names it.
     value = "My favourite city is Paris"
     write = MemoryBulkSetInput(
         org="o",
@@ -52,8 +53,12 @@ async def test_a_row_links_its_stated_triples_and_no_facet() -> None:
     triples = {(t["subject"], t["object"]) for t in ch.inserts["loom.entity_triples"]}
     assert ("bot", "travel") in triples  # the facet edge is written
     links = ch.inserts["loom.entity_triple_rows"]
-    assert [(r["memory_id"], r["subject"], r["object"]) for r in links] == [("m1", "user", "paris")]
-    assert links[0]["content_sha256"] == sha256_value(value)
+    assert [(r["memory_id"], r["subject"], r["relation"], r["object"]) for r in links] == [
+        ("m1", "user", "favourit_city", "paris"),
+        ("m1", "bot", "about", "travel"),
+    ]
+    assert {r["content_sha256"] for r in links} == {sha256_value(value)}
+    assert not any(r["inferred"] for r in links)
 
 
 async def test_an_entry_that_wrote_no_row_links_nothing() -> None:
@@ -455,6 +460,100 @@ async def test_a_follow_plans_successors_are_waited_inserts_on_the_batched_bound
         "loom.entity_triple_rows": expected,
         "loom.entity_triples": expected,
     }
+
+
+async def test_a_follow_plans_links_go_in_with_its_successors() -> None:
+    # Fails when the link of a kept triple is dropped, or written by an insert of its own.
+    from types import SimpleNamespace
+
+    from server.memory.app.triple_projections import write_follow_plan
+    from server.memory.domain import triples_follow_rows as tfr
+
+    london = ("user", "work_in", "london")
+    successor = tfr.Successor(
+        "user", "live_in", "rome", "home", None, 1.0, "extracted", "w", "h", "u"
+    )
+    plan = tfr.FollowPlan(
+        closes=[], inserts=[successor], links=[tfr.RowLink("w", "h", "u", london, True)]
+    )
+
+    class _Counting(_CH):
+        calls: list[str] = []
+
+        async def insert(
+            self, table: str, rows: list[dict[str, Any]], settings: Any = None
+        ) -> None:
+            self.calls.append(table)
+            await super().insert(table, rows, settings)
+
+    ch = _Counting()
+    await write_follow_plan(SimpleNamespace(org="o", namespace="ns"), plan, ch=ch)
+    assert ch.calls.count("loom.entity_triple_rows") == 1
+    assert ch.inserts["loom.entity_triple_rows"] == [
+        {
+            "org": "o",
+            "namespace": "ns",
+            "memory_id": "w",
+            "user_id": "u",
+            "content_sha256": "h",
+            "subject": s,
+            "relation": r,
+            "object": o,
+            "inferred": True,
+        }
+        for s, r, o in [("user", "live_in", "rome"), london]
+    ]
+
+
+async def test_a_plan_that_keeps_nothing_and_writes_no_successor_inserts_no_link() -> None:
+    # Fails when a follow with nothing to link issues an insert.
+    from types import SimpleNamespace
+
+    from server.memory.app.triple_projections import write_follow_plan
+    from server.memory.domain import triples_follow_rows as tfr
+
+    ch = _CH()
+    plan = tfr.FollowPlan(closes=[], inserts=[])
+    await write_follow_plan(SimpleNamespace(org="o", namespace="ns"), plan, ch=ch)
+    assert ch.inserts == {}
+
+
+def test_a_carried_link_copies_the_link_it_carries_at_the_rows_current_value() -> None:
+    # Fails when a carried link takes another writer or kind than the link it carries,
+    # when a triple the value does not carry is linked, or when a triple the row links
+    # at its current value already is linked again.
+    from server.memory.app.graph_holders import _carried_links
+    from server.memory.domain import triples_follow_rows as tfr
+
+    london, acme, rome = (
+        ("user", "live_in", "london"),
+        ("user", "work_at", "acme"),
+        ("user", "saw", "rome"),
+    )
+
+    def link(triple: tuple, sha: str, inferred: bool = False) -> dict[str, Any]:
+        s, r, o = triple
+        return {
+            "id": "m1",
+            "current": "new",
+            "sha": sha,
+            "user_id": "u1",
+            "inferred": inferred,
+            "subject": s,
+            "relation": r,
+            "object": o,
+        }
+
+    found = [
+        link(london, "old", inferred=True),
+        link(london, "older", inferred=True),
+        link(acme, "old"),
+        link(acme, "new"),
+        link(rome, "old"),
+    ]
+    holds = {"m1": frozenset({london, acme})}
+    assert _carried_links(found, holds) == [tfr.RowLink("m1", "new", "u1", london, True)]
+    assert _carried_links(found, {}) == []
 
 
 async def test_an_undo_refused_on_the_fly_writes_nothing_and_is_recorded(monkeypatch) -> None:

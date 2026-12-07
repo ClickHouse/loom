@@ -627,15 +627,21 @@ revision while the new value says the fact in the same words, and is kept until 
 is erased. A successor then goes through the
 interval repair, as a write of it does: an older value of its single-valued relation
 that another live row still states closes when the newer successor starts (see Which
-value is newer).
+value is newer). A triple the follow keeps for the winner (one the winner attests
+without having stated it for its current value, or says in a clause the update left
+unchanged) is linked to the winner the same way, at the winner's current value and in
+the insert that writes the successors' links; a follow that keeps nothing and writes no
+successor inserts no link.
 
 A write follows up to 1,024 pairs itself and records the rest, or all of them if the
 follow fails, for `projection_repair` to follow; a replay dates an undated winner by its
 last write. Other same-key retirements (a `newest_wins` policy, a point write's
 supersession) are not followed: their losers' triples stay open, a known gap.
 
-A facet edge (the agent's file, concept or topic) is no row's: it is never linked, and
-no retirement closes it.
+A facet edge (the agent's file, concept or topic) is held by the rows that name it:
+the write links it to each of them at that row's value, in the insert that writes the
+row's other triple links. No revision or retirement closes a facet edge: the reads
+that decide a close leave out a triple stored only as a facet.
 
 A triple another live row's links still state stays open, unless a newer successor's
 repair closes it (above). A row whose current value has no link its extractor stated
@@ -696,6 +702,11 @@ was written or stated for (`carried`):
 - **When in doubt it closes:** words alone cannot tell detail from a retraction ("...,
   until May", "... Just kidding."). A closed triple comes back with the next write that
   states it; a wrongly open one never leaves.
+- **Linked at the new value:** a triple the revision's reconcile judges carried gets a
+  link at the row's current hash, with the writer and the kind (`inferred` or stated)
+  of the link it carries. The reconcile writes it where it judges the carry, before
+  any close; its replay from the failure ledger writes the same rows. A revision that carries nothing inserts no link. A restore
+  writes the same link for a triple it states again.
 - **What the extractor stated for the new value:** a single-valued relation (the
   namespace's declared cardinality first) holding another object gainsays the successor;
   another relation to the same object ("works in London") is another fact and does not.
@@ -751,6 +762,16 @@ not deleted, not expired, its `valid_to` not passed, and not `high`; a proposal 
 live, so its `relations` are never graphed. The follow's live end, the check for a live
 row still stating a fact, a revision, an Undo and a replay all read it; a point write
 checks the same rule on the row it just wrote.
+
+A row link (`loom.entity_triple_rows`) says that one value of one row states one triple:
+it names the org, the namespace, the row, the row's writer, the hash of the value and the
+triple. A triple a live row holds has a link at the row's current value: the write that
+states it, the revision that carries it, the follow that keeps it for a winner and the
+restore that states it again each write one. Links are only added: one at a value the row
+was revised from stays, and the row's erasure deletes them all. A value written without
+such a link (by a build one release behind, which links only what a write states) is
+judged by the link at the value it was revised from, as under Revisions
+([rolling upgrades](rolling-upgrades.md), rule 113).
 
 `loom.derived_facts` is retracted by the read under the same rule. The search's aggregate
 (`fetch_derived_aggregate`) keeps an operand only while the row at its

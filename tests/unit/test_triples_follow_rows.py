@@ -458,6 +458,69 @@ def test_an_inferred_link_adds_to_what_a_row_is_read_by() -> None:
     assert sorted(tfr.plan_follow(_open(london, acme), [pair]).closes) == sorted([acme, london])
 
 
+def test_the_plan_names_the_winner_link_for_each_kept_triple() -> None:
+    # Fails when a triple the follow keeps for the winner gets no link at the winner's
+    # value: kept by a clause the update left unchanged, by the winner's text, and one
+    # no longer open that the loser linked.
+    work, near, until = (
+        ("user", "work_in", "london"),
+        ("alice", "near", "acme"),
+        ("user", "rent_in", "york"),
+    )
+    pair = tfr.RowSupersession(
+        loser_text="I live in London and work in London. Alice is near Acme. I rent in York",
+        winner_text="I live in Rome and work in London. Alice is near Acme. I rent in York",
+        winner_id="w",
+        winner_sha256="h",
+        winner_user_id="u",
+        loser_triples=frozenset({("user", "live_in", "london"), work, near, until}),
+    )
+    plan = tfr.plan_follow(_open(("user", "live_in", "london"), work, near), [pair])
+    assert plan.closes == [("user", "live_in", "london")]
+    assert plan.links == sorted(tfr.RowLink("w", "h", "u", t, True) for t in (work, near, until))
+    assert {link.triple for link in plan.links} <= plan.kept | {near}
+
+
+def test_the_plan_links_nothing_the_winner_stated_or_that_no_live_row_holds() -> None:
+    # Fails when the winner's own stated triple is linked a second time as inferred, or
+    # a link is planned for a chain with no live end.
+    work = ("user", "work_in", "london")
+    stated = tfr.RowSupersession(
+        loser_text="I live in London and work in London",
+        winner_text="I live in Rome and work in London",
+        winner_id="w",
+        winner_sha256="h",
+        loser_triples=frozenset({work}),
+        winner_triples=frozenset({work}),
+    )
+    assert tfr.plan_follow(_open(work), [stated]).links == []
+    ended = tfr.RowSupersession(
+        loser_text="I live in London and work in London",
+        winner_text="",
+        loser_triples=frozenset({work}),
+    )
+    assert tfr.plan_follow(_open(work), [ended]).links == []
+
+
+def test_a_follow_that_keeps_nothing_plans_no_link() -> None:
+    lives = ("user", "live_in", "paris")
+    pair = tfr.RowSupersession(
+        loser_text="I live in Paris",
+        winner_text="I live in London",
+        winner_id="w",
+        winner_sha256="h",
+        loser_triples=frozenset({lives}),
+    )
+    plan = tfr.plan_follow(_open(lives), [pair])
+    assert plan.closes == [lives] and plan.links == []
+
+
+def test_merged_plans_list_each_link_once() -> None:
+    link = tfr.RowLink("w", "h", "u", ("user", "work_in", "london"), True)
+    plans = [tfr.FollowPlan(closes=[], inserts=[], links=[link]) for _ in range(2)]
+    assert tfr.merge_plans(plans).links == [link]
+
+
 def test_no_retirement_closes_a_facet_edge() -> None:
     facet = {"subject": "bot", "relation": "about", "object": "paris", "provenance": "facet"}
     pair = tfr.RowSupersession(loser_text="bot notes on paris", winner_text="bot notes on rome")
