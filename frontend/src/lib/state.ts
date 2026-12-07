@@ -429,9 +429,11 @@ export interface AppState {
    *  boot. null = not fetched / the fetch failed, which the role helpers
    * treat as "unknown", not "no access". */
   myNamespaces: MyNamespaceEntry[] | null;
-  /** Namespaces a platform admin reached by link or saved pick though no claim or grant names them, as
-   *  token rows with the kind `namespace.get` gave: merged into `myNamespaces` where its rows
-   *  do not name them, and dropped with it when whoami loses platform_admin. */
+  /** Namespaces a platform admin reached by link or saved pick that no claim or grant names
+   *  (`server/auth/authz.py`'s platform reach). list_mine has no row for them, and every view
+   *  and the picker read a namespace's kind from its row, so each is a token row with the kind
+   *  `namespace.get` gave: merged into `myNamespaces` where its rows do not name them, and
+   *  dropped with it when whoami loses platform_admin. */
   reachedNamespaces: MyNamespaceEntry[];
   /** The namespace a link named that the account cannot read. The page says so, over the
    *  namespace a visit without the link opens, until a navigation or a pick leaves it. */

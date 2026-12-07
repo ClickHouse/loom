@@ -1230,8 +1230,9 @@ routes serve the dashboard; they are not an integration surface.
   namespace on their next call; a list token saves where its mint recorded
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never
   saved.
-- A token whose namespaces claim is `*` reads namespaces the picker does not list; a link
-  to one of those opens the page that says the account has no access.
+- Without the platform admin role, a token whose namespaces claim is `*` reads namespaces
+  the picker does not list; a link to one of those opens the page that says the account
+  has no access. A platform admin's link reads `namespace.get` first (above).
 - The rail's links carry no namespace: one opened in a new tab shows the saved pick.
 - Admin badges poll only for a confirmed admin of a memory namespace; a code or tracker
   namespace has no conflicts or budget to count.

@@ -630,7 +630,8 @@ describe("a link's namespace", () => {
 
   it("opens a platform admin's link to a namespace it holds nothing on, reading it there", async () => {
     window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
-    serve(MINE, ["PLATFORM_ADMIN"], {
+    const listed: unknown[] = [...MINE];
+    serve(listed, ["PLATFORM_ADMIN"], {
       "group-b-shared": { found: true, active: true, kind: "memory", visibility: "private" },
     });
     render(<App />);
@@ -640,15 +641,22 @@ describe("a link's namespace", () => {
     // A later membership read keeps its row, and the picker lists it.
     useStore.getState().setMyNamespaces(MINE as MyNamespaceEntry[]);
     expect(useStore.getState().myNamespaces?.find((m) => m.namespace === "group-b-shared")?.kind).toBe("memory");
+    // The picker's own read keeps it too: that read alone names joined-later.
+    listed.push({ ...MINE[0], namespace: "joined-later", role: "writer" });
+    invalidateShared();
     fireEvent.click(screen.getByRole("button", { name: "Namespace: group-b-shared" }));
-    await until(() => document.querySelector('[data-nav="ns:group-b-shared"]') !== null);
+    await until(() => document.querySelector('[data-nav="ns:joined-later"]') !== null);
+    expect(document.querySelector('[data-nav="ns:group-b-shared"]')).not.toBeNull();
     // A second boot's row (StrictMode's) adds nothing.
     const [row] = useStore.getState().reachedNamespaces;
     useStore.getState().addReachedNamespace({ ...row });
     expect(useStore.getState().reachedNamespaces).toEqual([row]);
     expect(useStore.getState().myNamespaces?.filter((m) => m.namespace === "group-b-shared")).toHaveLength(1);
-    // A whoami without the role drops the row at once, with no membership read.
+    // A whoami that keeps the role keeps the row; one without it drops the row at once,
+    // with no membership read.
     const w = useStore.getState().whoami;
+    if (w) useStore.getState().setWhoami({ ...w });
+    expect(useStore.getState().reachedNamespaces).toEqual([row]);
     if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"] });
     expect(useStore.getState()).toMatchObject({ myNamespaces: MINE, reachedNamespaces: [] });
   });

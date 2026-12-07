@@ -166,11 +166,8 @@ const MemoryScopeMissing = lazy(() =>
   import("./components/MemoryScopeMissing").then((m) => ({ default: m.MemoryScopeMissing })),
 );
 
-/** A platform admin reaches namespaces no claim or grant names (`server/auth/authz.py`'s
- *  platform reach), and list_mine has no row for them, though every view and the picker
- *  read a namespace's kind from its row. namespace.get says whether `namespace` is live and
- *  its kind, kept as a token row, as the picker keeps a claim's. Null when it is not found,
- *  deleted or refused; any other failure rejects. */
+/** namespace.get's answer for `namespace` as a token row (`reachedNamespaces` in the store);
+ *  null when not found, deleted or refused (403/404); any other failure rejects. */
 async function platformReachRow(org: string, namespace: string): Promise<MyNamespaceEntry | null> {
   try {
     const info = await getNamespace({ org, namespace });
@@ -497,10 +494,8 @@ export default function App() {
         // says its access could not be checked.
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
-        // A platform admin's link that no claim or active grant opens (a pending request's
-        // too) opens when namespace.get finds it live, as a token row with its kind. So does
-        // the saved pick (one made from such a row) the page falls back to when there is no
-        // link or the link stays denied.
+        // A platform admin's link no claim or active grant opens (a pending request's too)
+        // reads namespace.get first; so does the saved pick behind no link or a denied one.
         if (known && hasPlatformAdminClaim(w)) {
           const reachRow = async (ns: string) => {
             const row = await platformReachRow(effectiveOrg, ns);
