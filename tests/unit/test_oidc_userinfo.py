@@ -171,6 +171,18 @@ async def test_userinfo_never_replaces_what_the_id_token_asserts(monkeypatch) ->
     assert claims["groups"] == ["admins"]
 
 
+async def test_userinfo_never_replaces_the_id_tokens_own_groups(monkeypatch) -> None:
+    # Okta's org server: the ID token lists the groups, UserInfo is read for email_verified.
+    _userinfo(
+        monkeypatch,
+        _answer(sub="u1", email="ada@example.com", email_verified=True, groups=["admins"]),
+    )
+    claims = await oidc.with_userinfo({**_THIN, "groups": ["staff"]}, "at-1")
+    assert oidc.verified_email(claims) == "ada@example.com"
+    assert claims["groups"] == ["staff"]
+    assert not oidc.in_platform_admin_group(claims)
+
+
 async def test_an_id_token_that_says_unverified_stays_unverified(monkeypatch) -> None:
     seen = _userinfo(
         monkeypatch, _answer(sub="u1", email="ada@example.com", email_verified=True, groups=[])
@@ -291,12 +303,40 @@ async def test_a_userinfo_outage_at_sign_in_answers_unavailable_and_revokes(monk
 async def test_a_userinfo_outage_at_sign_in_costs_only_the_group_of_a_verified_email(
     monkeypatch,
 ) -> None:
-    # Read only for the group: the person signs in without the role, as before the read.
+    # Read only for the group: the person signs in on the ID token's own claims, as a member.
+    pending = {"kind": "dashboard", "nonce": "n", "code_verifier": "v", "state": "s"}
     _userinfo(monkeypatch, lambda request: httpx.Response(503))
-    verified = {**_THIN, "email_verified": True}
-    claims = await oauth._with_userinfo_at_sign_in(dict(verified), "at-1")
-    assert oidc.verified_email(claims) == "ada@example.com"
-    assert not oidc.in_platform_admin_group(claims)
+
+    async def exchange(**_k: Any) -> dict[str, str]:
+        return {"id_token": "t", "access_token": "at-1", "token_type": "Bearer"}
+
+    async def verified(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {**_THIN, "email_verified": True}
+
+    async def account(_email: str, *_a: Any) -> login.Identity:
+        return ("ada", "acme", ["ada"], ["writer"])
+
+    class _Req:
+        client = None
+        query_params = {"code": "c", "state": "s"}
+        cookies = {
+            oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": int(time.time()) + 600})
+        }
+
+    counted = AsyncMock()
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(oidc, "exchange_code", exchange)
+    monkeypatch.setattr(oidc, "verify_id_token", verified)
+    monkeypatch.setattr(oauth, "_account_for", account)
+    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
+    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
+    monkeypatch.setattr(oauth.Attempts, "record", counted)  # frozen: patched on the class
+    resp = await oauth.oidc_callback(_Req())  # type: ignore[arg-type]
+    assert resp.status_code == 302
+    token = verify_token(resp.headers["location"].split("#token=")[1])
+    assert [r.name.lower() for r in token.roles] == ["writer"]
+    counted.assert_not_awaited()
 
 
 async def test_a_userinfo_outage_at_refresh_retries_rather_than_ending_the_role(

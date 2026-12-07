@@ -670,8 +670,9 @@ _exchanging: set[str] = set()
 async def _with_userinfo_at_sign_in(claims: dict[str, Any], access_token: str) -> dict[str, Any]:
     """`claims` completed from UserInfo for a sign-in. An ID token with its own
     `email_verified` reads UserInfo only for the group, so UserInfo being away costs only
-    the group: the person signs in without the platform-admin role, as before UserInfo was
-    read. Away while `email_verified` is missing raises, and the sign-in starts again."""
+    the group: the person signs in on the ID token's own claims, without the
+    platform-admin role. Away while `email_verified` is missing raises, and the sign-in
+    starts again."""
     from server.auth import oidc
 
     try:
@@ -687,11 +688,11 @@ async def _exchange_at_idp(
     request: Request, code: str, pending: dict[str, Any], address: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The IdP's tokens and verified id_token claims for `code`, completed from
-    its UserInfo endpoint (`oidc.with_userinfo`). A code it refuses raises
+    its UserInfo endpoint (`_with_userinfo_at_sign_in`). A code it refuses raises
     _StartAgain and counts against `address`; a fault on its side (its outage,
-    a rejected client secret) answers 502 and counts not. Its discovery, keys
-    or UserInfo away once the code is spent raise _Spent: a reload cannot
-    finish."""
+    a rejected client secret) answers 502 and counts not. Its discovery or keys
+    away once the code is spent, or its UserInfo away for an ID token without
+    `email_verified`, raise _Spent: a reload cannot finish."""
     from server.auth import oidc
 
     try:

@@ -202,8 +202,8 @@ and when.
 With the group set, sign-in asks for the `groups` scope where the provider's
 discovery document lists it (Okta's org authorization server needs it). With
 a custom authorization server, which lists no `groups` scope, define the
-groups claim on that server for any scope, in the ID token or in UserInfo,
-where Loom reads it. Each refresh, at most one access-token lifetime apart
+groups claim on that server for any scope, in the ID token or in UserInfo:
+Loom reads it from either. Each refresh, at most one access-token lifetime apart
 (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default), reads the ID
 token the provider issues with it, completed from its UserInfo endpoint as at
 sign-in: the role lasts while those claims list the group. A refresh that
@@ -1016,16 +1016,19 @@ The same settings work with any OIDC provider that serves discovery at
 `<issuer>/.well-known/openid-configuration`:
 
 - **Microsoft Entra ID:** `LOOM_OIDC_ISSUER=https://login.microsoftonline.com/<tenant>/v2.0`.
-  Its ID tokens often carry no `email_verified`, and Loom refuses those.
-  Use a provider configuration that asserts it. For a platform-admin group,
+  Its ID tokens often carry no `email_verified`; Loom then reads its UserInfo
+  endpoint and refuses the sign-in unless that asserts it. Use a provider
+  configuration that asserts it. For a platform-admin group,
   add a groups claim to the ID token (**Token configuration → Add groups
   claim**) with **Groups assigned to the application**, since a member of more
   than 200 groups otherwise gets no `groups` claim. It lists group object
   IDs: set `LOOM_OIDC_PLATFORM_ADMIN_GROUP` to the group's object ID.
 - **Google:** `LOOM_OIDC_ISSUER=https://accounts.google.com`. Google issues no
   refresh token to Loom, so a session lasts one access token
-  (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default). Its ID tokens
-  carry no `groups` claim, so no group confers `platform_admin`.
+  (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default). Neither its ID
+  tokens nor its UserInfo carry a `groups` claim, so no group confers
+  `platform_admin`: leave the group unset, or each sign-in reads UserInfo for a
+  group it never finds.
 - **Keycloak:** `LOOM_OIDC_ISSUER=https://<host>/realms/<realm>`. For a
   platform-admin group, add a **Group Membership** mapper to the client with
   claim name `groups` and **Add to ID token** on. Keep **Full group path** on
