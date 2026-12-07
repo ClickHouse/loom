@@ -209,6 +209,9 @@ func ambiguousNetwork(err error) bool {
 	}
 	return errors.Is(err, errBodyReplaySuppressed) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		// A body written to a connection the transport already closed: over TLS, tls.Conn
+		// returns this bare, with no OpError around it.
+		errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum) || errors.As(err, &corrupt) ||
 		errors.As(err, &network) && network.Timeout() ||
 		errors.As(err, &socket) && (socket.Op == "read" || socket.Op == "write") ||
