@@ -1325,9 +1325,9 @@ def test_a_long_report_places_a_constant_and_a_macro_but_no_struct_and_no_constr
     ]
 
 
-def _cpp(sources: dict[str, str]) -> _Defined:
-    """The leg's reads over the symbols the C++ parser writes for `sources`, by path,
-    and the TypeScript parser for a `.ts` file."""
+def _parsed(sources: dict[str, str]) -> _Defined:
+    """The leg's reads over the symbols the parser writes for `sources`, by path: the
+    TypeScript parser for a `.ts` file, the C++ parser for any other."""
     symbols = [
         (path, symbol)
         for path, text in sources.items()
@@ -1347,7 +1347,7 @@ def _cpp(sources: dict[str, str]) -> _Defined:
 def test_a_long_report_places_no_constructor_of_a_class_template() -> None:
     # a member defined outside its class template keeps the template argument list in
     # its owner, and one of a partial specialisation a nested list
-    repo = _cpp(
+    repo = _parsed(
         {
             "src/Quota.h": "#include <vector>\nnamespace DB {\n"
             "template <typename T> struct Quota { Quota(); int limit(); };\n"
@@ -1366,7 +1366,7 @@ def test_a_long_report_places_no_constructor_of_a_class_template() -> None:
         "DB::Quota<std::vector<T>>::Quota",
     ]
     # a class nested in a specialisation has the argument list in its own qualified name
-    nested = _cpp(
+    nested = _parsed(
         {
             "src/Outer.h": "template <typename T> struct Outer;\ntemplate <> struct Outer<int> {\n"
             "  struct Inner {\n    Inner() {}\n    int get() { return 1; }\n  };\n};\n"
@@ -1379,7 +1379,7 @@ def test_a_long_report_places_no_constructor_of_a_class_template() -> None:
 def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> None:
     # the file opens the namespace of the class, so the owner of each member is the
     # class without it
-    repo = _cpp(
+    repo = _parsed(
         {
             "src/Quota.h": "namespace DB { class Quota { public: Quota(int); int limit(); }; }\n",
             "src/Quota.cpp": '#include "Quota.h"\nusing namespace DB;\n'
@@ -1400,9 +1400,11 @@ def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> 
         "Quota",
         "pkg.Quota::Quota",
     ]
-    # an interface named after its root-level file is spelled as a constructor and is
-    # no function
-    typed = _cpp(
+
+
+def test_a_long_report_places_an_interface_named_after_its_file() -> None:
+    # it is spelled as a constructor of the struct and is no function
+    typed = _parsed(
         {
             "src/Quota.h": "namespace DB { struct Quota {}; }\n",
             "Quota.ts": "export interface Quota {\n  limit: number;\n  window: number;\n}\n",
