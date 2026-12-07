@@ -252,16 +252,16 @@ any other. Any other address gets no email: Loom knows no one there, and the inv
 passes the link on.
 
 A namespace's admins whose accounts have an email are told of a new `namespace.join`
-request there, or a member's request for a higher role, with a link to that page. The
-email goes after the grant's claim. `namespaces.login_emails` finds the account an
-admin's grant names, by handle or by a verified email, and each mailbox, as the limits
-below fold an address, gets one email. The same request again, or one made with no token,
-tells no one. At most four mailboxes are asked, the first in address order (one past its
-limit is not replaced by the next), one per mail thread, so no send queues behind another
-of the request and one request spends a bounded share of the org's hourly mail; any other
-admin sees the request in the dashboard. A request that reads the mail limits answers
-once its emails are sent or past `smtp_timeout_seconds`, held to a `mail` budget of 3,000
-ms.
+request there, or a member's request for a higher role, with a link to the page that
+shows the namespace. The email is sent once the grant's claim is released.
+`namespaces.login_emails` finds the account an admin's grant names, by handle or by a
+verified email, and each mailbox, as the limits below fold an address, gets one email.
+The same request again, or one made with no token, tells no one. At most four mailboxes
+are asked, the first in address order (one past its limit is not replaced by the next),
+one per mail thread, so no send queues behind another of the request and one request
+spends a bounded share of the org's hourly mail; any other admin sees the request in the
+dashboard. A request that reads the mail limits answers once its emails are sent or past
+`smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms.
 
 A password account's address is whatever its sign-up typed, unchecked: where sign-up is
 open, anyone can make an outside address count by signing up under it, and the limits

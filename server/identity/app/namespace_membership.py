@@ -37,13 +37,15 @@ from server.operations.base import grant_rank
 async def handle_namespace_join(
     input: NamespaceJoinInput,
 ) -> NamespaceJoinOutput:
-    """Self-grant a role on a namespace.
+    """Self-grant a role on a namespace, or ask its admins for it.
 
-    `viewer` on a namespace whose rule resolves to `open`
-    (`join_policy.effective_join_policy`) is active at once; any other self-join
-    lands `pending`, with no access until an admin approves, and a `closed`
-    namespace, a collection and a repository `writer` join are refused. A new
-    request emails the namespace's admins (`invites.tell_admins`).
+    Under the namespace's resolved rule (`join_policy.join_gate`), `viewer` on an open
+    namespace is active at once and any other join waits for an admin: a caller holding
+    no grant has no access meanwhile, and a member keeps the role they hold. A closed
+    namespace refuses the join; to a caller holding no grant it answers as an absent name
+    does, as a restricted one does unless it is a repository that takes requests. A
+    collection and a repository `writer` join are refused. A new request emails the
+    namespace's admins (`invites.tell_admins`).
     Idempotent: re-joining at or below the current role is a no-op.
     """
     from server.core.errors import ValidationError
