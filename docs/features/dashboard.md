@@ -1015,12 +1015,15 @@ The dialog holds the acts the report's state allows. An admin presses **Take** o
 **Link a related report** takes the other report's id and adds it to the links the report
 holds. Below admin these stay in view, unavailable, with the role they need. The
 person who filed a report that waits for evidence presses **Add evidence** and gives a run
-id; an admin who filed it may give a knowledge gap's id instead. After each act the
-dialog and the list read again. A report someone else changed meanwhile is read again and
-shown, with "This report changed elsewhere. Check it and try again.", and nothing is
-written over it; any other refusal is the server's words under the form, which keeps what
-was typed. Resolving a report is done
-[without the dashboard](../guides/without-the-dashboard.md#work-the-report-queue).
+id, with or without its `run:` prefix; an admin who filed it may give a knowledge gap's id
+instead. After each act the dialog and the list read again. A report someone else changed
+meanwhile is read again and shown, with "This report changed elsewhere. Check it and try
+again.", and nothing is written over it. Any other refusal is one alert under the form
+that names the act and gives the server's words, and the form keeps what was typed while
+the report still offers the act: evidence that was refused reads the report again, so a
+report that stopped waiting for it shows as it is. The one refusal that closes the dialog
+is a report that is no longer there, which shows the notice above. Resolving a report is
+done [without the dashboard](../guides/without-the-dashboard.md#work-the-report-queue).
 
 A proposal opens from its key in the list, and
 `/admin/review_queue?tab=proposals&key=<key>`, the key percent-encoded, opens the pending proposal under that

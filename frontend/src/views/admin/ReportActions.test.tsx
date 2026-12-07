@@ -45,6 +45,9 @@ const CHANGED_ELSEWHERE = "This report changed elsewhere. Check it and try again
 const GONE_REASON = "The reason will not be shown while the item is gone.";
 const BAD_ID = "An id is 1 to 128 letters, digits, '.', '_', ':' or '-'.";
 const NEEDS_ADMIN = "Needs admin on team. An admin of it can grant that.";
+const WRITING = "Wait for the change that is being made.";
+const RUN_PREFIX = "Enter the id with or without the run: prefix.";
+const GAP_PREFIX = "Enter the id with or without the gap: prefix.";
 const MAINTAINER = ["Take", "Release", "Ask for evidence", "Dismiss", "Reopen", "Link a related report"];
 
 const person: WhoAmI = {
@@ -109,13 +112,27 @@ const offered = (dialog: HTMLElement) =>
     .getAllByRole("button")
     .map((b) => b.textContent);
 const alertLine = (dialog: HTMLElement) => within(dialog).getByRole("alert");
-/** A write the test settles when it chooses. */
-function pending<T>() {
-  let settle: (value: T) => void = () => {};
-  const promise = new Promise<T>((resolve) => {
+type Written = { report_id: string; state: ReportState; version: number };
+/** A write the test settles, or refuses, when it chooses. */
+function pending() {
+  let settle: (value: Written) => void = () => {};
+  let refuse: (error: unknown) => void = () => {};
+  const promise = new Promise<Written>((resolve, reject) => {
     settle = resolve;
+    refuse = reject;
   });
-  return { promise, settle };
+  return { promise, settle, refuse };
+}
+type Pending = ReturnType<typeof pending>;
+const NOT_ALLOWED = () => refused(403, "AUTH_INSUFFICIENT", "knowledge.reports.update needs admin on team");
+/** The Reports tab with rep-1 open from the address, its list and its dialog read. */
+async function openInTab(): Promise<HTMLElement> {
+  window.history.replaceState(null, "", `${TAB}&report=rep-1`);
+  render(<ReportsPanel />);
+  const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+  await within(dialog).findByRole("group", { name: "Report actions" });
+  await waitFor(() => expect(listReports).toHaveBeenCalledTimes(1));
+  return dialog;
 }
 
 beforeEach(() => {
@@ -185,6 +202,13 @@ describe("acting on an opened report", () => {
     ["dismissed", ["Reopen", "Link a related report"]],
   ])("offers each state its own actions: %s", async (state, controls) => {
     expect(offered(await open({ state }))).toEqual(controls);
+  });
+
+  // Fails when a state this build has no rule for is offered Take, Release, Ask for
+  // evidence, Dismiss, Reopen or Add evidence, or loses the link the server allows in any state.
+  it("offers a state it does not know only the link", async () => {
+    const dialog = await open({ state: "escalated" as ReportState, filed_by_me: true });
+    expect(offered(dialog)).toEqual(["Link a related report"]);
   });
 
   // Fails when one is sent with an empty or white-space reason, untrimmed, or without the
@@ -278,7 +302,9 @@ describe("acting on an opened report", () => {
     await userEvent.click(button(dialog, "Link a related report"));
     await userEvent.type(within(dialog).getByRole("textbox", { name: "Report id" }), "rep-9");
     await userEvent.click(button(dialog, "Link report"));
-    await waitFor(() => expect(alertLine(dialog)).toHaveTextContent("related report 'rep-9' was not found"));
+    await waitFor(() =>
+      expect(alertLine(dialog)).toHaveTextContent("Couldn't link the report: related report 'rep-9' was not found."),
+    );
     expect(within(dialog).getByRole("textbox", { name: "Report id" })).toHaveValue("rep-9");
     expect(button(dialog, "rep-0")).toBeVisible();
     expect(within(dialog).queryByRole("button", { name: "rep-9" })).toBeNull();
@@ -315,12 +341,14 @@ describe("acting on an opened report", () => {
     await userEvent.click(button(dialog, "Add evidence"));
     const field = within(dialog).getByRole("textbox", { name: "Run id" });
     expect(field).toHaveFocus();
+    // Fails when the field does not say that a pasted prefix is taken off.
+    expect(field).toHaveAccessibleDescription(RUN_PREFIX);
     expect(button(dialog, "Send evidence")).toBeDisabled();
     await userEvent.type(field, "run 7");
     await userEvent.click(button(dialog, "Send evidence"));
     expect(within(dialog).getByText(BAD_ID)).toBeVisible();
     expect(field).toHaveAttribute("aria-invalid", "true");
-    expect(field).toHaveAccessibleDescription(BAD_ID);
+    expect(field).toHaveAccessibleDescription(`${BAD_ID} ${RUN_PREFIX}`);
     expect(addEvidence).not.toHaveBeenCalled();
 
     await userEvent.clear(field);
@@ -352,6 +380,7 @@ describe("acting on an opened report", () => {
     expect(within(kinds).getByRole("radio", { name: "Run" })).toBeChecked();
     await userEvent.click(within(kinds).getByRole("radio", { name: "Knowledge gap" }));
     expect(within(dialog).queryByRole("textbox", { name: "Run id" })).toBeNull();
+    expect(within(dialog).getByRole("textbox", { name: "Gap id" })).toHaveAccessibleDescription(GAP_PREFIX);
     await userEvent.type(within(dialog).getByRole("textbox", { name: "Gap id" }), "gap:g-12");
     await userEvent.click(button(dialog, "Send evidence"));
     await waitFor(() => expect(vi.mocked(addEvidence).mock.calls).toEqual([[SCOPE, "rep-1", ["gap:g-12"]]]));
@@ -433,11 +462,72 @@ describe("acting on an opened report", () => {
     expect(within(dialog).getByRole("group", { name: "Report actions" })).toHaveFocus();
   });
 
+  // Fails when the form open beside a running Take can be sent or cancelled, when its
+  // buttons take no focus or give no reason meanwhile, or when it closes or loses its text
+  // once the report is taken, which still offers Dismiss.
+  it("locks and keeps the form that is open while another write runs", async () => {
+    const dialog = await open();
+    await userEvent.click(button(dialog, "Dismiss"));
+    const label = { name: "Why is this dismissed?" };
+    await userEvent.type(within(dialog).getByRole("textbox", label), "Not a problem.");
+    const write = pending();
+    vi.mocked(updateReport).mockImplementationOnce(() => write.promise);
+    await userEvent.click(button(dialog, "Take"));
+    expect(button(dialog, "Take")).toHaveAttribute("aria-busy", "true");
+    for (const name of ["Dismiss report", "Cancel"]) {
+      const control = button(dialog, name);
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      expect(control).not.toBeDisabled();
+      expect(control).toHaveAccessibleDescription(WRITING);
+      await userEvent.click(control);
+      expect(control).toHaveFocus();
+    }
+    expect(button(dialog, "Dismiss report")).not.toHaveAttribute("aria-busy");
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByRole("textbox", label)).toHaveValue("Not a problem.");
+
+    held["rep-1"] = { ...held["rep-1"], state: "taken", version: 5 };
+    await act(async () => write.settle({ report_id: "rep-1", state: "taken", version: 5 }));
+    await waitFor(() => expect(offered(dialog)).toContain("Release"));
+    expect(within(dialog).getByRole("textbox", label)).toHaveValue("Not a problem.");
+    for (const name of ["Dismiss report", "Cancel"]) expect(button(dialog, name)).not.toHaveAttribute("aria-disabled");
+    // The form that was kept names the version read after Take.
+    await userEvent.click(button(dialog, "Dismiss report"));
+    await waitFor(() => expect(updateReport).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(updateReport).mock.calls[1][2]).toEqual({
+      action: "dismiss",
+      reason: "Not a problem.",
+      expected_version: 5,
+    });
+  });
+
+  // Fails when Cancel cannot be focused, gives no reason or closes the form while the
+  // form's own write runs.
+  it("keeps Cancel in reach with its reason while its form is sent", async () => {
+    const dialog = await open();
+    await userEvent.click(button(dialog, "Dismiss"));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Why is this dismissed?" }), "Not a problem.");
+    const write = pending();
+    vi.mocked(updateReport).mockImplementationOnce(() => write.promise);
+    await userEvent.click(button(dialog, "Dismiss report"));
+    expect(button(dialog, "Dismiss report")).toHaveAttribute("aria-busy", "true");
+    const cancel = button(dialog, "Cancel");
+    expect(cancel).not.toBeDisabled();
+    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    expect(cancel).toHaveAccessibleDescription(WRITING);
+    await userEvent.click(cancel);
+    expect(cancel).toHaveFocus();
+    expect(within(dialog).getByRole("textbox", { name: "Why is this dismissed?" })).toHaveValue("Not a problem.");
+    await act(async () => write.refuse(NOT_ALLOWED()));
+    await waitFor(() => expect(button(dialog, "Cancel")).not.toHaveAttribute("aria-disabled"));
+    expect(alertLine(dialog)).toHaveTextContent("Couldn't dismiss this report: Your role doesn't allow this");
+  });
+
   // Fails when a second press of a button whose write is running sends a second write, or
   // when another control can start one meanwhile.
   it("sends one write when a button is pressed twice", async () => {
     const dialog = await open();
-    const write = pending<{ report_id: string; state: ReportState; version: number }>();
+    const write = pending();
     vi.mocked(updateReport).mockImplementationOnce(() => write.promise);
     const take = button(dialog, "Take");
     await userEvent.dblClick(take);
@@ -471,11 +561,14 @@ describe("acting on an opened report", () => {
     await waitFor(() => expect(offered(dialog)).toContain("Release"));
     expect(alertLine(dialog)).toHaveTextContent(CHANGED_ELSEWHERE);
     expect(alertLine(dialog)).not.toHaveTextContent("version 5");
+    // The sentence stands alone: it refuses nothing that was typed.
+    expect(alertLine(dialog)).not.toHaveTextContent("Couldn't");
     expect(within(dialog).getByText("eve@example.com")).toBeVisible();
     expect(getReport).toHaveBeenCalledTimes(2);
     expect(updateReport).toHaveBeenCalledTimes(1);
     expect(toast).not.toHaveBeenCalled();
-    expect(onChanged).not.toHaveBeenCalled();
+    // What lists the report is as out of date as the dialog was.
+    expect(onChanged).toHaveBeenCalledTimes(1);
     // A taken report can still be dismissed: the form keeps what was typed.
     expect(within(dialog).getByRole("textbox", { name: "Why is this dismissed?" })).toHaveValue("Not a problem.");
     // The next press names the version read after the conflict.
@@ -558,6 +651,7 @@ describe("acting on an opened report", () => {
     await userEvent.click(button(dialog, "Dismiss report"));
     await waitFor(() => expect(alertLine(dialog)).toHaveTextContent(words[0]));
     for (const text of words) expect(alertLine(dialog)).toHaveTextContent(text);
+    expect(alertLine(dialog)).toHaveTextContent(/^Couldn't dismiss this report: /);
     expect(screen.getByRole("dialog", { name: "Problem report" })).toBe(dialog);
     expect(field).toHaveValue("Not a problem.");
     expect(button(dialog, "Dismiss report")).not.toHaveAttribute("aria-busy");
@@ -566,7 +660,7 @@ describe("acting on an opened report", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
     // The person's next press is the only retry, and a new write clears the old line.
-    const again = pending<never>();
+    const again = pending();
     vi.mocked(updateReport).mockImplementation(() => again.promise);
     await userEvent.click(button(dialog, "Dismiss report"));
     expect(updateReport).toHaveBeenCalledTimes(2);
@@ -576,10 +670,7 @@ describe("acting on an opened report", () => {
   // Fails when a report that went away under a write leaves the dialog open on it, or the
   // tab does not say that it is gone.
   it("shows that a report is gone after a write that did not find it", async () => {
-    window.history.replaceState(null, "", `${TAB}&report=rep-1`);
-    render(<ReportsPanel />);
-    const dialog = await screen.findByRole("dialog", { name: "Problem report" });
-    await within(dialog).findByRole("group", { name: "Report actions" });
+    const dialog = await openInTab();
     vi.mocked(updateReport).mockImplementationOnce(async () => {
       delete held["rep-1"];
       throw refused(404, "RESOURCE_NOT_FOUND", "report 'rep-1' was not found");
@@ -589,18 +680,122 @@ describe("acting on an opened report", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(updateReport).toHaveBeenCalledTimes(1);
     expect(toast).not.toHaveBeenCalled();
+    // The list still held the report: it is read again once.
+    await waitFor(() => expect(listReports).toHaveBeenCalledTimes(2));
   });
 
-  // Fails when a refused write to a report that is still there hides the server's words.
+  // Fails when the list behind the dialog keeps what it showed before another person's
+  // change was found.
+  it("reads the list again after a report changed elsewhere", async () => {
+    const dialog = await openInTab();
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      held["rep-1"] = { ...held["rep-1"], state: "taken", version: 5, assignee: "eve@example.com" };
+      throw refused(409, "PRECONDITION_FAILED", "report 'rep-1' is at version 5, not 4");
+    });
+    await userEvent.click(button(dialog, "Take"));
+    await waitFor(() => expect(offered(dialog)).toContain("Release"));
+    expect(alertLine(dialog)).toHaveTextContent(CHANGED_ELSEWHERE);
+    await waitFor(() => expect(listReports).toHaveBeenCalledTimes(2));
+    expect(updateReport).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a refused write to a report that is still there hides the server's words or
+  // loses the id typed, or when the report is not read again: the call names no version,
+  // so only a read shows whether the report still waits for evidence.
   it("shows the server's words when its evidence is not found", async () => {
     const dialog = await open({ state: "needs_evidence", filed_by_me: true });
     vi.mocked(addEvidence).mockRejectedValueOnce(refused(422, "VALIDATION_FAILED", "evidence 'run:r-9' was not found"));
     await userEvent.click(button(dialog, "Add evidence"));
     await userEvent.type(within(dialog).getByRole("textbox", { name: "Run id" }), "r-9");
     await userEvent.click(button(dialog, "Send evidence"));
-    await waitFor(() => expect(alertLine(dialog)).toHaveTextContent("evidence 'run:r-9' was not found"));
+    await waitFor(() =>
+      expect(alertLine(dialog)).toHaveTextContent("Couldn't add the evidence: evidence 'run:r-9' was not found."),
+    );
+    await waitFor(() => expect(getReport).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(button(dialog, "Send evidence")).not.toHaveAttribute("aria-busy"));
     expect(within(dialog).getByRole("textbox", { name: "Run id" })).toHaveValue("r-9");
-    expect(getReport).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  // Fails when a report that was dismissed elsewhere still reads as waiting for evidence
+  // and offers Add evidence after the server refused the evidence, or the refusal is not
+  // shown, or the list behind the dialog is not read again.
+  it("shows a report that stopped waiting for evidence", async () => {
+    const dialog = await open({ state: "needs_evidence", filed_by_me: true });
+    vi.mocked(addEvidence).mockImplementationOnce(async () => {
+      held["rep-1"] = { ...held["rep-1"], state: "dismissed", version: 5, reason: "Already fixed." };
+      throw refused(422, "VALIDATION_FAILED", "a dismissed report takes no more evidence");
+    });
+    await userEvent.click(button(dialog, "Add evidence"));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Run id" }), "r-7");
+    await userEvent.click(button(dialog, "Send evidence"));
+    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report"]));
+    expect(alertLine(dialog)).toHaveTextContent(
+      "Couldn't add the evidence: a dismissed report takes no more evidence.",
+    );
+    expect(within(dialog).getByText("Already fixed.")).toBeVisible();
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(addEvidence).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  // Fails when the answer to a write shows on the report opened in its place: a toast that
+  // reads as about that report, a refusal under its controls, or its facts replaced. The
+  // list holds the report that was written, and is still read again.
+  it.each<[string, (write: Pending) => void, number]>([
+    ["made", (write) => write.settle({ report_id: "rep-1", state: "taken", version: 5 }), 2],
+    ["refused", (write) => write.refuse(NOT_ALLOWED()), 1],
+    [
+      "found changed",
+      (write) => write.refuse(refused(409, "PRECONDITION_FAILED", "report 'rep-1' is at version 5, not 4")),
+      2,
+    ],
+  ])("drops the answer to a write when another report was opened meanwhile: %s", async (_outcome, answer, lists) => {
+    held["rep-1"] = report("rep-1", { related: ["rep-2"] });
+    const dialog = await openInTab();
+    const write = pending();
+    vi.mocked(updateReport).mockImplementationOnce(() => write.promise);
+    await userEvent.click(button(dialog, "Take"));
+    expect(button(dialog, "Take")).toHaveAttribute("aria-busy", "true");
+    await userEvent.click(button(dialog, "rep-2"));
+    expect(await screen.findByText("The same, on another page.")).toBeVisible();
+    const other = screen.getByRole("dialog", { name: "Problem report" });
+    expect(button(other, "Take")).not.toHaveAttribute("aria-busy");
+
+    held["rep-1"] = { ...held["rep-1"], state: "taken", version: 5 };
+    await act(async () => answer(write));
+    await waitFor(() => expect(listReports).toHaveBeenCalledTimes(lists));
+    expect(toast).not.toHaveBeenCalled();
+    expect(within(other).queryByRole("alert")).toBeNull();
+    expect(within(other).getByText("The same, on another page.")).toBeVisible();
+    expect(query("report")).toBe("rep-2");
+    expect(button(other, "Take")).not.toHaveAttribute("aria-disabled");
+    expect(updateReport).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when the answer to a write opens the dialog again, or shows a toast or a refusal
+  // with no report on screen, or when the list is not read again after a write that was made.
+  it.each<[string, (write: Pending) => void, number]>([
+    ["made", (write) => write.settle({ report_id: "rep-1", state: "taken", version: 5 }), 2],
+    ["refused", (write) => write.refuse(NOT_ALLOWED()), 1],
+  ])("drops the answer to a write when the dialog was closed meanwhile: %s", async (_outcome, answer, lists) => {
+    const dialog = await openInTab();
+    const write = pending();
+    vi.mocked(updateReport).mockImplementationOnce(() => write.promise);
+    await userEvent.click(button(dialog, "Take"));
+    expect(button(dialog, "Take")).toHaveAttribute("aria-busy", "true");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(query("report")).toBeNull();
+
+    held["rep-1"] = { ...held["rep-1"], state: "taken", version: 5 };
+    await act(async () => answer(write));
+    await waitFor(() => expect(listReports).toHaveBeenCalledTimes(lists));
+    expect(toast).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(query("report")).toBeNull();
   });
 
   // Fails when a form typed for one report shows, with its text, on the report opened in its place.

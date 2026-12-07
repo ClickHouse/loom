@@ -425,30 +425,47 @@ the role they need. Add evidence shows only for a report the server says the cal
 and compares no name: in front of a replica one release behind, which does not answer
 `filed_by_me`, it is not offered. An admin who filed the report also chooses between a run and a
 knowledge gap, which sends `gap:<id>`. A pasted reference of the chosen kind loses its
-prefix once, and an id that is not 1 to 128 letters, digits, `.`, `_`, `:` or `-` is said
-under the field and not sent. A reason is sent trimmed, and its form sends nothing while
-the field holds only white space. The dismiss form of a report whose item cannot be read
-says that the reason will not be shown while the item is gone.
+prefix once, which a hint under the field says, and an id that is not 1 to 128 letters,
+digits, `.`, `_`, `:` or `-` is said under the field and not sent. A reason is sent
+trimmed, and its form sends nothing while the field holds only white space. The dismiss
+form of a report whose item cannot be read says that the reason will not be shown while
+the item is gone.
 
 Every `knowledge.reports.update` the dialog sends names `expected_version`, the version
-of the report on screen. One write runs at a time: the button pressed is busy, the other
-controls are unavailable until it ends, and a second press sends nothing. After a write
-the form closes, a toast says what was done, and the dialog reads the report again and
-the tab its list: nothing is drawn ahead of the server's answer. A refusal is one line
-under the form, and the dialog stays open:
+of the report on screen. One write runs at a time: the button pressed is busy, and a
+second press sends nothing. Until the write ends every other button of the row, and the
+open form's Cancel and send buttons, stay in reach of the keyboard, unavailable, with the
+reason as their description; the form's field is read-only and the choice between a run
+and a knowledge gap is disabled. After a write the form that was sent closes, a toast says
+what was done, and the dialog reads the report again and the tab its list: nothing is
+drawn ahead of the server's answer. A form that was open beside Take or Release stays,
+with its text, while the report still offers its action.
+
+A refusal is one alert under the form: the act that was refused, then the server's words.
+The dialog stays open on every refusal but a 404:
 
 - 409 `PRECONDITION_FAILED`: the report was changed by someone else. The dialog reads it
-  again, shows it and says "This report changed elsewhere. Check it and try again."
-  Nothing is sent again. The form keeps its text when the report still offers the action
-  and closes otherwise.
+  again, shows it and says "This report changed elsewhere. Check it and try again." in
+  the refusal's place, and the tab reads its list again. Nothing is sent again. The form
+  keeps its text when the report still offers the action and closes otherwise.
 - 503 `OVERLOADED` and 409 `ERASURE_RUNNING`: the server's words and its wait, with the
   form and its text kept. The dialog does not send again by itself, and does not read the
   report again, so a press after another person's change is refused as a stale read and
   that change is shown first.
-- 422 `VALIDATION_FAILED` and 403: the server's words, with the form kept and the report
-  on screen as it was read.
-- 404 `RESOURCE_NOT_FOUND`: the server's words, and the dialog reads the report again,
-  which shows the notice for a report that is not there.
+- 422 `VALIDATION_FAILED` and 403 from `knowledge.reports.update`: the server's words,
+  with the form kept and the report on screen as it was read.
+- 422 `VALIDATION_FAILED` from `knowledge.reports.evidence`: the server's words, and the
+  dialog reads the report again and the tab its list. The call names no version, so only
+  a read shows whether the report still waits for evidence: one that was dismissed or
+  resolved meanwhile is shown as it is, without Add evidence, and one that still waits
+  keeps the form and the id typed.
+- 404 `RESOURCE_NOT_FOUND`: the dialog reads the report again and the tab its list. The
+  notice for a report that is not there takes the dialog's place, and the form goes with
+  it.
+
+An answer that arrives after the dialog was closed, or after another report was opened in
+it, shows nothing: no toast and no refusal. After a write that was made the tab still
+reads its list again.
 
 Resolving a report is not in the dialog: it is done through the API, the SDKs and
 `loom call`, as every act above can be

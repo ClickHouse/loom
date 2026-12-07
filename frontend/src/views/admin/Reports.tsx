@@ -67,8 +67,9 @@ const readAddress = () => ({ report: urlParam("report"), key: urlParam("key") })
  * the panel draws the rows it answers, in its order, and never adds, removes or compares
  * one. The caller's role only chooses words and whether "Assigned to me" is offered. It
  * reads when the tab opens, for a role that reaches the list, when a filter changes, on
- * Retry and after an act on the open report. The open report and the item filter are the address's (`report`, `key`); the other
- * filters last as long as the panel.
+ * Retry, after an act on the open report and after a refused act that may mean the report
+ * changed elsewhere. The open report and the item filter are the address's (`report`,
+ * `key`); the other filters last as long as the panel.
  */
 export function ReportsPanel() {
   const identity = useIdentity();

@@ -42,7 +42,8 @@ export interface ReportDrawerProps {
   onOpen: (reportId: string) => void;
   /** Told whether the notice for a report that was not found stands in the dialog's place. */
   onMissing?: (missing: boolean) => void;
-  /** Told that an act wrote the open report: what lists it is out of date. */
+  /** Told that the open report was written, or that a refused act may mean it changed
+   *  elsewhere: what lists it may be out of date. */
   onChanged?: () => void;
 }
 
@@ -50,7 +51,8 @@ export interface ReportDrawerProps {
  * One problem report in a dialog over the list: what was reported, about which item and
  * revision, by whom, what a maintainer decided, and the acts the caller may take on it
  * (`ReportActions`). It reads when a report is named, when another is, on Retry, after a
- * write from the memory drawer and after an act.
+ * write from the memory drawer, after an act and after a refused act that may mean the
+ * report changed elsewhere.
  *
  * The page shows what the server answers and derives nothing from it: a withheld field has
  * its sentence, and a report that does not exist and one the caller may not read are one
@@ -85,7 +87,8 @@ export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMiss
   const place = `${org}/${namespace}/${reportId ?? ""}`;
   const current = useRef(place);
   current.current = place;
-  /** Read the open report again after an act on it, with the report on screen meanwhile. */
+  /** Read the open report again after an act on it or a refusal that may mean it changed,
+   *  with the report on screen meanwhile. */
   const reread = async () => {
     if (!reportId) return;
     try {
@@ -151,8 +154,7 @@ export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMiss
           org={org}
           namespace={namespace}
           onOpen={onOpen}
-          onReread={reread}
-          onWritten={() => {
+          onChanged={() => {
             onChanged?.();
             return reread();
           }}
@@ -186,15 +188,13 @@ function ReportBody({
   org,
   namespace,
   onOpen,
-  onReread,
-  onWritten,
+  onChanged,
 }: {
   report: ReportDetail;
   org: string;
   namespace: string;
   onOpen: (reportId: string) => void;
-  onReread: () => Promise<void>;
-  onWritten: () => Promise<void>;
+  onChanged: () => Promise<void>;
 }) {
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
@@ -292,14 +292,7 @@ function ReportBody({
         <Alert state="info" text="This item changed after the report was filed." />
       ) : null}
       {/* One report's form is not another's: a report opened in this one's place starts with none. */}
-      <ReportActions
-        key={report.report_id}
-        org={org}
-        namespace={namespace}
-        report={report}
-        onReread={onReread}
-        onWritten={onWritten}
-      />
+      <ReportActions key={report.report_id} org={org} namespace={namespace} report={report} onChanged={onChanged} />
       <section className="space-y-1">
         <SectionHeading label="Problem" level={3} />
         {report.problem ? (

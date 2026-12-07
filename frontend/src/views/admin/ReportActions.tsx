@@ -4,10 +4,11 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { addEvidence, updateReport, type ReportDetail, type ReportState } from "../../api/reports";
 import { toast } from "../../components/Toast";
-import { ChoiceGroup, fieldError, Unavailable } from "../../components/ui";
+import { Alert, ChoiceGroup, fieldError, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
+import { useMounted } from "../../lib/hooks";
 import { OPEN_STATES } from "../../lib/reportWords";
 import { useOpReason } from "../../lib/useOpReason";
 
@@ -50,6 +51,17 @@ const DONE: Record<Control, string> = {
   reopen: "Reopened",
   link: "Linked",
   evidence: "Evidence added",
+};
+
+/** What a refusal starts with; the server's words follow. */
+const REFUSED: Record<Control, string> = {
+  take: "Couldn't take this report:",
+  release: "Couldn't release this report:",
+  request_evidence: "Couldn't ask for evidence:",
+  dismiss: "Couldn't dismiss this report:",
+  reopen: "Couldn't reopen this report:",
+  link: "Couldn't link the report:",
+  evidence: "Couldn't add the evidence:",
 };
 
 const REASON_LABEL: Record<Reasoned, string> = {
@@ -99,10 +111,9 @@ export interface ReportActionsProps {
   namespace: string;
   /** The report as the dialog read it. */
   report: ReportDetail;
-  /** Read the report again; settles when the read does. */
-  onReread: () => Promise<void>;
-  /** A write was made: read the report again, and the list behind it. */
-  onWritten: () => Promise<void>;
+  /** The report on screen may be out of date, after a write or a refusal that says so:
+   *  read it again, and the list behind it. Settles when the report's read does. */
+  onChanged: () => Promise<void>;
 }
 
 /**
@@ -114,15 +125,21 @@ export interface ReportActionsProps {
  * the reporter's for a report the server says the caller filed (`filed_by_me`): no name is
  * compared here. A control the caller's role cannot use stays in view with its reason.
  * Every update names the version that was read, so a report another person changed is read
- * again and shown, never written over. One write runs at a time, with the other controls
+ * again and shown, never written over. One write runs at a time, with the other buttons
  * in view and unavailable so the keyboard keeps its place; nothing is sent again without a
- * press; and a refusal is one line in the server's words under the form, which keeps what
- * was typed. The report on screen is always one the server answered: after a write it is
- * read again, and nothing is drawn ahead of that read. A refusal that is no version
- * conflict reads nothing again, so the next press still names the version on screen and a
- * change made meanwhile is refused and shown, not written over.
+ * press; and a refusal is one alert under the form, the act that was refused and then the
+ * server's words. A form stays open with what was typed for as long as the report offers
+ * its action: through a refusal, and through another control's write.
+ *
+ * The report on screen is always one the server answered: after a write it is read again,
+ * and nothing is drawn ahead of that read. It is also read again after a refusal that may
+ * mean it is out of date: a version conflict, a report that was not found, and a refused
+ * evidence call, which names no version, so only a read shows whether the report still
+ * waits for evidence. Any other refused update reads nothing again: the next press still
+ * names the version on screen, so a change made meanwhile is refused and shown, not
+ * written over. An answer that comes after the dialog left the report shows nothing.
  */
-export function ReportActions({ org, namespace, report, onReread, onWritten }: ReportActionsProps) {
+export function ReportActions({ org, namespace, report, onChanged }: ReportActionsProps) {
   const updateReason = useOpReason("knowledge.reports.update", namespace);
   const evidenceReason = useOpReason("knowledge.reports.evidence", namespace);
   const [form, setForm] = useState<Exclude<Control, "take" | "release"> | null>(null);
@@ -134,6 +151,7 @@ export function ReportActions({ org, namespace, report, onReread, onWritten }: R
   const [sending, setSending] = useState<Control | null>(null);
   // Set before the first render that shows `sending`: a second press in the same turn sends nothing.
   const inFlight = useRef(false);
+  const mounted = useMounted();
   const group = useRef<HTMLFieldSetElement>(null);
   // The control or form the keyboard was last in, while it is inside this component.
   const held = useRef<string | null>(null);
@@ -210,19 +228,25 @@ export function ReportActions({ org, namespace, report, onReread, onWritten }: R
     setLine(null);
     try {
       await write();
-      setForm(null);
-      setText("");
-      toast(DONE[control], "ok");
-      await onWritten();
+      // Another control's form stays: the report may still offer its action.
+      if (control === open) {
+        setForm(null);
+        setText("");
+      }
+      // Said only on the report it is about: the dialog may have left it meanwhile.
+      if (mounted.current) toast(DONE[control], "ok");
+      await onChanged();
     } catch (e) {
+      const status = e instanceof ApiError ? e.status : 0;
       // The report is at another version: it is read again and shown, and nothing is resent.
-      if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED") {
+      if (e instanceof ApiError && status === 409 && e.code === "PRECONDITION_FAILED") {
         setLine(CHANGED_ELSEWHERE);
-        await onReread();
+        await onChanged();
       } else {
-        setLine(errorLine(e));
-        // The read says, in the dialog's own way, that the report is not there.
-        if (e instanceof ApiError && e.status === 404) await onReread();
+        setLine(`${REFUSED[control]} ${errorLine(e)}`);
+        // A report that was not found, which the read says in the dialog's own way; and
+        // refused evidence, a call with no version: the report may have stopped waiting for it.
+        if (status === 404 || (control === "evidence" && status === 422)) await onChanged();
       }
     } finally {
       inFlight.current = false;
@@ -236,7 +260,7 @@ export function ReportActions({ org, namespace, report, onReread, onWritten }: R
     if (open) void send(open);
   };
   const reasonOf = (control: Control) => (control === "evidence" ? evidenceReason : updateReason);
-  const typed = (value: string) => {
+  const onType = (value: string) => {
     setText(value);
     setInvalid(false);
   };
@@ -301,7 +325,7 @@ export function ReportActions({ org, namespace, report, onReread, onWritten }: R
               <TextAreaField
                 label={REASON_LABEL[open]}
                 value={text}
-                onChange={typed}
+                onChange={onType}
                 readOnly={locked}
                 maxLength={REASON_MAX}
                 rows={3}
@@ -318,44 +342,50 @@ export function ReportActions({ org, namespace, report, onReread, onWritten }: R
               type="text"
               label="Report id"
               value={text}
-              onChange={typed}
+              onChange={onType}
               readOnly={locked}
               maxLength={REPORT_ID_MAX}
               autoComplete="off"
               spellCheck={false}
             />
           ) : (
-            <TextField
-              type="text"
-              label={kind === "gap" ? "Gap id" : "Run id"}
-              value={text}
-              onChange={typed}
-              readOnly={locked}
-              autoComplete="off"
-              spellCheck={false}
-              {...fieldError(errorId, invalid ? EVIDENCE_ID_WORDS : null)}
-            />
+            <div>
+              <TextField
+                type="text"
+                label={kind === "gap" ? "Gap id" : "Run id"}
+                value={text}
+                onChange={onType}
+                readOnly={locked}
+                autoComplete="off"
+                spellCheck={false}
+                {...fieldError(errorId, invalid ? EVIDENCE_ID_WORDS : null)}
+                aria-describedby={invalid ? `${errorId} ${hintId}` : hintId}
+              />
+              <p id={hintId} className="m-0 mt-1 text-xs text-text-muted">
+                Enter the id with or without the {kind}: prefix.
+              </p>
+            </div>
           )}
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="secondary" htmlType="button" disabled={locked} onClick={() => show(open)}>
-              Cancel
-            </Button>
-            <BusyButton
-              type={open === "dismiss" ? "danger" : "primary"}
-              htmlType="submit"
-              busy={sending === open}
-              disabled={!text.trim()}
-            >
-              {SEND[open]}
-            </BusyButton>
+            <Unavailable reason={locked ? WRITING : null}>
+              <Button type="secondary" htmlType="button" onClick={() => show(open)}>
+                Cancel
+              </Button>
+            </Unavailable>
+            <Unavailable reason={locked && sending !== open ? WRITING : null}>
+              <BusyButton
+                type={open === "dismiss" ? "danger" : "primary"}
+                htmlType="submit"
+                busy={sending === open}
+                disabled={!text.trim()}
+              >
+                {SEND[open]}
+              </BusyButton>
+            </Unavailable>
           </div>
         </form>
       )}
-      {line && (
-        <p role="alert" className="m-0 text-sm">
-          {line}
-        </p>
-      )}
+      {line && <Alert role="alert" state="danger" text={line} />}
     </fieldset>
   );
 }
