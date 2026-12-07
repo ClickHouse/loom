@@ -112,7 +112,7 @@ async def test_tasks_waiting_in_one_place_share_a_line_and_the_chains_are_capped
     assert lines[3] == "3 more chains"
 
 
-async def test_a_pass_that_ends_in_time_or_is_private_logs_no_waits(
+async def test_a_pass_that_ends_in_time_logs_no_waits(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.WARNING, logger=supervisor.log.name)
@@ -122,10 +122,19 @@ async def test_a_pass_that_ends_in_time_or_is_private_logs_no_waits(
 
     await asyncio.create_task(_run(WorkerSpec("demo", 3600, quick), 0.3))
     await asyncio.sleep(0.3)  # past the instant the hook was due
+    assert _waits(caplog) == []
+
+
+async def test_a_private_pass_logs_no_waits(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, logger=supervisor.log.name)
     # a lane in a private scope makes the whole pass private
     with pytest.raises(TimeoutError):
         await asyncio.create_task(_run(_stuck_pass(asyncio.Event(), private=True), 0.3))
-    # a deadline within the lead logs nothing either
+    assert _waits(caplog) == []
+
+
+async def test_a_deadline_within_the_lead_logs_no_waits(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, logger=supervisor.log.name)
     with pytest.raises(TimeoutError):
         await asyncio.create_task(_run(_stuck_pass(asyncio.Event()), LEAD / 2))
     assert _waits(caplog) == []

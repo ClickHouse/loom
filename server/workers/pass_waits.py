@@ -21,7 +21,7 @@ from typing import Any
 
 from server.workers import pass_context
 
-_MAX_DEPTH = 64  # not a setting: deeper chains are recursion, whose inner frames repeat
+_MAX_DEPTH = 64  # not a setting: the innermost frames name the awaited call; deeper is recursion
 _MAX_LINES = 32  # not a setting: the troubleshooting page names the cap
 
 
