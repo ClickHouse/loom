@@ -15,7 +15,6 @@ from server.auth import machines, tenancy
 from server.auth.authz import is_own_platform_admin
 from server.auth.context import current_auth
 from server.core import ch, leases
-from server.core.cell import ORG_MAX_BYTES
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     AuthInsufficientError,
@@ -37,7 +36,7 @@ from server.identity.api.models_instance import (
     TransferListInput,
     TransferListOutput,
 )
-from server.identity.domain.instance_map import load_map, named_orgs, org_name_fits, quoted
+from server.identity.domain.instance_map import load_map, named_orgs, org_refusal, quoted
 from server.identity.store import instance_transfers as store
 from server.memory.app.provenance import writer_actor
 from server.settings import settings
@@ -130,10 +129,8 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
     actor = _admin()
     await require_rollout()
     orgs = sorted(set(inp.orgs))
-    if not all(map(org_name_fits, orgs)):  # outside cell mode, every name is held
-        raise ValidationError(
-            f"an org name is longer than {ORG_MAX_BYTES} bytes, or not UTF-8 text"
-        )
+    if reason := next(filter(None, map(org_refusal, orgs)), ""):  # outside cell mode, all are held
+        raise ValidationError(reason)
     if missing := [o for o in orgs if not await tenancy.is_held(o)]:
         raise ValidationError(f"this cell does not hold {', '.join(map(quoted, missing))}")
     # A bundle stored now must hold none of what a recent erasure deleted, and the export
@@ -285,7 +282,8 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
     current = await store.get(row["id"])
     if current is None or current["status"] in ("deleted", "failed"):
         await store.drop_parts(row["id"])  # ended while this part was stored
-        if current is not None and current["status"] == "failed":  # by the idle check
+        # Failed by the idle check, the retention check or the worker's run.
+        if current is not None and current["status"] == "failed":
             raise PreconditionFailedError(
                 f"transfer {row['id']} failed: {current['error']}; upload it again"
             )

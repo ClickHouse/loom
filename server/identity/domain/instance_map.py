@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from server.core.cell import ORG_MAX_BYTES
+from server.core.cell import ORG_MAX_BYTES, named_org, org_name_refusal
 from server.core.errors import ValidationError
 
 NsAction = Literal["create", "merge", "skip"]
@@ -154,13 +154,13 @@ def load_map(text: str) -> MapFile:
     return parse_map(raw)
 
 
-def org_name_fits(org: str) -> bool:
-    """Whether a cell may hold an org of this name: UTF-8 text of `ORG_MAX_BYTES` bytes at
-    most (a YAML or JSON escape may give a lone surrogate, which no text column holds)."""
-    try:
-        return len(org.encode()) <= ORG_MAX_BYTES
-    except UnicodeEncodeError:
-        return False
+def org_refusal(org: str) -> str:
+    """Why no cell may hold an org of this name ('' when one may), by the router's rule:
+    one that names no tenant, holds what Postgres text cannot (a NUL, or a lone surrogate,
+    which a YAML or JSON escape gives), or is longer than `ORG_MAX_BYTES` bytes."""
+    if named_org(org) is None:
+        return "an org name is empty, '-' or '*', or holds a NUL or a lone surrogate"
+    return org_name_refusal(org)
 
 
 def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
@@ -169,7 +169,7 @@ def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
     `/`, so a `<org>/<name>` key names each of its prefixes up to a `/`: more orgs than
     the plan reads, which only lets an erasure in one of them hold the import at its
     queuing until it completes, end the import, or drop the bundle of one that began to
-    apply. A map naming an org no cell may hold (`org_name_fits`), or more than
+    apply. A map naming an org no cell may hold (`org_refusal`), or more than
     `MAP_ORGS_MAX` orgs, is refused: the set stays small, each name fits a query's field,
     and no org a key may name goes unnamed."""
     named = {*source_orgs, *rules.orgs, *rules.orgs.values()}
@@ -182,6 +182,7 @@ def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
             i = key.find("/", i + 1)
     if len(named) > MAP_ORGS_MAX:
         raise MapError(f"the map names more than {MAP_ORGS_MAX} orgs, counting each key's prefixes")
-    if not all(map(org_name_fits, named)):
-        raise MapError(f"the map names an org longer than {ORG_MAX_BYTES} bytes, or not UTF-8 text")
-    return sorted(named)
+    orgs = sorted(named)
+    if reason := next(filter(None, map(org_refusal, orgs)), ""):
+        raise MapError(f"the map names an org no cell may hold: {reason}")
+    return orgs

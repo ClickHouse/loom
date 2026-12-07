@@ -108,7 +108,9 @@ it:
    writes the bundle and stores its tar in the deployment's ClickHouse, in 4 MiB parts,
    for `LOOM_INSTANCE_BUNDLE_RETENTION_HOURS` (72 by default) from when it is stored. The
    transfer is `ready` once it is stored, and `expired` once the retention runs out;
-   download it with `instance.bundle.get_part`, part by part.
+   download it with `instance.bundle.get_part`, part by part. An org no cell may hold is
+   refused (422): one longer than 2048 bytes, empty, `-` or `*`, or holding a NUL or a
+   lone surrogate.
 2. **Upload** the tar on the target (`instance.bundle.put_part`, from part 0; the last
    part may name the tar's SHA-256). The worker unpacks it, checks every file against the
    manifest, and the upload is `ready`, kept for the retention from its first part. An
@@ -191,6 +193,11 @@ subjects: # "<org>/<subject>": rule
   acme/user:42: keep # the same end user on the target
   acme/sa:ci-1a2b3c: drop
 ```
+
+An org's name may hold `/`, so a key names each of its prefixes up to a `/` as an org. An
+org the map names, by an `orgs` entry or a key's prefix, that no cell may hold is refused
+(422), as for an export, and so is a map naming more than 10,000 orgs, counting those
+prefixes.
 
 - **Created namespaces.** A namespace is created under its own name, or the name the map
   gives it, owned by the source's owner under the mapped subject; where the map drops

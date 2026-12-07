@@ -963,15 +963,19 @@ def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:
     with pytest.raises(ValidationError, match=f"names more than {MAP_ORGS_MAX} orgs"):
         named_orgs(["a"], load_map(f"subjects:\n{many}"))
     # Bytes, not characters: 2048 of a 4-byte character are 8192 bytes. An `orgs` entry,
-    # source or target, is measured too, and a lone surrogate (a YAML escape) is no name.
+    # source or target, is measured too, and no cell holds an org that names no tenant or
+    # holds a NUL or a lone surrogate (a YAML escape gives one).
     wide = "\U0001f600" * 2048
     for rules in (
         {"subjects": {wide + "/bob": "keep"}},
         {"orgs": {wide: "a"}},
         {"orgs": {"a": wide}},
         {"orgs": {"a": "\ud800"}},
+        {"orgs": {"a": "b\x00c"}},
+        {"orgs": {"-": "a"}},
+        {"subjects": {"/bob": "keep"}},
     ):
-        with pytest.raises(ValidationError, match="names an org longer than 2048 bytes"):
+        with pytest.raises(ValidationError, match="the map names an org no cell may hold: "):
             named_orgs(["a"], parse_map(rules))
     assert named_orgs(["a"], parse_map({"orgs": {"a": "\U0001f600" * 512}}))[0] == "a"
 
@@ -985,12 +989,19 @@ def test_a_map_whose_orgs_is_not_a_mapping_is_refused(orgs: str) -> None:
 
 
 async def test_an_export_of_an_org_no_cell_may_hold_is_refused(ledger: _Store) -> None:
-    """Outside cell mode every name is held: one past an org's bytes, or not UTF-8 text,
-    is refused before it is a query's parameter."""
-    for org in ("\U0001f600" * 513, "\ud800"):
-        with pytest.raises(ValidationError, match="longer than 2048 bytes, or not UTF-8"):
+    """Outside cell mode every name is held: one no cell may hold is refused, by its size
+    or its kind, before it is a query's parameter; one of 2048 bytes is exported."""
+    for org, says in (
+        ("\U0001f600" * 513, "org name is 2052 bytes, longer than the 2048 bytes"),
+        ("\ud800", "a lone surrogate"),
+        ("b\x00c", "holds a NUL"),
+        ("-", "is empty, '-'"),
+    ):
+        with pytest.raises(ValidationError, match=says):
             await h.handle_export(InstanceExportInput(orgs=["acme", org]))
     assert ledger.rows == {}
+    queued = await h.handle_export(InstanceExportInput(orgs=["\U0001f600" * 512]))
+    assert queued.status == "queued"
 
 
 async def test_the_erasure_read_takes_its_orgs_in_parts_that_each_fit_a_field() -> None:
