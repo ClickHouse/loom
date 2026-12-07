@@ -343,7 +343,7 @@ async def with_userinfo(claims: dict[str, Any], access_token: str) -> dict[str, 
     url, headers = _route(str(endpoint))
     async with _client() as c:
         r = await c.get(url, headers={**headers, "Authorization": f"Bearer {access_token}"})
-    if r.status_code >= 500 or r.status_code == 429:  # away or throttled: retried, not refused
+    if r.status_code >= 500 or r.status_code == 429:  # away or throttled: raised, not a refusal
         r.raise_for_status()
     if r.status_code != 200:
         log.warning("oidc: UserInfo answered %s; the ID token's claims stand", r.status_code)
