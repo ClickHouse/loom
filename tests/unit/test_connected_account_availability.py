@@ -125,8 +125,8 @@ async def test_list_authorizes_before_reading_provider_configuration(
 
 @pytest.fixture
 def normal_source_list(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[KnowledgeSource]]:
-    """The list handler over one connected, mirrored source, and the rows the patched
-    `list_sources` returns, which a test replaces with `replace(...)`."""
+    """The sources app over one connected, mirrored row, and the list the patched
+    `list_sources` returns; a test swaps a row with `replace`."""
     from server.knowledge.app import sources
 
     rows = [
