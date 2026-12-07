@@ -650,6 +650,21 @@ module ClickHouse
       CODE = "OP_NOT_ON_MCP"
     end
 
+    # `ORDER_RECENT_NEEDS_A_WORD`: HTTP 422. 422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no word to match: add one, or read documents by date with `knowledge.list`.
+    class OrderRecentNeedsAWord < Error
+      CODE = "ORDER_RECENT_NEEDS_A_WORD"
+    end
+
+    # `ORDER_RECENT_NEEDS_LEXICAL`: HTTP 422. 422 — a `knowledge.search` asks for `order: "recent"` in a mode with a vector leg: set `search_mode` to `"lexical"`.
+    class OrderRecentNeedsLexical < Error
+      CODE = "ORDER_RECENT_NEEDS_LEXICAL"
+    end
+
+    # `ORDER_RECENT_NO_RERANK`: HTTP 422. 422 — a `knowledge.search` asks for `order: "recent"` with a reranker or with `narrow_spans`: leave both out, or send `order: "relevance"`.
+    class OrderRecentNoRerank < Error
+      CODE = "ORDER_RECENT_NO_RERANK"
+    end
+
     # `ORG_MISMATCH`: Server code
     class OrgMismatch < Error
       CODE = "ORG_MISMATCH"
@@ -1050,7 +1065,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (209 codes); a code not
+    # The Error subclass for each server code (212 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1182,6 +1197,9 @@ module ClickHouse
       "NO_SIGNING_KEY" => NoSigningKey,
       "NO_SUCH_CELL" => NoSuchCell,
       "OP_NOT_ON_MCP" => OpNotOnMcp,
+      "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
+      "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,
+      "ORDER_RECENT_NO_RERANK" => OrderRecentNoRerank,
       "ORG_MISMATCH" => OrgMismatch,
       "ORG_TOO_LONG" => OrgTooLong,
       "OVERLOADED" => Overloaded,

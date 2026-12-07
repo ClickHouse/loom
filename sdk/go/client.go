@@ -61,9 +61,12 @@ type clientTransport struct {
 	retry         RetryPolicy
 	retryErr      error
 	disablePacing bool
-	rateMu        sync.Mutex
-	rates         map[string]rateObservation
-	now           func() time.Time
+	// A pointer, so a client bound to a run shares its parent's pacing state.
+	rateMu *sync.Mutex
+	rates  map[string]rateObservation
+	now    func() time.Time
+	// runID is sent as X-Loom-Run-Id on every attempt; empty sends no header.
+	runID string
 }
 
 type identity struct {
@@ -116,12 +119,41 @@ func New(cfg Config) *Client {
 			retry:         retry,
 			retryErr:      retry.validate(),
 			disablePacing: cfg.DisablePacing,
+			rateMu:        &sync.Mutex{},
 			rates:         make(map[string]rateObservation),
 			now:           time.Now,
 		},
 	}
 	c.initServices()
 	return c
+}
+
+// WithRun returns a client that labels every call it makes with a run: each request,
+// every attempt of a retried call included, carries X-Loom-Run-Id, and the server
+// lists the call under that run. The label adds nothing to a request body, so a read
+// is not filtered by it. The returned client shares c's HTTP client, settings and
+// pacing state; c stays unlabelled.
+//
+// runID is trimmed with strings.TrimSpace. An id that is then empty, or that holds a
+// character outside printable ASCII, cannot be a header value: the returned client
+// sends no header and its calls are made unlabelled.
+func (c *Client) WithRun(runID string) *Client {
+	transport := *c.clientTransport
+	transport.runID = runLabel(runID)
+	bound := &Client{clientTransport: &transport}
+	bound.initServices()
+	return bound
+}
+
+// runLabel is runID as an X-Loom-Run-Id value, or "" when it cannot be one.
+func runLabel(runID string) string {
+	label := strings.TrimSpace(runID)
+	for i := 0; i < len(label); i++ {
+		if label[i] < 0x20 || label[i] > 0x7e {
+			return ""
+		}
+	}
+	return label
 }
 
 func firstNonBlank(values ...string) string {
@@ -264,6 +296,9 @@ func (c *clientTransport) postOnce(
 	}
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	if c.runID != "" {
+		req.Header.Set("X-Loom-Run-Id", c.runID)
 	}
 
 	resp, err := c.http.Do(req)

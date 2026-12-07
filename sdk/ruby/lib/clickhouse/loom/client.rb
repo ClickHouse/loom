@@ -100,6 +100,19 @@ module ClickHouse
         @sleeper = sleeper || ->(seconds) { sleep(seconds) }
         @log = Logging.logger_for(logger || config.logger, log_level || config.log_level)
         @groups = {}
+        @run_label = nil
+      end
+
+      # A client that labels every call it makes with a run: each request, every attempt of
+      # a resent call included, carries X-Loom-Run-Id, and the server lists the call under
+      # that run. The label adds nothing to a call's body, so a read is not filtered by it.
+      # The copy shares this client's settings; this client stays unlabelled.
+      #
+      # +run_id+ is stripped. An id that is then empty, or that holds a character outside
+      # printable ASCII, cannot be a header value: the copy sends no header and its calls
+      # are made unlabelled.
+      def with_run(run_id)
+        dup.tap { |bound| bound.send(:bind_run, run_id) }
       end
 
       # The ops of one group: client.op_group("memory") is client.memory.
@@ -177,10 +190,28 @@ module ClickHouse
         headers = { "Content-Type" => "application/json", "Accept" => "application/json",
                     "User-Agent" => SDK_IDENT, "X-Loom-SDK" => SDK_IDENT, "X-Request-Id" => SecureRandom.uuid }
         headers["Authorization"] = "Bearer #{@api_key}" if @api_key
+        headers["X-Loom-Run-Id"] = @run_label if @run_label
         # The server keeps no replay of a read-only op: its resend just runs again.
         key = idempotency_key || (SecureRandom.uuid if spec&.deduplicated?)
         headers["Idempotency-Key"] = key.to_s if key
         headers
+      end
+
+      # Sets the run of a copy made by with_run. The copy gets its own group cache: a group
+      # holds the client it was made for, so the parent's groups would call unlabelled.
+      def bind_run(run_id)
+        @run_label = run_label(run_id)
+        @groups = {}
+      end
+
+      # +run_id+ as an X-Loom-Run-Id value, or nil when it cannot be one.
+      def run_label(run_id)
+        text = run_id.to_s
+        # A non-ASCII id is never sent, and an ASCII one is safe to strip whatever its encoding.
+        return nil unless text.ascii_only?
+
+        label = text.strip
+        label unless label.empty? || label.match?(/[^\x20-\x7E]/)
       end
 
       # One call: attempts until an answer to return or an error to raise. Every attempt
