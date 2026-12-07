@@ -4504,6 +4504,8 @@ export interface KnowledgeListInput {
   namespaces?: string[];
   tags?: string[];
   tags_every?: boolean;
+  since?: string | null;
+  until?: string | null;
   uri_prefix?: string[];
   include_superseded?: boolean;
   limit?: number;
@@ -4885,7 +4887,10 @@ export interface KnowledgeSearchInput {
   namespace: string;
   query: string;
   tags?: string[];
+  tags_every?: boolean;
   since_seconds?: number | null;
+  since?: string | null;
+  until?: string | null;
   top_k?: number;
   namespace_scope?: "this" | "all_mine";
   namespaces?: string[];
@@ -4911,6 +4916,9 @@ export interface SearchHit {
   similarity: number;
   namespace?: string;
   ingested_at?: string | null;
+  title?: string;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   section_path?: string[];
   section?: string;
   lexical_score?: number;
@@ -4935,8 +4943,6 @@ export interface SearchHit {
 
 export interface SyncedFrom {
   name?: string;
-  title?: string;
-  link?: string;
   document_id?: string;
   synced_at?: string;
   uploaded_by?: string;
@@ -5518,6 +5524,8 @@ export interface KnowledgeSourceWorkerStoredInput {
   after?: string;
   /** Copies a page holds at most, 1-500; a page also stops at 1,000,000 bytes. */
   limit?: number;
+  /** The host's ids of the documents to answer the copies of, at most 500; empty for every copy of the source. */
+  document_ids?: string[];
 }
 
 export interface KnowledgeSourceWorkerStoredItem {
@@ -8491,6 +8499,7 @@ export interface MemoryRedactOutput {
   redacted_at?: string | null;
   cache_rows_deleted?: number;
   precedent_rows_deleted?: number;
+  records_deleted?: number;
 }
 
 export interface MemoryReindexInput {
@@ -9119,6 +9128,7 @@ export interface MemoryUpdateInput {
   if_match_sha256?: string;
   char_limit?: number | null;
   revive?: boolean;
+  entities?: string[] | null;
   relations?: Array<[string, string, string]>;
 }
 
@@ -9153,6 +9163,7 @@ export interface MemoryUpdateByIdInput {
   if_match_sha256?: string;
   char_limit?: number | null;
   revive?: boolean;
+  entities?: string[] | null;
   relations?: Array<[string, string, string]>;
 }
 
@@ -10276,6 +10287,9 @@ export interface OpCapability {
   mcp_tier: "core" | "code" | "extended" | "hidden";
   required_role: string;
   budget_p99_ms: number;
+  shape_budgets_p99_ms?: Record<string, number>;
+  held_budget_ms?: number;
+  held_shape_budgets_ms?: Record<string, number>;
   idempotent: boolean;
   audit: boolean;
   request_fields?: string[];

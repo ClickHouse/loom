@@ -1,8 +1,9 @@
 """Embedding recovery worker.
 
 Scans for two kinds of row: stubs (`embedding_dim = 0`), written by paths that
-can wait for a vector (such as `memory.promote` after a failed embed), and
-memories with no embedding row. It computes the embedding and writes a
+can wait for a vector (such as `memory.promote` after a failed embed, or a copy
+into another namespace), and memories whose key holds no live embedding row, which a
+write that failed before its stub can leave. It computes the embedding and writes a
 replacement row that wins under ReplacingMergeTree FINAL. `memory.search`
 filters `embedding_dim > 0`, so stubs are hidden until filled.
 
@@ -452,23 +453,19 @@ async def run_pass(
         # the insert pads it to the width a coded column takes.
         stub_embedding: list[float] = []
 
-        # Reconcile memories that have NO embedding row at all, so the stub drain
+        # Reconcile memories whose key holds no live embedding row, so the stub drain
         # below picks them up. `find_embedding_stubs` only sees `embedding_dim = 0`
         # rows; a memory with no sibling row is invisible to it, so nothing would
         # ever embed it and it would stay unsearchable while the embed gauge reads 0.
         #
-        # Reconciling here rather than fixing each writer is deliberate: bulk
-        # imports and observation writers can both produce such rows, and the next
-        # writer to forget would reintroduce it.
-        #
-        # `embedding_model=embedder.model_name` is LOAD-BEARING, not cosmetic.
-        # memory_embeddings is ReplacingMergeTree ORDER BY
-        # (org, namespace, agent, user_id, session_id, scope, embedding_model,
-        # memory_key) — `embedding_model` is part of the dedup key. A stub written
-        # with a different model than the embed will produce is a DIFFERENT row, so
-        # the embedded row never replaces it, the dim=0 row survives forever, and
-        # `find_embedding_stubs` re-picks it every pass. Matching the model is
-        # what makes convergence structural.
+        # This is the repair, not the path: a writer that stores a memory without its
+        # vector queues the stub itself (`queue_for_embedding`), and this scan covers a
+        # write that failed between its memory insert and its stub and left the key with
+        # no live embedding row. It takes a head only once it is older than the grace
+        # (`in_flight_cutoff`): a younger one may be a write between its two inserts,
+        # and a stub over that writer's vector is filled without its conflict mark.
+        # The stub is the one a writer queues, under the model this embedder fills it
+        # with (`embedding_stub_row`).
         try:
             orphans = await memory_repo.find_memories_without_embedding_rows(
                 batch_size=cfg.batch_size,
@@ -479,17 +476,7 @@ async def run_pass(
             if orphans:
                 reconciled = await memory_repo.insert_embedding_rows(
                     [
-                        memory_repo.build_embedding_row(
-                            **{k: v for k, v in o.items() if k != "created_at"},
-                            embedding_model=embedder.model_name,
-                            embedding_dim=0,
-                            embedding=stub_embedding,
-                            tombstoned_at=None,
-                            embed_attempts=0,
-                            embed_last_error="",
-                            embed_failed_at=None,
-                            created_at=o["created_at"],
-                        )
+                        memory_repo.embedding_stub_row(o, embedding_model=embedder.model_name)
                         for o in orphans
                     ]
                 )

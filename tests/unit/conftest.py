@@ -107,6 +107,25 @@ def mirror_latch_world(monkeypatch):
     yield world
 
 
+@pytest.fixture(autouse=True)
+def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A `knowledge.search` page reads its hits' documents for their title, link and
+    date (`hit_documents`). The unit fakes rank chunks and hold no document rows, so
+    the read finds none unless a test is marked `page_documents` and answers it. No
+    `monkeypatch`: requesting it would set it up ahead of the settings guard."""
+    from server.knowledge.store import documents
+
+    before = documents.page_documents
+    if not request.node.get_closest_marker("page_documents"):
+
+        async def _none(org: str, addresses: Any, **_: Any) -> list[Any]:
+            return []
+
+        documents.page_documents = _none  # type: ignore[assignment]
+    yield
+    documents.page_documents = before
+
+
 class RequestMarkers:
     """The request markers of document sources, in memory: the latest value per (org,
     namespace, source name), with every read and write in order."""
@@ -630,9 +649,11 @@ def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
     """A document write reads its sources' versions once its row is in, and retires its
-    own chunks at a source a delete took meanwhile (`writes._retire_overtaken`). Unit
-    fakes of the document store hold no such read, so the check is off unless a test is
-    marked `overtaken_check`."""
+    own chunks at a source a delete took meanwhile (`writes._retire_overtaken`); a
+    delete reads its sources' live chunks once its row is in, and retires the ones such
+    a write stored meanwhile (`writes._retire_late_chunks`). Unit fakes of the document
+    store hold no such read, so both checks are off unless a test is marked
+    `overtaken_check`."""
     if request.node.get_closest_marker("overtaken_check"):
         yield
         return
@@ -641,10 +662,13 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _none_overtaken(*_a: object, **_k: object) -> None:
         return None
 
-    original = writes._retire_overtaken
-    writes._retire_overtaken = _none_overtaken
+    async def _none_late(*_a: object, **_k: object) -> dict[str, int]:
+        return {}
+
+    original = writes._retire_overtaken, writes._retire_late_chunks
+    writes._retire_overtaken, writes._retire_late_chunks = _none_overtaken, _none_late
     yield
-    writes._retire_overtaken = original
+    writes._retire_overtaken, writes._retire_late_chunks = original
 
 
 @pytest.fixture

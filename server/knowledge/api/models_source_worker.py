@@ -215,8 +215,10 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
 class KnowledgeSourceWorkerStoredInput(BaseModel):
     """Read one page of what a claimed source holds: for each copy the host's document
     id, the revision it was uploaded at, its stored hash and whether it is searchable.
-    No document text is answered. The claim must be current: 409 CLAIM_LOST otherwise,
-    and for any caller but the source's worker subject."""
+    With `document_ids` the pages hold the source's copies of those documents and no
+    other: a document the source holds no copy of is left out. No document text is
+    answered. The claim must be current: 409 CLAIM_LOST otherwise, and for any caller
+    but the source's worker subject."""
 
     model_config = _PRIVATE
 
@@ -233,6 +235,14 @@ class KnowledgeSourceWorkerStoredInput(BaseModel):
         le=STORED_PAGE_MAX,
         description=f"Copies a page holds at most, 1-{STORED_PAGE_MAX}; a page also stops "
         "at 1,000,000 bytes.",
+    )
+    document_ids: list[
+        Annotated[str, StringConstraints(min_length=1, max_length=MAX_ITEM_ID_BYTES)]
+    ] = Field(
+        default_factory=list,
+        max_length=STORED_PAGE_MAX,
+        description=f"The host's ids of the documents to answer the copies of, at most "
+        f"{STORED_PAGE_MAX}; empty for every copy of the source.",
     )
 
 

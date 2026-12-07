@@ -24,14 +24,17 @@ from server.memory.store.pg_batch import own_write_published
 log = logging.getLogger(__name__)
 
 
-def holds_graph_facts(row: Mapping[str, Any]) -> bool:
-    """`GRAPH_HOLDER_SQL` for a row in hand: live, not deleted, not ended, not 'high'."""
+def holds_edges(row: Mapping[str, Any]) -> bool:
+    """`EDGE_HOLDER_SQL` for a row in hand: live, not deleted, not ended."""
     if row.get("status") not in LIVE_STATUSES or row.get("tombstoned_at") is not None:
         return False
     ends = [parse_iso_dt(row.get(c)) for c in ("expires_at", "valid_to")]
-    if any(end is not None and end <= naive_utc_now() for end in ends):
-        return False
-    return row.get("sensitivity") != "high"
+    return not any(end is not None and end <= naive_utc_now() for end in ends)
+
+
+def holds_graph_facts(row: Mapping[str, Any]) -> bool:
+    """`GRAPH_HOLDER_SQL` for a row in hand: `holds_edges`, and not 'high'."""
+    return holds_edges(row) and row.get("sensitivity") != "high"
 
 
 def as_text(raw: Any) -> str:

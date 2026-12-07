@@ -762,13 +762,13 @@ CASES: dict[str, tuple[Case, ...]] = {
         Case(
             "date-filter, column not stored",
             NS_A,
-            extra=(("dated_since", _dated_since),),
+            extra=(("since", _dated_since),),
             setup=_alter_dated_at("CLEAR"),
         ),
         Case(
             "date-filter, column stored",
             NS_A,
-            extra=(("dated_since", _dated_since),),
+            extra=(("since", _dated_since),),
             setup=_alter_dated_at("MATERIALIZE"),
         ),
     ),

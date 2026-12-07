@@ -27,6 +27,7 @@ from server.identity.domain.read_scope import (
     read_filters_bound,
     scope_and,
 )
+from server.knowledge.domain.date_range import DateRange
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 
@@ -647,12 +648,15 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
+    # The documents behind a page of search hits, by their addresses.
+    await D.page_documents(ORG, [(NS, "doc://a"), ("n2", "doc://b")], ch=ch)
     await D.current_document_counts(ORG, [NS, "n2"], ch=ch)
     await D.list_with_chunk_counts(
         ORG,
         [NS],
         include_superseded=f,
         tag_filter=TagFilter(("t",), "folded_any") if f else None,
+        dated=DateRange(_DT.replace(tzinfo=None), _DT.replace(tzinfo=None)) if f else None,
         uri_prefixes=["doc://"] if f else None,
         cursor=(_DT, NS, "doc://a") if f else None,
         ch=ch,
@@ -754,6 +758,13 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
+    # A redacted decision version's records: the two reads, then each purge and its count.
+    await R.key_versions(key, [_UUID], ch=ch)
+    await R.decision_records(key, ch=ch)
+    record_scrubs = R.decision_record_scrubs(ORG, NS, "k1", [_UUID])
+    await R.run_scrubs(record_scrubs, apply=False, ch=ch)
+    for s in record_scrubs:
+        await ch.execute(s.update_sql(), params=s.params)
     from server.memory.store import embeddings as E
 
     await E.live_vectors(ORG, NS, [(AGENT, "u1", "s1", "k1")], model="m", ch=ch)
@@ -1422,6 +1433,37 @@ async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await keys_search(query, ch=ch)
 
 
+async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The three legs of a knowledge.search narrowed by every tag, by the time Loom
+    wrote the chunk and by the document's date."""
+    from server.knowledge.app.search import (
+        HybridSearchQuery,
+        hybrid_search,
+        keys_search,
+        lexical_search,
+    )
+
+    at = _DT.replace(tzinfo=None)
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tags=["team"],
+        tags_every=True,
+        since_seconds=3600,
+        dated=DateRange(at, at),
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+        keys=["refund"],
+    )
+    await hybrid_search(query, ch=ch)
+    await lexical_search(query, ch=ch)
+    await keys_search(query, ch=ch)
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the read that says which origin runs still exist."""
@@ -1512,6 +1554,9 @@ def cases() -> list[Case]:
             _curator_question_reads,
             {},
         )
+    )
+    out.append(
+        Case("knowledge_search.dated_legs", "server.knowledge.app.search", _dated_search_legs, {})
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(

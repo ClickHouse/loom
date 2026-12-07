@@ -21,7 +21,8 @@ from server.core.hashing import hash_text, sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.observability.store.event_reads import MASKED_EVENTS
 
 
@@ -391,6 +392,56 @@ async def live_versions(
     return {str(r["source_uri"]): int(r["version"]) for r in rows}
 
 
+class PageDocument(TypedDict):
+    """What a page of search hits reads of one live document: its address and title,
+    the text its `metadata` holds under `source_link` and `source_modified_at` ('' for
+    none, unchecked: a hit serves them through `source_fields.served`), who wrote it
+    and its `metadata`."""
+
+    namespace: str
+    source_uri: str
+    title: str
+    source_link: str
+    source_modified_at: str
+    actor: str
+    metadata: str
+
+
+async def page_documents(
+    org: str, addresses: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[PageDocument]:
+    """The live documents at these `(namespace, source_uri)` addresses, in one keyed
+    read for a page of search hits: each address is one point of the sort key, and no
+    document text is read. No address, no read."""
+    wanted = sorted(set(addresses))
+    if not wanted:
+        return []
+    # No LIMIT: the addresses bound the answer at one live row each, and with a LIMIT
+    # ClickHouse reads the wide columns in a second pass over the same granules.
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_uri, title, source_link, "
+        "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, "
+        "actor, metadata "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} "
+        "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
+        "AND superseded_at IS NULL",
+        params={"org": org, "addresses": wanted},
+    )
+    return [
+        PageDocument(
+            namespace=str(r["namespace"]),
+            source_uri=str(r["source_uri"]),
+            title=str(r.get("title") or ""),
+            source_link=str(r.get("source_link") or ""),
+            source_modified_at=str(r.get("source_modified_at") or ""),
+            actor=str(r.get("actor") or ""),
+            metadata=str(r.get("metadata") or ""),
+        )
+        for r in rows
+    ]
+
+
 class RevisionHead(NamedTuple):
     """A live document's identifiers: its revision, its row version and the UTF-8 bytes
     of its stored text."""
@@ -566,13 +617,15 @@ async def list_with_chunk_counts(
     *,
     include_superseded: bool = False,
     tag_filter: TagFilter | None = None,
+    dated: DateRange | None = None,
     uri_prefixes: list[str] | None = None,
     cursor: tuple[datetime, str, str] | None = None,
     limit: int = 50,
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
-    with per-doc live-chunk counts.
+    with per-doc live-chunk counts. `dated` keeps the documents whose `dated_at` (the
+    source's date, or the write time of a document without one) is inside the range.
 
     Keyset cursor on (ingested_at DESC, namespace DESC, source_uri DESC) — pass the
     last row's (ingested_at, namespace, source_uri) to skip past it.
@@ -588,6 +641,12 @@ async def list_with_chunk_counts(
         extra_where += " AND superseded_at IS NULL"
     if tag_filter is not None:
         extra_where += f" AND {tag_where(tag_filter, params)}"
+    if dated is not None and dated.since is not None:
+        extra_where += " AND dated_at >= {dated_since:DateTime}"
+        params["dated_since"] = dated.since
+    if dated is not None and dated.until is not None:
+        extra_where += " AND dated_at <= {dated_until:DateTime}"
+        params["dated_until"] = dated.until
     live_prefixes = [p for p in (uri_prefixes or []) if p]
     if live_prefixes:
         # Directory scope: OR of startsWith over the (org, namespace,
@@ -645,11 +704,16 @@ async def _live_chunk_counts(
         FROM loom.chunks
         WHERE org = {{org:String}}
           AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
-          AND {LIVE_CHUNK_SQL}
+          AND {live_chunk_sql(namespaces="nss")}
         GROUP BY namespace, source_uri
         LIMIT {{n:UInt32}}
         """,
-        params={"org": org, "keys": keys, "n": len(keys)},
+        params={
+            "org": org,
+            "keys": keys,
+            "nss": sorted({namespace for namespace, _ in keys}),
+            "n": len(keys),
+        },
     )
     return {(r["namespace"], r["source_uri"]): int(r["chunk_count"]) for r in rows}
 

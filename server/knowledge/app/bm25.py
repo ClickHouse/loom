@@ -18,7 +18,7 @@ from collections import OrderedDict
 from typing import Any, Protocol
 
 from server.core import bm25
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.observability import degradations
 from server.settings import settings
 
@@ -70,7 +70,7 @@ async def corpus_stats(
             WHERE org = {org:String} AND namespace IN {nss:Array(String)}
               AND embedding_model = {model:String}
               AND """
-            + LIVE_CHUNK_SQL
+            + live_chunk_sql(namespaces="nss", model="model")
             + """ AND content != ''
             GROUP BY namespace
             """,

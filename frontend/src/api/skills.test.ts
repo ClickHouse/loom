@@ -86,6 +86,19 @@ describe("listSkills", () => {
       query: "loom",
     });
   });
+
+  // Fails if the next page is asked without the cursor the page before answered, if the
+  // cursor drops a filter, or if a cursor or a page size is sent with the first read: the
+  // server's first page would not answer.
+  it("sends the cursor of the page before", async () => {
+    const fetchMock = stubFetch({ skills: [], total: 0, next_cursor: "" }, { skills: [], total: 0, next_cursor: "" });
+    await listSkills({ org: "acme", namespace: "team" }, { query: "loom", state: "published" });
+    expect(sent(fetchMock, 0)).not.toHaveProperty("cursor");
+    expect(sent(fetchMock, 0)).not.toHaveProperty("limit");
+    await listSkills({ org: "acme", namespace: "team" }, { query: "loom", state: "published", cursor: "after-b" });
+    expect(sent(fetchMock, 1)).toMatchObject({ cursor: "after-b", query: "loom", state: "published" });
+    expect(sent(fetchMock, 1)).not.toHaveProperty("limit");
+  });
 });
 
 describe("the drafts that wait in a namespace", () => {

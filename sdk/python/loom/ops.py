@@ -12737,6 +12737,8 @@ class KnowledgeListInput(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
     limit: NotRequired[int]
@@ -12752,6 +12754,8 @@ class KnowledgeListBody(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
     limit: NotRequired[int]
@@ -13313,7 +13317,10 @@ class KnowledgeSearchInput(TypedDict, total=False):
     namespace: Required[str]
     query: Required[str]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
     since_seconds: NotRequired[Optional[int]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
@@ -13334,7 +13341,10 @@ class KnowledgeSearchBody(TypedDict, total=False):
     namespace: NotRequired[str]
     query: Required[str]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
     since_seconds: NotRequired[Optional[int]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
@@ -13368,6 +13378,9 @@ class SearchHit(TypedDict, total=False):
     similarity: Required[float]
     namespace: NotRequired[str]
     ingested_at: NotRequired[Optional[str]]
+    title: NotRequired[str]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     section_path: NotRequired[list[str]]
     section: NotRequired[str]
     lexical_score: NotRequired[float]
@@ -13394,8 +13407,6 @@ class SyncedFrom(TypedDict, total=False):
     "Where a hit's copy came from: an assigned source's upload or an MCP worker copy."
 
     name: NotRequired[str]
-    title: NotRequired[str]
-    link: NotRequired[str]
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
@@ -14079,6 +14090,7 @@ class KnowledgeSourceWorkerStoredInput(TypedDict, total=False):
     claim: Required[str]
     after: NotRequired[str]
     limit: NotRequired[int]
+    document_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
@@ -14090,6 +14102,7 @@ class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
     claim: Required[str]
     after: NotRequired[str]
     limit: NotRequired[int]
+    document_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerStoredOutput(TypedDict, total=False):
@@ -18281,6 +18294,7 @@ class MemoryRedactOutput(TypedDict, total=False):
     redacted_at: NotRequired[Optional[str]]
     cache_rows_deleted: NotRequired[int]
     precedent_rows_deleted: NotRequired[int]
+    records_deleted: NotRequired[int]
 
 
 class MemoryReindexInput(TypedDict, total=False):
@@ -19333,6 +19347,7 @@ class MemoryUpdateInput(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19354,6 +19369,7 @@ class MemoryUpdateBody(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19388,6 +19404,7 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19400,6 +19417,7 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -20973,6 +20991,9 @@ class OpCapability(TypedDict, total=False):
     mcp_tier: Required[Literal["core", "code", "extended", "hidden"]]
     required_role: Required[str]
     budget_p99_ms: Required[int]
+    shape_budgets_p99_ms: NotRequired[dict[str, int]]
+    held_budget_ms: NotRequired[int]
+    held_shape_budgets_ms: NotRequired[dict[str, int]]
     idempotent: Required[bool]
     audit: Required[bool]
     request_fields: NotRequired[list[str]]

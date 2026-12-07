@@ -202,12 +202,16 @@ func ambiguousNetwork(err error) bool {
 	var network net.Error
 	var socket *net.OpError
 	var corrupt flate.CorruptInputError
-	// A proxy TLS handshake can wrap a read/write failure, not just a dial.
-	if errors.As(err, &socket) && socket.Op == "proxyconnect" {
+	// A proxy TLS handshake can wrap a read/write failure, not just a dial, and
+	// TCPConn.ReadFrom wraps the failure of a request body's copy into the socket.
+	if errors.As(err, &socket) && (socket.Op == "proxyconnect" || socket.Op == "readfrom") {
 		return ambiguousNetwork(socket.Err)
 	}
 	return errors.Is(err, errBodyReplaySuppressed) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		// A body written to a connection the transport already closed: over TLS, tls.Conn
+		// returns this bare, with no OpError around it.
+		errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum) || errors.As(err, &corrupt) ||
 		errors.As(err, &network) && network.Timeout() ||
 		errors.As(err, &socket) && (socket.Op == "read" || socket.Op == "write") ||

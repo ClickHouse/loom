@@ -23,12 +23,13 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import gaps as gaps_app
-from server.knowledge.app import source_publication, synced_from
+from server.knowledge.app import hit_documents, source_publication
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain.chunking import embedding_text
+from server.knowledge.domain.date_range import date_range
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import guidance_for_row
@@ -64,6 +65,7 @@ class _SearchRenderer:
     pool: int
     skipped: list[str]
     marked: bool
+    document_fields: bool
 
     async def render(
         self,
@@ -95,7 +97,8 @@ class _SearchRenderer:
         top = noise_last(all_hits)[: self.input.top_k]
         if self.input.narrow_spans and top:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
-        await synced_from.fill(self.input.org, top)
+        if self.document_fields:
+            await hit_documents.fill(self.input.org, top)
         if proofs is not None:
             await proofs.check()
         for hit in top:
@@ -202,6 +205,10 @@ class SearchRequest:
     input: KnowledgeSearchInput
     namespaces: tuple[str, ...]
     skipped: tuple[str, ...]
+    # Whether each hit gets its document's title, link and date and its `synced_from`
+    # (`hit_documents`). A caller that serves no hit turns it off: the search then
+    # reads no document.
+    document_fields: bool = True
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -248,6 +255,7 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     from server.auth.context import current_auth
     from server.auth.gateway import is_end_user
 
+    date_range(input.since, input.until)  # refuses `until` earlier than `since`
     input = input.model_copy(deep=True)
     if is_end_user(current_auth()) and "namespace_scope" not in input.model_fields_set:
         # An end user's search reads what it names (`namespaces`), not every
@@ -305,7 +313,9 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     else:
         results_per_ns = await _search_private_first(input, namespaces, search)
         ordinary, ordinary_dropped, proofs = results_per_ns, dropped.count, None
-    renderer = _SearchRenderer(input, embedder, query_vec, endpoint, pool, skipped, plan.marked)
+    renderer = _SearchRenderer(
+        input, embedder, query_vec, endpoint, pool, skipped, plan.marked, request.document_fields
+    )
     lost = False
     try:
         output, noted = await _attempt(renderer.render(results_per_ns, dropped.count, proofs))
@@ -337,9 +347,12 @@ async def _attempt(
 
 
 # The fields that narrow a knowledge.search to part of the namespace's documents.
+# `tags_every` is not one: it narrows only a search that names `tags`.
 _HARD_FILTERS = (
     "tags",
     "since_seconds",
+    "since",
+    "until",
     "namespaces",
     "uri_prefix",
     "session_ids",
@@ -500,6 +513,7 @@ def _namespaces_search(
     # so the page still fills. `pool` is a reranker's head when one applies (0 when
     # none does): the legs fetch at least that many, not that many times three.
     page_k = max(input.top_k * 3 if input.collapse_sections else input.top_k, pool)
+    dated = date_range(input.since, input.until)
 
     async def _ranked(namespaces: list[str], top_k: int) -> LegPools:
         base = HybridSearchQuery(
@@ -509,7 +523,9 @@ def _namespaces_search(
             query_vec=query_vec,
             top_k=top_k,
             tags=list(input.tags or []),
+            tags_every=input.tags_every,
             since_seconds=input.since_seconds,
+            dated=dated,
             uri_prefixes=list(input.uri_prefix or []),
             session_ids=list(input.session_ids),
             source_classes=list(input.source_classes),

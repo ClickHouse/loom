@@ -35,7 +35,7 @@ from server.core.leases import LOCK_HOLDER, LOCK_RELEASE
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.assigned_source import assigned_prefix, decode_assigned_source
-from server.knowledge.domain.live_chunks import has_live_chunks_sql
+from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
@@ -70,6 +70,8 @@ STATE_TABLE = "loom.code_index_state"
 DOCUMENTS_LIMIT = 200
 # Rows one statement of a revision read returns; the read pages by address to the end.
 REVISIONS_PAGE = 10_000  # not a setting: a bound on one statement
+# Liveness of the chunks a statement here reads: those of the namespace it binds as `ns`.
+_LIVE_SQL = live_chunk_sql(namespace="ns")
 
 # A registry row without its version: the raw history read tells versions apart by
 # what they hold.
@@ -1032,7 +1034,8 @@ async def _revisions(
     (`only`), every copy flagged `searchable` (`flag`), or every copy (`ignore`)."""
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
-        "AND source_uri > {after:String}"
+        "AND source_uri > {after:String}",
+        _LIVE_SQL,
     )
     only = f"AND {has_live_chunks} " if searchable == "only" else ""
     # A mirror's flagged read also takes each copy's list, which no other caller reads.
@@ -1140,6 +1143,26 @@ async def assigned_copies(
     return [str(r["source_uri"]) for r in rows]
 
 
+# What a turn reads of a copy: its address, the host's document id and revision its
+# metadata names, and its document hash.
+_STORED_COLUMNS = (
+    "source_uri, "
+    "JSONExtractString(metadata, 'source_document_id') AS document_id, "
+    "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+    "content_sha256"
+)
+
+
+def _stored_copy(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "source_uri": str(row["source_uri"]),
+        "document_id": str(row.get("document_id") or ""),
+        "source_revision": str(row.get("source_revision") or ""),
+        "content_sha256": hash_text(row.get("content_sha256")),
+        "searchable": bool(row.get("searchable")),
+    }
+
+
 async def assigned_stored(
     org: str,
     namespace: str,
@@ -1167,13 +1190,11 @@ async def assigned_stored(
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} "
         "AND startsWith(source_uri, {prefix:String}) "
-        "AND source_uri > {after:String} AND source_uri <= {last:String}"
+        "AND source_uri > {after:String} AND source_uri <= {last:String}",
+        _LIVE_SQL,
     )
     rows = await client.query_all(
-        "SELECT source_uri, "
-        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
-        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
-        f"content_sha256, {has_live_chunks} AS searchable "
+        f"SELECT {_STORED_COLUMNS}, {has_live_chunks} AS searchable "
         f"{_ASSIGNED_COPIES} AND source_uri > {{after:String}} "
         "ORDER BY source_uri LIMIT {limit:UInt32}",
         params={
@@ -1186,16 +1207,41 @@ async def assigned_stored(
             "limit": limit,
         },
     )
-    return [
-        {
-            "source_uri": str(r["source_uri"]),
-            "document_id": str(r.get("document_id") or ""),
-            "source_revision": str(r.get("source_revision") or ""),
-            "content_sha256": hash_text(r.get("content_sha256")),
-            "searchable": bool(r.get("searchable")),
-        }
-        for r in rows
-    ]
+    return [_stored_copy(r) for r in rows]
+
+
+async def assigned_stored_at(
+    org: str, namespace: str, source_id: str, uris: list[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """What the assigned source `source_id` holds at `uris`, as `assigned_stored` answers
+    a copy, in address order: an address with no live copy of the source is left out.
+
+    One statement. In `loom.documents` each address is a point of the sort key inside
+    `(org, namespace)`, so the documents read follow the addresses asked for.
+    `loom.chunks` sorts by embedding model before address, in granules of up to 8,192
+    rows, so each address selects the whole granules its chunks lie in: the source's
+    whole chunk range once the addresses reach every granule of it."""
+    wanted = sorted(set(uris))
+    if not wanted:
+        return []
+    has_live_chunks = has_live_chunks_sql(
+        "org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
+        _LIVE_SQL,
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_STORED_COLUMNS}, {has_live_chunks} AS searchable "
+        f"{_ASSIGNED_COPIES} AND source_uri IN {{uris:Array(String)}} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "uris": wanted,
+            "limit": len(wanted),
+        },
+    )
+    return [_stored_copy(r) for r in rows]
 
 
 async def document_at(
@@ -1205,7 +1251,8 @@ async def document_at(
     metadata names, its document hash and whether its chunks are live; None when no
     live document is there."""
     has_live_chunks = has_live_chunks_sql(
-        "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+        "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
+        _LIVE_SQL,
     )
     row = await (ch or _default_client()).query_one(
         "SELECT actor, JSONExtractString(metadata, 'source_revision') AS source_revision, "
@@ -1247,40 +1294,6 @@ async def assigned_held(
     return [str(r["source_uri"]) for r in rows]
 
 
-async def uploaded_copies(
-    org: str, addresses: list[tuple[str, str]], *, ch: _CHClient | None = None
-) -> list[dict[str, str]]:
-    """The live documents the sync wrote at these `(namespace, source_uri)` addresses,
-    each with its title and metadata, in one keyed read for a page of search hits. No
-    document text is read, and a document a member wrote at one of the addresses is
-    left out: only the sync's own row says where a copy came from."""
-    wanted = sorted(set(addresses))
-    if not wanted:
-        return []
-    rows = await (ch or _default_client()).query_all(
-        "SELECT namespace, source_uri, title, metadata FROM loom.documents FINAL "
-        "WHERE org = {org:String} "
-        "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
-        "AND actor = {actor:String} AND superseded_at IS NULL "
-        "LIMIT {limit:UInt32}",
-        params={
-            "org": org,
-            "addresses": wanted,
-            "actor": SYNC_WORKER_ACTOR,
-            "limit": len(wanted),
-        },
-    )
-    return [
-        {
-            "namespace": str(r["namespace"]),
-            "source_uri": str(r["source_uri"]),
-            "title": str(r.get("title") or ""),
-            "metadata": str(r.get("metadata") or ""),
-        }
-        for r in rows
-    ]
-
-
 async def count_assigned_copies(
     org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
 ) -> int:
@@ -1313,6 +1326,7 @@ __all__ = [
     "assigned_held",
     "assigned_sources_page",
     "assigned_stored",
+    "assigned_stored_at",
     "copies_at",
     "count_assigned_copies",
     "count_documents",
@@ -1336,7 +1350,6 @@ __all__ = [
     "source_revisions",
     "sources_in",
     "trust_made",
-    "uploaded_copies",
     "worker_history_exists",
     "worker_history_owners",
     "write_state",

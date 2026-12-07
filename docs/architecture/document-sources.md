@@ -354,9 +354,28 @@ source is removed is retired by the queue, which waits out a turn's bound
 order: each copy's `document_id`, `revision`, `content_sha256` and whether it is
 `searchable`, never its text, title or link. A page holds at most 500 items and
 1,000,000 bytes; `next` is the cursor of the following page, empty at the end. A page
-reads its addresses first and then the chunks of that address range alone. The
-worker compares the pages with its listing to find what to upload and what to report
-removed.
+reads its addresses first and then the chunks of that address range alone.
+
+With `document_ids`, at most 500 host ids, `stored` answers the source's copies of those
+documents and no other. Each id is one address, built from the turn's own source id,
+so an id names a copy of this source or nothing. One statement reads the documents and
+their chunks with `source_uri IN` the addresses inside `(org, namespace)`. In
+`loom.documents` each address is a point of the sort key, so the documents read follow
+the ids a call names. `loom.chunks` sorts by embedding model before address, in
+granules of up to 8,192 rows, so each address selects the whole granules its chunks lie
+in: the chunks read are those granules, which is the source's whole chunk range once the
+addresses of a call reach every granule of it. The answer keeps the page bounds, and a
+`next` continues it among the same ids.
+
+The worker asks for the ids of each listing page before it decides what to upload and
+what to report removed, so a turn's `stored` calls follow what it lists: over a first
+import of N documents, 40 a turn, about N / 40 calls. It pages every copy once, in the
+turn that ends a full listing of a `listed` source, to find the copies the listing no
+longer names. That read stops 30 seconds before the claim ends: the turn then ends
+`partial` and reports no copy absent, so its last commit lands inside the claim. An
+answer that holds a copy the call did not name came from a build that does not read
+`document_ids`: the worker then pages every copy once and keeps the list for the rest of
+the turn.
 
 **What a reader is told of the range.** `knowledge.source.list` and `inspect` answer the
 start of the source's addresses, `source-doc:<source id>:`, as its `uri_prefix`, to
@@ -609,8 +628,10 @@ Three bounds decide how an org with thousands of assigned sources behaves:
 - **A first import is paced by the org's write bucket.** A turn of a source that lists D
   documents on one page sends D `put`s and two `commit`s, so N sources send N × (D + 2)
   requests of `source.worker.write`: 200 at once and 20 a second for the org at the
-  defaults, however many workers send them. A turn's polls, one `claim` and its `stored`
-  pages of up to 500 copies, draw `source.worker.poll`: 200 at once and 40 a second. A
+  defaults, however many workers send them. A turn's polls, one `claim` and one `stored`
+  for each listing page of up to 500 documents, and in the turn that ends a full
+  listing of a `listed` source one more for each 500 copies it holds, draw
+  `source.worker.poll`: 200 at once and 40 a second. A
   fleet that sends under those rates is never refused by the org. Every read of an
   agent's `claim` names its caller's home namespace; it still reads the whole index
   granule those rows are in, which the org's other sources share. The `claim` of a
@@ -1509,7 +1530,11 @@ cannot pass, while a busy store clears and the same request can then be admitted
 hint is the proof's own deadline, because a resend runs a whole new proof. Neither
 answer admits the request or caches an absence. Worker setup and a live source read,
 which require the same protection inside their handlers, answer the 503 for the same
-condition.
+condition. A proof's stages are timed, whatever it decides: the wait for a slot, the
+channel open and the statements are the `stage` of
+`loom.knowledge.session_proof.duration`
+([telemetry](../features/observability/telemetry.md#session-protection)), recorded after
+the decision, and a refusal's log line names the stage it ended in.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant

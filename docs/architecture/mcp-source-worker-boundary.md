@@ -663,9 +663,10 @@ as a connected source's turn. A copy is a document at the resource's address
 (`mcp_identity.resource_uri`), written by the sync actor with the source's `source-id`
 tag and a permission list naming the owner alone; its metadata carries the worker's
 `content_sha256` and revision, the selected resource's id as `source_document_id` and, as
-`source_link`, the document's link when `display_link` accepts it (`""` otherwise), which
-a search hit's `synced_from` reads. No worker subject uploads the copy, so its metadata
-names none and the hit's `uploaded_by` is `""`.
+`source_link`, the document's link when `display_link` accepts it (`""` otherwise). A
+search hit reads the id for its `synced_from` and the link as its `source_link`. No
+worker subject uploads the copy, so its metadata names none and the hit's `uploaded_by`
+is `""`.
 
 A turn reads the collection's current approval of the registration's mode and the owner's
 worker account at the registered generation first; one that no longer matches ends the

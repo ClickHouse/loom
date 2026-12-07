@@ -12,11 +12,12 @@ own and is offered the sources that name it across its org (`_offers_across`), i
 namespaces where its token holds the writer role (`_row_of`).
 
 Inside the turn `stored` lists the source's copies (ids, revisions and hashes, never
-text), `put` writes one document as the source's copy at the source's own address
-(`assigned_uri`), and a commit's `observations` retire the copies of documents the
-upstream no longer serves (`domain.source_worker_observations`). A copy is the sync's
-document: its actor is `SYNC_WORKER_ACTOR`, set here from the proved turn, and its
-metadata names the calling subject.
+text), all of them or those of the documents a call names, `put` writes one document
+as the source's copy at the source's own address (`assigned_uri`), and a commit's
+`observations` retire the copies of documents the upstream no longer serves
+(`domain.source_worker_observations`). A copy is the sync's document: its actor is
+`SYNC_WORKER_ACTOR`, set here from the proved turn, and its metadata names the calling
+subject.
 
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
@@ -710,14 +711,23 @@ async def handle_knowledge_source_worker_stored(
     turn = await current(input.org, input.namespace, domain.normalize_name(input.name), input.claim)
     src = turn.src
     prefix = assigned_prefix(src.source_id)
+    after = prefix + input.after if input.after else ""
     with sequential_reads():  # the turn's own uploads are listed
-        rows = await store.assigned_stored(
-            src.org,
-            src.namespace,
-            src.source_id,
-            prefix + input.after if input.after else "",
-            input.limit + 1,  # one more says whether a page follows
-        )
+        if input.document_ids:
+            # An address is built from the turn's own source id: an id names a copy of
+            # this source or nothing.
+            asked = {assigned_uri(src.source_id, one) for one in input.document_ids}
+            rows = await store.assigned_stored_at(
+                src.org, src.namespace, src.source_id, [uri for uri in asked if uri > after]
+            )
+        else:
+            rows = await store.assigned_stored(
+                src.org,
+                src.namespace,
+                src.source_id,
+                after,
+                input.limit + 1,  # one more says whether a page follows
+            )
     answer = KnowledgeSourceWorkerStoredOutput()
     size = 0
     for row in rows[: input.limit]:

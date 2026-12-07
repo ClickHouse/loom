@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { sharedHealth } from "../lib/sharedReads";
 import { Alert } from "./ui/Alert";
+import { Summary } from "./ui/Summary";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { IconButton } from "./IconButton";
 
@@ -50,7 +51,9 @@ function visibleProblems(all: HealthProblem[]): HealthProblem[] {
 /**
  * ProblemsBanner — the `problems` list `/v1/health` carries, rendered on every view: one
  * line per warn/error problem, each with the fix sentence the server attached (an env var
- * or a command). Dismissible for the browser session.
+ * or a command). The list folds under the headline, which opens it; a degraded deployment's
+ * list starts open, so a warning marks every page without filling its top.
+ * Dismissible for the browser session.
  */
 export function ProblemsBanner() {
   const [reported, setReported] = useState<HealthProblem[] | null>(null);
@@ -99,11 +102,13 @@ export function ProblemsBanner() {
         state={degraded ? "danger" : "warning"}
         size="medium"
         text={
-          <div className="pr-8">
-            <strong>
-              {degraded ? "Loom is degraded" : "Loom is running with warnings"} — {problems.length}{" "}
-              {problems.length === 1 ? "problem" : "problems"}.
-            </strong>
+          <details className="pr-8" open={degraded}>
+            <Summary>
+              <strong>
+                {degraded ? "Loom is degraded" : "Loom is running with warnings"} — {problems.length}{" "}
+                {problems.length === 1 ? "problem" : "problems"}.
+              </strong>
+            </Summary>
             <ul className="mt-1.5 space-y-1.5">
               {problems.map((p) => (
                 <li key={p.code} className="text-xs" data-severity={p.severity}>
@@ -118,7 +123,7 @@ export function ProblemsBanner() {
                 </li>
               ))}
             </ul>
-          </div>
+          </details>
         }
       />
       <IconButton

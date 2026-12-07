@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"sync"
 	"testing"
@@ -161,6 +163,30 @@ func TestGzipErrorClassificationUsesTypedErrors(t *testing.T) {
 		if ambiguousNetwork(err) {
 			t.Fatalf("unrelated error allowed: %v", err)
 		}
+	}
+}
+
+func TestBodyWriteCutShortIsAmbiguous(t *testing.T) {
+	// The transport's error when the server closes or resets while the body is copied in:
+	// over plain HTTP through TCPConn.ReadFrom, whose write failure the unwrap classifies;
+	// over TLS from tls.Conn once the connection is closed, with no OpError at all.
+	readFrom := func(cause error) error {
+		return &url.Error{Op: "Post", URL: "http://127.0.0.1/v1/memory.get", Err: &net.OpError{
+			Op: "readfrom", Net: "tcp", Err: &net.OpError{Op: "write", Net: "tcp", Err: cause},
+		}}
+	}
+	for _, cut := range []error{
+		readFrom(errors.New("connection reset by peer")),
+		readFrom(net.ErrClosed),
+		&url.Error{Op: "Post", URL: "https://127.0.0.1/v1/memory.get", Err: net.ErrClosed},
+	} {
+		if !ambiguousNetwork(cut) {
+			t.Fatalf("a body write cut short is not ambiguous: %v", cut)
+		}
+	}
+	// The wrapper alone makes nothing ambiguous: what it wraps decides.
+	if refused := (&net.OpError{Op: "readfrom", Net: "tcp", Err: errors.New("refused")}); ambiguousNetwork(refused) {
+		t.Fatalf("a readfrom around a refusal is ambiguous: %v", refused)
 	}
 }
 
