@@ -1687,12 +1687,12 @@ times five complete `pg_delivery.run_pass` calls at the unchanged configured bat
 with five blocks per arm. The latency gate reads the p99 rise (on minus off) of each
 counterbalanced pair after the first, whose on arm runs on the empty namespace where
 latency climbs fastest: `p99_delta_ms` is their mean and `p99_delta_bounds_ms` their
-paired bootstrap interval (`bench/bootstrap.py`), narrower than its nominal 95% with four
-pairs. `latency_verdict` is `fail` when the lower bound is above 10 ms, `pass` when the
-upper bound is at most 10 ms, and `unresolved` otherwise. One run's p99 moves by tens of
-milliseconds between adjacent runs, so a rise near 10 ms reads `unresolved`, which does
-not fail the run: the gate catches a gross regression, and the statement timings above
-bound the triggers' own cost. The throughput gate is
+paired bootstrap interval (`bench/bootstrap.py`, `paired_bootstrap`), narrower than its
+nominal 95% with four pairs. `latency_verdict` is `fail` when the lower bound is above
+10 ms, `pass` when the upper bound is at most 10 ms, and `unresolved` otherwise, which does
+not fail the run. One run's p99 moves by tens of milliseconds between adjacent runs, so a
+rise has to exceed 10 ms by about that spread before a run fails; the statement timings
+above bound the triggers' own cost. The throughput gate is
 `1 - median(rows_per_second_on) / median(rows_per_second_off) <= 0.10`.
 The driver retains every run and raw outcome; it does not substitute statement timings.
 

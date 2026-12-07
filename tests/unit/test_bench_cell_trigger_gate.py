@@ -7,7 +7,6 @@ import asyncio
 import dataclasses
 import json
 import socket
-import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -549,6 +548,8 @@ def test_the_latency_verdict_reads_the_bounds_of_the_pairs_after_the_first(on, o
 
 
 def test_the_capture_reads_every_statistics_field(monkeypatch):
+    import sys
+
     from scripts.gates.testsupport.cell_trigger import fixture
 
     monkeypatch.setitem(sys.modules, "fixture", fixture)
