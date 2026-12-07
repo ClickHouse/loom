@@ -237,8 +237,8 @@ class GateInputs:
     # definitions the change touches: {symbol_id, qualified_name, path, start_line}
     touched: list[dict[str, Any]]
     # reverse-edge reach: {symbol_id: {qualified_name, path, hop, roots, [via], [call_hop,
-    # call_via], [direct], [callees]}} where roots is the touched symbol_ids this node
-    # reaches (`test_links.Links.impacted`)
+    # call_via], [direct], [callees], [teardown], [caller]}} where roots is the touched
+    # symbol_ids this node reaches (`test_links.Links.impacted`)
     impacted: dict[str, dict[str, Any]]
     # code_test_map rows for the change's source paths
     test_map: list[dict[str, Any]]
