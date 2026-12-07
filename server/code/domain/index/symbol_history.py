@@ -222,8 +222,8 @@ def summarize(
         )
     if named:
         parts.append(
-            f"{len(named)} name{'' if len(named) != 1 else 's'} the function in"
-            f" {'its diff or ' if qa_ok else ''}a review comment inside it"
+            f"{len(named)} {'have' if len(named) != 1 else 'has'}"
+            f" {'a diff naming it or ' if qa_ok else ''}a review comment inside it"
             f" ({len(named_fixes)} fix{'es' if len(named_fixes) != 1 else ''})"
         )
     if fixes:
