@@ -27,11 +27,11 @@ from server.cli.instance_bundle import (
     BundleWriter,
     TransferRefused,
 )
-from server.cli.instance_export import select_namespaces
+from server.cli.instance_export import export, select_namespaces
 from server.cli.instance_import import merge_patterns
 from server.cli.instance_plan import NsDecision, TargetOrg, plan
 from server.core.naming import new_mirror_name
-from server.identity.domain.instance_map import MapError, parse_map
+from server.identity.domain.instance_map import MapError, parse_map, quoted
 from server.memory.app.blacklist_guard import match_value
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -149,6 +149,18 @@ async def _aiter(rows: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
     """A bundle section as `Bundle.arecords` yields it."""
     for row in rows:
         yield row
+
+
+async def test_an_export_of_an_org_no_cell_may_hold_is_refused_before_it_reads(
+    tmp_path: Path,
+) -> None:
+    """A bundle naming one would be refused by every import: the export refuses it first,
+    naming it, before any read of the source."""
+    for org in ("-", "\U0001f600" * 513):
+        with pytest.raises(TransferRefused, match="org name is (empty|2052 bytes)") as refused:
+            await export(None, orgs=["acme", org], namespaces=None, out=tmp_path / "b")
+        assert str(refused.value).startswith(quoted(org) + ": ")
+    assert not (tmp_path / "b").exists()
 
 
 def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
@@ -980,15 +992,18 @@ def test_the_digest_names_whether_sign_on_links_land() -> None:
 def test_an_org_name_is_free_but_must_name_an_org() -> None:
     rows = [_ns("acme", "team", "x")]
     drop = {"acme/x": "drop"}
-    for target, bad in (
-        ("Acme_Corp", None),
-        ("a/b", None),
-        ("*", "names no org"),
-        ("-", "names no org"),
-    ):
+    for target in ("Acme_Corp", "a/b"):
         rules = {"orgs": {"acme": target}, "subjects": drop}
         p = _plan(rows, subjects={"x"}, targets={target: EMPTY}, rules=rules)
-        assert (p.problems == []) if bad is None else any(bad in x for x in p.problems), p.problems
+        assert p.problems == [], p.problems
+    # A target that names no org is refused by the map, by its entry; a bundle's org that
+    # names none, left unmapped, by the plan.
+    for target in ("*", "-"):
+        with pytest.raises(MapError, match="^orgs.'acme': names an org no cell may hold"):
+            parse_map({"orgs": {"acme": target}, "subjects": drop})
+    rules = {"subjects": {"-/x": "drop"}}
+    p = _plan([_ns("-", "team", "x")], subjects={"-": {"x"}}, targets={"-": EMPTY}, rules=rules)
+    assert any("names no org" in x for x in p.problems), p.problems
     # A source org's name may hold a `/` too: an earlier landing of it is still found.
     rows = [_ns("x/y", "team", "x")]
     landed = TargetOrg({"team": LANDED}, frozenset(), {("team", f"{SOURCE}/x/y/team"): AT})

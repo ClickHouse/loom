@@ -51,6 +51,7 @@ from server.identity.domain.instance_map import (
     load_map,
     named_orgs,
     parse_map,
+    quoted,
 )
 from server.identity.store import instance_transfers as store
 from server.observability.event_args import bounded_error
@@ -876,6 +877,17 @@ async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_coul
             "subjects.'acme/erin@ example.com'",
             "erin@",
         ),
+        # A lone surrogate, from YAML's \u escape, shown as its escape: no response holds it.
+        (
+            'subjects:\n  "acme/frank@example.com\\ud800": 1',
+            "subjects.'acme/frank@example.com\\ud800': expected a target subject",
+            "frank@",
+        ),
+        (
+            'orgs:\n  gina@example.com: "-"',
+            "orgs.'gina@example.com': names an org no cell may hold: an org name is empty",
+            "gina@",
+        ),
     ],
 )
 def test_a_map_refusal_names_its_key_to_the_admin_and_not_to_the_request_log(
@@ -886,7 +898,7 @@ def test_a_map_refusal_names_its_key_to_the_admin_and_not_to_the_request_log(
     subject reaches, keeps every quoted span out, so it never holds the key."""
     with pytest.raises(MapError) as refused:
         load_map(text)
-    assert shown in str(refused.value)
+    assert shown in str(refused.value) and str(refused.value).encode()
     _, logged = bounded_error(refused.value)
     assert kept_out not in logged and logged
 
@@ -966,17 +978,18 @@ def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:
     # source or target, is measured too, and no cell holds an org that names no tenant or
     # holds a NUL or a lone surrogate (a YAML escape gives one).
     wide = "\U0001f600" * 2048
-    for rules in (
-        {"subjects": {wide + "/bob": "keep"}},
-        {"orgs": {wide: "a"}},
-        {"orgs": {"a": wide}},
-        {"orgs": {"a": "\ud800"}},
-        {"orgs": {"a": "b\x00c"}},
-        {"orgs": {"-": "a"}},
-        {"subjects": {"/bob": "keep"}},
+    for rules, entry in (
+        ({"subjects": {wide + "/bob": "keep"}}, "subjects.'\U0001f600"),
+        ({"orgs": {wide: "a"}}, "orgs.'\U0001f600"),
+        ({"orgs": {"a": wide}}, "orgs.'a'"),
+        ({"orgs": {"a": "\ud800"}}, "orgs.'a'"),
+        ({"orgs": {"a": "b\x00c"}}, "orgs.'a'"),
+        ({"orgs": {"-": "a"}}, "orgs.'-'"),
+        ({"subjects": {"/bob": "keep"}}, "subjects.'/bob'"),
     ):
-        with pytest.raises(ValidationError, match="the map names an org no cell may hold: "):
+        with pytest.raises(ValidationError, match="': names an org no cell may hold: ") as refused:
             named_orgs(["a"], parse_map(rules))
+        assert str(refused.value).startswith(entry)
     assert named_orgs(["a"], parse_map({"orgs": {"a": "\U0001f600" * 512}}))[0] == "a"
 
 
@@ -997,8 +1010,9 @@ async def test_an_export_of_an_org_no_cell_may_hold_is_refused(ledger: _Store) -
         ("b\x00c", "holds a NUL"),
         ("-", "is empty, '-'"),
     ):
-        with pytest.raises(ValidationError, match=says):
+        with pytest.raises(ValidationError, match=says) as refused:
             await h.handle_export(InstanceExportInput(orgs=["acme", org]))
+        assert str(refused.value).startswith(quoted(org) + ": ")
     assert ledger.rows == {}
     queued = await h.handle_export(InstanceExportInput(orgs=["\U0001f600" * 512]))
     assert queued.status == "queued"

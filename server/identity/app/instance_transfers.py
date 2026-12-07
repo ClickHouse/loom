@@ -129,8 +129,9 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
     actor = _admin()
     await require_rollout()
     orgs = sorted(set(inp.orgs))
-    if reason := next(filter(None, map(org_refusal, orgs)), ""):  # outside cell mode, all are held
-        raise ValidationError(reason)
+    for org in orgs:  # outside cell mode, every name is held
+        if reason := org_refusal(org):
+            raise ValidationError(f"{quoted(org)}: {reason}")
     if missing := [o for o in orgs if not await tenancy.is_held(o)]:
         raise ValidationError(f"this cell does not hold {', '.join(map(quoted, missing))}")
     # A bundle stored now must hold none of what a recent erasure deleted, and the export

@@ -23,6 +23,7 @@ from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused, in_thread
 from server.core.ch import sequential_reads
 from server.core.grant_sql import LIVE_GRANT
+from server.identity.domain.instance_map import org_refusal, quoted
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain.trust import subject_of
 
@@ -624,6 +625,9 @@ async def export(
 ) -> dict[str, Any]:
     """Write the bundle; return its manifest. Every read sees the source's latest writes,
     on whichever replica it lands: an erasure's, and the deletions of one that completed."""
+    for org in orgs:  # a bundle naming one is refused by every import
+        if reason := org_refusal(org):
+            raise TransferRefused(f"{quoted(org)}: {reason}")
     with sequential_reads():
         return await _export(ch, orgs=orgs, namespaces=namespaces, out=out)
 

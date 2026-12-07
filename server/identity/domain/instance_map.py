@@ -50,7 +50,8 @@ def quoted(value: object) -> str:
     # `splitlines`, as the log row keeps a message's first line by it: YAML escapes give a
     # key \v, \f, U+0085, U+2028 or U+2029 too.
     text = " ".join(str(value).replace("'", '"').splitlines())
-    return f"'{text}'"
+    # A lone surrogate (a YAML or JSON escape gives one) as its escape: no UTF-8 holds it.
+    return "'" + text.encode("utf-8", "backslashreplace").decode() + "'"
 
 
 def _flag(where: str, v: Any) -> bool:
@@ -118,6 +119,9 @@ def parse_map(raw: Any) -> MapFile:
         isinstance(k, str) and isinstance(v, str) and v for k, v in orgs.items()
     ):
         raise MapError("orgs: expected <source org>: <target org> pairs")
+    for k, v in orgs.items():
+        if reason := org_refusal(k) or org_refusal(v):
+            raise MapError(f"orgs.{quoted(k)}: names an org no cell may hold: {reason}")
     return MapFile(
         orgs=dict(orgs),
         namespaces={
@@ -172,17 +176,18 @@ def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
     apply. A map naming an org no cell may hold (`org_refusal`), or more than
     `MAP_ORGS_MAX` orgs, is refused: the set stays small, each name fits a query's field,
     and no org a key may name goes unnamed."""
-    named = {*source_orgs, *rules.orgs, *rules.orgs.values()}
-    for key in (*rules.namespaces, *rules.subjects):
-        i = key.find("/")
-        while i >= 0 and len(named) <= MAP_ORGS_MAX:
-            if i > ORG_MAX_BYTES:  # as many bytes at least: no longer prefix fits
-                raise MapError(f"a map key names an org longer than {ORG_MAX_BYTES} bytes")
-            named.add(key[:i])
-            i = key.find("/", i + 1)
+    named = {*source_orgs, *rules.orgs, *rules.orgs.values()}  # `parse_map` checked these
+    for section, keys in (("namespaces", rules.namespaces), ("subjects", rules.subjects)):
+        for key in keys:
+            i = key.find("/")
+            while i >= 0 and len(named) <= MAP_ORGS_MAX:
+                at = f"{section}.{quoted(key)}"
+                if i > ORG_MAX_BYTES:  # as many bytes at least: no longer prefix fits
+                    raise MapError(f"{at}: names an org longer than {ORG_MAX_BYTES} bytes")
+                if reason := org_refusal(key[:i]):
+                    raise MapError(f"{at}: names an org no cell may hold: {reason}")
+                named.add(key[:i])
+                i = key.find("/", i + 1)
     if len(named) > MAP_ORGS_MAX:
         raise MapError(f"the map names more than {MAP_ORGS_MAX} orgs, counting each key's prefixes")
-    orgs = sorted(named)
-    if reason := next(filter(None, map(org_refusal, orgs)), ""):
-        raise MapError(f"the map names an org no cell may hold: {reason}")
-    return orgs
+    return sorted(named)
