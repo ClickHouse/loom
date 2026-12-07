@@ -6181,12 +6181,13 @@ class TrackerSettings(BaseModel):
     """The tracker plane: records, duplicate checks, bisect."""
 
     # --- tracker record, read live -------------------------
-    # `max_execution_time` on the remote of a read that sends no budget of its own (a point
-    # read), seconds; the client's receive timeout is the largest tracker read budget, or
-    # this if larger, plus 5 s.
+    # `max_execution_time` on the remote of a read that sends no budget of its own, seconds;
+    # the client's receive timeout is the largest tracker read budget, or this if larger,
+    # plus 5 s.
     tracker_live_timeout_s: float = 1.5
-    # Caller-side budget per point read, ms: past it the read is `tracker_unavailable`; a
-    # cut does not count against the breaker.
+    # Caller-side budget of a tracker read that names none of its own, point reads and some
+    # scans, ms: past it the read is `tracker_unavailable`; a cut does not count against the
+    # breaker.
     tracker_live_budget_ms: int = 300
     # Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an
     # empty result is kept at most 60 s.
@@ -6196,8 +6197,8 @@ class TrackerSettings(BaseModel):
     # Budget of the bisect candidate read, which scans a release range's diffs, ms: a
     # triage step, not an interactive one.
     tracker_live_bisect_budget_ms: int = 6000
-    # Budget of a tracker scan without a budget of its own (the bisect, checks and daily
-    # roll-up reads carry theirs), ms; above the 300 ms point budget.
+    # Budget of the tracker reads that ask for it, the text-index and graph reads among
+    # them, ms; above the 300 ms default.
     tracker_live_text_budget_ms: int = 900
     # Consecutive failures of a tracker source's credential that open its breaker.
     tracker_circuit_failure_threshold: int = 3
