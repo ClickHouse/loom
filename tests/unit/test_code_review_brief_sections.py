@@ -2609,7 +2609,8 @@ async def _gone_since(git_dir: str, shas: list[str], paths: set[str]) -> dict[st
 
 
 async def _held_since(git_dir: str, shas: list[str], paths: set[str]) -> dict[str, Any]:
-    """The mirror's read of the files the head holds, when it holds them all."""
+    """The mirror's read of the files at the merge commit and the head, when both hold
+    them all."""
     return {sha: {p: "b" * 40 for p in paths} for sha in shas}
 
 
@@ -2670,6 +2671,9 @@ async def test_a_merged_brief_places_its_lines_at_a_head_that_moved_them(
     )
     sym = payload["sections"]["symbols"]
     verdict = rb.brief_verdict({**payload["sections"], "rationale": {"verdict": "none"}})
+    # the test gate reads the placed diff too: its list is cut only while the file drifts
+    first = payload["sections"]["tests"]["rows"][0]
+    assert first["kind"] == "run_first" and first.get("cut", False) is not placed
     if placed:
         assert [r["qualified_name"] for r in sym["rows"]] == ["DB::Shift::k"]
         assert verdict == ("covered_no_gaps", [])
@@ -2722,8 +2726,9 @@ async def test_a_failed_read_of_the_lines_since_the_merge_keeps_the_brief_unstor
 
 
 def test_a_line_no_later_hunk_changed_moves_as_lines_since_places_it() -> None:
-    """The index `placed_old_side` places lines with moves each line no hunk changed by
-    the same lines as `lines_since.placed`, around insertions, removals and rewrites."""
+    """The index `placed_old_side` places lines with (`_Since`) moves each line no hunk
+    changed by the same lines as `lines_since.placed`, around insertions, removals and
+    rewrites."""
     from server.code.app.index.review_brief import _Since
     from server.code.domain.lines_since import Hunk, placed
 
@@ -2861,10 +2866,10 @@ async def test_a_placed_merged_diff_folds_the_wiring_it_adds_at_the_head(
 
 
 def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:
-    """A later insertion just above a hunk or just after its last line moves it; one
-    between two of its lines, a rewrite of one of them (a context line too), or, for a
-    hunk of no old lines, a change to the line after its insertion point, does not. A
-    removal above moves it up."""
+    """A later insertion just above a hunk moves it and one just after its last line leaves
+    it in place; one between two of its lines, a rewrite of one of them (a context line
+    too), or, for a hunk of no old lines, a change to the line after its insertion point,
+    leaves it unplaced. A removal above moves it up."""
     from server.code.domain.lines_since import Hunk
 
     def moved(since: list[Hunk], start: int, count: int) -> int | None:

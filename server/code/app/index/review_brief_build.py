@@ -85,7 +85,8 @@ logger = logging.getLogger(__name__)
 def _placed(inp: BriefInputs, facts: DiffFacts) -> tuple[str, DiffFacts, BriefInputs]:
     """The diff `code.impact` maps, its old side the merge commit for a merged PR (the base
     for an open one), with the files whose lines `inp.hunks_since_merge` places moved onto
-    the index rows' commit and taken out of `inp.drifted`."""
+    the index rows' commit and taken out of `inp.drifted`, and `facts.added` moved the same
+    way (`placed_runs`)."""
     diff = inp.diff if inp.open else reversed_diff(inp.diff)
     if not inp.hunks_since_merge:
         return diff, facts, inp
