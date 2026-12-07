@@ -200,12 +200,13 @@ async def test_pipeline_records_a_budget_miss_once_per_call(
 
 
 @pytest.mark.asyncio
-async def test_pipeline_records_each_fact_the_verifier_drops(
+async def test_pipeline_records_the_verifier_drops_by_reason(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each fact the durability verifier removes is one ledger row, stage extract.verify,
-    whose item is the fact's key. The reason is the class of the drop alone: the model's
-    own words for a non-durable fact reach no column."""
+    """The facts the durability verifier removes are counted in the ledger under stage
+    extract.verify, one row per reason. The reason is the class of the drop alone: the
+    model's own words for a non-durable fact reach no column, and neither does the key
+    of a removed fact."""
     import json
     from types import SimpleNamespace
 
@@ -218,6 +219,7 @@ async def test_pipeline_records_each_fact_the_verifier_drops(
         "verdicts": [
             {"i": 0, "keep": False, "why": why},
             *({"i": i, "keep": True} for i in (1, 2, 3)),
+            {"i": 4, "keep": False, "why": why},
         ],
         "same_claim": [{"members": [1, 2], "best": 2}],
         "stored": [{"i": 3, "s": 0}],
@@ -230,7 +232,8 @@ async def test_pipeline_records_each_fact_the_verifier_drops(
             )
 
     async def _near(state, facts):
-        return [[], [], [], [SimpleNamespace(memory_id="m1", value="The list has an entry.")]]
+        stored = SimpleNamespace(memory_id="m1", value="The list has an entry.")
+        return [[], [], [], [stored], []]
 
     reinforced: list[str] = []
 
@@ -252,6 +255,7 @@ async def test_pipeline_records_each_fact_the_verifier_drops(
                 {"key": "k1", "value": "A claim."},
                 {"key": "k2", "value": "A long, complete claim."},
                 {"key": "k3", "value": "The list has a new entry."},
+                {"key": "k4", "value": "The tests pass at the moment."},
             ],
         ),
         {},
@@ -261,13 +265,13 @@ async def test_pipeline_records_each_fact_the_verifier_drops(
         for r in drops._peek_for_tests()
     ]
     assert rows == [
-        ("o", "n", "extract.verify", "non_durable", "k0", 1),
-        ("o", "n", "extract.verify", "same_claim", "k1", 1),
-        ("o", "n", "extract.verify", "already_stored", "k3", 1),
+        ("o", "n", "extract.verify", "non_durable", "", 2),
+        ("o", "n", "extract.verify", "same_claim", "", 1),
+        ("o", "n", "extract.verify", "already_stored", "", 1),
     ]
     # Recording changes nothing else: one fact goes on to the write, and the stored
     # memory the last fact restated is reinforced.
-    assert [f["key"] for f in state.extracted_facts] == ["k2"] and state.skipped_unverified == 3
+    assert [f["key"] for f in state.extracted_facts] == ["k2"] and state.skipped_unverified == 4
     assert reinforced == ["m1"]
 
 

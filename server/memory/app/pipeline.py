@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import Counter
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
@@ -816,9 +817,9 @@ async def _step_verify_durable(
     capture's fix record. Drops a fact every verifier model calls non-durable, folds a
     fact into the fact of the capture that says the same more completely or that
     replaces it, and drops a fact a stored memory already states, reinforcing that
-    memory. `state.skipped_unverified` counts the drops, and each is one
-    `loom.memory_drops` row under stage `extract.verify` with the reason `non_durable`,
-    `same_claim` (either fold) or `already_stored`. Fails open."""
+    memory. `state.skipped_unverified` counts the drops, and `loom.memory_drops` counts
+    them under stage `extract.verify` by reason: `non_durable`, `same_claim` (either
+    fold) or `already_stored`. Fails open."""
     del config
     from server.memory.domain import fix_record
 
@@ -862,16 +863,12 @@ async def _step_verify_durable(
         state.skipped_unverified = len(result.dropped)
         from server.memory.app.drops import record_drop
 
-        for f in result.dropped:
-            record_drop(
-                state.org,
-                state.namespace,
-                "extract.verify",
-                # The class alone: a non-durable verdict carries the model's own words
-                # after the colon, and a reason is a metric label.
-                str(f.get("_verify", "")).split(":", 1)[0],
-                item=str(f.get("key") or ""),
-            )
+        # The class alone: a non-durable verdict carries the model's own words after
+        # the colon, and a reason is a metric label. No item: the key of a fact that
+        # was never written would be held where a user's erasure does not reach.
+        reasons = Counter(str(f.get("_verify", "")).split(":", 1)[0] for f in result.dropped)
+        for reason, n in reasons.items():
+            record_drop(state.org, state.namespace, "extract.verify", reason, n=n)
         log.info(
             "set_from_messages: verifier dropped %d fact(s) %s",
             len(result.dropped),
