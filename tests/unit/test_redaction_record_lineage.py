@@ -70,6 +70,24 @@ def test_two_overlapping_writes_map_by_text() -> None:
     assert records_of_versions(overlapping, [10], records, live=12) == ["ra"]
 
 
+def test_a_record_in_the_span_that_states_another_version_stays() -> None:
+    """The other call's record of two overlapping writes sits in the redacted version's
+    span and states a version nobody redacted: its stamp does not make it the redacted
+    version's record."""
+    history = [Version(10, _sha("a")), Version(12, _sha("b")), Version(30, _sha("c"))]
+    records = [_record("rb", 13, "b"), _record("ra", 14, "a"), _record("r3", 31, "c")]
+    assert records_of_versions(history, [12], records, live=30) == ["rb"]
+
+
+def test_a_head_record_stamped_below_its_row_stays() -> None:
+    """A row is stamped above the head it replaces, the record on the writer's own
+    clock: after a head from a faster clock, the new head's record is stamped below its
+    row and inside an older version's span. It states the head's text and stays."""
+    history = [Version(100, _sha("a")), Version(1000, _sha("b")), Version(1002, _sha("c"))]
+    records = [_record("r0", 101, "a"), _record("r1", 1001, "b"), _record("r2", 961, "c")]
+    assert records_of_versions(history, [100], records, live=1002) == ["r0"]
+
+
 def test_a_later_copys_record_goes_with_the_named_version() -> None:
     """A delete copies the text into a tombstone version, and a restatement of the same
     decision writes a copy with a record of its own: the copies are redacted with the

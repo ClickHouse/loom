@@ -153,6 +153,8 @@ async def test_a_redaction_deletes_the_record_written_with_that_version(
         "-",
     )
     assert (candidates.params["ns"], candidates.params["key"]) == ("team", _KEY)
+    # `decision.record` links no memory: a record a caller linked to one is its own.
+    assert candidates.sql.count("AND memory_id IS NULL") == 2
     # A delete moves no write mark of its own.
     assert ch.bumps == [("acme", "team", "record")]  # type: ignore[attr-defined]
 
@@ -374,24 +376,27 @@ _OTHER_WRITER = "00000000-0000-0000-0000-0000000000b1"
 _OTHER_NAMESPACE = "00000000-0000-0000-0000-0000000000b2"
 _OTHER_SCHEMA = "00000000-0000-0000-0000-0000000000b3"
 _OTHER_KEY = "00000000-0000-0000-0000-0000000000b4"
+_CALLERS = "00000000-0000-0000-0000-0000000000b5"
 _SCHEMA_ID = "00000000-0000-0000-0000-0000000000c1"
 
 
 def _record_rows() -> list[str]:
     """The redacted record and the head's, and one record each of another writer,
-    namespace, schema and key, in every record table; conflict rows name the redacted
-    record as the prior and as the incoming record."""
+    namespace, schema and key, and one a caller linked to a memory, in every record
+    table; conflict rows name the redacted record as the prior and as the incoming
+    record."""
     records = [
-        # record id, namespace, schema, key, agent, first version
-        (_OLD, "team", "decision", _KEY, "agent-1", 11),
-        (_NEW, "team", "decision", _KEY, "agent-1", 21),
-        (_OTHER_WRITER, "team", "decision", _KEY, "agent-2", 12),
-        (_OTHER_NAMESPACE, "other", "decision", _KEY, "agent-1", 11),
-        (_OTHER_SCHEMA, "team", "profile", _KEY, "agent-1", 11),
-        (_OTHER_KEY, "team", "decision", "decision:storage:another", "agent-1", 11),
+        # record id, namespace, schema, key, agent, first version, linked memory
+        (_OLD, "team", "decision", _KEY, "agent-1", 11, "NULL"),
+        (_NEW, "team", "decision", _KEY, "agent-1", 21, "NULL"),
+        (_OTHER_WRITER, "team", "decision", _KEY, "agent-2", 12, "NULL"),
+        (_OTHER_NAMESPACE, "other", "decision", _KEY, "agent-1", 11, "NULL"),
+        (_OTHER_SCHEMA, "team", "profile", _KEY, "agent-1", 11, "NULL"),
+        (_OTHER_KEY, "team", "decision", "decision:storage:another", "agent-1", 11, "NULL"),
+        (_CALLERS, "team", "decision", _KEY, "agent-1", 12, f"'{_MEMORY}'"),
     ]
     out = []
-    for rid, ns, schema, key, agent, first in records:
+    for rid, ns, schema, key, agent, first, linked in records:
         fields = json.dumps(_fields("new" if rid == _NEW else "old"))
         # The mirror keeps each stamp; the current table holds the newest.
         for table, versions in (
@@ -401,9 +406,9 @@ def _record_rows() -> list[str]:
             for version in versions:
                 out.append(
                     f"INSERT INTO loom.{table} (record_id, org, namespace, schema_id, "
-                    "schema_name, memory_key, identity_agent, user_id, session_id, "
+                    "schema_name, memory_key, memory_id, identity_agent, user_id, session_id, "
                     f"record_json, version) VALUES ('{rid}', 'acme', '{ns}', '{_SCHEMA_ID}', "
-                    f"'{schema}', '{key}', '{agent}', 'u1', '-', '{fields}', {version})"
+                    f"'{schema}', '{key}', {linked}, '{agent}', 'u1', '-', '{fields}', {version})"
                 )
         out.append(
             "INSERT INTO loom.memory_record_fields (org, namespace, schema_name, record_id, "
@@ -429,7 +434,8 @@ def _record_rows() -> list[str]:
 async def test_the_record_read_and_each_purge_select_the_writers_records_of_the_key() -> None:
     """The statements run on the tables as the schema declares them. The read returns the
     writer's decision records of the key with their first stamps and fields, never
-    another writer's, namespace's, schema's or key's. Each purge selects every row of the
+    another writer's, namespace's, schema's or key's, and never one a caller wrote with
+    a `memory_id` (`decision.record` sets none). Each purge selects every row of the
     named record and no other row; the conflict purge takes a row that names the record
     on either side, in this namespace only."""
     tables = [

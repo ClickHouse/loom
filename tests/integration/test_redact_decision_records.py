@@ -114,6 +114,7 @@ def test_a_redaction_deletes_the_record_of_the_redacted_version_only(
     elsewhere = _record(control_plane_url, token, other, _OUTCOMES[1])
     assert elsewhere["memory_key"] == key
     before = {rid: _stored_rows(ch_client, rid) for rid in (first, middle, last)}
+    served = {rid: _record_history(control_plane_url, token, ns, rid) for rid in (first, last)}
     # The middle record is in every table: each re-decision recorded a conflict with it.
     assert all(n > 0 for n in before[middle].values()), before[middle]
 
@@ -132,11 +133,11 @@ def test_a_redaction_deletes_the_record_of_the_redacted_version_only(
     # The middle record is served by no read and stored in no table.
     assert _record_history(control_plane_url, token, ns, middle) == []
     assert _stored_rows(ch_client, middle) == dict.fromkeys(_RECORD_TABLES, 0)
-    # The other two keep every field as written, and every row but the conflicts that
-    # named the middle record.
+    # The other two read as they did before the redaction, every field as written, and
+    # keep every row but the conflicts that named the middle record.
     for record_id, outcome in ((first, _OUTCOMES[0]), (last, _OUTCOMES[2])):
         rows = _record_history(control_plane_url, token, ns, record_id)
-        assert rows, record_id
+        assert rows and rows == served[record_id], record_id
         fields = _fields(outcome)
         fields["alternatives"] = "\n".join(fields["alternatives"])
         for row in rows:

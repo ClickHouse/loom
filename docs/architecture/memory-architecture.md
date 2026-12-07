@@ -1545,10 +1545,15 @@ records the key's writer wrote under the key, by either rule:
 
 - **written with it**: the record's first version stamp is at or after the version's and
   before the key's next version. One call stamps the row and then the record on the same
-  wall clock, so a record sits between its row and the key's next write.
+  wall clock, so a record sits between its row and the key's next write. A record that
+  states the text of a version that is not redacted, and of no redacted one, is that
+  version's whatever its stamp: the other call's record of two overlapping writes, or
+  the head's when its row was stamped above a head from a faster clock.
 - **states it**: the record's statement, built as `decision.record` builds the row's text
   from the same fields, has the version's `content_sha256`. Two overlapping writes of one
   key can land a record after the other call's row; its text still names its version.
+  A record that states the redacted text is deleted whichever version of the key it
+  was written with, the live head's aside.
 
 The live head is not redacted, and its record stays. A pin, a touch or an entity pass
 copies the head without a new record, so the head's record is one first written at or
@@ -1575,10 +1580,13 @@ for the same result:
 - a filter at read time joins every record read to the version history and leaves the
   fields stored.
 
-Only the `decision` schema's records of the key's writer are read. A record a caller
-wrote with `memory.record.write` under its own schema is the caller's content, and a
-record `memory.set_from_messages` projected from a transcript is erased with its source
-transcript: a redaction reaches neither.
+Only the `decision` schema's records of the key's writer that carry no `memory_id` are
+read: `decision.record` sets none. A record a caller wrote with `memory.record.write`
+under its own schema, or under the `decision` schema with a `memory_id`, is the caller's
+content, and a record `memory.set_from_messages` projected from a transcript is erased
+with its source transcript: a redaction reaches neither. A record written under the
+`decision` schema with the decision's key and writer and no `memory_id` is read as the
+version's.
 
 ## Erasure saga
 

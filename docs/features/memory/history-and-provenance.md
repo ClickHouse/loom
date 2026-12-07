@@ -244,15 +244,19 @@ personal detail that leaked into an earlier version.
 A decision's record holds the fields its version's text was built from, so it is deleted
 with the version: `memory.record.history` of that record returns nothing, and
 `records_deleted` counts the records (0 for any other memory, and on a repeat). The
-redacted version row stays as the marker. The records of the key's other versions keep
-every field; a conflict row that named the deleted record goes with it.
+redacted version row stays as the marker. A record that states the redacted text is
+deleted whichever version of the key it was written with, the live head's aside. The
+key's other records keep every field; a conflict row that named the deleted record goes
+with it.
 
 - When a decision's row was revised without a new record (`memory.update_by_id`), the
   key's active record is the one written with the older version. Redacting that version
   deletes it, and the decision reads as a row without a record (`decision.chain` shows no
   decision for it, `decision.outcome` answers 404) until it is recorded again.
-- A record a caller wrote with `memory.record.write` under its own schema is the caller's
-  content, not a copy of a memory version: a redaction does not reach it.
+- A record a caller wrote with `memory.record.write` under its own schema, or under the
+  `decision` schema with a `memory_id`, is the caller's content, not a copy of a memory
+  version: a redaction does not reach it. A record written under the `decision` schema
+  with the decision's key and writer and no `memory_id` is read as the version's.
 - A record `memory.set_from_messages` projected from a transcript is covered by
   [erasure](./retention-and-erasure.md#erasure), as its source transcript is: a
   redaction does not reach it.

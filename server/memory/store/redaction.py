@@ -375,14 +375,15 @@ async def key_versions(
 
 async def decision_records(key: IdentityKey, *, ch: _CHClient | None = None) -> list[RecordStamp]:
     """The decision records `key`'s writer wrote under the key, each with the first
-    version stamp it was written at and its fields, oldest first. The current rows are
-    read with the version mirror: a copy a write left after a purge of the mirror is
-    still found."""
+    version stamp it was written at and its fields, oldest first. `decision.record`
+    links no memory, so a record with a `memory_id` is a caller's own and is not read.
+    The current rows are read with the version mirror: a copy a write left after a
+    purge of the mirror is still found."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     writer = (
         f"{_DECISION_KEY} AND identity_agent = {{agent:String}} "
-        "AND user_id = {u:String} AND session_id = {sid:String}"
+        "AND user_id = {u:String} AND session_id = {sid:String} AND memory_id IS NULL"
     )
     rows = await ch.query_all(
         f"""
@@ -454,8 +455,6 @@ async def purge_decision_records(
     """Delete the decision records `record_ids` of one key from every record table. The
     counts that decide whether a statement runs read sequentially, so they see a row
     another replica just wrote."""
-    if not record_ids:
-        return
     with sequential_reads():
         await run_scrubs(
             decision_record_scrubs(org, namespace, memory_key, record_ids), apply=True, ch=ch
