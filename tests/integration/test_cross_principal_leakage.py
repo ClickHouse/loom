@@ -3652,3 +3652,77 @@ def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scop
     bulk = read(*other, "", memory_keys=["note"], known_as_of=asked)
     assert bulk.status_code == 200 and nonce not in bulk.text, bulk.text
     assert bulk.json()["missing"] == ["note"]
+
+
+def _shared_memory_canary(shared: _Shared, ch_client, user: str) -> tuple[str, str, str]:
+    """A memory of `user` in the shared collection, written hours ago: its key, its
+    nonce and a record time after the write. An end user's token reads its own
+    user's rows, so only the grant stands between `user` and this one."""
+    key, nonce = f"past-{uuid.uuid4().hex[:8]}", _canary()
+    row = _past_row(shared.org, shared.parent, key, f"{nonce} renewal date", user, "-")
+    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
+    return key, nonce, (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+
+def _same_as_a_key_never_written(
+    read: typing.Callable[[str, str], httpx.Response], key: str, nonce: str
+) -> None:
+    """`read(key, field)` answers a key that holds the canary as it answers one
+    that was never written: the same status and body, coverage included."""
+    for field in ("known_as_of", "as_of"):
+        theirs, absent = read(key, field), read(f"never-{uuid.uuid4().hex[:8]}", field)
+        assert theirs.status_code == absent.status_code, (field, theirs.text, absent.text)
+        assert theirs.status_code in {200, 401, 403, 404}, (field, theirs.text)
+        assert nonce not in theirs.text, (field, theirs.text)
+        assert _answer(theirs) == _answer(absent), (field, theirs.text, absent.text)
+
+
+def test_past_time_get_revoked_grant(control_plane_url, shared, ch_client) -> None:
+    """A user whose grant on a collection was revoked reads nothing of it at another
+    time: the answer is that of a key that never existed."""
+
+    def read(user: str, memory_key: str, field: str, asked: str) -> httpx.Response:
+        body = {"org": shared.org, "namespace": shared.parent, "agent": "a"}
+        body |= {"memory_key": memory_key, field: asked}
+        return _post_as(control_plane_url, shared.org, user, "memory.get", body)
+
+    key, nonce, asked = _shared_memory_canary(shared, ch_client, "direct")
+    granted = read("direct", key, "known_as_of", asked)
+    assert granted.status_code == 200 and nonce in granted.text, granted.text
+    key, nonce, asked = _shared_memory_canary(shared, ch_client, "revoked")
+    _same_as_a_key_never_written(lambda k, field: read("revoked", k, field, asked), key, nonce)
+
+
+def test_past_time_get_revoked_token(control_plane_url, shared, ch_client, mint_test_token) -> None:
+    """A token revoked after it read a key at another time reads nothing with the
+    same request: the answer is that of a key that never existed."""
+    from tests import end_user_issuer
+
+    user = f"past{uuid.uuid4().hex[:8]}"
+    key, nonce, asked = _shared_memory_canary(shared, ch_client, user)
+    grant = {"namespace": shared.parent, "subject": f"user:{user}", "role": "viewer"}
+    shared.ok("owner", "grants.create", grant)
+    token = end_user_issuer.mint(shared.org, user)
+
+    def read(memory_key: str, field: str) -> httpx.Response:
+        body = {"org": shared.org, "namespace": shared.parent, "agent": "a"}
+        body |= {"memory_key": memory_key, field: asked}
+        return _post(control_plane_url, token, "memory.get", body)
+
+    held = read(key, "known_as_of")
+    assert held.status_code == 200 and nonce in held.text, held.text
+    admin = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
+    subject = f"{shared.org}/user:{user}"
+    revoked = httpx.post(
+        f"{control_plane_url}/v1/admin/revoke_subject",
+        json={"org": shared.org, "subject": subject, "reason": "past-time leakage test"},
+        headers={"Authorization": f"Bearer {admin}"},
+        timeout=30.0,
+    )
+    assert revoked.status_code == 200, revoked.text
+    wait_until(
+        lambda: read(key, "known_as_of").status_code == 401,
+        max_wait=30,
+        description="the revoked token to be refused",
+    )
+    _same_as_a_key_never_written(read, key, nonce)
