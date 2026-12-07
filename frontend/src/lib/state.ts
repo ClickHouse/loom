@@ -431,7 +431,7 @@ export interface AppState {
   myNamespaces: MyNamespaceEntry[] | null;
   /** Namespaces a platform admin opened by link though no claim or grant names them, as
    *  token rows with the kind `namespace.get` gave: merged into `myNamespaces` where its rows
-   *  do not name them, while whoami holds platform_admin. */
+   *  do not name them, and dropped with it when whoami loses platform_admin. */
   reachedNamespaces: MyNamespaceEntry[];
   /** The namespace a link named that the account cannot read. The page says so, over the
    *  namespace a visit without the link opens, until a navigation or a pick leaves it. */
@@ -583,18 +583,26 @@ export const useStore = create<AppState>((set, get) => ({
   setAuthed: (authed) => set({ authed }),
   setGateReason: (gateReason) => set({ gateReason }),
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
-  // The reached rows last only while whoami holds the role that reached them.
-  setMyNamespaces: (rows) =>
-    set((s) => {
-      const reachedNamespaces = hasPlatformAdminClaim(s.whoami) ? s.reachedNamespaces : [];
-      return { reachedNamespaces, myNamespaces: rows && withReached(rows, reachedNamespaces) };
-    }),
+  setMyNamespaces: (rows) => set((s) => ({ myNamespaces: rows && withReached(rows, s.reachedNamespaces) })),
+  // Once per namespace: a second boot (StrictMode's) asks namespace.get again.
   addReachedNamespace: (row) =>
     set((s) => {
+      if (s.reachedNamespaces.some((r) => r.namespace === row.namespace)) return {};
       const reachedNamespaces = [...s.reachedNamespaces, row];
       return { reachedNamespaces, myNamespaces: s.myNamespaces && withReached(s.myNamespaces, reachedNamespaces) };
     }),
-  setWhoami: (whoami) => set({ whoami }),
+  // The reached rows last only while whoami holds the role that reached them; withReached
+  // put these very objects in myNamespaces.
+  setWhoami: (whoami) =>
+    set((s) =>
+      hasPlatformAdminClaim(whoami) || s.reachedNamespaces.length === 0
+        ? { whoami }
+        : {
+            whoami,
+            reachedNamespaces: [],
+            myNamespaces: s.myNamespaces && s.myNamespaces.filter((m) => !s.reachedNamespaces.includes(m)),
+          },
+    ),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left
   // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`), and the entry is stamped with the new

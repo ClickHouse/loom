@@ -392,8 +392,8 @@ describe("a link's namespace", () => {
 
   it.each([
     ["an account", ["ADMIN"]],
-    ["a platform admin, asking namespace.get nothing", ["PLATFORM_ADMIN"]],
-  ])("opens a namespace %s can read for this tab, and saves nothing", async (_who, roles) => {
+    ["a platform admin, who asks namespace.get nothing", ["PLATFORM_ADMIN"]],
+  ])("opens a namespace an active grant reaches for this tab, and saves nothing: %s", async (_who, roles) => {
     window.history.replaceState(null, "", "/memories?namespace=joined");
     serve([...MINE, JOINED], roles);
     render(<App />);
@@ -642,10 +642,13 @@ describe("a link's namespace", () => {
     expect(useStore.getState().myNamespaces?.find((m) => m.namespace === "group-b-shared")?.kind).toBe("memory");
     fireEvent.click(screen.getByRole("button", { name: "Namespace: group-b-shared" }));
     await until(() => document.querySelector('[data-nav="ns:group-b-shared"]') !== null);
-    // Once whoami no longer holds the role, the next membership read drops the row.
+    // A second boot's row (StrictMode's) adds nothing.
+    const [row] = useStore.getState().reachedNamespaces;
+    useStore.getState().addReachedNamespace({ ...row });
+    expect(useStore.getState().myNamespaces?.filter((m) => m.namespace === "group-b-shared")).toHaveLength(1);
+    // A whoami without the role drops the row at once, with no membership read.
     const w = useStore.getState().whoami;
-    if (w) useStore.setState({ whoami: { ...w, roles: ["ADMIN"] } });
-    useStore.getState().setMyNamespaces(MINE as MyNamespaceEntry[]);
+    if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"] });
     expect(useStore.getState()).toMatchObject({ myNamespaces: MINE, reachedNamespaces: [] });
   });
 
