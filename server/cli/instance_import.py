@@ -1505,7 +1505,7 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     # A scan of the bundle's sections, which holds no await: off the event loop.
     p = await in_thread(build_plan, bundle, rules, targets, signs_in)
     await check(ch, bundle, p, targets)
-    return Planned(p, targets, orgs, plan_lines(bundle, p, targets))
+    return Planned(p, targets, orgs, await in_thread(plan_lines, bundle, p, targets))
 
 
 async def apply(
@@ -1513,7 +1513,7 @@ async def apply(
 ) -> dict[str, Any]:
     """Write the plan; return the receipt."""
     run = _Run(ch, bundle, p, targets)
-    rows = {(str(r["org"]), str(r["namespace"])): r for r in bundle.records("namespaces")}
+    rows = {(str(r["org"]), str(r["namespace"])): r async for r in bundle.arecords("namespaces")}
     patterns = list(bundle.records("blacklist"))
     todo = []
     for d in p.namespaces:

@@ -529,6 +529,17 @@ def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Pa
         unpack(tarred(file("manifest.json"), file("./manifest.json")), tmp_path / "twice")
     with pytest.raises(BundleError, match="not a readable tar"):
         unpack(io.BytesIO(b"not a tar"), tmp_path / "junk")
+    # A sparse member carries a few bytes and declares the size its holes are written out to.
+    sparse = io.BytesIO()
+    with tarfile.open(fileobj=sparse, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        holes = tarfile.TarInfo("memories.jsonl.gz")
+        holes.size = 3
+        holes.pax_headers = {"GNU.sparse.map": "0,3", "GNU.sparse.realsize": str(10 << 20)}
+        tar.addfile(holes, io.BytesIO(b"abc"))
+    sparse.seek(0)
+    with pytest.raises(BundleError, match="'memories.jsonl.gz' is a sparse file"):
+        unpack(sparse, tmp_path / "sparse")
+    assert not (tmp_path / "sparse" / "memories.jsonl.gz").exists()
 
 
 async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -556,6 +567,27 @@ async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch)
     bundle: Any = SimpleNamespace(manifest={"namespaces": {}})
     await imp.plan_import(None, bundle, parse_map(None))
     assert planned_in and planned_in[0] is not threading.main_thread()
+
+
+def test_a_record_past_its_bound_or_not_an_object_refuses_the_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record is read whole: one past the bound would be held whole in memory."""
+    from server.cli import instance_bundle
+
+    monkeypatch.setattr(instance_bundle, "_RECORD_MAX", 16)
+    bundle = Bundle(tmp_path, {"sections": {"memories": {"file": "memories.jsonl.gz"}}}, "")
+    for body, why in (
+        ('{"k": "ok"}\n{"k": "past the bound"}\n', "holds a record past 16 bytes"),
+        ('{"k": "ok"}\n[1, 2]\n', "holds a record that is not a JSON object"),
+        ('{"k": "ok"}\n{"k": \n', "holds a record that is not a JSON object"),
+    ):
+        with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
+            fh.write(body)
+        read: list[dict[str, Any]] = []
+        with pytest.raises(BundleError, match=f"^section 'memories' {re.escape(why)}$"):
+            read.extend(bundle.records("memories"))
+        assert read == [{"k": "ok"}]
 
 
 async def test_a_coroutine_reading_a_section_lets_the_event_loop_run(tmp_path: Path) -> None:

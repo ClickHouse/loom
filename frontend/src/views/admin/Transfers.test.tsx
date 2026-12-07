@@ -97,20 +97,22 @@ describe("Transfers", () => {
     expect(items).toEqual(["Details", "Delete"]);
   });
 
-  it("names an expiry only for a bundle that is stored", async () => {
-    api.listTransfers.mockResolvedValue([transfer({ status: "running" })]);
-    api.getTransfer.mockResolvedValue(transfer({ status: "running" }));
+  it.each([
+    [{ status: "running" }, null],
+    [{ status: "failed" }, null],
+    [{ status: "ready" }, "the stored bundle expires"],
+    [{ kind: "upload", status: "receiving" }, "the stored bundle expires"],
+    [{ status: "expired" }, "the bundle expired"],
+  ] as const)("names an expiry only for a bundle that is stored: %o", async (over, said) => {
+    const t = transfer(over as Partial<Transfer>);
+    api.listTransfers.mockResolvedValue([t]);
+    api.getTransfer.mockResolvedValue(t);
     render(<Transfers />);
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for export t1" }));
+    await userEvent.click(await screen.findByRole("button", { name: `Actions for ${t.kind} t1` }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Details" }));
-    expect(await screen.findByText(/Requested by/)).not.toHaveTextContent("expires");
-    cleanup();
-    api.listTransfers.mockResolvedValue([transfer({})]);
-    api.getTransfer.mockResolvedValue(transfer({}));
-    render(<Transfers />);
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for export t1" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Details" }));
-    expect(await screen.findByText(/Requested by/)).toHaveTextContent("the stored bundle expires");
+    const line = await screen.findByText(/Requested by/);
+    if (said) expect(line).toHaveTextContent(said);
+    else expect(line).not.toHaveTextContent("expire");
   });
 
   it("shows an import's plan and applies the plan reviewed", async () => {

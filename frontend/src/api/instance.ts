@@ -84,18 +84,27 @@ function fromBase64(b64: string): Uint8Array {
 export const partClock = { sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) };
 
 const SENDS = 5;
+/** A refusal with no Loom body (a proxy's or a load balancer's) is retried by its status,
+ *  as `error_class` on the server classes it. */
+const RETRIED_STATUSES = new Set([408, 429, 502, 503, 504]);
 
-/** `send`, made up to five times while the connection is cut or times out, or the server
- *  says the same request may succeed later, after the wait it names: a resent part
- *  replaces its copy, and the last part of an upload that ended answers with it. */
+/** `send`, made up to five times while the connection is cut or times out, the server
+ *  says the same request may succeed later, or a gateway answers for it, after the wait
+ *  named: a resent part replaces its copy, and the last part of an upload that ended
+ *  answers with it. */
 async function resent<T>(send: () => Promise<T>): Promise<T> {
   for (let n = 1; ; n++) {
     try {
       return await send();
     } catch (e) {
       const named = typeof e === "object" && e !== null && "name" in e ? e.name : "";
+      const said = e instanceof ApiError ? e.detail["retryable"] : undefined;
       const again =
-        e instanceof ApiError ? e.detail["retryable"] === true : named === "TypeError" || named === "TimeoutError";
+        e instanceof ApiError
+          ? typeof said === "boolean"
+            ? said
+            : RETRIED_STATUSES.has(e.status)
+          : named === "TypeError" || named === "TimeoutError";
       if (!again || n === SENDS) throw e;
       const asked = e instanceof ApiError ? Number(e.detail["retry_after_s"]) || e.retryAfter : 0;
       await partClock.sleep(Math.max(asked * 1000, 1000 * 2 ** (n - 1)));

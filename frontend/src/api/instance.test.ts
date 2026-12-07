@@ -62,6 +62,19 @@ describe("bundle parts", () => {
     expect(slept).toEqual([1000, 30000]);
   });
 
+  it("sends a part again after a gateway's answer with no Loom body, as the server classes it", async () => {
+    vi.spyOn(partClock, "sleep").mockImplementation(async () => {});
+    post
+      .mockRejectedValueOnce(new ApiError({ status: 502 }))
+      .mockRejectedValueOnce(new ApiError({ status: 504 }))
+      .mockResolvedValue({ id: "u1", parts: 1 });
+    expect((await uploadBundle(new Blob([new Uint8Array([1])]))).id).toBe("u1");
+    expect(post).toHaveBeenCalledTimes(3);
+    post.mockReset().mockRejectedValue(new ApiError({ status: 500 }));
+    await expect(uploadBundle(new Blob([new Uint8Array([1])]))).rejects.toBeInstanceOf(ApiError);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   it("does not send a part again after a refusal", async () => {
     post.mockRejectedValue(new ApiError({ status: 412, code: "PRECONDITION_FAILED", detail: { retryable: false } }));
     await expect(uploadBundle(new Blob([new Uint8Array([1])]))).rejects.toBeInstanceOf(ApiError);

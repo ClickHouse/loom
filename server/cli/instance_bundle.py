@@ -222,7 +222,7 @@ async def in_thread[T](fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
             try:
                 await asyncio.wait({step})
             except asyncio.CancelledError as e:
-                cancelled = e
+                cancelled = cancelled or e
     if cancelled is not None:
         step.exception()  # retrieved: the cancel is the answer
         raise cancelled
@@ -230,6 +230,9 @@ async def in_thread[T](fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
 
 
 _SLICE_S = 0.05  # not a setting: the longest a scan keeps the event loop
+# Far past any row an export writes under the default limits: a document's text comes
+# from an upload of at most 64 MiB.
+_RECORD_MAX = 256 << 20  # not a setting: what one record may hold in memory
 
 
 def unpack(stream: BinaryIO, dest: Path) -> None:
@@ -250,6 +253,8 @@ def unpack(stream: BinaryIO, dest: Path) -> None:
                     continue
                 if not m.isfile() or not (name in files or _ORIGINAL.fullmatch(name)):
                     raise BundleError(f"{m.name!r} is not a file of a bundle")
+                if m.issparse():  # its holes would be written out at the size it declares
+                    raise BundleError(f"{m.name!r} is a sparse file: no export writes one")
                 src = tar.extractfile(m)
                 assert src is not None  # a regular file's member has a body
                 with src, open(dest / name, "xb", opener=_private) as fh:
@@ -359,10 +364,19 @@ class Bundle:
         return int(self.manifest["sections"][name]["rows"])
 
     def records(self, name: str) -> Iterator[dict[str, Any]]:
-        """The section's records in written order."""
+        """The section's records in written order; one past `_RECORD_MAX`, which reading
+        would hold whole in memory, or one that is not a JSON object refuses the bundle."""
         with gzip.open(self.path / self.manifest["sections"][name]["file"], "rb") as fh:
-            for line in fh:
-                yield json.loads(line)
+            while line := fh.readline(_RECORD_MAX + 1):
+                if len(line) > _RECORD_MAX:
+                    raise BundleError(f"section {name!r} holds a record past {_RECORD_MAX} bytes")
+                try:
+                    record = json.loads(line)
+                except (ValueError, RecursionError):
+                    record = None
+                if not isinstance(record, dict):
+                    raise BundleError(f"section {name!r} holds a record that is not a JSON object")
+                yield record
 
     async def arecords(self, name: str) -> AsyncIterator[dict[str, Any]]:
         """`records` for a coroutine: the event loop runs at least every `_SLICE_S` of the

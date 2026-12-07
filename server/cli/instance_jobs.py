@@ -7,9 +7,11 @@ as a tar in `loom.instance_transfer_parts`."""
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
+import os
 import shutil
 import tempfile
 import time
@@ -73,6 +75,7 @@ async def run_pass() -> int:
     how many ran (0 or 1)."""
     from server.core import leases
 
+    await in_thread(_sweep)
     # A run cut off (a crash, the pass's deadline) after a delete or an erasure ended its
     # transfer leaves what it stored since: nothing else reaches it.
     for left in await store.leftovers(_SCAN):
@@ -119,12 +122,15 @@ async def _run(transfer_id: str) -> bool:
         # The error a run records is its own: a run cut off records none.
         row = store.next_row(row, status="running", attempts=row["attempts"] + 1, error="")
         await store.write(row)
-        tmp = Path(tempfile.mkdtemp(prefix=_SCRATCH, dir=await in_thread(_work_dir)))
+        tmp, held = await in_thread(_scratch)
         try:
             with pipeline_actor(row["requested_by"]):
                 changes = await _KINDS[row["kind"]](row, tmp)
-        finally:  # a file per document original: off the event loop
-            await in_thread(shutil.rmtree, tmp, ignore_errors=True)
+        finally:
+            try:  # a file per document original: off the event loop
+                await in_thread(shutil.rmtree, tmp, ignore_errors=True)
+            finally:
+                os.close(held)
     except _Held:
         log.info("instance transfer %s waits for every replica to run its tables", transfer_id)
         # A rollback since this run began undoes its attempt; one cut off before it, which
@@ -167,20 +173,47 @@ async def _end(row: dict[str, Any], changes: dict[str, Any]) -> None:
 
 
 _SCRATCH = "loom-transfer-"
+# A run holds a lock on this file in its scratch until it ends; the kernel drops the lock
+# when the run's process dies.
+_HELD = ".held"
 
 
-def _work_dir() -> str:
-    """`instance_transfer_work_dir`, else the system temp dir, made if missing, without the
-    scratch of runs a crash cut off (either outlives a container restart)."""
+def _work_dir() -> Path:
+    """`instance_transfer_work_dir`, else the system temp dir, made if missing."""
     path = Path(settings.instance_transfer_work_dir or tempfile.gettempdir()).absolute()
     path.mkdir(parents=True, exist_ok=True)
-    # No run lasts past its pass's deadline: a directory older is no live run's.
+    return path
+
+
+def _scratch() -> tuple[Path, int]:
+    """A new scratch directory, and the open lock that keeps every sweep from it."""
+    tmp = Path(tempfile.mkdtemp(prefix=_SCRATCH, dir=_work_dir()))
+    held = os.open(tmp / _HELD, os.O_CREAT | os.O_WRONLY, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    return tmp, held
+
+
+def _sweep() -> None:
+    """Remove the scratch no run holds (a run whose process died), whichever process's it
+    was: a run's bundle copy outlives a container restart in either directory. One with no
+    lock yet goes once older than any run, as a crash between its creation and its lock
+    leaves it so."""
     cutoff = time.time() - settings.instance_transfer_max_pass_seconds - 3600
-    for old in path.glob(f"{_SCRATCH}*"):
-        with suppress(OSError):
-            if old.is_dir() and old.stat().st_mtime < cutoff:
+    for old in _work_dir().glob(f"{_SCRATCH}*"):
+        with suppress(OSError):  # BlockingIOError: a live run holds it
+            if not old.is_dir():
+                continue
+            try:
+                lock = os.open(old / _HELD, os.O_RDONLY)
+            except FileNotFoundError:
+                if old.stat().st_mtime < cutoff:
+                    shutil.rmtree(old, ignore_errors=True)
+                continue
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 shutil.rmtree(old, ignore_errors=True)
-    return str(path)
+            finally:
+                os.close(lock)
 
 
 def _summary(manifest: dict[str, Any]) -> str:

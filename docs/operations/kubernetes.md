@@ -359,8 +359,9 @@ empty, e.g. a `VolumeSnapshot` of a warm workers volume (on EKS this needs the C
 snapshot controller and a `VolumeSnapshotClass` for the EBS driver). The mirrors and
 checkouts then fetch only what is new, and the C++ tier skips its CMake configure.
 Refresh the snapshot now and then: an old one still works, it just leaves more to fetch.
-Take it while no instance transfer runs: a snapshot keeps the bundle a run holds under
-`/app/var/transfer-work`, password hashes included, where no erasure reaches it.
+Take it while `/app/var/transfer-work` is empty: an instance transfer holds its bundle
+there while it runs, password hashes included, and a snapshot keeps it where no erasure
+reaches it.
 
 ## Compiler tiers
 

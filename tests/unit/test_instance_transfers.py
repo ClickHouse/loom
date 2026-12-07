@@ -1023,18 +1023,27 @@ async def test_a_run_cancelled_in_a_thread_step_removes_its_scratch_once_the_ste
 
 
 @pytest.mark.parametrize("configured", [True, False])
-async def test_a_run_writes_its_bundle_in_the_work_dir_and_clears_crashed_runs_there(
+async def test_a_run_writes_its_bundle_in_the_work_dir_and_each_pass_clears_dead_runs_there(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, configured: bool
 ) -> None:
-    """In LOOM_INSTANCE_TRANSFER_WORK_DIR, else in the system temp dir."""
+    """In LOOM_INSTANCE_TRANSFER_WORK_DIR, else in the system temp dir. A run holds a lock
+    on its scratch while it runs: each pass removes the scratch no run holds, however
+    young, and one with no lock yet once it is older than any run."""
+    import fcntl
+
     work = tmp_path / "work"
     monkeypatch.setattr(settings, "instance_transfer_work_dir", str(work) if configured else "")
     monkeypatch.setattr(tempfile, "tempdir", None if configured else str(work))
-    for name in ("loom-transfer-crashed", "loom-transfer-running", "other"):
+    names = ("dead", "live", "unlocked-old", "unlocked-new")
+    for name in (*(f"loom-transfer-{n}" for n in names), "other"):
         (work / name).mkdir(parents=True)
+    for name in ("dead", "live"):
+        (work / f"loom-transfer-{name}" / ".held").touch()
     old = time.time() - settings.instance_transfer_max_pass_seconds - 7200
-    for name in ("loom-transfer-crashed", "other"):
+    for name in ("loom-transfer-live", "loom-transfer-unlocked-old", "other"):
         os.utime(work / name, (old, old))
+    live = os.open(work / "loom-transfer-live" / ".held", os.O_RDONLY)  # another process's run
+    fcntl.flock(live, fcntl.LOCK_EX)
     into: list[Path] = []
     real = instance_jobs.unpack
 
@@ -1044,10 +1053,14 @@ async def test_a_run_writes_its_bundle_in_the_work_dir_and_clears_crashed_runs_t
 
     monkeypatch.setattr(instance_jobs, "unpack", unpack)
     tid = await _upload(_tar(tmp_path, ["a"]), 4096)
-    await _pass()
+    try:
+        await _pass()
+    finally:
+        os.close(live)
     assert ledger.rows[tid]["status"] == "ready" and into == [work]
-    # A crashed run's scratch goes, a live run's stays, and the run's own goes after it.
-    assert sorted(p.name for p in work.iterdir()) == ["loom-transfer-running", "other"]
+    # The run's own scratch goes after it, and the scratch of a run that died before it.
+    left = ["loom-transfer-live", "loom-transfer-unlocked-new", "other"]
+    assert sorted(p.name for p in work.iterdir()) == left
 
 
 async def test_a_delete_drops_the_bundle_but_waits_out_a_run(
