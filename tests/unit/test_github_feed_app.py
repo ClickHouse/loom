@@ -663,7 +663,7 @@ async def test_an_upgrade_that_does_not_take_is_refused(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version,upgrades", [(1, True), (2, True), (3, False)])
+@pytest.mark.parametrize("version,upgrades", [(1, True), (2, True), (3, True), (4, False)])
 async def test_initializer_upgrades_a_version_one_record_after_creating_its_tables(
     env, monkeypatch, version, upgrades
 ):
@@ -673,7 +673,7 @@ async def test_initializer_upgrades_a_version_one_record_after_creating_its_tabl
     assert events.count(app.SCHEMA_VERSION) == int(upgrades)
     if upgrades:
         # The current version's marker follows every table, feed_providers included.
-        assert events[-1] == app.SCHEMA_VERSION == 3
+        assert events[-1] == app.SCHEMA_VERSION == 4
     assert env.marks[-1] is False
 
 
