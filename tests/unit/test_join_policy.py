@@ -268,25 +268,35 @@ async def test_a_second_request_stays_a_request(monkeypatch: pytest.MonkeyPatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("held", "role", "told"),
+    ("policy", "held", "role", "told"),
     [
-        (None, "writer", True),  # a new request
-        ({"role": "viewer", "status": "active"}, "writer", True),  # a member asking for more
-        ({"role": "writer", "status": "pending"}, "writer", False),  # the same request again
+        ("approval", None, "writer", True),  # a new request
+        ("approval", {"role": "viewer", "status": "active"}, "writer", True),  # asking for more
+        ("approval", {"role": "writer", "status": "pending"}, "writer", False),  # the same again
         # A member's same elevation again.
-        ({"role": "viewer", "status": "active", "pending_role": "writer"}, "writer", False),
-        ({"role": "writer", "status": "active"}, "viewer", False),  # held already
+        (
+            "approval",
+            {"role": "viewer", "status": "active", "pending_role": "writer"},
+            "writer",
+            False,
+        ),
+        ("approval", {"role": "writer", "status": "active"}, "viewer", False),  # held already
+        ("open", None, "viewer", False),  # an ungated join, granted at once
     ],
 )
 async def test_a_new_request_tells_the_admins_after_the_claim(
-    monkeypatch: pytest.MonkeyPatch, held: dict[str, Any] | None, role: str, told: bool
+    monkeypatch: pytest.MonkeyPatch,
+    policy: str,
+    held: dict[str, Any] | None,
+    role: str,
+    told: bool,
 ) -> None:
     import contextlib
 
     import server.identity.app.namespace_membership as ns
     from server.identity.store import grants as grants_repo
 
-    ch = _wire(monkeypatch, _row(kind="memory", join_policy="approval"))
+    ch = _wire(monkeypatch, _row(kind="memory", join_policy=policy))
     ch.admins = ["ann"]
     claimed: list[bool] = []
     calls: list[tuple[Any, ...]] = []

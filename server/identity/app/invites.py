@@ -240,16 +240,25 @@ async def tell_admins(
     name, word = _inviter(requester), role_word(kind, role)
     try:
         emails = await namespaces_repo.login_emails(org, admins)
-        # One address at a time: each limit counts the last address's attempt first.
-        admitted = [to for to in emails if await _may_mail(org, maker, to)]
     except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
         log.warning("join request mail: not sent: %s", type(e).__name__)
         return
+    admitted: list[str] = []
+    # One email per mailbox, as the limits spell it, and one address at a time: each limit
+    # counts the last address's attempt first.
+    for to in {_mailbox(e): e for e in emails}.values():
+        try:
+            if await _may_mail(org, maker, to):
+                admitted.append(to)
+        except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
+            log.warning("join request mail: not sent: %s", type(e).__name__)
     if not admitted:
         return
     note_budget_shape("mailed")
-    # Side by side, up to the mail executor's four threads at a time: the join waits for
-    # the slowest send, not for each in turn. A failed send is logged in `_deliver`.
+    # Side by side on the mail executor's four threads: the join waits for the slowest send,
+    # not for each in turn. A failed send is logged in `_deliver`.
+    # ponytail: each send's smtp_timeout_seconds runs from when it is queued, so past four
+    # admins a slow relay can drop the last sends unsent; a per-request send cap if it bites.
     await asyncio.gather(
         *(
             invite_mail.send_request(to, requester=name, namespace=namespace, role=word, url=url)

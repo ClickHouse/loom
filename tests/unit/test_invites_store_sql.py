@@ -139,7 +139,7 @@ async def test_an_account_email_is_read_for_each_owner_that_has_one(tmp_path: Pa
     )
     emails = namespaces_repo.login_emails
     # One per account, in any case of the handle; a password account's or an SSO account's;
-    # and one for two accounts that share a mailbox.
+    # and one for two accounts that share an address.
     assert await emails("acme", ["ann", "BEA", "bea-2", "old", "scout", "cid"], ch=ch) == [  # type: ignore[arg-type]
         "ann@corp.example",
         "bea@idp.example",
@@ -148,7 +148,7 @@ async def test_an_account_email_is_read_for_each_owner_that_has_one(tmp_path: Pa
     # A grant written under an address before its person signed in names the account whose
     # email is verified (an SSO account's, a linked password account's), and one account
     # named twice is told once; a password account's own unverified address names nobody.
-    # One email per mailbox, ordered by address.
+    # One email per address, in address order.
     named = ["Dee@idp.example", "fay@corp.example", "fay", "eve@corp.example"]
     assert await emails("acme", named, ch=ch) == [  # type: ignore[arg-type]
         "dee@idp.example",

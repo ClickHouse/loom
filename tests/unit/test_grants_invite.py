@@ -1370,6 +1370,34 @@ async def test_the_mail_limits_are_asked_one_address_at_a_time(
 
 
 @pytest.mark.asyncio
+async def test_a_limit_that_cannot_be_read_refuses_only_its_address(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def may_mail(org: str, maker: str, to: str) -> bool:
+        if to.startswith("bea@"):
+            raise BackendUnavailableError("down")
+        return True
+
+    monkeypatch.setattr(mod, "_may_mail", may_mail)
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann", "bea"])
+    assert [m["to"] for m in admins] == ["ann@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_mailbox_two_admins_share_gets_one_email(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two spellings the mail limits fold together reach one inbox."""
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        return ["ann.lee@corp.example", "annlee+loom@corp.example", "bea@corp.example"]
+
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann", "ann-2", "bea"])
+    assert len(admins) == 2 and admins[-1]["to"] == "bea@corp.example"
+
+
+@pytest.mark.asyncio
 async def test_a_delegated_tokens_request_counts_against_its_creator(
     world: World, admins: list[dict[str, Any]]
 ) -> None:

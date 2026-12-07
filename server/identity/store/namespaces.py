@@ -148,7 +148,7 @@ async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = 
     before the person signed in). Only an account's row holds an email
     (`self_signup.provision_account`), so an agent is left out; and an unverified email
     names nobody, so a sign-up that typed another person's address gets none of their mail.
-    One email per mailbox, ordered by address."""
+    One email per address, in address order."""
     rows = await (ch or _default_client()).query_all(
         """
         SELECT any(contact_email) AS email FROM loom.namespaces FINAL

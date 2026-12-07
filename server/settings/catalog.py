@@ -506,14 +506,16 @@ class AuthSettings(BaseModel):
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
 
-    # The mail server invitation and notice emails go through: `smtps://user:password@host:465`,
-    # or `smtp://` on 587 with STARTTLS. Empty: no email, and the inviter passes the link on.
+    # The mail server Loom's emails go through (invitations, notices, and join requests to a
+    # namespace's admins): `smtps://user:password@host:465`, or `smtp://` on 587 with STARTTLS.
+    # Empty: no email; the inviter passes the link on, and a join request waits in the dashboard.
     smtp_url: Annotated[str, AfterValidator(_mail_server)] = ""
-    # The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one ASCII
-    # address (quote a display name with `,` or `;`), else refused at load. Empty sends none.
+    # The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address
+    # (quote a display name with `,` or `;`), else refused at load. Empty sends none.
     mail_from: Annotated[str, AfterValidator(_one_mailbox)] = ""
-    # Seconds one email's whole send may take, at most 30; past it the email is reported not
-    # sent (an invitation's link is shown to pass on), inside the dashboard's 60 s request.
+    # Seconds one email's whole send may take, from when it is queued, at most 30; past it the
+    # email is reported not sent (an invitation's link is shown to pass on, a join request
+    # waits in the dashboard), inside the dashboard's 60 s request.
     smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
     # Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever
     # opens it.
