@@ -124,7 +124,7 @@ pagination only affect the directory rows on screen.
 
 The directory assigns an installation to its sole reported email domain,
 including personal email providers. When several domains are reported, it uses
-the sole company domain if one is present. The `—` row collects installations
+the sole company domain if one is present. The **No domain assigned** row collects installations
 with authentication off or without an unambiguous domain. A report from a build
 that does not say whether authentication is required is assigned by its domain.
 The active-domain count excludes this row. An installation stays unassigned in a
