@@ -254,6 +254,7 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "timeout 110 /bin/bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
                 "/bin/sh -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
                 "$HOME/bin/sh -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
+                "${HOME}/bin/sh -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
                 # written over several lines
                 "until grep -q passed /tmp/t.out; do\n  sleep 5\ndone\ntail -8 /tmp/t.out",
                 "if pgrep -f runner >/dev/null; then\n  wait\nelse\n  ps\nfi\ntail /tmp/t.out",
@@ -261,6 +262,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "while kill -0 $PID 2>/dev/null; do sleep 5; done && \\\n  tail -5 /tmp/t.out",
                 "# wait for the run\nuntil grep -q passed /tmp/t.out; do sleep 5; done\ntail /tmp/t.out",
                 "# wait for pytest\nuntil grep -q passed /tmp/t.out; do sleep 5; done\ntail /tmp/t.out",
+                # a comment line inside the loop, after blanks
+                "until grep -q passed /tmp/t.out; do\n  # still running\n  sleep 5\ndone\ntail /tmp/t.out",
                 # a handed script that starts on the line after the call
                 "timeout 120 bash -c '\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n'; tail -4 /tmp/t.out",
                 'timeout 120 bash -c "\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n"; cat /tmp/t.out',

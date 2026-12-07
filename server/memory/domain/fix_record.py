@@ -108,9 +108,9 @@ _SUMMARY = re.compile(
 # done`, `while kill -0 $PID; do sleep 5; done`, `for i in 1 2; do [ -f ok ] && break;
 # sleep 9; done`, `timeout 60 bash -c '...'`).
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
-# The same, with the `<<` a quoted word of a here-document follows (`<<'EOF'`): that
-# word is kept where the quoted text of a line is taken out.
-_QUOTED_OR_WORD = re.compile(r"(<<-?\s*)?(?:" + _QUOTED.pattern + ")")
+# Quoted text, with the `<<` before it when it is the end word of a here-document
+# (`<<'EOF'`): that word is kept where the quoted text of a line is taken out.
+_QUOTED_OR_HEREDOC_WORD = re.compile(r"(<<-?\s*)?(?:" + _QUOTED.pattern + ")")
 _PART = re.compile(r"&&|\|\||[;|\n]")
 _SHOWS = re.compile(
     r"\s*(?:\{\s+)?(?:(?:until|while|do|if|then|else|elif|!|timeout\s+\S+)\s+)*"
@@ -134,8 +134,9 @@ _PIPELINE_END = re.compile(r"&&|\|\||[;\n]")
 _READS_ON = re.compile(r"(?:(?<=&&)|(?<=\|))[ \t]*\n\s*")
 # The script a shell is handed in quotes (`bash -lc "pytest a; pytest b"`), whose parts are
 # parts of the command. The shell may be named by its path, one that starts at the home
-# folder or a variable too (`/bin/sh -c '...'`, `~/bin/sh`, `$HOME/bin/sh`): the path
-# goes with the call, so nothing of it hides the script's first word.
+# folder or a variable too (`/bin/sh -c '...'`, `~/bin/sh`, `$HOME/bin/sh`,
+# `${HOME}/bin/sh`): the path goes with the call, so nothing of it hides the script's first
+# word.
 _HANDED = re.compile(
     r"(?<![\w./~${}-])(?:[\w./~${}-]*/)?(?:ba|z|da)?sh\s+-l?c\s+"
     r"(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")"
@@ -256,7 +257,9 @@ def _script(command: str) -> list[str]:
         if until:
             until = "" if line.strip() == until else until
             continue
-        opened = _HEREDOC.search(_QUOTED_OR_WORD.sub(lambda m: m[0] if m[1] else "''", line))
+        opened = _HEREDOC.search(
+            _QUOTED_OR_HEREDOC_WORD.sub(lambda m: m[0] if m[1] else "''", line)
+        )
         until = opened[1] if opened else ""
         lines.append(line)
     return lines

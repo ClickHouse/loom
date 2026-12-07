@@ -269,9 +269,10 @@ A part that waits for a background run to end is read like one that shows text: 
 starts with `pgrep`, `ps`, `kill -0`, `test`, `[`, `true`, `:` or `break`. The words of a
 loop or a condition may stand before a part that shows text or waits: `until`, `while`,
 `for ... in`, `do`, `done`, `if`, `then`, `else`, `elif`, `fi` and `!`. So may a time
-limit (`timeout 60`) and the shell such a script is handed to, named by its path or not
-(`bash -c '...'`, `/bin/sh -c '...'`). `until grep -q ok t.log; do sleep 5; done` and
-`while kill -0 $PID; do sleep 5; done` run no test.
+limit (`timeout 60`), and a script handed to a shell is read as the command's own parts,
+the shell named by its path or not (`bash -c '...'`, `/bin/sh -c '...'`).
+`until grep -q ok t.log; do sleep 5; done` and `while kill -0 $PID; do sleep 5; done` run
+no test.
 
 A summary shown any other way (`python -c`, a script that prints a log, a loop built of
 other commands) is read as a run, and the record then lists a pass that may have been seen
