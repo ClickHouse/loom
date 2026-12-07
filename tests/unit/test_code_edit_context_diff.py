@@ -379,8 +379,9 @@ def test_a_failed_read_cancels_the_queued_ones(monkeypatch) -> None:
 
 
 def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -> None:
-    """Each round of eight targets reads its sources with the caps one call of eight has;
-    a source two rounds read is listed once, with both rounds' sites."""
+    """Each round of eight targets reads its sources with the caps one call of eight has,
+    after the round before it; a source two rounds read is listed once, with both rounds'
+    sites."""
     from server.code.api.models_symbol import (
         CodeEditContextTarget,
         CodeEditReadSite,
@@ -389,9 +390,15 @@ def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -
     from server.code.app.symbol import edit_reads
 
     rounds: list[set[int]] = []
+    running = peak = 0
 
     async def read(org, ns, definitions, resolved):
+        nonlocal running, peak
         rounds.append(resolved)
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)  # a round still reading when the next could start
+        running -= 1
         site = CodeEditReadSite(path="a.py", symbol="f", line=min(resolved))
         body = {"path": "m.py", "start_line": 1, "end_line": 2, "commit": "c", "body": "x"}
         return [CodeEditReadSource(qualified_name="M.get", sites=[site], **body)]
@@ -402,11 +409,8 @@ def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -
         for n in range(20)
     ]
     sources = asyncio.run(edit_reads.batch_read_sources("org", "ns", [], targets))
-    assert sorted(map(sorted, rounds)) == [
-        list(range(0, 8)),
-        list(range(8, 16)),
-        list(range(16, 20)),
-    ]
+    assert rounds == [set(range(8)), set(range(8, 16)), set(range(16, 20))]
+    assert peak == 1  # one round after another
     assert len(sources) == 1 and [s.line for s in sources[0].sites] == [0, 8, 16]
 
 
