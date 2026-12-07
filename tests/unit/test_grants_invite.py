@@ -1343,8 +1343,8 @@ async def test_a_join_request_emails_each_admin_with_an_account_email(
         ("o", "pat", "ann@example.com"),
         ("o", "pat", "bea@example.com"),
     ]
-    # The join waited on the mail server, so it is held to that budget.
-    assert current_budget_shape() == "mailed"
+    # The join waited on the mail limits and the mail server, so it is held to that budget.
+    assert current_budget_shape() == "mail"
 
 
 @pytest.mark.asyncio
@@ -1427,14 +1427,27 @@ async def test_a_delegated_tokens_request_counts_against_its_creator(
 async def test_a_join_request_emails_no_admin_past_a_limit_or_with_no_mail(
     world: World, admins: list[dict[str, Any]]
 ) -> None:
-    world.may_mail = False
-    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann"])
-    assert admins == [] and world.mail_asked == [("o", "pat", "ann@example.com")]
-    assert current_budget_shape() == ""  # no mail server waited on
     # A server that sends no mail reads no admin's email, nor counts a limit.
-    world.can_send, world.login_reads, world.mail_asked = False, [], []
+    world.can_send = False
     await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann"])
     assert world.login_reads == [] and world.mail_asked == []
+    assert current_budget_shape() == ""  # no mail work done
+    world.can_send, world.may_mail = True, False
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann"])
+    assert admins == [] and world.mail_asked == [("o", "pat", "ann@example.com")]
+    assert current_budget_shape() == "mail"  # the limits were read
+
+
+@pytest.mark.asyncio
+async def test_a_join_request_tells_at_most_one_admin_per_mail_thread(
+    world: World, admins: list[dict[str, Any]]
+) -> None:
+    """The first in address order: no send queues behind another of the request, and one
+    request spends a bounded share of the org's hourly mail."""
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["a1", "a2", "a3", "a4", "a5"])
+    asked = [to for (_, _, to) in world.mail_asked]
+    assert asked == ["a1@example.com", "a2@example.com", "a3@example.com", "a4@example.com"]
+    assert len(admins) == mod.invite_mail.THREADS == 4
 
 
 @pytest.mark.asyncio

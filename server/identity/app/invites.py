@@ -244,11 +244,17 @@ async def tell_admins(
     except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
         log.warning("join request mail: not sent: %s", type(e).__name__)
         return
+    if emails:
+        note_budget_shape("mail")  # the limits' reads, and any send, are mail work
     admitted: list[str] = []
     seen: set[str] = set()
     # One email per mailbox, as the limits spell it, and one address at a time: each limit
-    # counts the last address's attempt first.
+    # counts the last address's attempt first. At most one mailbox per mail thread, in
+    # address order: no send queues behind another of this request, and one request spends
+    # a bounded share of the org's hourly mail.
     for to in emails:
+        if len(seen) == invite_mail.THREADS:
+            break
         try:
             box = _mailbox(to)  # raises on a domain IDNA refuses
             if box in seen:
@@ -258,13 +264,8 @@ async def tell_admins(
                 admitted.append(to)
         except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
             log.warning("join request mail: not sent: %s", type(e).__name__)
-    if not admitted:
-        return
-    note_budget_shape("mailed")
-    # Side by side on the mail executor's four threads: the join waits for the slowest send,
-    # not for each in turn. A failed send is logged in `_deliver`.
-    # ponytail: each send's smtp_timeout_seconds runs from when it is queued, so past four
-    # admins a slow relay can drop the last sends unsent; a per-request send cap if it bites.
+    # Side by side, a thread each: the join waits for the slowest send, not for each in turn.
+    # A failed send is logged in `_deliver`.
     await asyncio.gather(
         *(
             invite_mail.send_request(to, requester=name, namespace=namespace, role=word, url=url)
