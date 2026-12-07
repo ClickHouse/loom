@@ -17,7 +17,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { listMine, cancelNamespaceRequest, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
-import { WILDCARD_NAMESPACE, isCollectionName } from "../lib/namespace";
+import { WILDCARD_NAMESPACE, isCollectionName, withdrawWords } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";
 import { isNamespaceAdmin } from "../lib/role";
@@ -311,7 +311,8 @@ export function NamespacePickerList({
     if (
       !(await confirmAction({
         title: `Withdraw your ${role} request on ${ns}?`,
-        message: "Keeps any current access; the request just leaves the admin queue.",
+        // Only a member's request carries a pending role: it waits beside their grant.
+        message: withdrawWords(true, false),
         confirmLabel: "Withdraw",
       }))
     )

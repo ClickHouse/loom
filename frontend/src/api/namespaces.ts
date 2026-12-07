@@ -60,8 +60,8 @@ export async function joinNamespace(
   return post<JoinResponse>("/v1/namespace.join", body);
 }
 
-/** Withdraw the caller's own pending elevation request. Keeps their
- *  base grant (typically viewer) intact; only clears pending_role. */
+/** Withdraw the caller's own pending request. A member's request for a higher role clears
+ *  pending_role and keeps their grant; a request with no grant beside it revokes the row. */
 export async function cancelNamespaceRequest(
   org: string,
   namespace: string,

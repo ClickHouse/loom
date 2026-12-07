@@ -27,7 +27,7 @@ import { fieldError, ListTime, Loading, Unavailable } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { humanizeError } from "../lib/errorWords";
 import { oneOf } from "../lib/oneOf";
-import { isCollectionName, roleWord as kindRoleWord } from "../lib/namespace";
+import { isCollectionName, roleWord as kindRoleWord, withdrawWords } from "../lib/namespace";
 import { allGrants, GRANTS_READ } from "../lib/grantPages";
 import { andList, fmtInt } from "../lib/format";
 import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../lib/useShowMore";
@@ -614,7 +614,8 @@ export function MembersDialog({
                           if (
                             !(await confirmAction({
                               title: `Withdraw your ${roleWord(r.requested_role)} request on ${name}?`,
-                              message: "Keeps any current access; the request just leaves the admin queue.",
+                              // Reading the members takes a role held here: the request waits beside it.
+                              message: withdrawWords(true, false),
                               confirmLabel: "Withdraw",
                             }))
                           )

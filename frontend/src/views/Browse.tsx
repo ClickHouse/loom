@@ -124,7 +124,8 @@ export function Browse() {
   const [mine, setMine] = useState<Set<string>>(new Set());
   // Per-namespace current role so the row can offer "Request upgrade"
   // when the caller is already a member but at a role below admin.
-  const [myRole, setMyRole] = useState<Record<string, "viewer" | "writer" | "admin" | "jwt">>({});
+  // A Map, not an object: a namespace may be named like an Object.prototype key.
+  const [myRole, setMyRole] = useState<Map<string, "viewer" | "writer" | "admin" | "jwt">>(new Map());
   const [mineRows, setMineRows] = useState<MyNamespaceEntry[] | null>(null);
   const [pending, setPending] = useState<Set<string>>(new Set());
   // Namespaces I can invite to (admin, active), memory ones and code / tracker ones apart.
@@ -173,7 +174,7 @@ export function Browse() {
       setMineRows(mineResult);
       setMine(new Set(mineRead.map((r) => r.namespace)));
       // Roles held only: a request's own row holds none until it is approved.
-      setMyRole(Object.fromEntries(mineRead.filter((r) => r.status !== "pending").map((r) => [r.namespace, r.role])));
+      setMyRole(new Map(mineRead.filter((r) => r.status !== "pending").map((r) => [r.namespace, r.role] as const)));
       setPending(new Set(mineRead.filter((r) => r.pending_role || r.status === "pending").map((r) => r.namespace)));
       // Excludes pending-admin requests — until approved I can't act.
       setAdminNs(mineRead.filter((r) => r.role === "admin" && r.status === "active"));
@@ -211,8 +212,6 @@ export function Browse() {
         // itself, which holds no role until an admin approves it.
         const line = `${asked} request on ${ns} is awaiting approval from ${admins}.`;
         toast(r.role !== asked ? `You're in as ${r.role}; your ${line}` : `Your ${line}`, "ok");
-        setMine((prev) => new Set(prev).add(ns));
-        setPending((prev) => new Set(prev).add(ns));
         // Persist to the approval-notification cache so even if the
         // user never visits /memories before the admin approves,
         // the next dashboard bootstrap diff still fires the "approved by …"
@@ -229,7 +228,6 @@ export function Browse() {
         }
       } else if (r.joined) {
         toast(`Joined ${ns} as ${role}`, "ok");
-        setMine((prev) => new Set(prev).add(ns));
       } else {
         toast(`Already a member of ${ns}`, "info");
       }
@@ -360,7 +358,7 @@ export function Browse() {
       !(await confirmAction({
         title: `Withdraw your request on ${ns}?`,
         // The role map holds roles held only, so a row whose request is all the caller has is absent.
-        message: withdrawWords(ns in myRole, !!whoami?.namespaces?.includes(ns)),
+        message: withdrawWords(myRole.has(ns), !!whoami?.namespaces?.includes(ns)),
         confirmLabel: "Withdraw",
       }))
     )
@@ -413,7 +411,7 @@ export function Browse() {
     const standingOf = (ns: string): SpaceStanding => {
       if (!mine.has(ns)) return "none";
       if (pending.has(ns)) return "pending";
-      return myRole[ns] === "admin" ? "admin" : "member";
+      return myRole.get(ns) === "admin" ? "admin" : "member";
     };
     return shown.map((r) => (
       <SpaceRow
@@ -425,7 +423,7 @@ export function Browse() {
         guideSummary={r.guide_summary}
         members={r.member_count}
         standing={standingOf(r.namespace)}
-        role={myRole[r.namespace]}
+        role={myRole.get(r.namespace)}
         entry={r}
         joining={joining === r.namespace}
         actions={rowActions}
@@ -669,7 +667,7 @@ export function Browse() {
         target={joinDialog}
         busy={joining}
         requiresApproval={joinDialog ? !!requireMap[joinDialog.ns] : false}
-        currentRole={joinDialog ? myRole[joinDialog.ns] : undefined}
+        currentRole={joinDialog ? myRole.get(joinDialog.ns) : undefined}
         onCancel={() => setJoinDialog(null)}
         onConfirm={(role) => joinDialog && onJoin(joinDialog.ns, role)}
       />
@@ -1135,8 +1133,8 @@ function RequestAccessCard({
     setError(null);
   }, [typedName]);
 
-  const roleRank: Record<string, number> = { jwt: 0, viewer: 1, writer: 2, admin: 3 };
-  const alreadyHasIt = existingRole !== undefined && roleRank[existingRole] >= roleRank[role];
+  // A token's claim (jwt) is no grant: its holder asks as a newcomer.
+  const alreadyHasIt = existingRole !== undefined && existingRole !== "jwt" && RANK[existingRole] >= RANK[role];
 
   const submit = async () => {
     if (!typedName || alreadyHasIt || busy) return;

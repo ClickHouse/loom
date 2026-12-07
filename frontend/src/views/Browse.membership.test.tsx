@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowseEntry, MyNamespaceEntry } from "../api";
@@ -255,20 +255,38 @@ describe("Namespaces in your org: a join beside a request names the request on f
 });
 
 describe("Namespaces in your org: a row shows the standing a change leaves", () => {
-  it("shows a join granted at once as the role it gave", async () => {
-    listMine
-      .mockResolvedValueOnce([{ ...entry("active"), role: "jwt" } as unknown as MyNamespaceEntry])
-      .mockResolvedValue([entry("active")]);
+  it.each([
+    ["a token's claim", [{ ...entry("active"), role: "jwt" } as unknown as MyNamespaceEntry]],
+    ["no row", []],
+  ])("shows a join granted at once over %s as the role it gave", async (_, before) => {
+    listMine.mockResolvedValueOnce(before).mockResolvedValue([entry("active")]);
     joinNamespace.mockResolvedValueOnce({ joined: true, role: "viewer", status: "active" });
     const user = userEvent.setup();
     render(<Browse />);
     await user.click(await screen.findByRole("button", { name: "Join" }));
     await user.click(await screen.findByRole("radio", { name: "Viewer" }));
     await user.click(screen.getByRole("button", { name: "Join as viewer" }));
-    // A viewer grant now stands, which a claim is not: the row offers more, and a Leave.
-    await waitFor(() => expect(within(row()).getByRole("button", { name: "Request upgrade" })).toBeInTheDocument());
+    // A viewer grant now stands, read back from the server: the row offers more, and a Leave.
+    const upgrade = await within(row()).findByRole("button", { name: "Request upgrade" });
+    await user.hover(upgrade);
+    await waitFor(() => expect(upgrade).toHaveAccessibleDescription("You're a viewer — request writer or admin"));
     await user.click(screen.getByRole("button", { name: "Actions for alpha" }));
     expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Leave" })).toBeInTheDocument();
+  });
+
+  it("reads a namespace named like an object key as any other", async () => {
+    browse[0].namespace = "constructor";
+    try {
+      listMine.mockResolvedValue([{ ...entry("pending"), namespace: "constructor" }]);
+      const user = userEvent.setup();
+      render(<Browse />);
+      await user.click(await screen.findByRole("button", { name: "Withdraw request" }));
+      expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(
+        "The admins stop seeing it. You can ask again any time.",
+      );
+    } finally {
+      browse[0].namespace = "alpha";
+    }
   });
 
   it("offers a writer only admin", async () => {
@@ -277,11 +295,7 @@ describe("Namespaces in your org: a row shows the standing a change leaves", () 
     render(<Browse />);
     const upgrade = await screen.findByRole("button", { name: "Request upgrade" });
     await user.hover(upgrade);
-    // Past the tooltip's open delay.
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 400));
-    });
-    expect(upgrade).toHaveAccessibleDescription("You're a writer — request admin");
+    await waitFor(() => expect(upgrade).toHaveAccessibleDescription("You're a writer — request admin"));
   });
 
   it.each([
