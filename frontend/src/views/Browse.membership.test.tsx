@@ -132,7 +132,7 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
       "Admin",
       "You keep your current access meanwhile.",
       { joined: true, namespace: "alpha", role: "writer", status: "pending", requested_role: "admin" },
-      "You're in as writer; your admin request on alpha is awaiting approval from ann.",
+      "You keep your writer access; your admin request on alpha is awaiting approval from ann.",
     ],
   ])("%s", async (_, rows, open, pick, warning, reply, said) => {
     listMine.mockResolvedValue(rows as MyNamespaceEntry[]);

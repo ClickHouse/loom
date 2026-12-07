@@ -211,7 +211,7 @@ export function Browse() {
         // A member's request waits beside the role they hold; anyone else's row is the request
         // itself, which holds no role until an admin approves it.
         const line = `${asked} request on ${ns} is awaiting approval from ${admins}.`;
-        toast(r.role !== asked ? `You're in as ${r.role}; your ${line}` : `Your ${line}`, "ok");
+        toast(r.role !== asked ? `You keep your ${r.role} access; your ${line}` : `Your ${line}`, "ok");
         // Persist to the approval-notification cache so even if the
         // user never visits /memories before the admin approves,
         // the next dashboard bootstrap diff still fires the "approved by …"

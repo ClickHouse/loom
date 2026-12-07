@@ -147,7 +147,7 @@ describe("NamespacePicker withdraw", () => {
     // A request with no grant beside it gives no access: its row names the request.
     expect(await screen.findByLabelText("Your admin request")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: /Repositories/ }));
-    expect(await screen.findByLabelText("You're maintainer")).toBeInTheDocument();
+    expect(await screen.findByLabelText("You're a maintainer")).toBeInTheDocument();
     expect(await screen.findByLabelText("Your maintainer request")).toBeInTheDocument();
   });
 

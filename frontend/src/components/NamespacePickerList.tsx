@@ -306,11 +306,11 @@ export function NamespacePickerList({
     ? (allRows || []).filter((r) => isSystemShaped(r) && r.namespace !== current).length
     : 0;
 
-  const onCancelPending = async (ns: string, role: string, kind?: string) => {
+  const onCancelPending = async (ns: string, word: string, kind?: string) => {
     if (!identity) return;
     if (
       !(await confirmAction({
-        title: `Withdraw your ${role} request on ${ns}?`,
+        title: `Withdraw your ${word} request on ${ns}?`,
         // Only a member's request carries a pending role: it waits beside their grant.
         message: withdrawWords({ held: true, kind }),
         confirmLabel: "Withdraw",
@@ -319,7 +319,7 @@ export function NamespacePickerList({
       return;
     try {
       await cancelNamespaceRequest(identity.org, ns);
-      toast(`Withdrew ${role} request`, "ok");
+      toast(`Withdrew ${word} request`, "ok");
       invalidateShared("mine:");
       // A read that lands ends a failed one's fallback to the stored rows; one that fails
       // leaves the list as it is.
@@ -678,14 +678,15 @@ function NamespaceRow({
   r: MyNamespaceEntry;
   current: string;
   onPick: (ns: string) => void;
-  onCancelPending: (ns: string, role: string, kind?: string) => void;
+  onCancelPending: (ns: string, word: string, kind?: string) => void;
   tabIndexOf: (key: string) => number;
   /** A grouped row (a code index, a tracker record, a member of a name family): its name is
    *  an identifier, in code, on the second line under its description when it has one. */
   kindRow?: boolean;
 }) {
   const active = r.namespace === current;
-  const pendingRole = r.pending_role && roleWord(r.kind, r.pending_role);
+  // The role asked for, in the namespace's words: a label, not a role value.
+  const pendingWord = r.pending_role && roleWord(r.kind, r.pending_role);
   const name = kindRow ? <code className="font-mono">{r.namespace}</code> : r.namespace;
   const [first, second] = kindRow && r.description ? [r.description, name] : [name, r.description];
   return (
@@ -706,22 +707,22 @@ function NamespaceRow({
         {r.is_new && <Badge text="New" state="info" size="sm" />}
         <VisibilityBadge v={r.visibility} />
       </button>
-      {pendingRole && (
+      {pendingWord && (
         <Tip
           content={
             r.pending_admins && r.pending_admins.length > 0
-              ? `${pendingRole} request awaiting approval from: ${r.pending_admins.join(", ")} — click to withdraw`
-              : `${pendingRole} request awaiting ${roleWord(r.kind, "admin")} approval — click to withdraw`
+              ? `${pendingWord} request awaiting approval from: ${r.pending_admins.join(", ")} — click to withdraw`
+              : `${pendingWord} request awaiting ${roleWord(r.kind, "admin")} approval — click to withdraw`
           }
         >
           <Button
             type="secondary"
             htmlType="button"
-            onClick={() => onCancelPending(r.namespace, pendingRole, r.kind)}
+            onClick={() => onCancelPending(r.namespace, pendingWord, r.kind)}
             // 4 px of room on its right for its focus ring: the list clips its overflow.
             className="shrink-0 mr-1"
           >
-            {`pending ${pendingRole}`}
+            {`pending ${pendingWord}`}
           </Button>
         </Tip>
       )}
@@ -745,7 +746,15 @@ function RoleIcon({
     );
   }
   if (role === "admin") {
-    return <Icon name="star" size="xs" color="var(--color-text-muted)" aria-label={`You're ${roleWord(kind, role)}`} />;
+    const word = roleWord(kind, role);
+    return (
+      <Icon
+        name="star"
+        size="xs"
+        color="var(--color-text-muted)"
+        aria-label={`You're ${word === "admin" ? "an" : "a"} ${word}`}
+      />
+    );
   }
   const label = role === "jwt" ? "Your token's access" : roleWord(kind, role);
   return <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label={label} />;

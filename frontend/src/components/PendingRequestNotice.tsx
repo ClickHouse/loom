@@ -6,7 +6,7 @@ import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { IconButton } from "./IconButton";
-import { relativeTime } from "../lib/format";
+import { relativeTime, sentenceCase } from "../lib/format";
 import { roleWord, withdrawWords } from "../lib/namespace";
 import { useStore } from "../lib/state";
 
@@ -75,7 +75,7 @@ export function PendingRequestNotice({
             </p>
             {admins.length > 0 && (
               <p className="text-xs mt-1">
-                {admin === "admin" ? "Admins" : "Maintainers"} who can approve:{" "}
+                {sentenceCase(`${admin}s`)} who can approve:{" "}
                 {admins
                   .map((a) => (
                     <span key={a} className="font-mono">
