@@ -1,6 +1,7 @@
 """Deployment-wide claims and leases held in process memory, for tests whose
 ClickHouse fake has no lock table: `memory_claims(monkeypatch)` for claims
 (`server.core.leases.holding`), `held_leases(monkeypatch)` for `server.core.leases.take`,
+`keys_one_by_one(monkeypatch)` to send a fence's waves to a stubbed `take`, and
 `fake_key_locks(monkeypatch)` for the memory keys' write locks."""
 
 from __future__ import annotations

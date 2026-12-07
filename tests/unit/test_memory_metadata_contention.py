@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -17,12 +16,6 @@ from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.claims_fake import keys_one_by_one
 from tests.unit.test_memory_verify import _row
-
-
-@pytest.fixture(autouse=True)
-def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests stub `leases.take`."""
-    keys_one_by_one(monkeypatch)
 
 
 class Replica:
@@ -342,6 +335,7 @@ async def test_supported_batch_reaches_insert_with_live_holders(
             await super().insert(*args, **kw)
 
     monkeypatch.setattr(lease_writes.leases, "take", take)
+    keys_one_by_one(monkeypatch)  # a wave goes to the stubbed take
     monkeypatch.setattr(lease_writes.leases, "release_shielded", release)
     monkeypatch.setattr(lease_writes.leases, "work_left", work_left)
     table = []
@@ -371,6 +365,7 @@ async def test_memory_insert_respects_its_admission_deadline(
     monkeypatch, stage, advance, wait_s, admitted
 ):
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
 
     from server.memory.store import write_fence
     from tests.unit.clock_fake import ManualClock
@@ -396,6 +391,7 @@ async def test_memory_insert_respects_its_admission_deadline(
     monkeypatch.setattr(lease_writes, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr(lease_writes.asyncio, "sleep", pause)
     monkeypatch.setattr(lease_writes.leases, "take", take)
+    keys_one_by_one(monkeypatch)  # a wave goes to the stubbed take
     monkeypatch.setattr(lease_writes.leases, "work_left", lambda *args: 24)
     monkeypatch.setattr(lease_writes.leases, "release_shielded", release)
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: wait_s)

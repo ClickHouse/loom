@@ -20,12 +20,6 @@ from tests.unit.claims_fake import keys_one_by_one
 from tests.unit.test_memory_verify import _row
 
 
-@pytest.fixture(autouse=True)
-def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests stub `leases.take`."""
-    keys_one_by_one(monkeypatch)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "operation",
@@ -112,6 +106,7 @@ async def test_cancelled_admission_leaves_search_data_live(monkeypatch):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(leases, "take", taking)
+    keys_one_by_one(monkeypatch)  # a wave goes to the stubbed take
     source = _row()
     task = asyncio.create_task(
         update._land_inserted(
