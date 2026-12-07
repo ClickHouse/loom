@@ -496,8 +496,9 @@ async def test_a_report_is_resolved_only_after_its_correction_is_promoted(
 
 def _record_versions(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Each report version whose insert returns from now on, including one whose resolve
-    then answers 503; an insert cut off mid-send is not recorded. Not a row count: merges
-    fold a report's versions into one."""
+    then answers 503. An insert that raises is not recorded, though ClickHouse may have
+    stored it before the reply was lost; a test then fails with one resolve stored. Not a
+    row count: merges fold a report's versions into one."""
     stored: list[dict[str, Any]] = []
     insert = reports_store.insert_version
 
