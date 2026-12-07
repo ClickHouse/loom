@@ -106,6 +106,24 @@ def test_over_the_bound_keeps_the_body_and_the_latest_comments_and_counts_the_re
     )
 
 
+def test_a_document_exactly_at_the_bound_keeps_every_comment():
+    def comments(last):
+        full = [_comment(n, NOW + timedelta(minutes=n), "y" * 64_000) for n in range(1, 61)]
+        return [*full, _comment(61, NOW + timedelta(minutes=61), "z" * last)]
+
+    short = len(_document(_issue(), comments(1))["body"].encode())
+    last = 1 + domain.DOCUMENT_MAX_BYTES - short
+    assert 1 < last < 65_536
+    row = _document(_issue(), comments(last))
+    assert len(row["body"].encode()) == domain.DOCUMENT_MAX_BYTES
+    assert row["comments_omitted"] == 0 and "not included" not in row["body"]
+    # One byte more, and the earliest comment gives way to the line that counts it.
+    over = _document(_issue(), comments(last + 1))
+    assert over["comments_omitted"] == 1
+    assert "\n\n1 earlier comment is not included.\n\n" in over["body"]
+    assert len(over["body"].encode()) <= domain.DOCUMENT_MAX_BYTES
+
+
 def test_the_hash_changes_when_a_comment_is_edited_and_not_otherwise():
     issue = _issue(body="Body")
     comments = [_comment(1, NOW, "first"), _comment(2, NOW + timedelta(minutes=1), "second")]

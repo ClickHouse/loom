@@ -219,15 +219,15 @@ def document_row(
             f"{utc(comment['created_at']).strftime('%Y-%m-%dT%H:%M:%SZ')}:\n{comment['body']}"
             for comment in said
         ]
-        # Each part after the head costs its text and the blank line before it.
-        room = DOCUMENT_MAX_BYTES - len(head.encode()) - len(_omitted(len(blocks)).encode()) - 2
-        kept = 0
-        for block in reversed(blocks):
-            room -= len(block.encode()) + 2
-            if room < 0:
-                break
-            kept += 1
-        omitted = len(blocks) - kept
+        # Each part after the head costs its text and the blank line before it. The line
+        # that counts the comments left out is paid for only when one is left out.
+        costs = [len(block.encode()) + 2 for block in blocks]
+        room = DOCUMENT_MAX_BYTES - len(head.encode())
+        if sum(costs) > room:
+            room -= len(_omitted(len(blocks)).encode()) + 2
+            while costs and room >= costs[-1]:
+                room -= costs.pop()
+            omitted = len(costs)
         text = "\n\n".join([head, *([_omitted(omitted)] if omitted else []), *blocks[omitted:]])
     return dict(
         number=issue["number"],
