@@ -51,6 +51,10 @@ check the scorer, and the gate and `--out` run as in a real run.
 
 Each (depth, episode) gets its own namespace under `--namespace` plus a per-run id,
 registered as bench and erased when the run ends (`--keep-namespaces` keeps them).
+`--concurrency` episodes run at once and each sends one request at a time, its
+registration first, so the run has no more requests in flight than that. An
+episode whose registration is not confirmed sends no write: each of its
+questions is a broken run with the receipt `namespace_not_registered`.
 Exit 1 when every episode of the run errored.
 
 Usage:
@@ -366,7 +370,7 @@ async def run_episode(
         }
         res = await post("/v1/memory.set_from_messages", body)
         if res.get("_err"):
-            return [_item(ns, ep, depth, q, [{"label": "ERROR", "error": res}]) for q in asked]
+            return _unasked(ns, ep, depth, asked, res)
     rows = []
     for q in asked:
         ask = {
@@ -429,6 +433,19 @@ def _item(
     return {**row, **{f: majority_label([r[f] for r in answered]) == "CORRECT" for f in FLAGS}}
 
 
+# The receipt of a question whose episode's namespace registration was not
+# confirmed, and the `_err` of its row's `error`.
+NOT_REGISTERED = "namespace_not_registered"
+
+
+def _unasked(
+    ns: str, ep: int, depth: int, asked: Iterable[Question], error: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The rows of an episode that stopped before its first ask: each question's
+    row carries `error`."""
+    return [_item(ns, ep, depth, q, [{"label": "ERROR", "error": error}]) for q in asked]
+
+
 # An item of the paired gate: (episode, depth, "current" or "asof").
 PairKey = tuple[int, int, str]
 
@@ -476,15 +493,18 @@ def gate_receipts(
     rows: Iterable[dict[str, Any]], planned: Iterable[PairKey]
 ) -> tuple[dict[Any, str], dict[Any, str]]:
     """The failure receipts of arm A and arm B: each `planned` item whose row
-    carries `error`, because a write of its episode or every ask of its
-    question failed."""
+    carries `error`. `namespace_not_registered` when its episode's namespace
+    registration was not confirmed, else `request_error`: a write of its
+    episode or every ask of its question failed."""
     items = set(planned)
     broken_a: dict[Any, str] = {}
     broken_b: dict[Any, str] = {}
     for r in rows:
         key = _pair_key(r)
         if r.get("error") and key in items:
-            (broken_b if r["kind"].endswith("_2hop") else broken_a)[key] = "request_error"
+            unregistered = r["error"] == {"_err": NOT_REGISTERED}
+            receipt = NOT_REGISTERED if unregistered else "request_error"
+            (broken_b if r["kind"].endswith("_2hop") else broken_a)[key] = receipt
     return broken_a, broken_b
 
 
@@ -502,7 +522,13 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
         help=f"comma-separated question kinds, of {', '.join(KINDS)}; a *_2hop kind writes "
         "the ownership fact before the updates, an asof* kind is asked from depth 2",
     )
-    p.add_argument("--concurrency", type=int, default=4)
+    p.add_argument(
+        "--concurrency",
+        type=int,
+        default=4,
+        help="episodes run at once; each sends one request at a time, its registration "
+        "first, so this is also the most requests in flight",
+    )
     p.add_argument(
         "--keep-namespaces", action="store_true", help="do not erase this run's namespaces"
     )
@@ -758,15 +784,23 @@ async def main(argv: list[str] | None = None) -> int:
         # which is a bench artifact, not same-entity interference.
         async def episode(ep: int, depth: int) -> list[dict[str, Any]]:
             ns = f"{args.namespace}-{run_id}-d{depth}-e{ep}"
+            # Before the registration: one that landed without its reply is erased too.
             remember_bench_namespace(args.org, ns)
-            await register_bench_namespace(
-                post,
-                org=args.org,
-                namespace=ns,
-                description=f"PI depth {depth} episode {ep}",
-                keep=args.keep_namespaces,
-            )
+            # The registration is inside the limit: every episode of a depth
+            # starts at once, and a request sent before the slot is unbounded.
             async with sem:
+                registered = await register_bench_namespace(
+                    post,
+                    org=args.org,
+                    namespace=ns,
+                    description=f"PI depth {depth} episode {ep}",
+                    keep=args.keep_namespaces,
+                )
+                if not registered:
+                    # A first write would make the server register the namespace
+                    # with its own defaults, not the settings this run measures.
+                    asked = questions(ep, depth, args.kinds)
+                    return _unasked(ns, ep, depth, asked, {"_err": NOT_REGISTERED})
                 return await run_episode(
                     send, ns, args.org, ep, depth, 1, args.credit, args.kinds, args.repeats
                 )
