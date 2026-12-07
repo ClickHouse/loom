@@ -2139,8 +2139,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      build that does not answer the older document alone names `cursor` in
      `ignored_args`.
 
-119. **Row links read by fact** (`loom.entity_triple_rows`, `loom.entity_edge_rows`):
-     Migration `145_graph_links_by_fact.sql` gives both link tables a ClickHouse
+124. **Row links read by fact** (`loom.entity_triple_rows`, `loom.entity_edge_rows`):
+     Migration `151_graph_links_by_fact.sql` gives both link tables a ClickHouse
      projection, `by_fact`, that holds every column sorted by the fact (the triple or
      the pair), and the two table settings a projection needs on these tables:
      `deduplicate_merge_projection_mode` for the `ReplacingMergeTree` merge and
@@ -2191,7 +2191,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `ignored_args` by one that does not (rule 123);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
-  `loom.entity_edge_rows` (rule 119);
+  `loom.entity_edge_rows` (rule 124);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);
