@@ -15,7 +15,7 @@ from tests.unit.claims_fake import keys_one_by_one
 
 @pytest.fixture(autouse=True)
 def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests stub `leases.take`."""
+    """The multi-key tests here stub `leases.take`; a one-key fence takes no wave."""
     keys_one_by_one(monkeypatch)
 
 

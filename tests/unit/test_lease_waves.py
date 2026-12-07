@@ -68,7 +68,7 @@ async def test_a_wave_of_free_keys_is_taken_and_released_in_three_statements(mon
     ],
     ids=["a key is held", "the insert's retry found its own keys"],
 )
-async def test_a_wave_with_a_held_key_is_taken_key_by_key(
+async def test_a_wave_the_batched_insert_cannot_take_goes_key_by_key(
     monkeypatch, held, insert_error, statements
 ):
     store = _WaveStore(held=held, insert_error=insert_error)
@@ -76,7 +76,7 @@ async def test_a_wave_with_a_held_key_is_taken_key_by_key(
 
     async def take(name: str, **kw):
         taken.append(name)
-        return SimpleNamespace(name=name, holder=name, let_expire=lambda: None)
+        return SimpleNamespace()
 
     monkeypatch.setattr(writes.leases, "take", take)
     monkeypatch.setattr(writes.leases, "release_shielded", AsyncMock())
@@ -135,3 +135,26 @@ async def test_a_wave_whose_send_is_uncertain_is_left_to_expire(monkeypatch):
         mark_uncertain(True)
     # a write that may still land keeps every key fenced until its TTL
     assert store.sent == ["holders", "insert"] and store.held == set(names)
+
+
+class _ReleaseFails(_WaveStore):
+    async def execute(self, sql: str, params: dict) -> None:
+        if not sql.startswith("INSERT"):
+            self.sent.append("release")
+            raise RuntimeError("Timeout exceeded")
+        await super().execute(sql, params)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_wave_release_is_logged_once_and_leaves_the_keys_to_expire(
+    monkeypatch, caplog
+):
+    store = _ReleaseFails()
+    monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
+    _waves_of_16(monkeypatch)
+    names = [f"memory_insert/{n}" for n in range(4)]
+    async with writes.fenced_many(names, ch=store):
+        pass
+    # one delete for the wave, which failed: the keys stay until their TTL, no error
+    assert store.sent == ["holders", "insert", "release"] and store.held == set(names)
+    assert len([r for r in caplog.records if "release failed" in r.getMessage()]) == 1
