@@ -104,10 +104,11 @@ partition and no TTL: a correction is the record of why a later revision exists.
 table is in ClickHouse under either storage authority; a correction is not live memory.
 
 Each version carries the identity tuple, `opened_by`, and the `actor` and `source_class`
-the server stamped on the write. `people` holds the persons the row rests on, each folded
-onto one spelling: the person behind the opener's token, the filer of each report among
-the inputs, the user of each memory row or reflection among the inputs that is stored for
-one user, and the row's own `user_id`.
+the server stamped on the write. `people` holds the persons the row rests on: the person
+behind the opener's token and the filer of each report among the inputs, each folded onto
+one spelling, and, as stored, the user of each memory row or reflection among the inputs
+that is stored for one user and the row's own `user_id`. A user erasure compares each of
+them in lower case with every spelling of the user.
 
 ### Writes
 

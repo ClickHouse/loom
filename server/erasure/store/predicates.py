@@ -221,8 +221,8 @@ CORRECTION_PEOPLE = (
     " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
 # A correction the user decided: cancelled, accepted or rejected. `decided_by` holds that
-# person folded as `people` holds persons, never an `actor`, which names a service account
-# and not the person behind it. The correction stays its opener's.
+# person folded, as `people` holds the opener's, never an `actor`, which names a service
+# account and not the person behind it. The correction stays its opener's.
 CORRECTION_DECIDED = "has({spellings:Array(String)}, lowerUTF8(decided_by))"
 CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 # A receipt of a read the user made: as the end user the read ran as, or as the token's

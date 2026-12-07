@@ -5,9 +5,10 @@
 -- and within which limits. One row per correction version: the open writes version 1
 -- and each change the next version of the whole row, read with FINAL. `inputs` holds
 -- references with the revision and content hash read, never the text they point at;
--- `people` holds the folded persons the row rests on, whom a user erasure matches, and
--- `decided_by` the folded person who cancelled, accepted or rejected it. Each version
--- carries the `actor` and `source_class` the server stamped on the write that made it.
+-- `people` holds the persons the row rests on, whom a user erasure matches under any of
+-- the user's spellings, and `decided_by` the folded person who cancelled, accepted or
+-- rejected it. Each version carries the `actor` and `source_class` the server stamped on
+-- the write that made it.
 -- No row exists before this build, and an older build does not read this table.
 CREATE TABLE IF NOT EXISTS loom.corrections
 (
