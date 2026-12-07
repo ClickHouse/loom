@@ -32,6 +32,7 @@ from server.llm import customer
 from server.llm.identity import IdentityUnread, reads_writer
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app.projection_errors import (
+    EDGES_LINKED_PAIRS,
     LANDED_ENTRIES,
     LANDED_RESULTS,
     TRIPLES_ARRIVED_AT,
@@ -1269,7 +1270,13 @@ async def _retry_graph_projection(
         # observation: a replay that inserted and then failed to resolve would
         # count its rows again next pass. The failure's id is the dedup token.
         elif failure.projection == "entity_edges":
-            await write_entity_edges(bulk_input, bulk_results, ch=ch, dedup_token=dedup_token)
+            await write_entity_edges(
+                bulk_input,
+                bulk_results,
+                ch=ch,
+                dedup_token=dedup_token,
+                linked={(a, b) for a, b in failure.payload.get(EDGES_LINKED_PAIRS) or ()},
+            )
         else:
             await _replay_triples(
                 failure, bulk_input, bulk_results, kept, dedup_token=dedup_token, ch=ch

@@ -96,9 +96,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    `entity_triples`, which N-1 would replay by inserting the triples again. A replay of
    an `entity_triples` failure that inserts them and then fails its repair keeps the
    failure: one mutation records that they landed and moves its `entries` and `results`
-   to keys N-1 does not read, so N-1 refuses it (no entries) and leaves it active. N
-   writes a failure's `abandoned` status because N-1 reads that status as a plain string and
-   lists only `active` ones; the `status="abandoned"` list filter works only on N
+   to keys N-1 does not read, so N-1 refuses it (no entries) and leaves it active. An
+   `entity_edges` failure N records for a revision that kept the row's value names the
+   pairs the row already linked in `edges_linked_pairs`, and N's replay writes none of
+   them. N-1's repair does not read the key: it observes every pair of the list, so each
+   pair the row already linked gains one observation. N writes a failure's `abandoned`
+   status because N-1 reads that status as a plain string and lists only `active` ones;
+   the `status="abandoned"` list filter works only on N
    replicas. The conflict resolver's owed follow is `triples_follow_owed`, not
    `triples_follow_rows`, for the same reason: N-1's follow does not check that the
    loser is still retired. While N-1 leads, its repair re-reads every failure whose
@@ -193,15 +197,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     them) do not hold on an N-1 replica, which restores a deleted row or one retired
     behind another memory, and the `relations` of `memory.set`, `memory.update` and
     `memory.update_by_id` are dropped there, so that write graphs none of the facts it
-    names. `memory.get_by_id`'s `omit_high_value` does not hold there either: N-1 answers
-    a `high` row with its value and hash, and audits that read as a sensitive one.
-    `memory.verify`'s `if_match_sha256` does not hold on an N-1 replica, which attests or
-    revokes the row it reads. N's
-    conflict resolver does not read the `memory.unsupersede` record of an Undo
-    made on an N-1 replica, or before the upgrade: it carries neither the restored hash
-    nor the restore version. The restored row then reads as a statement made at the Undo,
-    newer than the memory it was retired behind, so a confident update verdict can retire
-    that memory although the person kept both. Pinning it prevents that.
+    names. The `entities` of `memory.update` and `memory.update_by_id` are dropped there
+    too: that revision copies the replaced value's list, pairs the names it mines from the
+    new text, and removes no link of an unchanged value. `memory.get_by_id`'s
+    `omit_high_value` does not hold there either: N-1 answers a `high` row with its value
+    and hash, and audits that read as a sensitive one. `memory.verify`'s `if_match_sha256`
+    does not hold on an N-1 replica, which attests or revokes the row it reads. N's conflict
+    resolver does not read the `memory.unsupersede` record of an Undo made on an N-1
+    replica, or before the upgrade: it carries neither the restored hash nor the restore
+    version. The restored row then reads as a statement made at the Undo, newer than the
+    memory it was retired behind, so a confident update verdict can retire that memory
+    although the person kept both. Pinning it prevents that.
     N-1's `knowledge.list` rows carry no `namespace`, on any list; one naming `namespaces`
     lists `namespace` alone there, and each build refuses the cursor the other wrote for
     such a list, so a client paging it starts again.

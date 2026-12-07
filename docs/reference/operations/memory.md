@@ -2559,6 +2559,7 @@ Key-addressed update: the fact changed or got more specific.
 | `if_match_sha256` | `str` | `''` | Content hash the live row must still carry, else 409 PRECONDITION_FAILED; '' skips the check. |
 | `char_limit` | `int \| None` | `None` | Char cap on the new value (422 on exceed); None = no cap on the new version, so pass the row's cap back to keep it. |
 | `revive` | `bool` | `False` | Allow updating an expired row (else 409 EXPIRED); the update clears its expiry. |
+| `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
 
 | Output field | Type | Meaning |
@@ -2590,6 +2591,7 @@ Update a memory by UUID with an optimistic concurrency check.
 | `if_match_sha256` | `str` | `''` | No-clobber precondition; same shape as MemorySetInput.if_match_sha256. |
 | `char_limit` | `int \| None` | `None` | Char cap, same as MemorySetInput. |
 | `revive` | `bool` | `False` | An expired row answers 409 EXPIRED unless the caller says revive=True, which also clears the expiry. |
+| `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
 
 | Output field | Type | Meaning |

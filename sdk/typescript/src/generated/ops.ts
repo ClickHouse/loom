@@ -9121,6 +9121,7 @@ export interface MemoryUpdateInput {
   if_match_sha256?: string;
   char_limit?: number | null;
   revive?: boolean;
+  entities?: string[] | null;
   relations?: Array<[string, string, string]>;
 }
 
@@ -9155,6 +9156,7 @@ export interface MemoryUpdateByIdInput {
   if_match_sha256?: string;
   char_limit?: number | null;
   revive?: boolean;
+  entities?: string[] | null;
   relations?: Array<[string, string, string]>;
 }
 

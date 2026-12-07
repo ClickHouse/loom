@@ -78,6 +78,35 @@ A point write (`memory.set`, `memory.update`, `memory.update_by_id`) writes the 
 Automatic extraction runs on the bulk path: `memory.set_from_messages`, or a bulk writer that supplies relations.
 With the stock fake providers, only the entities you pass form edges.
 
+### Entities on a revision
+
+`memory.update` and `memory.update_by_id` take `entities`, in the same form as `memory.set`. The new version stores
+the list, and its pairs are linked to the new value.
+
+| The revision sends             | The row stores entities | The new version's entities                     | Pairs linked to the new value                               |
+| ------------------------------ | ----------------------- | ---------------------------------------------- | ----------------------------------------------------------- |
+| `entities`                     | either                  | The list sent. `[]` says the value names none. | The pairs of the list. The text is not mined.               |
+| A new value and no `entities`  | yes                     | The stored entities the new text still names.  | The pairs of the entities kept and the names mined from it. |
+| A new value and no `entities`  | no                      | None.                                          | The pairs of the names mined from it.                       |
+| No new value and no `entities` | either                  | The stored entities.                           | Unchanged.                                                  |
+
+- A name is still named when each of its words is a word of the new text, or begins one: the test that decides
+  whether a revision still states a relation. The first person, stored as `user`, is always kept: a first-person
+  value does not spell it.
+- The stored entities are the ones the row's writer declared, or the ones the `entity_extractor` worker tagged a row
+  written without them. The two are stored alike, so a revision that sends no `entities` treats them alike and
+  mines its new text beside the list it keeps. Only a revision that sends `entities` stops the mining.
+- A list sent as `[]` stays empty: the `entity_extractor` worker does not tag that row. A list no stored name is
+  left of is empty as on a row written without entities, and the worker tags it.
+- Fewer than two entities make no pair.
+- A revision that sends `entities` for the value the row already holds removes, after it answers, the row's links
+  at that value to every pair the list does not make. An edge that no other row names ends with its link.
+- Such a revision adds no weight to a pair the row already links at that value: it observes only the pairs the list
+  adds, once each. A pair the row links whose edge has ended stays ended, as after a `memory.set` of an unchanged
+  value.
+- A `high` row's revision projects the pairs of the list it sends or keeps, as a `high` `memory.set` does, and
+  never mines its text. Sending none, it keeps its whole list: its text is not read for names.
+
 ## Operations
 
 | Operation                    | Role   | Answers                                                                                                       |
