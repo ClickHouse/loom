@@ -720,6 +720,19 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const countShown = searching || refreshing ? lastCount.current : countText;
   const busyList = refreshing || searching || ranking;
 
+  // Opens the time fields. The toolbar draws it from the `sm` width up, and a phone in
+  // the row its Filters button opens: a phone's toolbar has room for the search only.
+  const timeButton = (className: string) => (
+    <Button
+      type="empty"
+      htmlType="button"
+      className={className}
+      aria-expanded={timeOpen}
+      onClick={() => setTimeOpen((v) => !v)}
+    >
+      Another time
+    </Button>
+  );
   const statusSelect = (className: string) => (
     <Select
       value={status}
@@ -861,31 +874,28 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             Clear filters
           </Button>
         )}
-        <Button
-          type="empty"
-          htmlType="button"
-          className="shrink-0"
-          aria-expanded={timeOpen}
-          onClick={() => setTimeOpen((v) => !v)}
-        >
-          Another time
-        </Button>
+        {timeButton("hidden shrink-0 sm:inline-flex")}
       </ListToolbar>
+      {/* A phone's toolbar has room for the search only; the filters open under it, and
+          Another time on a line of its own, which leaves the two selects their width. */}
+      {phoneFilters && (
+        <div className="-mt-1 mb-3 flex flex-col items-start gap-2 sm:hidden">
+          <div className="flex w-full items-center gap-2">
+            {statusSelect("min-w-0 flex-1")}
+            {agentSelect("min-w-0 flex-1")}
+            {filtering && (
+              <Button type="empty" htmlType="button" onClick={clearFilters} aria-label="Clear filters">
+                Clear
+              </Button>
+            )}
+          </div>
+          {timeButton("shrink-0")}
+        </div>
+      )}
+      {/* Under the phone's row, so the fields open below the button that opened them. */}
       {timeOpen && (
         <div className="mb-3">
           <PastTimeControl time={NO_TIME} onChange={onTime} />
-        </div>
-      )}
-      {/* A phone's toolbar has room for the search only; the filters open under it. */}
-      {phoneFilters && (
-        <div className="-mt-1 mb-3 flex items-center gap-2 sm:hidden">
-          {statusSelect("min-w-0 flex-1")}
-          {agentSelect("min-w-0 flex-1")}
-          {filtering && (
-            <Button type="empty" htmlType="button" onClick={clearFilters} aria-label="Clear filters">
-              Clear
-            </Button>
-          )}
         </div>
       )}
       {!searching && !ranking && searchAbstain && (

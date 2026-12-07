@@ -263,4 +263,25 @@ describe("Memories at another time", () => {
     fireEvent.click(live);
     expect(screen.getByLabelText("As recorded at")).toBeInTheDocument();
   });
+
+  it("keeps Another time out of a phone's toolbar and offers it in the row under it", async () => {
+    vi.mocked(listMemories).mockResolvedValue({ entries: [], truncated: false, total: 0, today: 0 });
+    at("");
+    render(<Recent />);
+    // The toolbar's button is drawn from the `sm` width up: a phone's toolbar holds the search.
+    const toolbar = await screen.findByRole("button", { name: "Another time" });
+    expect(toolbar).toHaveClass("hidden", "sm:inline-flex");
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const both = screen.getAllByRole("button", { name: "Another time" });
+    expect(both).toHaveLength(2);
+    const phone = both.find((button) => button !== toolbar) as HTMLElement;
+    expect(phone.closest(".sm\\:hidden")).not.toBeNull();
+    // A button in the tab order, which opens the same control and says so.
+    expect(phone.tagName).toBe("BUTTON");
+    expect(phone).not.toHaveAttribute("tabindex", "-1");
+    expect(phone).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(phone);
+    expect(screen.getByLabelText("As recorded at")).toBeInTheDocument();
+    expect(phone).toHaveAttribute("aria-expanded", "true");
+  });
 });
