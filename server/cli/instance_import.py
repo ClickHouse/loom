@@ -21,13 +21,14 @@ call is made for the target org.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import json
 import time
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import AsyncIterable, AsyncIterator, Iterable, Mapping
 from datetime import datetime, timedelta
 from itertools import batched
 from typing import Any, NamedTuple
@@ -356,7 +357,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
             )
     # The apply stops at a row the target refuses, at every run: named here instead.
     run = _Run(ch, bundle, p, targets)
-    for m in bundle.records("memories"):
+    async for m in bundle.arecords("memories"):
         if (into := todo.get((m["org"], m["namespace"]))) is None:
             continue
         try:
@@ -372,7 +373,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 f"{into.source_org}/{into.source} memory {m.get('memory_key')!r}: the target "
                 f"refuses it ({why}): change it on the source and export again"
             )
-    for doc in bundle.records("documents"):
+    async for doc in bundle.arecords("documents"):
         if (into := todo.get((doc["org"], doc["namespace"]))) is None:
             continue
         try:  # under the Postgres authority, an address it cannot store
@@ -915,7 +916,9 @@ async def _memories(run: _Run) -> None:
     exact: dict[tuple[Any, ...], tuple[tuple[datetime, int], _Ref, bool]] = {}
     scoped: dict[tuple[Any, ...], tuple[tuple[datetime, int], _Ref]] = {}
     merged: Counter[tuple[str, str]] = Counter()  # merged rows kept, per source namespace
-    for i, m in enumerate(run.bundle.records("memories")):
+    i = 0
+    async for m in run.bundle.arecords("memories"):
+        i += 1
         if (got := await _kept(run, m)) is None:
             continue
         d, row = got
@@ -946,7 +949,7 @@ async def _memories(run: _Run) -> None:
             run.count(run.by_source[k], "memories_superseded", n - won[k])
     for wave in (alone, first, then):  # a read each: a merge's rows are known once all is read
         if wave:
-            for m in run.bundle.records("memories"):
+            async for m in run.bundle.arecords("memories"):
                 if (m["org"], m["namespace"], str(m["memory_id"])) in wave:
                     d = run.by_source[(m["org"], m["namespace"])]
                     await _batched(run, batch, d, _row(run, d, m))
@@ -1023,7 +1026,7 @@ async def _load_held(run: _Run) -> None:
     from server.memory.app.conflicts import namespace_conflict_policy
 
     keys: dict[tuple[str, str], set[str]] = {}
-    for m in run.bundle.records("memories"):
+    async for m in run.bundle.arecords("memories"):
         if (d := run.by_source.get((m["org"], m["namespace"]))) is not None:
             keys.setdefault((d.target_org, d.target), set()).add(str(m["memory_key"]))
     for t, of_t in keys.items():
@@ -1278,8 +1281,9 @@ async def _deletion_refusals(run: _Run) -> None:
     # Hashes of the refusals this run wrote, for the counts only: a collision miscounts one.
     # Grows with the refusals a run lands, about 70 bytes each.
     written: set[int] = set()
-    taken = (_deletion_refusal(run, firsts, r) for r in run.bundle.records("memory_refusals"))
-    for part in batched((t for t in taken if t is not None), _BATCH):
+    refusals = run.bundle.arecords("memory_refusals")
+    taken = (t async for r in refusals if (t := _deletion_refusal(run, firsts, r)) is not None)
+    async for part in _parts(taken, _BATCH):
         fresh: dict[str, dict[tuple[str, ...], dict[str, Any]]] = {}
         landed: list[tuple[NsDecision, tuple[str, ...]]] = []
         for d, row in part:
@@ -1298,6 +1302,18 @@ async def _deletion_refusals(run: _Run) -> None:
             ours = key not in held or hash(key) in written
             run.count(d, "deletion_refusals" if ours else "deletion_refusals_the_target_holds")
         written |= {hash(key) for _, key in landed if key not in held}
+
+
+async def _parts[T](rows: AsyncIterable[T], n: int) -> AsyncIterator[list[T]]:
+    """`itertools.batched` of an async iterable, as lists."""
+    part: list[T] = []
+    async for row in rows:
+        part.append(row)
+        if len(part) == n:
+            yield part
+            part = []
+    if part:
+        yield part
 
 
 def _refusal_key(row: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1367,7 +1383,7 @@ async def _documents(run: _Run) -> None:
     from server.knowledge.app.writes import handle_knowledge_upsert
 
     written: dict[tuple[str, str], set[str]] = {}
-    for doc in run.bundle.records("documents"):
+    async for doc in run.bundle.arecords("documents"):
         d = run.by_source.get((doc["org"], doc["namespace"]))
         if d is None:
             continue
@@ -1455,7 +1471,7 @@ def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> lis
     left = bundle.manifest["left_behind"]
     counted: dict[str, int] = {}
     for r in left["rows"]:
-        counted[r["kind"]] = counted.get(r["kind"], 0) + int(r["n"])
+        counted[r["kind"]] = counted.get(r["kind"], 0) + r["n"]
     for kind in ("code_repos", "knowledge_sources"):
         if n := len(left[kind]):
             lines.append(f"  left behind: {kind}: {n} to register again")
@@ -1486,7 +1502,8 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     # The orgs the plan reads: the manifest's namespaces name them.
     orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["namespaces"]})
     targets, signs_in = await load_target(ch, orgs)
-    p = build_plan(bundle, rules, targets, signs_in)
+    # A scan of the bundle's sections, which holds no await: off the event loop.
+    p = await asyncio.to_thread(build_plan, bundle, rules, targets, signs_in)
     await check(ch, bundle, p, targets)
     return Planned(p, targets, orgs, plan_lines(bundle, p, targets))
 

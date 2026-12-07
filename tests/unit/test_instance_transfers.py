@@ -8,12 +8,14 @@ import base64
 import hashlib
 import io
 import json
+import os
 import tarfile
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -870,11 +872,97 @@ async def test_a_transfer_that_keeps_stopping_fails_after_three_runs(
         assert row["error"] == "ConnectionError"  # the API serves it: no driver text
     await _pass()
     assert ledger.rows[t.id]["status"] == "failed"
-    assert ledger.rows[t.id]["error"] == "stopped 3 times before it ended"
+    assert ledger.rows[t.id]["error"] == (
+        "stopped 3 times before it ended, the last time with ConnectionError"
+    )
     monkeypatch.setattr(instance_export, "export", refused)
     t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
     await _pass()
     assert ledger.rows[t.id]["status"] == "failed" and ledger.rows[t.id]["attempts"] == 1
+
+
+def _hold(seconds: float) -> None:
+    """Work that holds the thread it runs on, as a scan or a hash of a large bundle does."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        pass
+
+
+@pytest.mark.parametrize("step", ["unpack", "pack"])
+async def test_a_run_keeps_its_lease_through_a_step_longer_than_half_of_it(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, step: str
+) -> None:
+    """Unpacking and checking a bundle, and packing one, run off the event loop: a step
+    longer than half the lease's TTL leaves the renewals landing, and the run its lease."""
+    from server.cli import instance_export
+    from server.core import leases
+
+    renewals: list[float] = []
+
+    class _Lease(leases.Lease):
+        async def _keeper_renew(self) -> bool:
+            renewals.append(time.monotonic())
+            return True
+
+    taken: list[leases.Lease] = []
+
+    async def take(name: str, **_: Any) -> leases.Lease:
+        lease = _Lease(name, ttl_s=0.6, ch=object())  # lost 0.3 s after a renewal lands
+        await lease.renew()
+        taken.append(lease)
+        return lease
+
+    real = getattr(instance_jobs, step)
+    held: list[float] = []
+
+    def slow(*args: Any) -> None:
+        held.append(time.monotonic())
+        _hold(0.45)
+        held.append(time.monotonic())
+        real(*args)
+
+    async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
+        return _bundle(out, orgs)
+
+    monkeypatch.setattr(instance_export, "export", export)
+    if step == "unpack":
+        tid = await _upload(_tar(tmp_path, ["a"]), 4096)
+    else:
+        tid = (await h.handle_export(InstanceExportInput(orgs=["acme"]))).id
+    monkeypatch.setattr(leases, "take", take)
+    monkeypatch.setattr(instance_jobs, step, slow)
+    assert await _pass() == 1
+    assert ledger.rows[tid]["status"] == "ready"
+    assert taken and not any(lease.lost for lease in taken)
+    # Renewed every TTL/6 while the step held its thread: never 0.3 s without one.
+    start, end = held
+    during = [start, *(t for t in renewals if start < t < end), end]
+    assert max(b - a for a, b in pairwise(during)) < 0.3
+
+
+async def test_a_run_writes_its_bundle_in_the_work_dir_and_clears_crashed_runs_there(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    work = tmp_path / "work"
+    monkeypatch.setattr(settings, "instance_transfer_work_dir", str(work))
+    for name in ("transfer_crashed", "transfer_running", "other"):
+        (work / name).mkdir(parents=True)
+    old = time.time() - settings.instance_transfer_max_pass_seconds - 7200
+    for name in ("transfer_crashed", "other"):
+        os.utime(work / name, (old, old))
+    into: list[Path] = []
+    real = instance_jobs.unpack
+
+    def unpack(stream: Any, dest: Path) -> None:
+        into.append(dest.parent.parent)
+        real(stream, dest)
+
+    monkeypatch.setattr(instance_jobs, "unpack", unpack)
+    tid = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    assert ledger.rows[tid]["status"] == "ready" and into == [work]
+    # A crashed run's scratch goes, a live run's stays, and the run's own goes after it.
+    assert sorted(p.name for p in work.iterdir()) == ["other", "transfer_running"]
 
 
 async def test_a_delete_drops_the_bundle_but_waits_out_a_run(

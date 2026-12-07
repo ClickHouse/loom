@@ -12,6 +12,7 @@ trusted: the importer authorizes and admits every row as it would any other writ
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import hashlib
 import json
@@ -19,7 +20,8 @@ import os
 import re
 import shutil
 import tarfile
-from collections.abc import Iterator, Mapping
+import time
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -199,6 +201,7 @@ def pack(src: Path, out: BinaryIO) -> None:
 
 
 _ORIGINAL = re.compile(ORIGINALS + r"/[0-9a-f]{64}")
+_SLICE_S = 0.05  # not a setting: the longest a scan keeps the event loop
 
 
 def unpack(stream: BinaryIO, dest: Path) -> None:
@@ -332,6 +335,17 @@ class Bundle:
         with gzip.open(self.path / self.manifest["sections"][name]["file"], "rb") as fh:
             for line in fh:
                 yield json.loads(line)
+
+    async def arecords(self, name: str) -> AsyncIterator[dict[str, Any]]:
+        """`records` for a coroutine: the event loop runs at least every `_SLICE_S` of the
+        scan and of its caller's work on each record, so a section of millions of rows
+        holds up no lease renewal and no other task."""
+        until = time.monotonic() + _SLICE_S
+        for record in self.records(name):
+            yield record
+            if time.monotonic() >= until:
+                await asyncio.sleep(0)
+                until = time.monotonic() + _SLICE_S
 
     def original(self, digest: str) -> bytes:
         """A document original's bytes, refused when they do not hash to `digest`."""

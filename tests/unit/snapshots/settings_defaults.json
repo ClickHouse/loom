@@ -593,6 +593,7 @@
  "instance_heartbeat_seconds": 10.0,
  "instance_transfer_interval_seconds": 30,
  "instance_transfer_max_pass_seconds": 21600,
+ "instance_transfer_work_dir": "",
  "jwt_audience": "loom-platform",
  "jwt_end_user_issuers_json": "",
  "jwt_end_user_jwks_refresh_seconds": 300.0,

@@ -13,6 +13,7 @@ the accounts table: it is written with owner-only permissions.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -674,7 +675,9 @@ async def _export(
         # After the last read: one requested while the export read may have deleted rows
         # the bundle holds.
         await refuse_new_erasures(ch, orgs, erasures)
-        return w.finish(
+        # It hashes every section the export wrote: off the event loop.
+        return await asyncio.to_thread(
+            w.finish,
             {
                 "source": {
                     "deployment_id": source,
@@ -686,5 +689,5 @@ async def _export(
                 "content": content,  # the namespaces whose content moves; the rest are rows only
                 "counts": counts,
                 "left_behind": left,
-            }
+            },
         )

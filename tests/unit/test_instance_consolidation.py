@@ -3,10 +3,12 @@ lands a source name or subject on someone else's."""
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import re
 import stat
+import time
 import uuid
 from collections import Counter
 from datetime import UTC, datetime
@@ -505,6 +507,31 @@ def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Pa
         unpack(tarred(file("manifest.json"), file("./manifest.json")), tmp_path / "twice")
     with pytest.raises(BundleError, match="not a readable tar"):
         unpack(io.BytesIO(b"not a tar"), tmp_path / "junk")
+
+
+async def test_a_coroutine_reading_a_section_lets_the_event_loop_run(tmp_path: Path) -> None:
+    with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
+        fh.writelines(json.dumps({"i": i}) + "\n" for i in range(20))
+    bundle = Bundle(tmp_path, {"sections": {"memories": {"file": "memories.jsonl.gz"}}}, "")
+    ticks = 0
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await asyncio.sleep(0)
+
+    ticker = asyncio.create_task(tick())
+    seen: list[tuple[int, int]] = []
+    async for r in bundle.arecords("memories"):
+        seen.append((r["i"], ticks))
+        end = time.monotonic() + 0.02  # work on each record that holds the loop
+        while time.monotonic() < end:
+            pass
+    ticker.cancel()
+    assert [i for i, _ in seen] == list(range(20))
+    # 400 ms of held loop, cut into slices of at most 50 ms: the ticker ran between them.
+    assert len({t for _, t in seen}) >= 6
 
 
 def test_an_email_subject_is_no_principal_or_end_user_key() -> None:
