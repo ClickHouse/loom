@@ -41,8 +41,8 @@ from server.identity.api.models_grants import (
     GrantsInviteInput,
     GrantsListInvitesInput,
 )
-from server.identity.app import invite_mail
 from server.identity.app import invites as mod
+from server.identity.app import mail
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
 from server.identity.store import invites as invites_repo
@@ -218,10 +218,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod, "is_revoked", lambda subject, **_: subject in w.revoked)
     monkeypatch.setattr(mod.grants_repo, "find_active_grant", find_active_grant)
     monkeypatch.setattr(mod, "invite_change", claimed)
-    monkeypatch.setattr(mod.invite_mail, "send_invite", send)
-    monkeypatch.setattr(mod.invite_mail, "send_notice", notice)
+    monkeypatch.setattr(mod.mail, "send_invite", send)
+    monkeypatch.setattr(mod.mail, "send_notice", notice)
     monkeypatch.setattr(mod.namespaces_repo, "holds_login_email", holds_login_email)
-    monkeypatch.setattr(mod.invite_mail, "can_send", lambda: w.can_send)
+    monkeypatch.setattr(mod.mail, "can_send", lambda: w.can_send)
 
     async def may_mail(*a: Any) -> bool:
         if w.mail_error is not None:
@@ -567,7 +567,7 @@ def test_mail_is_sent_only_with_a_link_to_put_in_it(
     monkeypatch.setattr(settings, "smtp_url", "smtp://relay.example:25")
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     monkeypatch.setattr(settings, "public_base_url", base)
-    assert invite_mail.can_send() is sends
+    assert mail.can_send() is sends
 
 
 @pytest.mark.asyncio
@@ -1245,27 +1245,27 @@ async def test_an_org_wildcard_or_other_org_token_is_refused_at_accept(
 @pytest.mark.asyncio
 async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[Any] = []
-    monkeypatch.setattr(invite_mail, "_send", sent.append)
+    monkeypatch.setattr(mail, "_send", sent.append)
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
-    assert await invite_mail.send_invite("m@example.com", **{**args, "url": "https://x/l#s"})
+    assert await mail.send_invite("m@example.com", **{**args, "url": "https://x/l#s"})
     assert "https://x/l#s" in sent[0].get_content()
     assert sent[0]["Date"] and sent[0]["Message-ID"].endswith("@example.com>")
     # An internationalised domain goes out in IDNA's ASCII form, for a relay without SMTPUTF8.
-    assert await invite_mail.send_invite("info@bücher.example", **args)
+    assert await mail.send_invite("info@bücher.example", **args)
     assert sent[1]["To"] == "info@xn--bcher-kva.example"
     # A header with a line break is refused by the email library: reported as not sent.
-    assert await invite_mail.send_invite("m@example.com\nBcc: x@y.z", **args) is False
+    assert await mail.send_invite("m@example.com\nBcc: x@y.z", **args) is False
 
 
 @pytest.mark.asyncio
 async def test_the_notice_says_where_the_role_is(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[Any] = []
-    monkeypatch.setattr(invite_mail, "_send", sent.append)
+    monkeypatch.setattr(mail, "_send", sent.append)
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     url = "https://x/library?collection=col-q3"
     args = {"namespace": "col-q3", "role": "viewer", "url": url}
-    assert await invite_mail.send_notice("m@bücher.example", inviter="ann", **args)
+    assert await mail.send_notice("m@bücher.example", inviter="ann", **args)
     msg = sent[0]
     assert (msg["To"], msg["Subject"]) == (
         "m@xn--bcher-kva.example",
@@ -1276,7 +1276,7 @@ async def test_the_notice_says_where_the_role_is(monkeypatch: pytest.MonkeyPatch
     )
     assert msg["Date"] and msg["Message-ID"].endswith("@example.com>")
     # No person to name, and a namespace registered under a sentence, which it does not print.
-    assert await invite_mail.send_notice(
+    assert await mail.send_notice(
         "m@example.com", **{**args, "inviter": "", "namespace": "Q3 plan"}
     )
     assert sent[1]["Subject"] == "You were added to a namespace on Loom"
@@ -1286,11 +1286,11 @@ async def test_the_notice_says_where_the_role_is(monkeypatch: pytest.MonkeyPatch
 @pytest.mark.asyncio
 async def test_a_join_request_says_who_asks_and_where(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[Any] = []
-    monkeypatch.setattr(invite_mail, "_send", sent.append)
+    monkeypatch.setattr(mail, "_send", sent.append)
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     url = "https://x/memories?namespace=team"
     args = {"namespace": "team", "role": "writer", "url": url}
-    assert await invite_mail.send_request("ann@example.com", requester="pat", **args)
+    assert await mail.send_request("ann@example.com", requester="pat", **args)
     assert (sent[0]["To"], sent[0]["Subject"]) == (
         "ann@example.com",
         "pat asks for access to team on Loom",
@@ -1299,7 +1299,7 @@ async def test_a_join_request_says_who_asks_and_where(monkeypatch: pytest.Monkey
         "pat asks for access to the Loom namespace team, with the role writer.\n\n"
         f"You can approve or decline it in Loom:\n{url}\n"
     )
-    assert await invite_mail.send_request("ann@example.com", requester="", **args)
+    assert await mail.send_request("ann@example.com", requester="", **args)
     assert sent[1]["Subject"] == "Someone asks for access to team on Loom"
 
 
@@ -1316,7 +1316,7 @@ def admins(world: World, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]
         world.login_reads.extend(subjects)
         return [f"{s}@example.com" for s in subjects if s != "ci-bot"]
 
-    monkeypatch.setattr(mod.invite_mail, "send_request", request)
+    monkeypatch.setattr(mod.mail, "send_request", request)
     monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
     signed_in("pat")
@@ -1452,7 +1452,7 @@ async def test_a_join_request_asks_at_most_one_mailbox_per_mail_thread(
     await mod.tell_admins("o", "team", "memory", "pat", "writer", ["a1", "a2", "a3", "a4", "a5"])
     asked = [to for (_, _, to) in world.mail_asked]
     assert asked == ["a1@example.com", "a2@example.com", "a3@example.com", "a4@example.com"]
-    assert len(admins) == mod.invite_mail.THREADS == 4
+    assert len(admins) == mod.mail.THREADS == 4
 
 
 @pytest.mark.asyncio
@@ -1509,7 +1509,7 @@ async def test_an_admin_whose_email_fails_leaves_the_others_told(
     async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
         return [f"{s}@example.com" for s in subjects]
 
-    monkeypatch.setattr(invite_mail, "_send", send)
+    monkeypatch.setattr(mail, "_send", send)
     monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
@@ -1558,7 +1558,7 @@ async def test_the_mail_names_a_person_who_invited_and_no_service_account(
     signed_in(subject, service=service, creator=creator, impersonated_by=via)
     await invite("robin@example.com")
     assert world.mail[0]["inviter"] == named
-    msg = invite_mail._message(
+    msg = mail._message(
         "m@example.com", inviter=named, namespace="ns", role="writer", url="u", expires_at=0
     )
     lead = f"{named} invited you" if named else "You are invited"
@@ -1573,12 +1573,12 @@ async def test_a_send_past_the_timeout_is_reported_not_sent(
     """The bound is the whole send's: the invite answers only after it. A send that is
     never bounded hangs here rather than passing."""
     held = threading.Event()
-    monkeypatch.setattr(invite_mail, "_send", lambda msg: held.wait())
+    monkeypatch.setattr(mail, "_send", lambda msg: held.wait())
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     monkeypatch.setattr(settings, "smtp_timeout_seconds", 0.05)
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
     try:
-        assert await invite_mail.send_invite("m@example.com", **args) is False
+        assert await mail.send_invite("m@example.com", **args) is False
     finally:
         held.set()
 
@@ -1597,11 +1597,11 @@ def test_the_email_names_a_namespace_only_as_the_server_names_one(
     sent as the operator's address, prints no such text."""
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     args = {"inviter": "ann", "role": "writer", "url": "u", "expires_at": 0}
-    msg = invite_mail._message("m@example.com", namespace=namespace, **args)
+    msg = mail._message("m@example.com", namespace=namespace, **args)
     assert namespace not in msg.as_string()
     assert msg["Subject"] == "ann invited you to a namespace on Loom"
     assert msg.get_content().startswith("ann invited you to a Loom namespace, with the role")
-    named = invite_mail._message("m@example.com", namespace="team-alpha", **args)
+    named = mail._message("m@example.com", namespace="team-alpha", **args)
     assert named["Subject"] == "ann invited you to team-alpha on Loom"
 
 
@@ -1610,12 +1610,10 @@ async def test_a_send_runs_on_the_mails_own_threads(monkeypatch: pytest.MonkeyPa
     """A stalled relay keeps a send's thread past the timeout: not one of the threads every
     other `asyncio.to_thread` caller shares."""
     ran_on: list[str] = []
-    monkeypatch.setattr(
-        invite_mail, "_send", lambda msg: ran_on.append(threading.current_thread().name)
-    )
+    monkeypatch.setattr(mail, "_send", lambda msg: ran_on.append(threading.current_thread().name))
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
-    assert await invite_mail.send_invite("m@example.com", **args) is True
+    assert await mail.send_invite("m@example.com", **args) is True
     assert [n.startswith("loom-mail") for n in ran_on] == [True]
 
 
@@ -1716,16 +1714,16 @@ def test_smtp_is_reached_within_the_timeout_and_sends_only_over_tls(
     monkeypatch.setattr(smtplib, "SMTP", _SMTP)
     monkeypatch.setattr(smtplib, "SMTP_SSL", _SMTP)
     monkeypatch.setattr(settings, "smtp_timeout_seconds", 3.0)
-    msg = invite_mail._message(
+    msg = mail._message(
         "m@example.com", inviter="ann", namespace="ns", role="writer", url="u", expires_at=0
     )
 
     monkeypatch.setattr(settings, "smtp_url", "smtps://loom%40example.com:p%40ss@mail.example.com")
-    invite_mail._send(msg)
+    mail._send(msg)
     assert _SMTP.last.calls == [("login", "loom@example.com", "p@ss"), "send"]
 
     monkeypatch.setattr(settings, "smtp_url", "smtp://loom:pw@mail.example.com")
-    invite_mail._send(msg)
+    mail._send(msg)
     assert _SMTP.last.calls == ["ehlo", "starttls", "ehlo", ("login", "loom", "pw"), "send"]
     assert _SMTP.opened == [("mail.example.com", 465, 3.0), ("mail.example.com", 587, 3.0)]
 
@@ -1734,7 +1732,7 @@ def test_smtp_is_reached_within_the_timeout_and_sends_only_over_tls(
     for url in ("smtp://loom:pw@mail.example.com", "smtp://mail.example.com"):
         monkeypatch.setattr(settings, "smtp_url", url)
         with pytest.raises(smtplib.SMTPNotSupportedError):
-            invite_mail._send(msg)
+            mail._send(msg)
         assert _SMTP.last.calls == ["ehlo"]
 
 

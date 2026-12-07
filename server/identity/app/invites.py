@@ -70,7 +70,7 @@ from server.identity.api.models_grants import (
     GrantsListInvitesOutput,
     _InviteEntry,
 )
-from server.identity.app import invite_mail
+from server.identity.app import mail
 from server.identity.app.grants import enforce_principal_target, store_grant
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
@@ -96,7 +96,7 @@ _mail_by_sender = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
 # The most mailboxes one join request asks: one send per mail thread, so none queues
 # behind another of the request, and a bounded share of the org's hourly mail.
-_MAILBOXES_ASKED = invite_mail.THREADS
+_MAILBOXES_ASKED = mail.THREADS
 _GONE = (
     "this invitation link admits nobody now: it is used, cancelled or expired, its "
     "namespace is deleted, or its maker no longer stands behind it; ask for a new one"
@@ -212,19 +212,19 @@ async def _granted(
 
 
 async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
-    if not invite_mail.can_send():
+    if not mail.can_send():
         return False
     try:
         # Read before a mail limit counts this email, so a failed read spends none.
         kind = await namespaces_repo.active_kind(input.org, input.namespace)
         if not await _may_mail(input.org, maker, to):
             return False
-        return await invite_mail.send_notice(
+        return await mail.send_notice(
             to,
             inviter=_shown_name(maker),
             namespace=input.namespace,
             role=role_word(kind, input.role),
-            url=invite_mail.link_base() + _opens(input.namespace, kind),
+            url=mail.link_base() + _opens(input.namespace, kind),
         )
     except Exception as e:  # noqa: BLE001 — the grant is written; its notice must not fail it
         log.warning("invite notice: not sent: %s", type(e).__name__)
@@ -241,9 +241,9 @@ async def tell_admins(
     them against, so it emails nobody. The request is on file, so nothing here fails the
     join."""
     maker = _maker()
-    if not admins or not maker or not invite_mail.can_send():
+    if not admins or not maker or not mail.can_send():
         return
-    url = invite_mail.link_base() + _opens(namespace, kind)
+    url = mail.link_base() + _opens(namespace, kind)
     name, word = _shown_name(requester), role_word(kind, role)
     try:
         emails = await namespaces_repo.login_emails(org, admins)
@@ -272,7 +272,7 @@ async def tell_admins(
     # A failed send is logged in `_deliver`.
     await asyncio.gather(
         *(
-            invite_mail.send_request(to, requester=name, namespace=namespace, role=word, url=url)
+            mail.send_request(to, requester=name, namespace=namespace, role=word, url=url)
             for to in admitted
         )
     )
@@ -346,15 +346,15 @@ async def _invite(
     # read or a limit that fails fails the invitation, not a link left listed that nobody
     # was given.
     may_mail = (
-        invite_mail.can_send()
+        mail.can_send()
         and await namespaces_repo.holds_login_email(input.org, email)
         and await _may_mail(input.org, maker, email)
     )
     await invites_repo.put(invite)
     path = domain.link_path(input.org, input.namespace, secret)
-    base = invite_mail.link_base()
+    base = mail.link_base()
     url = f"{base}{path}" if base else ""
-    emailed = may_mail and await invite_mail.send_invite(
+    emailed = may_mail and await mail.send_invite(
         email,
         inviter=_shown_name(invite.created_by),
         namespace=input.namespace,

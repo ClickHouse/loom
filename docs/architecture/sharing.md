@@ -269,10 +269,10 @@ below, not membership, then bound the mail that address gets.
 
 The server's mail is no relay for a namespace admin or a requester, whom any sign-up can
 make: it sends at most 100 emails an hour per org, which more sign-ups do not multiply,
-20 an hour per inviter (for a join request, the person behind it, whose delegated tokens
-share theirs) and 3 a day per mailbox (an address with its `+tag` and the dots of its
-local part dropped and its domain in IDNA's ASCII form, since a provider may ignore them;
-two people whose addresses differ only so share one limit), counted in
+20 an hour per sender (the inviter, or the person behind a join request; a delegated
+token counts as its creator) and 3 a day per mailbox (an address with its `+tag` and the
+dots of its local part dropped and its domain in IDNA's ASCII form, since a provider may
+ignore them; two people whose addresses differ only so share one limit), counted in
 `loom.auth_attempts` across the deployment (`server.auth.attempts`). Past any limit the
 invitation is still made, and its link is the inviter's to pass on; a grant is made
 without its notice, and a join request waits in the dashboard untold.
