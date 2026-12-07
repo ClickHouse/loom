@@ -21,7 +21,7 @@ import {
   type ProfileEntry,
   type SearchHit,
 } from "../api";
-import { isCollectionName } from "../lib/namespace";
+import { isCollectionName, withReached } from "../lib/namespace";
 import { namesWriter, resolveSearchWriter, rowIdOf, type SearchWriter } from "../lib/memoriesSearch";
 import { sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
@@ -188,7 +188,7 @@ export function HeaderSearch({
           if (nsFor.current === key) nsFor.current = null;
           return;
         }
-        let mine = mineIn;
+        let mine = withReached(mineIn, useStore.getState().reachedNamespaces);
         let browse = browseIn;
         // Repositories (kind = code) are not memory identities: they live in
         // the Repositories section and never appear as a namespace to switch

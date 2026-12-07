@@ -438,6 +438,9 @@ export interface AppState {
   /** The namespace a link named that the account cannot read. The page says so, over the
    *  namespace a visit without the link opens, until a navigation or a pick leaves it. */
   deniedNamespace: string | null;
+  /** The denied link's namespace when namespace.get, asked at boot for a platform admin,
+   *  found no live one or refused it: its no-access page speaks to that role. */
+  reachRefused: string | null;
   /** The namespace a link opened for this tab: never saved as the pick, so what saves a
    *  namespace on the way back from elsewhere (a tracker's Patterns board) skips it. A
    *  switch ends it, except a return to it (`setLinkOpened`). */
@@ -564,6 +567,7 @@ export const useStore = create<AppState>((set, get) => ({
   myNamespaces: null,
   reachedNamespaces: [],
   deniedNamespace: null,
+  reachRefused: null,
   linkOpened: null,
   setLinkOpened: (linkOpened) => set({ linkOpened }),
   view: "memories",

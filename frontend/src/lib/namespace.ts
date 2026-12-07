@@ -131,7 +131,8 @@ export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamesp
 }
 
 /** Whether a link may open `namespace`, from what the picker lists: a claim names it, or a
- *  list_mine row is an active grant on it. A pending request reads nothing, and without
+ *  row of `mine` is an active grant on it or a token row platform reach added
+ *  (`reachedNamespaces` in the store). A pending request reads nothing, and without
  *  rows (list_mine failed) only the claims count. A token whose claim is `*` reads more than
  *  it lists; like the picker, a link to a namespace it does not list finds no access. */
 export function canReadNamespace(

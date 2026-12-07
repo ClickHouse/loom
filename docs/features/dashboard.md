@@ -892,7 +892,7 @@ shows the same namespace.
   namespace. Without the platform admin role, nothing of the link's namespace is read.
 - **A platform admin's link** to a namespace no claim or active grant opens, a pending
   request included, first reads `namespace.get` for it. Found live, the namespace opens,
-  and its pages and the picker follow its kind. Not found (a repository before its first
+  and its pages, the picker and the header search's Jump to follow its kind. Not found (a repository before its first
   index pass has no namespace row yet), deleted, or refused (a restricted namespace other
   than a repository), the page above opens: it says a request is waiting where there is
   one, and otherwise says Loom finds no namespace by that name that the role reaches and

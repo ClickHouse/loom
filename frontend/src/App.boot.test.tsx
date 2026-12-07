@@ -368,6 +368,7 @@ describe("a link's namespace", () => {
       whoami: null,
       myNamespaces: null,
       reachedNamespaces: [],
+      reachRefused: null,
       identity: null,
       deniedNamespace: null,
       view: "setup",
@@ -384,6 +385,7 @@ describe("a link's namespace", () => {
       whoami: null,
       myNamespaces: null,
       reachedNamespaces: [],
+      reachRefused: null,
       identity: null,
       deniedNamespace: null,
     });

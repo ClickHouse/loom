@@ -64,6 +64,7 @@ beforeEach(() => {
     view: "memories",
     inspect,
     inspectProfile,
+    reachedNamespaces: [],
   });
 });
 
@@ -147,6 +148,29 @@ describe("HeaderSearch", () => {
     const option = within(jump).getByText("coffee-team").closest("button, a");
     expect(option?.tagName).toBe("BUTTON");
     expect(option).not.toHaveAttribute("href");
+  });
+
+  it("offers a namespace the platform admin role reached to jump to, though list_mine has no row", async () => {
+    useStore.setState({
+      reachedNamespaces: [
+        {
+          namespace: "coffee-ops",
+          role: "jwt",
+          kind: "memory",
+          visibility: "private",
+          description: "",
+          joined_at: null,
+          is_new: false,
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const input = screen.getByRole("combobox", { name: "Search Loom" });
+    await user.click(input);
+    await user.type(input, "coffee");
+    const jump = await screen.findByRole("group", { name: "Jump to" });
+    expect(within(jump).getByText("coffee-ops")).toBeInTheDocument();
   });
 
   it("offers no collection as a namespace to jump to", async () => {
