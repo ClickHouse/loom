@@ -350,9 +350,6 @@ export async function addKnowledge(
 export interface SyncedFrom {
   /** The source's name in the passage's namespace. */
   name: string;
-  title: string;
-  /** The https link to the document at the host; "" for none. */
-  link: string;
   document_id: string;
   /**
    * How old the copy's text is at most, ISO UTC: an assigned source's last verified turn,
@@ -380,6 +377,13 @@ export interface KnowledgeHit {
   namespace?: string;
   /** Set for a passage of an imported copy; a server older than the field sends none. */
   synced_from?: SyncedFrom | null;
+  // The passage's document; a server older than these fields sends none.
+  /** Its title; "" when it has none. */
+  title?: string;
+  /** The https link to it at its source; shown only through `displayLink`. */
+  source_link?: string | null;
+  /** When its source last changed, ISO 8601 in UTC. */
+  source_modified_at?: string | null;
 }
 
 /** The namespace's best `topK` passages that answer `query`, best first (`knowledge.search`). */

@@ -5021,6 +5021,9 @@ export interface SearchHit {
   similarity: number;
   namespace?: string;
   ingested_at?: string | null;
+  title?: string;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   section_path?: string[];
   section?: string;
   lexical_score?: number;
@@ -5045,8 +5048,6 @@ export interface SearchHit {
 
 export interface SyncedFrom {
   name?: string;
-  title?: string;
-  link?: string;
   document_id?: string;
   synced_at?: string;
   uploaded_by?: string;

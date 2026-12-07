@@ -1,7 +1,8 @@
 /**
  * Finding a passage inside the Library's documents (`knowledge.search`), each hit cited
  * as an agent would cite it: its document, the revision it was read from and where it
- * sits (lines, a key, pages or slides, a sheet's rows). A hit opens its document.
+ * sits (lines, a key, pages or slides, a sheet's rows). A hit opens its document, and
+ * one whose document names a link at its source has that link beside it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -11,6 +12,7 @@ import { Alert } from "../components/ui/Alert";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
+import { ListTime } from "../components/ui/ListTime";
 import { displayLink } from "../lib/displayLink";
 import { parseChTime, relativeTime, truncate } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
@@ -218,10 +220,15 @@ export function LibraryPassages({
           {hits.map((h, i) => {
             const cited = citation(h);
             const synced = h.synced_from;
-            // An imported copy is known by its document's title: its address is a hash.
-            const name = synced?.title || shortName(h.source_uri);
+            // A passage is headed by its document's title, else its address's last part.
+            const name = h.title || shortName(h.source_uri);
+            // The whole address too, so two documents of one name tell apart; an imported
+            // copy's address is a hash, which tells a reader nothing.
+            const address = !synced && name !== h.source_uri ? h.source_uri : "";
             const from = synced ? fromText(synced) : "";
-            const link = displayLink(synced?.link);
+            // Only a link that passed the check becomes an `href`.
+            const link = displayLink(h.source_link);
+            const dated = parseChTime(h.source_modified_at) ? h.source_modified_at : null;
             // A key the citation already names is not named again.
             const matched = (h.keys_matched ?? []).filter((k) => k !== h.locator?.key_path);
             const excerptId = `${PASSAGES_PANEL_ID}-excerpt-${i}`;
@@ -234,7 +241,8 @@ export function LibraryPassages({
                     data-hit-key={hitKey(h)}
                     // Named by what the row shows but the excerpt, which is its description.
                     aria-label={[
-                      `Open ${synced?.title || h.source_uri}`,
+                      `Open ${h.title || h.source_uri}`,
+                      h.title && address,
                       from,
                       h.section,
                       cited,
@@ -248,10 +256,7 @@ export function LibraryPassages({
                   >
                     <span className="flex flex-wrap items-center gap-2 text-sm">
                       <span className="font-medium break-all">{name}</span>
-                      {/* The whole address too, so two files of one name tell apart. */}
-                      {!synced && name !== h.source_uri && (
-                        <span className="min-w-0 truncate font-mono text-xs text-text-muted">{h.source_uri}</span>
-                      )}
+                      {address && <span className="min-w-0 truncate font-mono text-xs text-text-muted">{address}</span>}
                       {from && <span className="text-text-muted">{from}</span>}
                       {h.section && <span className="text-text-muted">{h.section}</span>}
                       {placeLabel && h.namespace && (
@@ -266,12 +271,20 @@ export function LibraryPassages({
                       {excerpt(h.content)}
                     </span>
                   </button>
-                  {/* Beside the open button, never inside it; only a link that passed the check. */}
-                  {link && (
-                    <div className="mt-1 text-xs">
-                      <ExternalLink href={link} size="sm" className="list-row-control">
-                        Current document<span className="sr-only">{`: ${name}`}</span>
-                      </ExternalLink>
+                  {/* Beside the open button, never inside it: the row opens the document in
+                      Loom, the link opens it at its source. */}
+                  {(link || dated) && (
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
+                      {dated && (
+                        <span>
+                          Source date <ListTime time={dated} quiet />
+                        </span>
+                      )}
+                      {link && (
+                        <ExternalLink href={link} size="sm" className="list-row-control">
+                          Source link<span className="sr-only">{`: ${name}`}</span>
+                        </ExternalLink>
+                      )}
                     </div>
                   )}
                 </ListRow>

@@ -15,8 +15,8 @@ A created namespace receives its memories as a restore does (every column,
 `memory.bulk_set`, with its admission. Either receives only keys the target namespace
 never held. Documents go through `knowledge.upsert` with their originals, so the
 target's embedder embeds them; `memory.bulk_set` embeds a merged namespace's memories as
-it writes them, and the embedding worker's next full pass a created one's. Every model
-call is made for the target org.
+it writes them, and a created one's are queued for the embedding worker as they are
+written. Every model call is made for the target org.
 """
 
 from __future__ import annotations

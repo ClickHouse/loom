@@ -457,6 +457,8 @@ async def _route_to_synthesize(
                 input=prepared.request.input.model_copy(
                     update={"top_k": top_k, "collapse_sections": False}
                 ),
+                # The hits only say which documents to read whole.
+                document_fields=False,
             )
             found = await run_checked_search(request, prepared.plan)
             output = await found.current()
