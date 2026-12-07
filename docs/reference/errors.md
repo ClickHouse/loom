@@ -270,7 +270,7 @@ HTTP 504, raised as `server.core.errors.BackendTimeoutError`. 504 — a ClickHou
 
 #### `BACKEND_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.errors.BackendUnavailableError`. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the router's directory failed, or the git mirror an `at_commit` read needs is not ready yet or git did not answer. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.core.errors.BackendUnavailableError`. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the router's directory or git failed, an `at_commit` read's mirror is not ready, or a session-protection proof was not read. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
 
 #### `BAD_BRANCH`
 
@@ -894,7 +894,7 @@ HTTP 422, raised as `server.core.errors.SensitiveDefinitionRefusedError`. 422 �
 
 #### `SESSION_PROTECTION_REQUIRED`
 
-HTTP 409, raised as `server.core.errors.SessionProtectionRequiredError`. 409 — session-content operations need the client's protection promise. Category `configuration`, retryable: no.
+HTTP 409, raised as `server.core.errors.SessionProtectionRequiredError`. 409 — session-content operations need the client's protection promise; a protection proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead. Category `configuration`, retryable: no.
 
 #### `SHARED_CONFLICT`
 
