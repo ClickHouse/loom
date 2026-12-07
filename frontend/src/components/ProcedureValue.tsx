@@ -23,15 +23,25 @@ function readSteps(value: unknown) {
   return steps.map((label, position) => ({ label, key: `${position}:${label}` }));
 }
 
+interface WorkflowNode {
+  id: string;
+  label: string;
+  tool: string;
+  deadEnd: boolean;
+}
+
 function readGraph(value: unknown) {
-  const nodes = new Map<string, { id: string; label: string; tool: string }>();
+  const nodes = new Map<string, WorkflowNode>();
   const outgoing = new Map<string, Transition[]>();
-  if (!isRecord(value)) return { nodes, outgoing };
+  const labelCounts = new Map<string, number>();
+  if (!isRecord(value)) return { nodes, outgoing, labelCounts };
   for (const node of Array.isArray(value.nodes) ? value.nodes : []) {
     if (!isRecord(node) || typeof node.id !== "string" || !node.id || nodes.has(node.id)) continue;
     const { id } = node;
-    const tool = text(node.tool);
-    nodes.set(id, { id, label: text(node.text) || tool || id, tool });
+    const tool = text(node.tool) || (node.kind === "action" ? id : "");
+    const label = text(node.text) || tool || id;
+    nodes.set(id, { id, label, tool, deadEnd: node.dead_end === true });
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
   }
   for (const edge of Array.isArray(value.edges) ? value.edges : []) {
     if (!isRecord(edge) || typeof edge.src !== "string" || typeof edge.dst !== "string") continue;
@@ -41,8 +51,7 @@ function readGraph(value: unknown) {
     const transitions = outgoing.get(src) ?? [];
     transitions.push({
       key: `${src}:${dst}:${transitions.length}`,
-      dst,
-      destination: destination.label,
+      destination,
       condition: text(edge.condition),
       guidance: text(edge.guidance),
       pitfalls: text(edge.pitfalls),
@@ -52,13 +61,12 @@ function readGraph(value: unknown) {
     });
     outgoing.set(src, transitions);
   }
-  return { nodes, outgoing };
+  return { nodes, outgoing, labelCounts };
 }
 
 interface Transition {
   key: string;
-  dst: string;
-  destination: string;
+  destination: WorkflowNode;
   condition: string;
   guidance: string;
   pitfalls: string;
@@ -75,7 +83,7 @@ function traversalSummary({ ok, fail }: Transition) {
 function isNextStep(edge: Transition | undefined, next: string | undefined) {
   if (!edge) return next === undefined;
   return (
-    edge.dst === next &&
+    edge.destination.id === next &&
     !edge.explicitBranch &&
     !edge.condition &&
     !edge.guidance &&
@@ -84,17 +92,19 @@ function isNextStep(edge: Transition | undefined, next: string | undefined) {
   );
 }
 
-function TransitionList({ transitions }: { transitions: Transition[] }) {
+function TransitionList({ transitions, labelCounts }: { transitions: Transition[]; labelCounts: Map<string, number> }) {
   return (
     <ul aria-label="Next steps" className="mt-2 space-y-2 border-l border-border pl-3">
       {transitions.map((edge) => {
         const evidence = traversalSummary(edge);
+        const { id, label, deadEnd } = edge.destination;
         return (
           <li key={edge.key} className="space-y-1">
             {edge.condition && <p className="text-text-muted">{edge.condition}</p>}
             <p>
-              <span className="text-text-muted">Go to </span>
-              {edge.destination}
+              <span className="text-text-muted">{deadEnd ? "Inactive step " : "Go to "}</span>
+              {label}
+              {(labelCounts.get(label) ?? 0) > 1 && ` (${id})`}
             </p>
             {edge.guidance && <p className="text-text-muted">{edge.guidance}</p>}
             {edge.pitfalls && <p className="text-text-muted">Watch for {edge.pitfalls}</p>}
@@ -110,18 +120,18 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
   const body = readValue(value);
   if (!body) return stored;
   const steps = readSteps(body.steps);
-  const { nodes, outgoing } = readGraph(body.graph);
+  const { nodes, outgoing, labelCounts } = readGraph(body.graph);
   const flow = [...nodes.values()];
   if (steps.length === 0 && flow.length === 0) return stored;
 
   const sameSteps = steps.length === flow.length && steps.every(({ label }, index) => label === flow[index].label);
-  const linear = flow.every(({ id, tool }, index) => {
+  const linear = flow.every(({ id, tool, deadEnd }, index) => {
     const edges = outgoing.get(id) ?? [];
-    return !tool && edges.length <= 1 && isNextStep(edges[0], flow[index + 1]?.id);
+    return !tool && !deadEnd && edges.length <= 1 && isNextStep(edges[0], flow[index + 1]?.id);
   });
   const outline = steps.length > 0 && (linear || !sameSteps);
   const showFlow = flow.length > 0 && (!linear || !sameSteps);
-  const destinations = new Set([...outgoing.values()].flat().map(({ dst }) => dst));
+  const destinations = new Set([...outgoing.values()].flat().map(({ destination }) => destination.id));
   const revision = count(body.revision);
   const pending = isRecord(body.pending_revision) && count(body.pending_revision.prior_revision) !== null;
   const stats = isRecord(body.run_stats) ? body.run_stats : {};
@@ -168,18 +178,20 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
             Workflow
           </Title>
           <ul className="space-y-3 rounded-lg border border-border bg-surface-2 p-3">
-            {flow.map(({ id, label, tool }) => (
+            {flow.map(({ id, label, tool, deadEnd }) => (
               <li key={id} className="whitespace-pre-wrap">
                 <p className="font-medium">
-                  {!destinations.has(id) && <span className="mr-2 text-xs text-text-muted">Start</span>}
+                  {deadEnd && <span className="mr-2 text-xs text-text-muted">Inactive</span>}
+                  {!deadEnd && !destinations.has(id) && <span className="mr-2 text-xs text-text-muted">Start</span>}
                   {tool === label ? <code>{tool}</code> : label}
+                  {(labelCounts.get(label) ?? 0) > 1 && ` (${id})`}
                 </p>
                 {tool && tool !== label && (
                   <p className="text-xs text-text-muted">
                     Tool <code>{tool}</code>
                   </p>
                 )}
-                {outgoing.has(id) && <TransitionList transitions={outgoing.get(id) ?? []} />}
+                {outgoing.has(id) && <TransitionList transitions={outgoing.get(id) ?? []} labelCounts={labelCounts} />}
               </li>
             ))}
           </ul>
