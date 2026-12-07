@@ -1530,7 +1530,11 @@ cannot pass, while a busy store clears and the same request can then be admitted
 hint is the proof's own deadline, because a resend runs a whole new proof. Neither
 answer admits the request or caches an absence. Worker setup and a live source read,
 which require the same protection inside their handlers, answer the 503 for the same
-condition.
+condition. A proof's stages are timed, whatever it decides: the wait for a slot, the
+channel open and the statements are the `stage` of
+`loom.knowledge.session_proof.duration`
+([telemetry](../features/observability/telemetry.md#session-protection)), read after the
+decision, and a refusal's log line names the stage it ended in.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant
