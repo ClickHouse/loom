@@ -29,6 +29,17 @@ class _CH:
         return []
 
 
+class _TwoPhase(_CH):
+    """Phase 1 returns one orphan key, so the scan goes on to phase 2."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
+        await super().query_all(sql, params)
+        if len(self.calls) > 1:
+            return []
+        key = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "session_id": "s"}
+        return [{**key, "memory_key": "k"}]
+
+
 @pytest.mark.asyncio
 async def test_window_narrows_both_sides_of_the_anti_join() -> None:
     ch = _CH()
@@ -124,25 +135,6 @@ async def test_phase_two_never_references_the_phase_one_cte() -> None:
     Phase two addresses exact keys; only the org/namespace filters may follow
     it."""
 
-    class _TwoPhase:
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, dict[str, Any]]] = []
-
-        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
-            self.calls.append((sql, dict(params or {})))
-            if len(self.calls) == 1:
-                return [
-                    {
-                        "org": "o",
-                        "namespace": "n",
-                        "agent": "a",
-                        "user_id": "u",
-                        "session_id": "s",
-                        "memory_key": "k",
-                    }
-                ]
-            return []
-
     ch = _TwoPhase()
     await memory_repo.find_memories_without_embedding_rows(
         batch_size=10, since_seconds=900, org_filter="o", ch=ch
@@ -172,3 +164,50 @@ async def test_rows_that_are_never_embedded_are_not_orphans(since: int | None) -
     sql, params = ch.calls[0]
     assert "AND m.memory_type NOT IN {unsearchable:Array(String)}" in sql
     assert params["unsearchable"] == sorted(NON_SEARCHABLE_TYPES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("since", [None, 900])
+async def test_the_orphan_scan_skips_heads_younger_than_the_grace(
+    since: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write stores its memory rows, then their embedding rows. A head younger than the
+    grace may sit between the two: a stub for it lands over the writer's vector, and its
+    fill carries no conflict mark. Both forms of the scan, and the read of the rows it
+    returns, take only a head at or below the cutoff: the clock less
+    `orphan_vector_reconcile_grace_seconds`, in the version's nanoseconds."""
+    from server.memory.store import sweeps
+
+    drawn = 1_785_542_400 * 1_000_000_000
+    monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", 600)
+    monkeypatch.setattr(sweeps, "next_version", lambda: drawn)
+    ch = _TwoPhase()
+    await memory_repo.find_memories_without_embedding_rows(
+        batch_size=10, since_seconds=since, ch=ch
+    )
+    assert len(ch.calls) == 2
+    for sql, params in ch.calls:
+        assert "AND m.version <= {cutoff:UInt64}" in sql, sql
+        assert params["cutoff"] == drawn - 600 * 1_000_000_000
+        assert "m.created_at <" not in sql  # a rewrite carries created_at forward
+
+
+def test_both_repair_scans_draw_one_cutoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cutoff is the pass's version less the grace, never below zero: the rule the
+    orphan vector reconcile's drift scan and this scan share."""
+    monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", 600)
+    assert memory_repo.in_flight_cutoff(601 * 1_000_000_000) == 1_000_000_000
+    assert memory_repo.in_flight_cutoff(5) == 0
+    monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", -1)
+    assert memory_repo.in_flight_cutoff(7) == 7
+
+
+def test_the_default_window_is_wider_than_the_default_grace() -> None:
+    """The windowed pass reads memories created inside its window and takes only heads
+    older than the grace. With a window at or below the grace it finds nothing, and
+    only the full scan repairs: the defaults keep the window the wider."""
+    from server.settings import Settings
+
+    fields = Settings.model_fields
+    window = fields["embedding_worker_orphan_recent_seconds"].default
+    assert window > fields["orphan_vector_reconcile_grace_seconds"].default
