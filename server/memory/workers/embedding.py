@@ -2,8 +2,9 @@
 
 Scans for two kinds of row: stubs (`embedding_dim = 0`), written by paths that
 can wait for a vector (such as `memory.promote` after a failed embed, or a copy
-into another namespace), and memories whose key holds no live embedding row, which a
-write that failed before its stub can leave. It computes the embedding and writes a
+into another namespace), and memories whose key holds no live embedding row, or a
+served one of other text among the memories just created, which a write that failed
+before its stub can leave. It computes the embedding and writes a
 replacement row that wins under ReplacingMergeTree FINAL. `memory.search`
 filters `embedding_dim > 0`, so stubs are hidden until filled.
 
@@ -47,7 +48,7 @@ class EmbeddingWorkerResult:
     embedded: list[dict[str, Any]] = field(default_factory=list)
     failed: list[dict[str, Any]] = field(default_factory=list)
     poisoned: list[dict[str, Any]] = field(default_factory=list)
-    # Memories that had NO embedding row and were given a stub this pass.
+    # Memories with no embedding row of their text that were given a stub this pass.
     reconciled: list[dict[str, Any]] = field(default_factory=list)
 
     @property
@@ -461,31 +462,31 @@ async def run_pass(
         # This is the repair, not the path: a writer that stores a memory without its
         # vector queues the stub itself (`queue_for_embedding`), and this scan covers a
         # write that failed between its memory insert and its stub and left the key with
-        # no live embedding row. It takes a head only once it is older than the grace
-        # (`in_flight_cutoff`): a younger one may be a write between its two inserts,
-        # and a stub over that writer's vector is filled without its conflict mark.
-        # The stub is the one a writer queues, under the model this embedder fills it
-        # with (`embedding_stub_row`).
+        # no live embedding row or, on a windowed pass, with a served row of other text.
+        # It takes a head only once it is older than the grace (`in_flight_cutoff`): a
+        # younger one may be a write between its two inserts, and a stub over that
+        # writer's vector is filled without its conflict mark. The stub is the one a
+        # writer queues, under the model this embedder fills it with, and the writer's
+        # rule decides each key (`queue_heads_for_embedding`): a head the scan returned
+        # whose served slot holds its text by now gets none.
         try:
             orphans = await memory_repo.find_memories_without_embedding_rows(
                 batch_size=cfg.batch_size,
+                embedding_model=embedder.model_name,
                 org_filter=cfg.org_filter,
                 namespace_filter=cfg.namespace_filter,
                 since_seconds=_orphan_scan_window(),
             )
-            if orphans:
-                reconciled = await memory_repo.insert_embedding_rows(
-                    [
-                        memory_repo.embedding_stub_row(o, embedding_model=embedder.model_name)
-                        for o in orphans
-                    ]
-                )
+            reconciled = await memory_repo.queue_heads_for_embedding(
+                orphans, embedding_model=embedder.model_name
+            )
+            if reconciled:
                 result.reconciled = [
                     {"namespace": o["namespace"], "memory_key": o["memory_key"]} for o in reconciled
                 ]
                 log.warning(
                     "embedding worker: reconciled %d memories that had NO embedding "
-                    "row (unsearchable until now)",
+                    "row of their text (unsearchable by it until now)",
                     len(reconciled),
                 )
         except Exception as e:  # noqa: BLE001 — repair is additive; never break the pass

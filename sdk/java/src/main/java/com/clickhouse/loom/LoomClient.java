@@ -50,8 +50,22 @@ public final class LoomClient {
   private final String agent;
   private final Duration timeout;
   private final HttpClient http;
+  /** Sent as {@code X-Loom-Run-Id} on every call; null sends no header. */
+  private final String runLabel;
+
+  private LoomClient(LoomClient parent, String runLabel) {
+    this.baseUrl = parent.baseUrl;
+    this.token = parent.token;
+    this.org = parent.org;
+    this.namespace = parent.namespace;
+    this.agent = parent.agent;
+    this.timeout = parent.timeout;
+    this.http = parent.http;
+    this.runLabel = runLabel;
+  }
 
   private LoomClient(Builder b) {
+    this.runLabel = null;
     String base = b.baseUrl != null ? b.baseUrl : env("LOOM_BASE_URL");
     if (base == null || base.isBlank()) {
       throw new IllegalArgumentException("baseUrl is required (or set LOOM_BASE_URL)");
@@ -76,6 +90,27 @@ public final class LoomClient {
   /** A client from {@code LOOM_BASE_URL} and {@code LOOM_API_KEY}, with the identity given. */
   public static LoomClient fromEnv(String org, String namespace, String agent) {
     return builder().org(org).namespace(namespace).agent(agent).build();
+  }
+
+  /**
+   * A client that labels every call it makes with a run: each request carries {@code
+   * X-Loom-Run-Id}, and the server lists the call under that run. The label adds nothing to a
+   * call's body, so a read is not filtered by it. The returned client shares this client's
+   * {@link HttpClient} and settings; this client stays unlabelled.
+   *
+   * <p>{@code runId} is trimmed with {@link String#strip()}. An id that is then empty, or that
+   * holds a character outside printable ASCII, cannot be a header value: the returned client
+   * sends no header and its calls are made unlabelled.
+   */
+  public LoomClient withRun(String runId) {
+    return new LoomClient(this, runLabel(runId));
+  }
+
+  /** {@code runId} as an {@code X-Loom-Run-Id} value, or null when it cannot be one. */
+  private static String runLabel(String runId) {
+    String label = runId == null ? "" : runId.strip();
+    boolean sendable = !label.isEmpty() && label.chars().allMatch(c -> c >= 0x20 && c <= 0x7e);
+    return sendable ? label : null;
   }
 
   /** Save a fact under {@code memoryKey}; a key that holds a row gains a new version. */
@@ -251,6 +286,9 @@ public final class LoomClient {
             .header("X-Request-Id", requestId);
     if (token != null) {
       req.header("Authorization", "Bearer " + token);
+    }
+    if (runLabel != null) {
+      req.header("X-Loom-Run-Id", runLabel);
     }
     HttpResponse<String> res;
     try {

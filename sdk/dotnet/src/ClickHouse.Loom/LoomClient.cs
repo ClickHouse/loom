@@ -26,6 +26,22 @@ public sealed class LoomClient : IDisposable
     private readonly TimeSpan _timeout;
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    // Sent as X-Loom-Run-Id on every call; null sends no header.
+    private readonly string? _runLabel;
+
+    private LoomClient(LoomClient parent, string? runLabel)
+    {
+        _baseUrl = parent._baseUrl;
+        _token = parent._token;
+        _org = parent._org;
+        _namespace = parent._namespace;
+        _agent = parent._agent;
+        _timeout = parent._timeout;
+        _http = parent._http;
+        // The HttpClient stays its owner's: disposing a bound client leaves the connections open.
+        _ownsHttp = false;
+        _runLabel = runLabel;
+    }
 
     /// <param name="options">The server, the token and the identity.</param>
     /// <param name="httpClient">
@@ -64,6 +80,29 @@ public sealed class LoomClient : IDisposable
     /// <summary>A client from <c>LOOM_BASE_URL</c> and <c>LOOM_API_KEY</c>, with the identity given.</summary>
     public static LoomClient FromEnvironment(string org, string @namespace, string agent) =>
         new(new LoomClientOptions { Org = org, Namespace = @namespace, Agent = agent });
+
+    /// <summary>
+    /// A client that labels every call it makes with a run: each request carries
+    /// <c>X-Loom-Run-Id</c>, and the server lists the call under that run.
+    /// </summary>
+    /// <remarks>
+    /// The label adds nothing to a call's body, so a read is not filtered by it. The returned client
+    /// shares this client's <see cref="HttpClient"/> and settings and does not own the
+    /// <see cref="HttpClient"/>: disposing it closes nothing, and it sends until that
+    /// <see cref="HttpClient"/> is disposed. This client stays unlabelled.
+    /// </remarks>
+    /// <param name="runId">
+    /// The run, trimmed with <see cref="string.Trim()"/>. An id that is then empty, or that holds a
+    /// character outside printable ASCII, cannot be a header value: the returned client sends no
+    /// header and its calls are made unlabelled.
+    /// </param>
+    public LoomClient WithRun(string? runId) => new(this, RunLabel(runId));
+
+    private static string? RunLabel(string? runId)
+    {
+        var label = (runId ?? "").Trim();
+        return label.Length > 0 && label.All(c => c is >= ' ' and <= '~') ? label : null;
+    }
 
     /// <summary>Save a fact under <paramref name="memoryKey"/>; a key that holds a row gains a new version.</summary>
     /// <param name="memoryKey">The key.</param>
@@ -154,6 +193,10 @@ public sealed class LoomClient : IDisposable
         if (_token is not null)
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+        }
+        if (_runLabel is not null)
+        {
+            request.Headers.Add("X-Loom-Run-Id", _runLabel);
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
