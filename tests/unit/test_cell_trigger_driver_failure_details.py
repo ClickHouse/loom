@@ -121,7 +121,7 @@ def _main_case(monkeypatch, tmp_path, fault):
                     )
                 )
             return {
-                "latency_within_limit": True,
+                "latency_verdict": "pass",
                 "throughput_within_limit": True,
                 "p99_delta_ms": 0.0,
                 "p99_delta_bounds_ms": [0.0, 0.0],

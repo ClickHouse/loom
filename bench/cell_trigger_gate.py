@@ -872,16 +872,18 @@ def _statistics(samples: Sequence[Samples]) -> dict[str, Any]:
         a, b = samples[i : i + 2]
         _require(a.on is not b.on, "paired arm order")
         paired.append((_quantile(a.api_ms, 0.99) - _quantile(b.api_ms, 0.99)) * (1 if a.on else -1))
-    # One round's p99 moves by tens of ms between adjacent arms, far above the 10 ms budget:
-    # a rise counts only once the paired interval's lower bound clears it.
-    rise = paired_bootstrap(paired)
+    # Pair 0 runs on the empty namespace, where latency climbs fastest, with triggers on first;
+    # pairs 1-4 alternate the leading arm, so their order effect cancels. One run's p99 moves
+    # by tens of ms between adjacent runs, far above the 10 ms budget, so the rise is judged by
+    # its paired interval and one that straddles the budget is unresolved, not failed.
+    rise = paired_bootstrap(paired[1:])
     return {
         "on": arms[True],
         "off": arms[False],
         "p99_delta_ms": rise.mean,
         "p99_delta_bounds_ms": [rise.lb, rise.ub],
         "throughput_loss": loss,
-        "latency_within_limit": rise.lb <= 10,
+        "latency_verdict": "fail" if rise.lb > 10 else "pass" if rise.ub <= 10 else "unresolved",
         "throughput_within_limit": loss <= 0.10,
         "paired_p99_differences_ms": paired,
     }
@@ -1792,8 +1794,9 @@ def main() -> int:
         artifact.emit("driver_cleanup", native_returned=True, outer_database_cleanup_required=True)
         verdict = {
             "verdict": "PASS"
-            if summary["latency_within_limit"] and summary["throughput_within_limit"]
+            if summary["latency_verdict"] != "fail" and summary["throughput_within_limit"]
             else "FAIL",
+            "latency_verdict": summary["latency_verdict"],
             "p99_delta_ms": summary["p99_delta_ms"],
             "p99_delta_bounds_ms": summary["p99_delta_bounds_ms"],
             "throughput_loss": summary["throughput_loss"],
