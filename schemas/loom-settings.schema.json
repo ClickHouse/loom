@@ -7546,12 +7546,12 @@
         "tracker_live_text_budget_ms": {
           "default": 900,
           "type": "integer",
-          "description": "Budget of the text-index reads (similar bugs, threads, changelog, PRs by path, area escalations / incidents by term) and the edge graph read, ms; above the 300 ms interactive budget."
+          "description": "Budget of the range scans, ms: the text-index reads (similar bugs, threads, changelog, PRs by path, area escalations / incidents by term), the diff scans and the edge graph read; above the 300 ms interactive budget."
         },
         "tracker_live_timeout_s": {
           "default": 1.5,
           "type": "number",
-          "description": "`max_execution_time` on the remote of a read that sends no budget of its own (a point read), seconds; the client's receive timeout is this plus 5 s."
+          "description": "`max_execution_time` on the remote of a read that sends no budget of its own (a point read), seconds; the client's receive timeout is the largest tracker read budget, or this if larger, plus 5 s."
         },
         "tracker_org": {
           "default": "",
