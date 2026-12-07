@@ -51,11 +51,16 @@ async def handle_namespace_join(
         raise ValidationError("a collection is shared by grants, not joined")
     caller = _registry.resolve_subject(input.subject)
     async with grant_change(input.org, input.namespace, caller):
-        out, request_kind = await _join(input, caller)
-    if request_kind is not None:
+        out, filed_kind = await _join(input, caller)
+    if filed_kind is not None:
         # After the claim, which a slow mail server must not hold.
         await tell_admins(
-            input.org, input.namespace, request_kind, caller, input.role, out.pending_admins
+            input.org,
+            input.namespace,
+            kind=filed_kind,
+            requester=caller,
+            role=input.role,
+            admins=out.pending_admins,
         )
     return out
 
@@ -82,8 +87,8 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
         raise NotFoundError(f"namespace {input.namespace!r} does not exist in org {input.org!r}")
 
     # The directory row says how it is joined. `inherit` resolves to the default rule (public
-    # + viewer + not requires_approval → active; else pending). Code namespaces cap members
-    # at viewer; a writer/admin self-join on one is refused, not pended.
+    # + viewer + not requires_approval → active; else pending). Code namespaces have readers
+    # and maintainers; a writer self-join on one is refused, not pended.
     from server.core.errors import AuthInsufficientError, ValidationError
     from server.identity.store import grants as grants_repo
 

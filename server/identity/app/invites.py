@@ -234,7 +234,7 @@ async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
 
 
 async def tell_admins(
-    org: str, namespace: str, kind: str, requester: str, role: str, admins: list[str]
+    org: str, namespace: str, *, kind: str, requester: str, role: str, admins: list[str]
 ) -> None:
     """Tell up to `_MAILBOXES_ASKED` mailboxes of `admins`, the first in address order,
     that `requester` asks for `role` on `namespace`, as the server sends mail and the mail

@@ -309,8 +309,8 @@ async def test_a_new_request_tells_the_admins_after_the_claim(
         yield
         claimed.pop()
 
-    async def tell(*a: Any) -> None:
-        calls.append((*a, bool(claimed)))
+    async def tell(*a: Any, **kw: Any) -> None:
+        calls.append((a, kw, bool(claimed)))
 
     async def find(*_: Any, **__: Any) -> GrantState | None:
         return None if held is None else GrantState.from_row({**held, "granted_by": "ann"})
@@ -320,7 +320,8 @@ async def test_a_new_request_tells_the_admins_after_the_claim(
     monkeypatch.setattr(grants_repo, "find_any_grant", find)
     await ns.handle_namespace_join(_join(role))
     # Outside the claim, which a slow mail server must not hold.
-    want = [("clickhouse", "code-clickhouse", "memory", "alice", role, ["ann"], False)]
+    who = {"kind": "memory", "requester": "alice", "role": role, "admins": ["ann"]}
+    want = [(("clickhouse", "code-clickhouse"), who, False)]
     assert calls == (want if told else [])
 
 
