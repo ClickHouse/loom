@@ -357,7 +357,8 @@ function runOf(all) {
  *  run after a `cd` names the folder it changed to as `dir`, as the call
  *  wrote it: a POSIX shell's path, whatever the host. */
 export function runs(command) {
-  const text = /\\(?:\n|$)/.test(command) ? null : withoutBodies(String(command || ""));
+  const call = String(command || "");
+  const text = /\\(?:\n|$)/.test(call) ? null : withoutBodies(call);
   const commands = text === null ? null : simpleCommands(withoutComments(text.replace(NO_FILE_REDIRECT, " ")));
   const found = [];
   for (const { words, read, cwd } of commands || []) {
@@ -534,9 +535,9 @@ const close = (sessionId) => removeFile(runsPath(sessionId));
  * noted. The line holds what the state its hook read takes of the command
  * (`taken`), and a command it takes nothing of adds none. A later state
  * takes no name that an earlier one refused, and no run but those the call
- * itself closed, by a second name of its program or by a program that took
- * the last place: a state that another command's line started would take
- * them. Those runs are lost where the two hooks ran at the same time.
+ * itself closed (`folded`): a state that another command's line started
+ * would take them. Those runs are lost where the two hooks ran at the same
+ * time.
  */
 export function noteRuns(sessionId, command, cwd) {
   try {
