@@ -109,14 +109,14 @@ _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _PART = re.compile(r"&&|\|\||[;|\n]")
 _SHOWS = re.compile(
     r"\s*(?:\{\s+)?(?:(?:until|while|do|if|then|else|!|timeout\s+\S+)\s+)*"
-    r"(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait|\}"
-    r"|pgrep|ps|kill\s+-0|test|\[|true|:|break|done|fi|for\s+\w+\s+in)"
-    r"(?:\s|$)"
+    r"(?:(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait|\}"
+    r"|pgrep|ps|kill\s+-0|test|\[|true|:|break|done|fi|for\s+\w+\s+in)(?:\s|$)"
+    r"|(?:do|then|else)\s*$)"
 )
 # A `git stash` command with the word after it on its line, where it has one. Options of
-# `git` may stand before `stash` (`git -C repo stash`), eight at most, which bounds the
-# work of a match.
-_STASH = re.compile(r"\bgit[ \t]+(?:-\S+[ \t]+(?:[^-\s]\S*[ \t]+)?){0,8}stash\b(?:[ \t]+([a-z]+))?")
+# `git` may stand before `stash`, `-C` and `-c` with their value (`git -C repo stash`),
+# eight at most, which bounds the work of a match.
+_STASH = re.compile(r"\bgit[ \t]+(?:(?:-[Cc][ \t]+\S+|-\S+)[ \t]+){0,8}stash\b(?:[ \t]+([a-z]+))?")
 # The stash commands that bring a change back, and the ones that leave the tree as it is.
 # Any other (`git stash`, `push`, `save`, `-u`) is read as putting the session's change
 # away, one that stashes a part of it (`--keep-index`, a path) too.
@@ -297,8 +297,9 @@ def _stashed(command: str) -> bool | None:
     nothing in between brought back, None when only some do, False when none does. The
     last stash command before a runner decides (`_STASH_BACK`, `_STASH_IDLE`), in a
     script a shell is handed too. A command that names no runner outside quoted text may
-    have run its tests after any of its stash commands, so each of them counts as a run.
-    A run with the change put away says how the tree was without it."""
+    have run its tests before or after any of its stash commands, so it is None where one
+    of them puts the change away. A run with the change put away says how the tree was
+    without it."""
     script = _QUOTED.sub("''", _handed("\n".join(_script(command))))
     moves = [
         (m.start(), m[1] not in _STASH_BACK)
@@ -306,8 +307,9 @@ def _stashed(command: str) -> bool | None:
         if m[1] not in _STASH_IDLE
     ]
     runs = [m.start() for m in _TEST_RUNNER.finditer(script)]
+    if not runs:
+        return None if any(put for _, put in moves) else False
     away = [next((put for at, put in reversed(moves) if at < run), False) for run in runs]
-    away = away if runs else [put for _, put in moves]
     return (True if all(away) else None) if any(away) else False
 
 

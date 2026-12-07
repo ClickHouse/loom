@@ -248,6 +248,9 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "if pgrep -f runner >/dev/null; then wait; else ps; fi; : ; tail /tmp/t.out",
                 "timeout 110 bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
                 'timeout 110 bash -c "until grep -q \\"passed\\|failed\\" /tmp/t.out; do sleep 3; done"; cat /tmp/t.out',
+                # written over several lines
+                "until grep -q passed /tmp/t.out; do\n  sleep 5\ndone\ntail -8 /tmp/t.out",
+                "if pgrep -f runner >/dev/null; then\n  wait\nelse\n  ps\nfi\ntail /tmp/t.out",
             )
         ),
         # A run made with the change stashed is not listed: named, known by its summary
@@ -267,9 +270,16 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "git stash\nclear\npytest -q tests\ngit stash pop",
             )
         ),
-        # A command that names no runner and stashes and brings back has no verdict, and
-        # takes the pass before it away.
-        [_edit(), _run(_PASS), _run(_PASS, "git stash -u && bin/test sympy/core; git stash pop")],
+        # A command that names no runner and puts the change away has no verdict, and
+        # takes the pass before it away: its run may stand on either side of the stash.
+        *(
+            [_edit(), _run(_PASS), _run(said, unnamed)]
+            for said, unnamed in (
+                (_PASS, "git stash -u && bin/test sympy/core; git stash pop"),
+                (_PASS, "git stash; bin/test core"),
+                (_FAIL, "bin/test core; git stash"),
+            )
+        ),
         # A command with a run on each side of the stash has no verdict, and takes the
         # pass before it away.
         [
@@ -1404,9 +1414,6 @@ def test_a_script_that_prints_no_runner_summary_is_no_test_run() -> None:
     # Nor does a run made with the change stashed, which fails where the change is the fix.
     without = _run(_FAIL, "git stash -q; pytest -q tests | tail -2; git stash pop")
     assert fix_record.session_activity([_edit(), _run(_PASS), without]) == _ACTIVITY
-    # Nor does one known by its summary alone, made after a stash that nothing brings back.
-    unnamed = _run(_PASS, "git stash; bin/test core")
-    assert fix_record.session_activity([_edit(), _run(_PASS), unnamed]) == _ACTIVITY
 
 
 _BROUGHT_BACK_OR_KEPT = (
@@ -1427,14 +1434,22 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
         # the loop runs the tests, and a stash after the run, one brought back before it
         # or one that leaves the tree as it is has the change in the tree the run is on
         "while read t; do pytest $t -q; done < tests.txt",
+        # a loop or a condition word before a command that is no wait is no wait either
+        "for t in core solvers; do bin/test $t; done",
+        "if [ -f run.sh ]; then ./run.sh; fi",
         "pytest -q tests | tail -2; git stash -q",
         "git stash && git pull --rebase && git stash pop && pytest -q tests",
+        # the word after an option of `git` is its command, and this one stashes nothing
+        "git --no-pager show stash@{0} | head -3; pytest -q tests",
         *(f"git stash {word}; pytest -q tests | tail -2" for word in _BROUGHT_BACK_OR_KEPT),
         # a runner inside a substitution is run by a command that shows its output
         'echo "$(pytest -q tests 2>&1 | tail -3)"',
     ):
         activity = fix_record.session_activity([_edit(), _run(_PASS, command)])
         assert activity is not None and activity.commands == (command,), command
+    # a part that only waits is no second run of a command that names no runner
+    waited = _ended(_SECOND_PASSED, "[ -f .env ]; bin/test core")
+    assert fix_record.session_activity([_edit(), waited]) is not None
     # a stash brought back on the next line: the run's own line is listed
     lines = _run(_PASS, "git stash\ngit stash apply\npytest -q tests")
     activity = fix_record.session_activity([_edit(), lines])
@@ -1491,6 +1506,18 @@ def test_the_checkouts_changed_files_are_the_sessions_change_whatever_wrote_them
     assert fix_record.session_activity(steps, changed) == fix_record.Activity(
         edited=("src/a.py",), commands=("pytest tests/test_a.py -q",)
     )
+
+
+def test_a_stash_brought_back_is_a_write_of_the_changed_files() -> None:
+    """The client found the file written by `git stash pop`: the pass before the stashed
+    run is before the last write, and only a run after the pop bears a record out."""
+    stashed = "git stash -q; pytest -q tests | tail -2; git stash pop"
+    steps = [_at(_edit(), 1), _at(_run(_PASS), 3), _at(_run(_PASS, stashed), 6)]
+    changed = _changed(("http/parse.py", 5.5))
+    assert fix_record.session_activity(steps, changed) is None
+    assert fix_record.session_activity(
+        [*steps, _at(_run(_PASS), 8)], changed
+    ) == fix_record.Activity(edited=("http/parse.py",), commands=(_RUN,))
 
 
 def test_a_file_the_test_run_wrote_does_not_bear_out_a_record_of_a_test_file() -> None:

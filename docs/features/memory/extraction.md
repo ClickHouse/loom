@@ -261,12 +261,13 @@ is a command whose every part, between `;`, `&&`, `||`, `|` and line ends, start
 `cat`, `tail`, `head`, `less`, `more`, `grep`, `rg`, `wc`, `ls`, `git`, `sed -n`, `echo`,
 `cd`, `sleep` or `wait`, and a tool call whose input names no command (a poll of a
 background command's output). The braces of a group are no command of their own:
-`{ cat a.log; } 2>&1 | tail -5` only shows text. Nor is a part that waits for a background
-run to end: one that starts with `pgrep`, `ps`, `kill -0`, `test`, `[`, `true`, `:` or
-`break`, the words of a loop or a condition around it (`until`, `while`, `for ... in`,
-`do`, `done`, `if`, `then`, `else`, `fi`, `!`), a time limit (`timeout 60`) and the shell
-such a script is handed to (`bash -c '...'`): `until grep -q ok t.log; do sleep 5; done`
-and `while kill -0 $PID; do sleep 5; done` run no test. A summary shown any other way
+`{ cat a.log; } 2>&1 | tail -5` only shows text. A part that waits for a background run to
+end is read like one that shows text: one that starts with `pgrep`, `ps`, `kill -0`,
+`test`, `[`, `true`, `:` or `break`, with the words of a loop or a condition around it
+(`until`, `while`, `for ... in`, `do`, `done`, `if`, `then`, `else`, `fi`, `!`), a time
+limit (`timeout 60`) and the shell such a script is handed to (`bash -c '...'`), on one
+line or several: `until grep -q ok t.log; do sleep 5; done` and
+`while kill -0 $PID; do sleep 5; done` run no test. A summary shown any other way
 (`python -c`, a script that prints a log, a loop built of other commands) is read as a
 run, and the record then lists a pass that may have been seen before the last change. A
 command that names a runner is a run whatever its parts start with: `echo "$(pytest -q)"`
@@ -279,12 +280,15 @@ before a runner decides, in a script handed to a shell too: `pop`, `apply` and `
 bring the change back, `list`, `show`, `drop`, `clear`, `create` and `store` leave the
 tree as it is, and any other is read as putting the change away, a stash of a part of it
 (`--keep-index`, a path) too. A command whose every runner follows a stash that put the
-change away neither lists a command nor takes a pass away when it fails. One with a runner
-on each side of a `git stash pop` has no verdict, like a run whose result was not seen. A
-command that names no runner may have run its tests after any of its stash commands, so it
-is read by all of them. Only the command that runs the tests is read: a stash made by an
-earlier tool call is not followed, and neither is a `git checkout`, `git restore` or
-`git reset` that takes the change out of the tree, so a run after one is listed.
+change away lists no command and is no run. One with a runner on each side of a
+`git stash pop` has no verdict, like a run whose result was not seen. A command that names
+no runner may have run its tests before or after any of its stash commands, so it has no
+verdict where one of them puts the change away. Where the client reports the changed
+files, `git stash pop` writes them again: a pass seen before that command is then before
+the last change, and only a run after the pop bears a record out. Only the command that
+runs the tests is read: a stash made by an earlier tool call is not followed, and neither
+is a `git checkout`, `git restore` or `git reset` that takes the change out of the tree,
+so a run after one is listed.
 
 The last run must show the summary a runner closes a clean run with: `2 passed`,
 unittest's `OK`, `# fail 0`, `Tests: 2 passed`, `3 examples, 0 failures`, or counts with a
