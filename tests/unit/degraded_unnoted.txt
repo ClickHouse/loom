@@ -274,6 +274,7 @@ server/memory/app/conflicts.py::prefetch_write_config::1                        
 server/memory/app/conflicts.py::same_key_mark::1                                       write
 server/memory/app/consolidate.py::_ask_merge::1                                        write
 server/memory/app/consolidate.py::_ask_merge::2                                        write
+server/memory/app/consolidate.py::_link_carried::1                                     write
 server/memory/app/consolidate.py::_record_consolidation_run::1                         write
 server/memory/app/consolidate.py::_retire_merged::1                                    write
 server/memory/app/consolidate.py::_write_canonical._lineage::1                         write
