@@ -186,6 +186,11 @@ process.
   `False`, or `None` when the SDK cannot tell; `caps.callable()` lists every
   served op the token may call; `await bot.can_call(op)` answers for the
   Agent's namespace.
+- **Another time.** `memory.get`, `memory.get_by_id` and `memory.bulk_get` take
+  `known_as_of=` (record time), `as_of=` (world time) and `stated_dates_only=`;
+  `memory.get` also takes `version=`. With a time field `get` and `get_by_id`
+  return the whole answer, never `None`: read `verdict` and `coverage`
+  ([past-time reads](../features/memory/past-time-reads.md)).
 
 ### Typed shapes
 

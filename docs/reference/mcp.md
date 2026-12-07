@@ -592,7 +592,7 @@ arguments."` followed by each field error, every unknown key with the field
   memory_key: Field required [missing]
   unknown 'key' — did you mean 'memory_key'?
   required: memory_key
-  optional: if_version, include_recall_breakdown, as_of, fields, follow
+  optional: if_version, include_recall_breakdown, known_as_of, as_of, fields, follow
   example: {"memory_key": "deploy_window"}
   ```
 

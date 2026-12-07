@@ -84,8 +84,17 @@ async with Agent(org="acme", namespace="support", agent="auditor") as agent:
 ```
 
 A tombstone is a version too, so a delete shows in history. `memory.restore` can
-reverse an automatic tombstone within 14 days when no permanent refusal exists. For point-in-time reads of current state, use `as_of` on
-`memory.get`, `memory.search` and `memory.ask`
+reverse an automatic tombstone within 14 days when no permanent refusal exists.
+
+`memory.history` returns a revision's text only where a read of that version would. A
+key with no row today, a key an unfinished erasure may reach and a key past the
+namespace's retention window list no revisions. Every revision of a key an expiry
+anonymized is listed as its redaction marker, with no text or hash. A revision whose text
+matches a deletion is listed with `withheld: "refused"` and no text.
+
+To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
+`memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
+For search over another time, use `as_of` on `memory.search` and `memory.ask`
 ([validity time](./writing.md#validity-time-valid_at-and-valid_to)).
 
 ### Bringing an earlier version back

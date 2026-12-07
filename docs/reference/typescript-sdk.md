@@ -158,6 +158,22 @@ const out = await loom.call("memory.search", { org, namespace, query: "deploy wi
 const same = await loom.memory.search({ org, namespace, query: "deploy window" });
 ```
 
+`memory.get`, `memory.get_by_id` and `memory.bulk_get` take `known_as_of` (record time)
+and `as_of` (world time). The answer then carries `verdict` and `coverage`
+([past-time reads](../features/memory/past-time-reads.md)):
+
+```ts
+const then = await loom.memory.get({
+  org,
+  namespace,
+  agent,
+  memory_key: "deploy_window",
+  known_as_of: "2030-01-01T09:00:00Z",
+});
+if (then.verdict === "value") console.log(then.value, then.since);
+if (!then.coverage?.complete) console.log(then.coverage?.summary);
+```
+
 ### Files
 
 `loom.knowledge` also sends a file for the server's extractor to parse
