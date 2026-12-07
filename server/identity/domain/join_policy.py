@@ -64,6 +64,14 @@ def code_role_ceiling_violation(kind: str | None, role: str) -> str | None:
     )
 
 
+def role_word(kind: str | None, role: str) -> str:
+    """`role` as a namespace of `kind` names it to a person: a repository's viewer is a
+    reader and its admin a maintainer; any other role, and any other kind's, as it is."""
+    if kind == CODE_KIND:
+        return {CODE_MEMBER_ROLE: "reader", CODE_MAINTAINER_ROLE: "maintainer"}.get(role, role)
+    return role
+
+
 def join_gate(*, policy: str, role: str) -> str:
     """Decide a self-join under a RESOLVED policy: 'active', 'pending' or 'closed'.
 
