@@ -65,16 +65,14 @@ platform-admin group is set, Loom reads the provider's UserInfo endpoint with
 the access token issued beside it, and the sign-in waits on that read. With
 Okta, whose ID tokens carry no `email_verified`, every sign-in makes it, and so
 does every refresh of a session whose `platform_admin` came from the group. The
-reply counts only when its `sub` is the ID token's. Where the ID token has no
-`email_verified`, UserInfo's `email` and `email_verified` replace its address
-together, so that verification applies only to the address UserInfo names;
-`groups` is filled only where the ID token has none. A provider with no UserInfo
-endpoint, or one that refuses the read, leaves the ID token's claims as they
-are, and Loom logs why. A UserInfo endpoint that cannot be reached, answers 5xx
-or throttles the read with 429 counts as away: a sign-in that needs
-`email_verified` from it offers to start again, one that needs only `groups`
-signs in without the platform-admin role, and a refresh answers 503 and is
-retried.
+reply completes only what the ID token lacks, and counts only for the ID token's
+subject ([how the claims merge](../architecture/security.md#identity-modes)). A
+provider with no UserInfo endpoint, or one that refuses the read, leaves the ID
+token's claims as they are, and Loom logs why. A UserInfo endpoint that cannot
+be reached, answers 5xx or throttles the read with 429 counts as away: a sign-in
+that needs `email_verified` from it offers to start again, one that needs only
+`groups` signs in without the platform-admin role, and a refresh answers 503 and
+is retried.
 
 One group claim can be read: the `groups` entry `LOOM_OIDC_PLATFORM_ADMIN_GROUP`
 names ([platform admins](#platform-admins)). Loom maps no group to a

@@ -303,9 +303,9 @@ async def test_a_userinfo_outage_at_sign_in_answers_unavailable_and_revokes(monk
 async def test_a_userinfo_outage_at_sign_in_costs_only_the_group_of_a_verified_email(
     monkeypatch,
 ) -> None:
-    # Read only for the group: the person signs in on the ID token's own claims, as a member.
+    # Read only for the group: the person signs in on the ID token's own claims, as a writer.
     pending = {"kind": "dashboard", "nonce": "n", "code_verifier": "v", "state": "s"}
-    _userinfo(monkeypatch, lambda request: httpx.Response(503))
+    seen = _userinfo(monkeypatch, lambda request: httpx.Response(503))
 
     async def exchange(**_k: Any) -> dict[str, str]:
         return {"id_token": "t", "access_token": "at-1", "token_type": "Bearer"}
@@ -336,6 +336,7 @@ async def test_a_userinfo_outage_at_sign_in_costs_only_the_group_of_a_verified_e
     assert resp.status_code == 302
     token = verify_token(resp.headers["location"].split("#token=")[1])
     assert [r.name.lower() for r in token.roles] == ["writer"]
+    assert len(seen) == 1
     counted.assert_not_awaited()
 
 
