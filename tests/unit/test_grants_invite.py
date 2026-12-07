@@ -1352,7 +1352,7 @@ async def test_the_mail_limits_are_asked_one_address_at_a_time(
     world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each limit counts one address's attempt before the next is asked, so the room left
-    under a limit goes to the first addresses: attempts made side by side near a limit are
+    under a limit goes to the first addresses: attempts made side by side near a limit
     can all be refused at its recount, and still count."""
     asking: list[str] = []
     most = 0
