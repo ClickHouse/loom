@@ -1135,7 +1135,6 @@ async def test_the_day_statements_run_on_a_server_without_variant_supertypes(mon
 
     monkeypatch.setattr(qi, "query_rows", query_rows)
     monkeypatch.setattr(settings, "tracker_checks_from", "qa_intelligence.checks")
-    src.reset_cache_for_tests()
     s = src.TrackerSource(ORG, NS)
     d0, d1 = datetime(2026, 1, 2, tzinfo=UTC), datetime(2026, 1, 3, tzinfo=UTC)
     assert [r["test_name"] for r in await s.test_day_fold(ORG, NS, since=d0, until=d1)] == ["t"]
