@@ -2066,8 +2066,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and N-1 keeps writing through them. `tests/integration/test_graph_link_projection.py`
      checks that the reads by fact use the projection, that parts stored before the
      migration carry it afterwards, that a link delete and an erasure remove their
-     links from it, and that the file runs twice; the mixed-version gate does not
-     check this rule.
+     links from it, and that the file runs twice. The mixed-version gate has N-1
+     insert a row link and then delete it, and checks that the link enters and then
+     leaves the projection.
 
 ## What checks them
 
@@ -2085,6 +2086,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);
+- a row link of a pair of entities that N-1 inserts, and then deletes by making its row
+  `high` over one of the two, enters and then leaves the `by_fact` projection of
+  `loom.entity_edge_rows` (rule 119);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

@@ -18,6 +18,9 @@ Then it writes from each build and reads from the other, and checks:
   answered with that document as one unscored hit by a build that knows the
   field and named in `ignored_args` by one that does not, and neither refuses
   the request;
+- a row link of a pair of entities that N-1 inserts, and then deletes by
+  making its row `high` over one of them, enters and leaves the `by_fact`
+  projection N's migration put on `loom.entity_edge_rows`;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -79,6 +82,8 @@ CARRY_ACK_WAIT_S = 120.0
 NEXT_BUNDLE_LINE = '\nconsole.debug("mixed-version gate: the N+1 bundle");\n'
 # How long a published asset or a settled lease may take to show.
 SETTLE_S = 90.0
+# How long a row link written or deleted beside a response may take to show.
+LINK_WAIT_S = 30.0
 
 
 _PORTS: list[int] = []
@@ -381,6 +386,7 @@ class Scenario:
         self.unknown_column_survives(ids)
         self.live_selection_across()
         self.search_by_date_across()
+        self.links_by_fact_maintained()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -466,6 +472,41 @@ class Scenario:
                 ordered or ignored,
                 f"{label} orders a search by date or names order in ignored_args",
             )
+
+    def links_by_fact_maintained(self) -> None:
+        """N-1 writes a row naming two entities, then makes it `high` naming one of
+        them, which deletes the pair's row link with a lightweight `DELETE`. The link
+        is in the `by_fact` projection N's migration added after the first write and
+        in none of its parts after the second. Both run beside the response and
+        fail open there, so the gate reads the projection and not the reply."""
+        body = {**self.ident, "memory_key": "links/by-fact", "value": "Ana pilots in Porto"}
+        for write, held, what in (
+            ({"entities": ["Ana", "Porto"]}, 1, "insert of a row link enters"),
+            ({"entities": ["Ana"], "sensitivity": "high"}, 0, "delete of a row link leaves"),
+        ):
+            try:
+                self.call("N-1", "memory.set", {**body, **write})
+            except AssertionError as e:
+                print(f"  {e}")
+            self.check(
+                self.links_in_projection(("ana", "porto"), held),
+                f"N-1's {what} the by_fact projection",
+            )
+
+    def links_in_projection(self, pair: tuple[str, str], want: int) -> bool:
+        """Whether the `by_fact` projection of `loom.entity_edge_rows` comes to hold
+        `want` links of `pair` in the gate's org within LINK_WAIT_S."""
+        deadline = time.monotonic() + LINK_WAIT_S
+        while True:
+            held = sql(
+                self.ch_port,
+                "SELECT count() FROM mergeTreeProjection(loom, entity_edge_rows, by_fact) "
+                "WHERE org = {org:String} AND (entity_a, entity_b) = ({a:String}, {b:String})",
+                {"org": self.org, "a": pair[0], "b": pair[1]},
+            )
+            if held == str(want) or time.monotonic() > deadline:
+                return held == str(want)
+            time.sleep(0.5)
 
     def absence_precondition_across(self) -> None:
         for label in ("N", "N-1"):
