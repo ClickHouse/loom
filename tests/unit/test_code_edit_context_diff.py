@@ -351,9 +351,9 @@ def test_names_past_the_listed_bound_are_counted() -> None:
     assert out.model_dump()["names_not_listed"] == 5
 
 
-def test_a_failed_read_starts_none_of_the_queued_ones(monkeypatch) -> None:
-    """A diff's batch fails with its first failed read; the reads still queued for the
-    gate do not start."""
+def test_a_failed_read_cancels_the_queued_ones(monkeypatch) -> None:
+    """A diff's batch fails with its first failed read; of the reads queued for the gate,
+    at most the one its freed slot wakes starts."""
     from server.code.app.symbol import symbol
 
     started: list[str] = []
@@ -431,9 +431,9 @@ def test_targets_of_one_definition_read_its_sources_once(monkeypatch) -> None:
     assert rounds == [{0}]
 
 
-def test_a_failed_file_read_starts_none_of_the_queued_files() -> None:
+def test_a_failed_file_read_cancels_the_queued_files() -> None:
     """A diff over 20 files whose first file's read fails fails the call with that error,
-    and no more than the first round of files starts."""
+    and at most one file past the first eight starts."""
 
     class FirstFails(EditRepo):
         started: list[str] = []
