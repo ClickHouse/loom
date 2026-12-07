@@ -5342,6 +5342,11 @@ fn conversation_get() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["retention_cutoff"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.get:retention_cutoff"
+    );
+    assert_eq!(
         encoded["title"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "conversation.get:title"

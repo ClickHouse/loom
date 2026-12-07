@@ -271,18 +271,17 @@ rewound fork stay out. The command names the matched projects and asks before se
 - The turns are handed to `memory.set_from_messages(defer=true)` in windows the size
   the plugins send (up to 200 turns and 120,000 characters of the redacted text); the
   facts are stored `imported` and carry `import:local-session` and
-  `project:<folder name>` tags. Turns past retention, and turns another agent's
-  extraction batch of the session sent (the newest `message_count` turns before the
-  batch was queued; the plugin queues one even while recording is off; the queue
-  keeps 30 days), are not sent.
-- Of a window's turns no agent stored yet, the newest carries the window's end in its
-  metadata, and a rerun resumes after the newest mark: a window whose queueing failed
-  is queued again, a finished session queues nothing, and turns a session gained after
-  its import are queued in new windows. The mark is written after the window is
-  queued, or before it when no turn stored in the same run shows it is inside
-  retention, so a turn past retention is refused before it is queued. A closing window
-  with too little to extract, and a closing prompt with no reply yet, are not written,
-  so a later run stores and extracts them with the turns that follow.
+  `project:<folder name>` tags. Turns past the retention cutoff `conversation.get`
+  reports (and within an hour of it), and turns another agent's extraction batch of
+  the session sent (the newest `message_count` turns before the batch was queued; the
+  plugin queues one even while recording is off; the queue keeps 30 days), are not
+  sent. A window with no turn this import may write is left out whole.
+- Once a window is queued, the newest of its turns no agent stored yet is written
+  carrying the window's end in its metadata, and a rerun resumes after the newest
+  mark: a window whose queueing failed is queued again, a finished session queues
+  nothing, and turns a session gained after its import are queued in new windows. A
+  closing window with too little to extract, and a closing prompt with no reply yet,
+  are not written, so a later run stores and extracts them with the turns that follow.
 - Each session goes into its own thread, the id the plugins log it under, so
   `--thread-id` is refused with `--project`.
 

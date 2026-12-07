@@ -13,6 +13,16 @@ from datetime import datetime
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_retention(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.knowledge.app import conversations as h
+
+    async def days(org: str, namespace: str) -> int:
+        return 0
+
+    monkeypatch.setattr(h, "_conversation_retention_days", days)
+
+
 def _thread(
     *,
     thread_id: str = "t-1",
@@ -729,3 +739,35 @@ async def test_threads_passes_its_offset_to_the_store(
     await handle_conversation_threads(ConversationThreadsInput(org="o", namespace="ns"))
     await handle_conversation_threads(ConversationThreadsInput(org="o", namespace="ns", offset=50))
     assert seen == [0, 50]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [True, False], ids=["thread", "no-thread"])
+async def test_get_reports_the_retention_cutoff_import_refuses_before(
+    monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    """An importer reads the cutoff before it writes, also for a thread not stored yet."""
+    from server.knowledge.api.models_conversations import ConversationGetInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+
+    async def days(org: str, namespace: str) -> int:
+        assert (org, namespace) == ("clickhouse", "finance")
+        return 30
+
+    async def fetch_thread(*_a: object, **_kw: object) -> dict | None:
+        return _thread() if stored else None
+
+    async def count_thread_msgs(*_a: object, **_kw: object) -> int:
+        return 0
+
+    monkeypatch.setattr(h, "_conversation_retention_days", days)
+    monkeypatch.setattr(h, "naive_utc_now", lambda: datetime(2026, 6, 30, 12, 0, 0))
+    monkeypatch.setattr(conversation_repo, "fetch_thread", fetch_thread)
+    monkeypatch.setattr(conversation_repo, "count_thread_msgs", count_thread_msgs)
+
+    out = await h.handle_conversation_get(
+        ConversationGetInput(org="clickhouse", namespace="finance", agent="*", thread_id="t-1")
+    )
+    assert out.found is stored
+    assert out.retention_cutoff == datetime(2026, 5, 31, 12, 0, 0)

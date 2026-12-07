@@ -350,7 +350,8 @@ class _FakeServer:
         self.import_reason = ""  # "deleted" or "logging_disabled" refuses every turn
         self.fail_extract = False
         self.fail_import_of = ""  # a msg_id whose import answers 503
-        self.expired: set[str] = set()  # msg_ids refused as past retention
+        # What conversation.get reports; conversation.import refuses an older turn.
+        self.retention_cutoff: str | None = None
         self.clock = 0  # enqueued_at of the next batch, in minutes after the fixture's day
 
     def urlopen(self, req: Any, timeout: float = 15) -> Any:
@@ -362,7 +363,11 @@ class _FakeServer:
         if op == "conversation.get":
             agent = body["agent"]
             rows = [(a, i) for a, ids in self.stored.items() if agent in ("*", a) for i in ids]
-            out: dict[str, Any] = {"found": bool(rows), "msg_count": len(rows)}
+            out: dict[str, Any] = {
+                "found": bool(rows),
+                "msg_count": len(rows),
+                "retention_cutoff": self.retention_cutoff,
+            }
             if body.get("include_messages"):
                 start = body.get("offset", 0)
                 newest = list(reversed(rows))[start : start + body["limit"]]
@@ -377,7 +382,9 @@ class _FakeServer:
                 raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
             if self.import_reason:
                 return _resp({"stored": False, "reason": self.import_reason})
-            if body["msg_id"] in self.expired:
+            if self.retention_cutoff and body.get("ts", "") < self.retention_cutoff.replace(
+                "Z", "+00:00"
+            ):
                 return _resp({"stored": False, "reason": "deleted"})
             mine = self.stored.setdefault(body["agent"], [])
             if body["msg_id"] in mine:
@@ -840,7 +847,8 @@ def test_turns_past_retention_are_not_sent_to_extraction(
     tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _long_session(tmp_path, 12)
-    server.expired = {f"t{i:03d}" for i in range(6)}
+    # A turn within an hour of the cutoff counts as past it: t000 to t005.
+    server.retention_cutoff = "2026-09-30T23:00:06Z"
     assert _run(monkeypatch, "--yes") == 0
     [batch] = server.extracts
     sent = [m["content"] for m in batch["messages"]]
@@ -1025,18 +1033,51 @@ def test_a_reply_the_plugin_stored_marks_the_window_of_the_waiting_prompt(
     assert len(server.extracts) == 2
 
 
-def test_a_closing_turn_past_retention_is_refused_before_its_window_is_queued(
+def test_a_closing_turn_past_retention_is_never_queued(
     tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The plugin stored the opening turn, so the closing one is the only turn this
-    import writes: the server's refusal of it comes before anything is queued."""
+    """The plugin stored the opening turn and the closing one is past the cutoff
+    conversation.get reports: nothing is written or queued, on any run."""
     _claude_fixture(tmp_path)
     server.stored = {"claude-code": ["u-2"]}
-    server.expired = {"a-1"}
+    server.retention_cutoff = "2026-10-01T09:30:00Z"
+    for _ in range(2):
+        assert _run(monkeypatch, "--yes") == 0
+        assert server.imports == []
+        assert server.extracts == []
+
+
+def test_a_window_whose_own_turns_are_past_retention_is_not_queued_on_any_run(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the plugin's newer turn is inside retention: the window has no turn
+    this import may write, so no run queues it and no run leaves it unmarked."""
+    path = _claude_fixture(tmp_path)
+    _append_turns(path, *_LATER)
+    server.stored = {"claude-code": ["later-0", "later-1"]}
+    server.retention_cutoff = "2026-10-03T07:00:00Z"
+    for _ in range(2):
+        assert _run(monkeypatch, "--yes") == 0
+        assert server.extracts == []
+        assert "ingest-cli" not in server.stored
+
+
+def test_a_window_whose_queueing_failed_is_queued_by_the_next_run(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mark is written only after the window is queued, also when the plugin
+    stored every turn but the closing one."""
+    _claude_fixture(tmp_path)
+    server.stored = {"claude-code": ["u-2"]}
+    server.fail_extract = True
+    assert _run(monkeypatch, "--yes") != 0
+    assert "ingest-cli" not in server.stored
+    server.fail_extract = False
     assert _run(monkeypatch, "--yes") == 0
-    assert server.extracts == []
+    assert len(server.extracts) == 1
+    assert server.metadata["a-1"] == {"import_window_end": "a-1"}
     assert _run(monkeypatch, "--yes") == 0
-    assert server.extracts == []
+    assert len(server.extracts) == 1
 
 
 def test_turns_older_than_another_agents_trimmed_batch_are_extracted_here(

@@ -10,6 +10,7 @@ import sys
 import urllib.error
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -531,9 +532,25 @@ def _post_op(
 _WINDOW_END = "import_window_end"
 
 
-def _read_thread(run: _LocalRun, thread_id: str, agent: str) -> tuple[int, list[dict[str, Any]]]:
-    """Every stored turn of `thread_id` under `agent` ("*" for all), newest first."""
+@dataclass
+class _ThreadState:
+    """What `conversation.get` says about one session's thread."""
+
+    held: set[str]  # msg_ids another agent stored
+    peer_count: int  # how many turns another agent stored
+    marked: str  # the window end this importer marked last, or ''
+    own: set[str]  # msg_ids this importer stored
+    # Turns before this are refused by `conversation.import`; None: no retention.
+    retention_cutoff: datetime | None
+
+
+def _read_thread(
+    run: _LocalRun, thread_id: str, agent: str
+) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
+    """Every stored turn of `thread_id` under `agent` ("*" for all), newest first,
+    and the first page's answer."""
     out: list[dict[str, Any]] = []
+    first: dict[str, Any] = {}
     page = 1000
     while True:
         code, resp = _post_op(
@@ -551,25 +568,33 @@ def _read_thread(run: _LocalRun, thread_id: str, agent: str) -> tuple[int, list[
             f"reading thread {thread_id}",
         )
         if code != 0:
-            return code, []
+            return code, [], {}
+        first = first or resp
         raw = resp.get("messages")
         got = [m for m in raw if isinstance(m, dict)] if isinstance(raw, list) else []
         out.extend(got)
         if len(got) < page:
-            return 0, out
+            return 0, out, first
 
 
-def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, set[str], int, str, set[str]]:
-    """`(exit code, msg_ids another agent stored, how many turns it stored, the
-    window end this importer marked last or '', msg_ids this importer stored)`."""
-    code, every = _read_thread(run, thread_id, "*")
+def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, _ThreadState | None]:
+    from server.cli._transcript_exports import parse_iso_ts
+
+    code, every, answer = _read_thread(run, thread_id, "*")
     if code != 0:
-        return code, set(), 0, "", set()
+        return code, None
+    if "retention_cutoff" not in answer:
+        print(
+            "ERROR: the server does not report its conversation retention; "
+            "upgrade it to import local sessions.",
+            file=sys.stderr,
+        )
+        return 4, None
     me = run.identity["agent"]
     peer = [m for m in every if str(m.get("agent") or "") not in ("", me)]
-    code, own = _read_thread(run, thread_id, me)
+    code, own, _ = _read_thread(run, thread_id, me)
     if code != 0:
-        return code, set(), 0, "", set()
+        return code, None
     marked = next(
         (
             str(m["metadata"][_WINDOW_END])
@@ -579,12 +604,12 @@ def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, set[str], int, s
         ),
         "",
     )
-    return (
-        0,
-        {str(m.get("msg_id") or "") for m in peer},
-        len(peer),
-        marked,
-        {str(m.get("msg_id") or "") for m in own},
+    return 0, _ThreadState(
+        held={str(m.get("msg_id") or "") for m in peer},
+        peer_count=len(peer),
+        marked=marked,
+        own={str(m.get("msg_id") or "") for m in own},
+        retention_cutoff=parse_iso_ts(answer.get("retention_cutoff")),
     )
 
 
@@ -628,24 +653,28 @@ def _extracted_by_others(
     return code, covered
 
 
+# A turn this close to the retention cutoff counts as past it, so the cutoff
+# moving during a run cannot refuse a window's mark after the window was queued.
+_RETENTION_MARGIN = timedelta(hours=1)
+
+
 def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     """Import one session's turns and queue each extraction window once.
 
     Turns another agent stored (the plugin logs a session by the transcript's
     uuids) are not written again; when it stored turns under none of the local
     ids, it logged the session its own way and the session is left to it. The
-    turns go in windows the size the plugins send. Of a window's turns no agent
-    stored yet, the newest carries the mark naming the window's end, so a rerun
-    resumes after the newest mark: a window whose queueing failed is queued again,
-    a finished session queues nothing, and turns the session gained later go in
-    new windows. A turn is written only in the run that can mark its window: a
-    closing prompt with no reply yet, and a closing window too little to extract,
-    wait unwritten to be joined to later turns.
+    turns go in windows the size the plugins send. Once a window is queued, the
+    newest of its turns no agent stored yet is written carrying the mark naming
+    the window's end, so a rerun resumes after the newest mark: a window whose
+    queueing failed is queued again, a finished session queues nothing, and turns
+    the session gained later go in new windows. A turn is written only in the run
+    that can mark its window: a closing prompt with no reply yet, and a closing
+    window too little to extract, wait unwritten to be joined to later turns.
 
-    The carrier is written after the window is queued when a turn the server
-    stored in this run, at or before the carrier's time, shows the carrier is
-    inside retention. Otherwise it is written first, so a carrier past retention
-    is refused before anything is queued.
+    Turns past the retention cutoff `conversation.get` reports are neither written
+    nor extracted; a window with no other turn to write is left out whole, so no
+    run queues it.
     """
     from server.cli._local_sessions import extraction_windows, load_session, window_messages
     from server.cli._transcript_exports import redact_head
@@ -654,14 +683,14 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     if sess is None:
         return 0
     thread_id = file.session_id
-    code, held, peer_count, marked, own = _thread_state(run, thread_id)
-    if code != 0:
+    code, state = _thread_state(run, thread_id)
+    if code != 0 or state is None:
         return code
     ids = [t.msg_id for t in sess.turns]
-    if peer_count and (not held & set(ids) or set(ids) <= held):
+    if state.peer_count and (not state.held & set(ids) or set(ids) <= state.held):
         run.captured += 1
         return 0
-    pending = list(sess.turns[ids.index(marked) + 1 :] if marked in ids else sess.turns)
+    pending = list(sess.turns[ids.index(state.marked) + 1 :] if state.marked in ids else sess.turns)
     # A prompt still waiting for its reply waits, unwritten, to be extracted with it.
     replied = max((i for i, t in enumerate(pending) if t.role == "assistant"), default=-1)
     if any(t.role == "user" for t in pending[replied + 1 :]):
@@ -671,20 +700,19 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     code, covered = _extracted_by_others(run, thread_id, sess.turns)
     if code != 0:
         return code
+    cutoff = state.retention_cutoff
 
     def redact(text: str, n: int) -> str:
         return redact_head(text, n, token=run.token)
 
-    # Retention refuses a turn older than a cutoff: a refused turn bounds it from
-    # below and a freshly stored one from above.
-    expired_until: datetime | None = None
-    kept_since: datetime | None = None
+    def past_retention(t: ExportTurn) -> bool:
+        if t.msg_id in run.tally.refused:
+            return True
+        return cutoff is not None and t.ts is not None and t.ts < cutoff + _RETENTION_MARGIN
 
-    def write(turn: ExportTurn, metadata: dict[str, Any] | None = None) -> int:
-        nonlocal expired_until, kept_since
-        before = run.tally.written
-        code = _import_turns(
-            [turn],
+    def write(turns: Sequence[ExportTurn], metadata: dict[str, Any] | None = None) -> int:
+        return _import_turns(
+            turns,
             base=run.base,
             headers=run.headers,
             identity=run.identity,
@@ -694,49 +722,33 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
             metadata=metadata,
             clip=False,
         )
-        if code == 0 and turn.ts is not None:
-            if turn.msg_id in run.tally.refused:
-                expired_until = max(turn.ts, expired_until or turn.ts)
-            elif run.tally.written > before:
-                kept_since = min(turn.ts, kept_since or turn.ts)
-        return code
-
-    def past_retention(t: ExportTurn) -> bool:
-        if t.msg_id in run.tally.refused:
-            return True
-        return expired_until is not None and t.ts is not None and t.ts <= expired_until
 
     written_before = run.tally.written
     windows = extraction_windows(pending, redact)
     for n, window in enumerate(windows, 1):
-        fresh = [t for t in window if t.msg_id not in held and t.msg_id not in own]
+        fresh = [
+            t
+            for t in window
+            if t.msg_id not in state.held and t.msg_id not in state.own and not past_retention(t)
+        ]
         if not fresh:
-            continue  # another agent logged this window, or this importer did
+            continue  # stored already, or past retention
         if n == len(windows) and not window_messages(window, redact):
             break  # too little yet: it waits, unwritten, for the turns that follow
-        mark = {_WINDOW_END: window[-1].msg_id}
         *head, last = fresh
-        for t in head:
-            code = write(t)
-            if code != 0 or run.tally.logging_disabled:
-                return code
-        inside = last.ts is not None and kept_since is not None and last.ts >= kept_since
-        if not inside:
-            code = write(last, mark)
-            if code != 0 or run.tally.logging_disabled:
-                return code
-        # Turns past retention, and turns another agent's batch sent, are not
-        # extracted here.
+        code = write(head)
+        if code != 0 or run.tally.logging_disabled:
+            return code
+        # Turns another agent's batch sent are not extracted here.
         todo = [t for t in window if not past_retention(t) and t.msg_id not in covered]
         msgs = window_messages(todo, redact)
         if msgs:
             code = _queue_window(run, file, msgs)
             if code != 0:
-                return code  # an unwritten carrier leaves the window unmarked: a rerun queues it
-        if inside:
-            code = write(last, mark)
-            if code != 0 or run.tally.logging_disabled:
-                return code
+                return code  # the window's mark stays unwritten: a rerun queues it
+        code = write([last], {_WINDOW_END: window[-1].msg_id})
+        if code != 0 or run.tally.logging_disabled:
+            return code
     if run.tally.written > written_before:
         run.sessions_written += 1
     return 0

@@ -9984,6 +9984,7 @@ class ConversationGetBody(TypedDict, total=False):
 class ConversationGetOutput(TypedDict, total=False):
     found: Required[bool]
     thread_id: Required[str]
+    retention_cutoff: NotRequired[Optional[str]]
     title: NotRequired[str]
     metadata: NotRequired[dict[str, Any]]
     run_id: NotRequired[str]

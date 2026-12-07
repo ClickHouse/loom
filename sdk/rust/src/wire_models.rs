@@ -19133,6 +19133,8 @@ pub struct ConversationEntry {
 pub struct ConversationGetOutput {
     pub found: bool,
     pub thread_id: String,
+    #[serde(default = "default_conversation_get_output_retention_cutoff")]
+    pub retention_cutoff: Option<String>,
     #[serde(default = "default_conversation_get_output_title")]
     pub title: String,
     #[serde(default = "default_conversation_get_output_metadata")]
@@ -72010,6 +72012,9 @@ fn default_conversation_compact_output_tokens_out() -> Integer {
 }
 fn default_conversation_compact_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_conversation_get_output_retention_cutoff() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_conversation_get_output_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")

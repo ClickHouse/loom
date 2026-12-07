@@ -301,6 +301,10 @@ class ConversationGetOutput(BaseModel):
     found: bool
     # Echo of the input `thread_id`.
     thread_id: str
+    # Turns older than this (UTC) are past the namespace's conversation retention:
+    # `conversation.import` refuses them and the TTL deletes them. None when no
+    # retention applies.
+    retention_cutoff: datetime | None = None
     # Title from `conversation.create` or `update`; empty when none was set.
     title: str = ""
     # Thread metadata JSON; `{}` when none was set, apart from the titler's

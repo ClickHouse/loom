@@ -124,6 +124,7 @@ Fetch one thread by id: thread metadata + optional messages.
 | --- | --- | --- |
 | `found` | `bool` | False when the thread has neither a thread row nor any live message. |
 | `thread_id` | `str` | Echo of the input `thread_id`. |
+| `retention_cutoff` | `datetime \| None` | Turns older than this (UTC) are past the namespace's conversation retention: `conversation.import` refuses them and the TTL deletes them. |
 | `title` | `str` | Title from `conversation.create` or `update`; empty when none was set. |
 | `metadata` | `dict[str, Any]` | Thread metadata JSON; `{}` when none was set, apart from the titler's `title_refused` mark. |
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |

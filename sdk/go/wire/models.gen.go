@@ -3418,22 +3418,23 @@ type ConversationGetInput struct {
 
 // ConversationGetOutput is the response from conversation.get.
 type ConversationGetOutput struct {
-	IgnoredArgs *[]string                   `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string          `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                       `json:"mirrored,omitempty"`
-	Degraded    *[]string                   `json:"degraded,omitempty"`
-	Found       bool                        `json:"found"`
-	ThreadID    string                      `json:"thread_id"`
-	Title       *string                     `json:"title,omitempty"`
-	Metadata    *map[string]json.RawMessage `json:"metadata,omitempty"`
-	RunID       *string                     `json:"run_id,omitempty"`
-	UserID      *string                     `json:"user_id,omitempty"`
-	Agent       *string                     `json:"agent,omitempty"`
-	CreatedAt   Optional[string]            `json:"created_at,omitempty"`
-	UpdatedAt   Optional[string]            `json:"updated_at,omitempty"`
-	MsgCount    *int64                      `json:"msg_count,omitempty"`
-	Messages    *[]ConversationEntry        `json:"messages,omitempty"`
-	NextCursor  Optional[string]            `json:"next_cursor,omitempty"`
+	IgnoredArgs     *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                       `json:"mirrored,omitempty"`
+	Degraded        *[]string                   `json:"degraded,omitempty"`
+	Found           bool                        `json:"found"`
+	ThreadID        string                      `json:"thread_id"`
+	RetentionCutoff Optional[string]            `json:"retention_cutoff,omitempty"`
+	Title           *string                     `json:"title,omitempty"`
+	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
+	RunID           *string                     `json:"run_id,omitempty"`
+	UserID          *string                     `json:"user_id,omitempty"`
+	Agent           *string                     `json:"agent,omitempty"`
+	CreatedAt       Optional[string]            `json:"created_at,omitempty"`
+	UpdatedAt       Optional[string]            `json:"updated_at,omitempty"`
+	MsgCount        *int64                      `json:"msg_count,omitempty"`
+	Messages        *[]ConversationEntry        `json:"messages,omitempty"`
+	NextCursor      Optional[string]            `json:"next_cursor,omitempty"`
 }
 
 // ConversationHit is a model used by Loom operations.
