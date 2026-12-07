@@ -619,9 +619,9 @@ One report, with the problem, the suggested correction and the evidence, when yo
 
 ## `knowledge.reports.list`
 
-The namespace's report queue for maintainers, newest change first.
+The namespace's report queue, newest change first: every report for an admin, the reports you filed for anyone else.
 
-`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `admin` · write · not listed under the MCP `all` toolset
+`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `viewer` · write · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -633,11 +633,14 @@ The namespace's report queue for maintainers, newest change first.
 | `target_key` | `str` | `''` |  |
 | `assignee` | `str` | `''` |  |
 | `reporter` | `str` | `''` |  |
+| `assigned_to_me` | `bool` | `False` | Only reports whose assignee is the person behind your token; not accepted beside `assignee`. |
+| `filed_by_me` | `bool` | `False` | Only reports the person behind your token filed; not accepted beside `reporter`. |
 | `limit` | `int` | `50` |  |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `reports` | `list[KnowledgeReport]` |  |
+| `truncated` | `bool` | True when more reports match than `limit`; narrow the filters to see the rest. |
 
 ## `knowledge.reports.submit`
 

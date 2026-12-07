@@ -6081,6 +6081,10 @@ type KnowledgeReportDetail struct {
 	Reason              *string   `json:"reason,omitempty"`
 	ResolutionRevision  *string   `json:"resolution_revision,omitempty"`
 	TargetReadable      *bool     `json:"target_readable,omitempty"`
+	FiledByMe           *bool     `json:"filed_by_me,omitempty"`
+	TargetAgent         *string   `json:"target_agent,omitempty"`
+	TargetUserID        *string   `json:"target_user_id,omitempty"`
+	TargetSessionID     *string   `json:"target_session_id,omitempty"`
 }
 
 // KnowledgeReportsEvidenceInput is the request to knowledge.reports.evidence.
@@ -6121,15 +6125,17 @@ type KnowledgeReportsGetOutput struct {
 
 // KnowledgeReportsListInput is the request to knowledge.reports.list.
 type KnowledgeReportsListInput struct {
-	Org        string    `json:"org"`
-	Namespace  string    `json:"namespace"`
-	States     *[]string `json:"states,omitempty"`
-	Kinds      *[]string `json:"kinds,omitempty"`
-	TargetKind *string   `json:"target_kind,omitempty"`
-	TargetKey  *string   `json:"target_key,omitempty"`
-	Assignee   *string   `json:"assignee,omitempty"`
-	Reporter   *string   `json:"reporter,omitempty"`
-	Limit      *int64    `json:"limit,omitempty"`
+	Org          string    `json:"org"`
+	Namespace    string    `json:"namespace"`
+	States       *[]string `json:"states,omitempty"`
+	Kinds        *[]string `json:"kinds,omitempty"`
+	TargetKind   *string   `json:"target_kind,omitempty"`
+	TargetKey    *string   `json:"target_key,omitempty"`
+	Assignee     *string   `json:"assignee,omitempty"`
+	Reporter     *string   `json:"reporter,omitempty"`
+	AssignedToMe *bool     `json:"assigned_to_me,omitempty"`
+	FiledByMe    *bool     `json:"filed_by_me,omitempty"`
+	Limit        *int64    `json:"limit,omitempty"`
 }
 
 // KnowledgeReportsListOutput is the response from knowledge.reports.list.
@@ -6139,6 +6145,7 @@ type KnowledgeReportsListOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Reports     *[]KnowledgeReport `json:"reports,omitempty"`
+	Truncated   *bool              `json:"truncated,omitempty"`
 }
 
 // KnowledgeReportsSubmitInput is the request to knowledge.reports.submit.

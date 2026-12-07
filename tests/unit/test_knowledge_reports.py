@@ -137,6 +137,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return subject
 
     monkeypatch.setattr(reports_app, "folded_person", same)
+
+    async def no_grant(org: str, namespace: str, subject: str) -> None:
+        """The namespace holds no grant row, so a token's claim decides its role: with no
+        ClickHouse the read would fail and leave every role below admin undecided."""
+
+    monkeypatch.setattr("server.auth.authz.grant_role_for", no_grant)
     _erasures(monkeypatch, [])
     return s
 
