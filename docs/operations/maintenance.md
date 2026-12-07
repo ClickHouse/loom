@@ -106,8 +106,8 @@ docker exec loom-server loom drops --namespace NS [--org ORG] [--hours 24]
 prints the counts by `stage` and `reason` for the window, with the last time each pair
 was seen; `SELECT * FROM loom.memory_drops WHERE namespace = '…' ORDER BY ts DESC`
 shows the items (`item` holds a key or field name, never used as a metric label).
-Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `write`,
-`entity.extract`, `consolidate.merge`, `records.field`, `chunk.split` and
+Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
+`write`, `entity.extract`, `consolidate.merge`, `records.field`, `chunk.split` and
 `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
