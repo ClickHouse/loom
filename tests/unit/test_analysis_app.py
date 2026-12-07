@@ -1179,7 +1179,7 @@ _REFUSED_READ = "Code: 497. DB::Exception: Not enough privileges"
             (
                 "ClickHouse refused loom_analyst's login: the user does not exist, or its "
                 "password is not the one in loom.analysis_secrets, which a write never changes "
-                "(`DROP USER loom_analyst`, and the next write creates it)",
+                "(`DROP USER IF EXISTS loom_analyst`, and the next write creates it)",
                 True,
                 _REFUSED_LOGIN,
             ),
@@ -1208,6 +1208,27 @@ def test_the_canary_names_why_it_did_not_read(
 
     monkeypatch.setattr(app.store, "run_statement", run)
     assert asyncio.run(app._probe()) == expected
+
+
+@pytest.mark.parametrize("reads", [True, False])
+def test_reprobe_moves_to_a_new_key_only_once_its_canary_reads(
+    monkeypatch: pytest.MonkeyPatch, ready: None, reads: bool
+) -> None:
+    new = (bytes(range(1, 33)), "pw2")
+
+    async def canary(secrets_: tuple[bytes, str]) -> tuple[str, str]:
+        assert secrets_ == new, "only the stored pair that differs is tried"
+        return (
+            ("", "") if reads else ("the analyst's policies do not accept this replica's key", "")
+        )
+
+    monkeypatch.setattr(app.store, "sealed_secrets", _returns("sealed"))
+    monkeypatch.setattr(app, "_opened", lambda _: new)
+    monkeypatch.setattr(app, "_canary_refusal", canary)
+    monkeypatch.setattr(app, "_probe", _returns(("", False, "")))
+    monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
+    asyncio.run(app.reprobe())
+    assert app._loaded == (new if reads else SECRETS)
 
 
 def test_guarded_apply_refuses_a_new_key_beside_a_live_analyst_user(
