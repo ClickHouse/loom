@@ -1996,7 +1996,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      check this rule: `tests/integration/test_embedding_worker.py` checks that N's scan
      embeds a head older than the grace and leaves a younger one alone.
 
-116. **A search ordered by date** (`order` on `knowledge.search`; no migration): N
+116. **Row links at a row's current value** (`loom.entity_triple_rows`; no migration):
+     N links a triple a revision carries and a triple a follow keeps for its winner to
+     the row that holds it, at the row's current value. N-1 writes neither: a row it
+     revises, or a winner it follows to, holds such a triple only through the link at
+     the value it was revised from or through its text, which is how both builds judge
+     it, so both leave the same triples open. A link to a facet edge follows rule 3:
+     N's reads that decide a close leave out a triple stored only as a facet, and N
+     writes no such link, because N-1 reads one as the link of a stated triple and
+     would close the edge at the row's next revision. Only N+1 links a facet edge to
+     the rows that name it. After a rollback the links N wrote stay, and N-1 reads
+     them as it reads its own. `tests/integration/test_graph_links_at_current_value.py`
+     checks the links N writes and that N closes no facet edge a row is linked to; the
+     mixed-version gate does not check this rule.
+
+117. **A search ordered by date** (`order` on `knowledge.search`; no migration): N
      answers `order: "recent"` with the documents that hold a word of the query, newest
      first, one hit per document, unscored, and refuses it with 422 in a mode with a
      vector leg, with a reranker or `narrow_spans`, or without a word to match. N-1 does
@@ -2026,7 +2040,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   as soon as every process has acknowledged the column (rule 2);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
-  `ignored_args` by one that does not, and neither refuses it (rule 116);
+  `ignored_args` by one that does not, and neither refuses it (rule 117);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

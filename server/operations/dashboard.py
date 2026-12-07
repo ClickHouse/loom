@@ -259,17 +259,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the reporter, an agent or client, adds evidence to its own report when a "
             "maintainer asks for it"
         ),
-        "knowledge.reports.get": (
-            "maintainers read a report through the API and SDKs; no dashboard page calls it "
-            "until the report queue page"
-        ),
-        "knowledge.reports.list": (
-            "maintainers read the queue through the API and SDKs; no dashboard page calls it "
-            "until the report queue page"
-        ),
         "knowledge.reports.update": (
-            "maintainers act on a report through the API and SDKs; no dashboard page calls it "
-            "until the report queue page"
+            "the Reports tab reads a report; a maintainer acts on one through the API, the "
+            "SDKs and the command line"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"

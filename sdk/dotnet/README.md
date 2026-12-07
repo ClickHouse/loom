@@ -31,6 +31,35 @@ Each method takes an optional dictionary of the op's other input fields (`tags`,
 [the operations reference](../../docs/reference/operations/memory.md) names them, and a
 `CancellationToken`. Each result keeps the whole response as `Raw`.
 
+## Runs
+
+`loom.WithRun(runId)` returns a client that sends the `X-Loom-Run-Id` header on every call it
+makes, so Loom lists what the run read. The header adds nothing to a call's body and filters no
+read. The returned client shares the original's `HttpClient` and settings and does not own the
+`HttpClient`: disposing it closes nothing, and it sends until that `HttpClient` is disposed. The
+original stays unlabelled.
+
+The client has no run methods: the application opens the run with `POST /v1/run.begin`, which
+answers the `run_id`, and closes it with `POST /v1/run.complete`
+([run operations](../../docs/reference/operations/run.md)).
+
+```csharp
+using System.Net.Http.Json;
+using System.Text.Json;
+
+using var http = new HttpClient { BaseAddress = new Uri("http://localhost:7777") };
+var begun = await http.PostAsJsonAsync("/v1/run.begin", new { org = "dev", @namespace = "local", agent = "dotnet-demo", goal = "book a flight" });
+var runId = (await begun.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("run_id").GetString();
+
+using var labelled = loom.WithRun(runId);
+await labelled.SearchAsync("which seat should I book?", 5); // listed under the run
+
+await http.PostAsJsonAsync("/v1/run.complete", new { org = "dev", @namespace = "local", run_id = runId, status = "completed" });
+```
+
+The id is trimmed with `Trim()`. An id that is then empty, or that holds a character outside
+printable ASCII, sends no header: the calls run unlabelled, and none fails because of the label.
+
 ## Errors
 
 A non-2xx answer throws `LoomException`. Match on `Code` (`NOT_FOUND`, `RATE_LIMITED`, …), not

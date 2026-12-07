@@ -113,6 +113,34 @@ cd sdk/go
 go run ./examples/runbook
 ```
 
+## Label calls with a run
+
+`client.WithRun(runID)` returns a client that sends the `X-Loom-Run-Id` header
+on every call it makes, each attempt of a retried call included, so Loom lists
+what the run read. The header adds nothing to a request body and filters no
+read. The returned client shares the original's HTTP client, settings, and
+pacing state; the original stays unlabelled.
+
+```go
+run, err := client.Run.Begin(ctx, "triage issue 1234")
+if err != nil {
+	log.Fatal(err)
+}
+labelled := client.WithRun(run.RunID)
+hits, err := labelled.Search(ctx, "deploy window", nil)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(len(hits.Results))
+if _, err := labelled.Run.Complete(ctx, loom.RunCompleteInput{RunID: run.RunID, Status: "completed"}); err != nil {
+	log.Fatal(err)
+}
+```
+
+The id is trimmed with `strings.TrimSpace`. An id that is then empty, or that
+contains a character outside printable ASCII, sends no header: the calls run
+unlabelled, and none fails because of the label.
+
 ## Tests
 
 ```bash
