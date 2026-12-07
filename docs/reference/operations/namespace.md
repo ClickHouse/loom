@@ -224,7 +224,7 @@ What one namespace holds and who appears in it, with what was not counted.
 
 ## `namespace.join`
 
-Self-join a namespace or ask its admins for a role: viewer on an open, unrestricted namespace is granted at once, and a join for more than the caller holds waits for an admin's grants.approve.
+Self-join a namespace or ask its admins for a role: viewer on an open namespace whose directory row is not restricted is granted at once, and a join for more than the caller holds waits for an…
 
 `POST /v1/namespace.join` · MCP `loom_namespace_join` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -232,7 +232,7 @@ Self-join a namespace or ask its admins for a role: viewer on an open, unrestric
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for: viewer on an open, unrestricted namespace is active at once, and a join for more than the caller holds waits for an admin's grants.approve. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for: viewer on an open namespace whose directory row is not restricted is active at once, and a join for more than the caller holds waits for an admin's grants.approve. |
 | `subject` | `str \| None` | `None` | Dev-mode override; ignored when a JWT is present. |
 
 | Output field | Type | Meaning |

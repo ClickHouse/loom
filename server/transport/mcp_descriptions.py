@@ -362,12 +362,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.join": (
         "Self-join a namespace or ask its admins for a role: viewer on an "
-        "open, unrestricted namespace is granted at once, and a join for "
-        "more than the caller holds waits for an admin's grants.approve. A "
-        "closed namespace, a restricted one where the caller has no grant or "
-        "request (unless a repository whose rule resolves to approval), a "
-        "collection and a repository writer join are refused; to a closed or "
-        "restricted namespace an admin adds the user via grants.create."
+        "open namespace whose directory row is not restricted is granted at "
+        "once, and a join for more than the caller holds waits for an admin's "
+        "grants.approve. A closed namespace, one whose row is restricted where "
+        "the caller has no grant or request (unless a repository whose rule "
+        "resolves to approval), a collection and a repository writer join are "
+        "refused; to a closed or restricted namespace an admin adds the user "
+        "via grants.create."
     ),
     "namespace.leave": (
         "Drop the caller's grant on a namespace. Call when the user "

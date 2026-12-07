@@ -816,9 +816,8 @@ async def handle_namespace_browse(
     listed (its existence is part of what is kept), except a restricted repository whose
     rule resolves to approval, which a person may find and ask for. Each row carries the
     resolved join policy and the caller's standing on it, so a client can render Join /
-    Request / Pending without a second call.
-    Member counts come from a LEFT JOIN against `namespace_grants FINAL`, so an empty
-    namespace shows `0` rather than omitting the row.
+    Request / Pending without a second call. Member counts come from a LEFT JOIN against
+    `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
     """
     where = [
         "n.org = {org:String}",

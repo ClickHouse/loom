@@ -3,7 +3,7 @@ read-only and joined, not inherited."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -444,8 +444,25 @@ async def test_the_request_kept_beside_an_open_viewer_join_waits_for_the_admins(
         return None
 
     monkeypatch.setattr(ns, "tell_admins", _no_mail)
+    before = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     out = await ns.handle_namespace_join(_join("viewer"))
     assert (out.role, out.status, out.requested_role) == ("viewer", "active", "writer")
+    (stored,) = await ch.query_all(
+        "SELECT * FROM loom.namespace_grants FINAL WHERE subject = 'alice'"
+    )
+    granted_at, version = stored.pop("granted_at"), stored.pop("version")
+    assert stored == {
+        "org": "clickhouse",
+        "namespace": "code-clickhouse",
+        "subject": "alice",
+        "role": "viewer",
+        "granted_by": "alice",
+        "revoked_at": None,
+        "status": "active",
+        "pending_role": "writer",
+        "pending_since": datetime(2026, 1, 2, 3, 4, 5),
+    }
+    assert granted_at >= before and version > 1
     (row,) = await grants_repo.pending_for_admins("clickhouse", ["ann"], ch=ch)  # type: ignore[arg-type]
     assert (row.subject, row.role, row.status, row.pending_role) == (
         "alice",
