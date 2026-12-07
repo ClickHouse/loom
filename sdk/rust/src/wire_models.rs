@@ -5848,6 +5848,12 @@ pub struct OpCapability {
     pub mcp_tier: OpCapabilityMcpTier,
     pub required_role: String,
     pub budget_p99_ms: Integer,
+    #[serde(default = "default_op_capability_shape_budgets_p99_ms")]
+    pub shape_budgets_p99_ms: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_op_capability_held_budget_ms")]
+    pub held_budget_ms: Integer,
+    #[serde(default = "default_op_capability_held_shape_budgets_ms")]
+    pub held_shape_budgets_ms: std::collections::HashMap<String, Integer>,
     pub idempotent: bool,
     pub audit: bool,
     #[serde(default = "default_op_capability_request_fields")]
@@ -69788,6 +69794,15 @@ fn default_ops_capabilities_output_build_commit() -> String {
 }
 fn default_ops_capabilities_output_schema_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_op_capability_shape_budgets_p99_ms() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_op_capability_held_budget_ms() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_op_capability_held_shape_budgets_ms() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_op_capability_request_fields() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
