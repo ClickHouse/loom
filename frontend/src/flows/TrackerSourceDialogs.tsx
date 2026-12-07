@@ -604,7 +604,7 @@ function Stepper({
               onClick={() => onStep(s.id)}
               aria-current={state === "current" ? "step" : undefined}
               disabled={state === "current" || !canGo(s.id)}
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 min-h-8 border ${state === "current" ? "border-accent bg-accent-soft text-text font-medium" : state === "done" ? "border-border text-text" : "border-border text-text-muted"} disabled:cursor-default`}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 min-h-8 border ${state === "current" ? "border-accent bg-surface-2 text-text font-medium" : state === "done" ? "border-border text-text" : "border-border text-text-muted"} disabled:cursor-default`}
             >
               {state === "done" ? (
                 <Icon name="check-in-circle" size="xs" color={SUCCESS} aria-hidden="true" />

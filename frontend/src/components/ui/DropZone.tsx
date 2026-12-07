@@ -41,7 +41,7 @@ export function DropZone({
         setOver(false);
         if (!busy) onDrop(e);
       }}
-      className={`rounded-md border border-dashed ${over ? "border-accent bg-accent-soft" : "border-border-strong"} ${className}`}
+      className={`rounded-md border border-dashed ${over ? "border-accent bg-surface-2" : "border-border-strong"} ${className}`}
     >
       {children}
     </div>

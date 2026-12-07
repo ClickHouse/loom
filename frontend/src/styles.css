@@ -103,12 +103,11 @@
      inverse scale to `--canvas-scale` and `.graph-svg text` multiplies. */
   --canvas-label-min: 12px;
 
-  /* Surfaces — as Loom's docs pages draw them (`docs/theme.css`), after the ClickHouse
-     site's near-black page: the page is Click UI's background darkened with black,
-     so panes, cards and dialogs on Click UI's own background stand off it; the
-     muted background for hover, selected and header rows, the stroke colour for
+  /* Surfaces — the ClickHouse site's, from Click UI's dark palette: the page is its
+     neutral 900, so panes, cards and dialogs on Click UI's own background stand off it;
+     the muted background for hover, selected and header rows, the stroke colour for
      the deepest fill (skeletons, tracks). */
-  --color-bg: color-mix(in srgb, var(--global-color-background-default) 68%, black);
+  --color-bg: var(--palette-neutral-900);
   --color-surface: var(--global-color-background-default);
   --color-surface-2: var(--global-color-background-muted);
   --color-surface-3: var(--global-color-stroke-default);
@@ -132,10 +131,10 @@
 
   /* Accent — the primary button's background and text. */
   --color-accent: var(--click-button-basic-color-primary-background-default);
-  --color-accent-soft: color-mix(in srgb, var(--click-button-basic-color-primary-background-default) 5%, transparent);
   --color-on-accent: var(--click-button-basic-color-primary-text-default);
-  /* Translucent, so it tints the rail on the page and the phone's More sheet on its dialog alike. */
-  --color-nav-selected: color-mix(in srgb, var(--color-accent) 9%, transparent);
+  /* Click UI's sidebar row when active: translucent, so it lifts the rail's row on the page
+     and the phone's More sheet's tile on its dialog alike. */
+  --color-nav-selected: var(--click-sidebar-main-navigation-item-color-background-active);
 
   /* Semantic — Click UI's opaque badge text colours, which read as text on the
      page and tint as `bg-x/15`. Info is the solid info badge colour. */
@@ -238,12 +237,13 @@ body {
     height: 100dvh;
   }
 
-  /* The header, the rail's brand cell and the phone's bottom bar take the docs pages' header
-     colour; the rail has no fill and shows the page, set off by its stroke. */
+  /* The header, the rail's brand cell and the phone's bottom bar take the ClickHouse site's
+     header colour, Click UI's neutral 800; the rail has no fill and shows the page, set off
+     by its stroke. */
   .workspace-rail-brand,
   .workspace-header,
   .workspace-mobile-nav {
-    background: color-mix(in srgb, var(--global-color-background-default) 79%, black);
+    background: var(--palette-neutral-800);
   }
 
   .workspace-rail-brand {
@@ -252,10 +252,6 @@ body {
 
   .workspace-brand-mark {
     flex: none;
-    padding: 2px;
-    border: 1px solid color-mix(in srgb, var(--color-accent) 25%, var(--color-border));
-    border-radius: var(--radius-md);
-    background: var(--color-accent-soft);
     color: var(--color-accent);
   }
 
@@ -326,7 +322,8 @@ body {
     min-height: 100dvh;
     place-items: center;
     padding: var(--spaces-8) var(--spaces-4);
-    background: radial-gradient(ellipse at top, var(--color-accent-soft), transparent 45%), var(--color-bg);
+    /* The ClickHouse site's page, in Click UI's neutrals. */
+    background: linear-gradient(275deg, var(--palette-neutral-725), var(--palette-neutral-900));
   }
 
   .gate-shell h1 {
@@ -1286,7 +1283,7 @@ textarea[aria-invalid="true"]:focus-visible {
   .tq-constraint {
     border-left: 3px solid var(--color-warn);
     padding: 6px 10px;
-    background: color-mix(in srgb, var(--color-warn) 6%, transparent);
+    background: var(--click-alert-color-background-warning);
     border-radius: 0 var(--radius-md) var(--radius-md) 0;
     color: var(--color-text-muted);
     white-space: pre-wrap;

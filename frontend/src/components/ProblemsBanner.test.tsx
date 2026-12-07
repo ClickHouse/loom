@@ -70,6 +70,18 @@ describe("ProblemsBanner", () => {
     expect(screen.getByRole("listitem").getAttribute("data-severity")).toBe("error");
   });
 
+  it("folds a warning's problems under its headline, and opens a degraded deployment's", async () => {
+    const one = [{ code: "fake_llm", severity: "warn", message: "The LLM is fake.", fix: "Set it." }];
+    vi.stubGlobal("fetch", health({ status: "ok", problems: one }));
+    const { container, unmount } = await act(async () => render(<ProblemsBanner />));
+    expect(container.querySelector("details")?.open).toBe(false);
+    unmount();
+    invalidateShared();
+    vi.stubGlobal("fetch", health({ status: "degraded", problems: one }));
+    const again = await act(async () => render(<ProblemsBanner />));
+    expect(again.container.querySelector("details")?.open).toBe(true);
+  });
+
   it("renders nothing when the server reports no problems", async () => {
     vi.stubGlobal("fetch", health({ status: "ok", problems: [] }));
     await act(async () => {

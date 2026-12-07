@@ -50,7 +50,9 @@ function visibleProblems(all: HealthProblem[]): HealthProblem[] {
 /**
  * ProblemsBanner — the `problems` list `/v1/health` carries, rendered on every view: one
  * line per warn/error problem, each with the fix sentence the server attached (an env var
- * or a command). Dismissible for the browser session.
+ * or a command). Warnings fold into the headline, which opens them, so the warning colour
+ * marks every page without filling its top; a degraded deployment's open at once.
+ * Dismissible for the browser session.
  */
 export function ProblemsBanner() {
   const [reported, setReported] = useState<HealthProblem[] | null>(null);
@@ -99,11 +101,13 @@ export function ProblemsBanner() {
         state={degraded ? "danger" : "warning"}
         size="medium"
         text={
-          <div className="pr-8">
-            <strong>
-              {degraded ? "Loom is degraded" : "Loom is running with warnings"} — {problems.length}{" "}
-              {problems.length === 1 ? "problem" : "problems"}.
-            </strong>
+          <details className="pr-8" open={degraded}>
+            <summary className="cursor-pointer">
+              <strong>
+                {degraded ? "Loom is degraded" : "Loom is running with warnings"} — {problems.length}{" "}
+                {problems.length === 1 ? "problem" : "problems"}.
+              </strong>
+            </summary>
             <ul className="mt-1.5 space-y-1.5">
               {problems.map((p) => (
                 <li key={p.code} className="text-xs" data-severity={p.severity}>
@@ -118,7 +122,7 @@ export function ProblemsBanner() {
                 </li>
               ))}
             </ul>
-          </div>
+          </details>
         }
       />
       <IconButton
