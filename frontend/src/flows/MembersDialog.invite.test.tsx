@@ -233,7 +233,7 @@ describe("MembersDialog invites a person", () => {
     await waitFor(() =>
       expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "code-api" }, "sa:triage", "viewer"),
     );
-    expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toMatch(/ as reader$/);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Added Triage bot as reader", "ok"));
   });
 
   it("grants a service account through grants.create, as typed", async () => {

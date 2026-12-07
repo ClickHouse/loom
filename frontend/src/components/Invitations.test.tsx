@@ -4,9 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cancelInvite, isPersonSpelling, listInvites } from "../api/invites";
 import { ApiError } from "../lib/errors";
 import { repoRoleWord } from "../lib/namespace";
-
-// A memory namespace names its roles as they are.
-const same = (role: string) => role;
 import { InviteLinks, OpenInvitations } from "./Invitations";
 import { toast } from "./Toast";
 
@@ -16,6 +13,9 @@ vi.mock("../api/invites", async (importOriginal) => {
 });
 vi.mock("./Toast", () => ({ toast: vi.fn(), toastError: vi.fn() }));
 afterEach(() => cleanup());
+
+// A memory namespace names its roles as they are.
+const same = (role: string) => role;
 
 const sent = {
   outcome: "invited" as const,
