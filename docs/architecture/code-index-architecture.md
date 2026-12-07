@@ -1066,25 +1066,23 @@ up reach for a changed class or module-level chunk (see Cost).
     then skipped under a request budget, cut at the deadline or fails open;
   - every question under `flat`, `default` or `structural`, where the name of a file
     skips the prior and a kind word boosts its kind wherever the question holds it.
-- **Cost.** A changed class skeleton or module-level chunk of a file that holds
-  function chunks, when it scores among the first 25 units, is served after the
-  functions among them, unless a definition place holds it. It can leave the first
-  page for a later one, which the `cursor` of a continuation serves up to the 100th
-  unit, or leave those 100 units. A unit that keeps the table's order and scored
-  between the best moved unit and the lowest of those functions is served ahead of
-  the moved units it scored below: a config or document window can pass a class
-  skeleton that outscored it. The definition places hold at most three chunks: the
-  frames of a pasted traceback first, then the names spelled as code outside it that
-  have a definition, those written with their owner and then the first other one. A
-  module-level chunk has no name to spell. A class, a struct or a Java record that a
-  `report` with a pasted block writes without an owner has no definition place (above),
-  so a changed skeleton of one is served after the functions among the first 25 units,
-  or where the table scores it in a file that keeps the table's order (a FlatBuffers
-  table).
-  Another table serves either unit where the fusion scored it. Through MCP, whose
-  compact tool schema omits `kind_prior`, a deployment set to `functions_first` serves
-  it at that place for a shorter question; the `cursor` of a continuation reaches it at
-  its moved place on a later page.
+- **Cost.** A changed class skeleton or module-level chunk of a file that holds function
+  chunks, when it scores among the first 25 units, is served after the functions among
+  them, unless a definition place holds it. It can leave the first page for a later one,
+  which the `cursor` of a continuation serves up to the 100th unit, or leave those 100
+  units. A unit that keeps the table's order and scored between the best moved unit and
+  the lowest of those functions is served ahead of the moved units it scored below: a
+  config or document window can pass a class skeleton that outscored it. The definition
+  places hold at most three chunks: the frames of a pasted traceback first, then the
+  names spelled as code outside it that have a definition, those written with their
+  owner and then the first other one. A module-level chunk has no name to spell. A
+  class, a struct or a Java record that a `report` with a pasted block writes without an
+  owner has no definition place (above), so a changed skeleton of one is served after
+  the functions among the first 25 units, or where the table scores it in a file that
+  keeps the table's order (a FlatBuffers table). Another table serves either unit where
+  the fusion scored it. Through MCP, whose compact tool schema omits `kind_prior`, a
+  deployment set to `functions_first` serves it at that place for a shorter question;
+  the `cursor` of a continuation reaches it at its moved place on a later page.
 
 ### Symbol bodies
 

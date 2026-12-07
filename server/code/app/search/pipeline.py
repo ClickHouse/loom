@@ -142,7 +142,7 @@ async def search(
         st,
         query=query,
         report=as_sent,
-        long_report=_is_long(code_tokens(query)) and query_trim.pastes_block(report),
+        long_report=query_trim.pastes_block(report) and _is_long(code_tokens(query)),
         embedder=embedder,
         vec_embedder=vec_embedder,
         shortlist_n=shortlist_n,

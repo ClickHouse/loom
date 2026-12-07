@@ -47,7 +47,7 @@
     "prompt_pack": {
       "type": "string",
       "title": "Code pointers with a prompt",
-      "description": "`auto` (default): where the Loom this install talks to holds this checkout's own repository (the one at its `origin` remote) in its code index, the first 2,000 characters of each prompt are searched there and up to three pointers (paths and line ranges) are added to the request; anywhere else no prompt text is sent to the code index. `on`: each prompt is searched in whatever index Loom matches to the checkout, a fork's parent's or the configured `code_repo`'s too. `off`: never, as is any other value except `true`, `yes` and `1`, which read as `on` (LOOM_PROMPT_PACK does the same). /loom:loom-status says why pointers do or do not arrive. Run /loom:loom-setup after a change: the repository's instruction block follows this option and the index.",
+      "description": "`auto` (default): where the Loom this install talks to holds this checkout's own repository (the one at its `origin` remote) in its code index, each prompt is searched there by the first 2,000 characters of its search text and up to three pointers (paths and line ranges) are added to the request; anywhere else no prompt text is sent to the code index. `on`: each prompt is searched in whatever index Loom matches to the checkout, a fork's parent's or the configured `code_repo`'s too. `off`: never, as is any other value except `true`, `yes` and `1`, which read as `on` (LOOM_PROMPT_PACK does the same). /loom:loom-status says why pointers do or do not arrive. Run /loom:loom-setup after a change: the repository's instruction block follows this option and the index.",
       "default": "auto"
     },
     "prompt_recall": {
