@@ -156,7 +156,7 @@ of them: when rank alone leaves it out, it takes the place and the `rank_score` 
 key's lowest-ranked kept row, so a key whose value changed across sessions keeps a place
 for the latest value the search retrieved. The steps after the cap that drop rows keep a
 row placed this way: it is served beside a row with the same text, from a session at its
-`diversify` cap, and past `summary_cap` and the block's token budget. The cap runs before
+`diversify` cap, and past `summary_cap`. The cap runs before
 the `top_k` cut, so a
 place past `top_k` is on a later page and not in the window. Newest is the latest
 `valid_at`, else the event date, else `created_at` (a row the entity and date anchor pool
