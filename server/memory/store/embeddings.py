@@ -451,6 +451,26 @@ async def head_sensitivities(
     return heads
 
 
+async def stub_heads(
+    keys: list[IdentityKey], *, ch: _CHClient | None = None, sequential: bool = False
+) -> dict[IdentityKey, dict[str, Any]]:
+    """The live head of each identity key as the embedding worker reads it before a fill
+    (absent when there is none): its `sensitivity`, which decides whether the key may
+    keep a vector, and the `memory_type`, `value` and `content_sha256` the fill's texts
+    are built from. `_HEAD_READ_BATCH` keys per statement."""
+    ch = ch or _default_client()
+    heads: dict[IdentityKey, dict[str, Any]] = {}
+    for start in range(0, len(keys), _HEAD_READ_BATCH):
+        rows = await _head_columns(
+            ch,
+            keys[start : start + _HEAD_READ_BATCH],
+            sequential,
+            ("sensitivity", "memory_type", "value", "content_sha256"),
+        )
+        heads |= {identity_key(r): r for r in rows}
+    return heads
+
+
 async def _live_rows_for_keys(
     ch: _CHClient,
     keys: list[IdentityKey],
@@ -696,11 +716,20 @@ async def _head_sensitivity(
 ) -> dict[IdentityKey, str]:
     """The live head's sensitivity per identity key (absent when there is none): the
     narrow keyed read the post-copy check needs."""
+    rows = await _head_columns(ch, keys, sequential, ("sensitivity",))
+    return {identity_key(r): str(r.get("sensitivity") or "") for r in rows}
+
+
+async def _head_columns(
+    ch: _CHClient, keys: list[IdentityKey], sequential: bool, columns: tuple[str, ...]
+) -> list[dict[str, Any]]:
+    """The identity and the named columns of each key's live head, in one keyed FINAL
+    read (the sort key in PREWHERE)."""
     from server.memory.store.sql import _SEQUENTIAL
 
-    rows = await ch.query_all(
+    return await ch.query_all(
         f"""
-        SELECT org, namespace, agent, user_id, session_id, memory_key, sensitivity
+        SELECT org, namespace, agent, user_id, session_id, memory_key, {", ".join(columns)}
         FROM loom.memory FINAL
         PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
                  IN {{keys:Array(Tuple(String, String, String, String, String, String))}}
@@ -709,7 +738,6 @@ async def _head_sensitivity(
         """,
         params={"keys": [tuple(k) for k in keys]},
     )
-    return {identity_key(r): str(r.get("sensitivity") or "") for r in rows}
 
 
 _EMB_SHARED_PREWHERE = (
