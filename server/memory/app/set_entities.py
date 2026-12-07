@@ -458,6 +458,27 @@ def set_entities_for_projection(input: Any, value: Any) -> list[str]:
     return _candidate_entities_from_value(value)
 
 
+def revision_entities(
+    sent: Sequence[Any] | None, stored: Sequence[Any] | None, value: Any
+) -> list[str] | None:
+    """The entities a revision's new version stores, whose pairs its edges are: the
+    revision's own (`sent`, [] for a value that names none), in the canonical form
+    `memory.set` stores. A revision that sends none keeps the entities `stored` on the
+    row that the new `value` still names, by the name test a carried relation takes
+    (`tfr.named_in`). None: the row stores no entity, or the value is unchanged
+    (`value` None); the row's column is carried and a changed value is mined."""
+    from server.memory.domain.entity_sentinels import public_entities
+    from server.memory.domain.graph_quality import canonical_entities
+    from server.memory.domain.triple_provenance import carrier_text
+
+    if sent is not None:
+        return canonical_entities(str(e) for e in sent)
+    named = public_entities(stored)
+    if value is None or not named:
+        return None
+    return tfr.named_in(carrier_text(value), named)
+
+
 def declared_entities(entities: Sequence[Any] | None) -> list[str]:
     """The caller's own `entities`, canonical and capped, without mining the value."""
     from server.memory.domain.graph_quality import canonical_entity_text

@@ -1074,6 +1074,9 @@ class MemoryUpdateByIdInput(BaseModel):
     # An expired row answers 409 EXPIRED unless the caller says revive=True,
     # which also clears the expiry.
     revive: bool = False
+    # Entities the new value names; [] names none. Unset keeps the row's entities it still
+    # names.
+    entities: list[str] | None = None
     # The facts the new value states, as MemorySetInput.relations; [] states none.
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
@@ -1146,6 +1149,9 @@ class MemoryUpdateInput(BaseModel):
     char_limit: int | None = None
     # Allow updating an expired row (else 409 EXPIRED); the update clears its expiry.
     revive: bool = False
+    # Entities the new value names; [] names none. Unset keeps the row's entities it still
+    # names.
+    entities: list[str] | None = None
     # The facts the new value states, as MemorySetInput.relations; [] states none.
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN

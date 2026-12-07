@@ -1,0 +1,204 @@
+"""The entities of a revision against ClickHouse: the ones it declares, the row's own
+that its new text still names, and the pair links at the value the row holds."""
+
+from __future__ import annotations
+
+import asyncio
+from itertools import combinations
+from typing import Any
+
+import pytest
+
+from tests.integration._resources import unique_org
+from tests.integration.same_key._rows import _open_edge_pairs
+
+NS = "revision-entities"
+KEY = "fleet_note"
+
+
+@pytest.fixture
+async def ch() -> Any:
+    from server.core.ch import get_client
+
+    c = get_client()
+    await c.connect()
+    yield c
+    await c.disconnect()
+
+
+@pytest.fixture
+def org() -> str:
+    return unique_org("revision-entities")
+
+
+def _pairs(*names: str) -> set[tuple[str, str]]:
+    return {(a, b) for a, b in combinations(sorted(names), 2)}
+
+
+async def _head(ch: Any, org: str, memory_id: str) -> dict[str, Any]:
+    (row,) = await ch.query_all(
+        "SELECT entities, toString(content_sha256) AS sha FROM loom.memory FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {id:UUID}"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS, "id": memory_id},
+    )
+    return {"entities": list(row["entities"]), "sha": str(row["sha"])}
+
+
+async def _links(ch: Any, org: str, memory_id: str, sha: str) -> set[tuple[str, str]]:
+    from server.memory.store import edge_row_links
+
+    return set(
+        await edge_row_links.pairs_at(
+            ch, org=org, namespace=NS, memory_id=memory_id, content_sha256=sha
+        )
+    )
+
+
+async def _written(ch: Any, org: str, value: str, entities: list[str]) -> str:
+    """A row holding `value` with the declared `entities`, its pair links in."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import after_write
+    from server.memory.app.write import handle_memory_set
+
+    out = await handle_memory_set(
+        MemorySetInput(
+            org=org,
+            namespace=NS,
+            agent="bot",
+            user_id="u1",
+            session_id="s1",
+            memory_key=KEY,
+            value=value,
+            entities=entities,
+        )
+    )
+    await after_write.drain()
+    return str(out.memory_id)
+
+
+async def _revised(org: str, memory_id: str, **fields: Any) -> Any:
+    """`memory.update_by_id` with `fields`, and what it left to run after its answer."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+    from server.memory.app import after_write
+    from server.memory.app.update import handle_memory_update_by_id
+
+    out = await handle_memory_update_by_id(
+        MemoryUpdateByIdInput(org=org, memory_id=memory_id, **fields)
+    )
+    await after_write.drain()
+    return out
+
+
+async def test_a_revision_keeps_the_pair_of_two_declared_entities_its_text_still_names(
+    ch, org
+) -> None:
+    """A revision that copies the replaced value's entities and pairs mined names links
+    `orion` to `ship` and keeps `lyra` on the row."""
+    memory_id = await _written(ch, org, "Orion ships with Vega and Lyra", ["Orion", "Vega", "Lyra"])
+    first = await _head(ch, org, memory_id)
+    assert await _links(ch, org, memory_id, first["sha"]) == _pairs("orion", "vega", "lyra")
+
+    out = await _revised(org, memory_id, value="Orion ships with Vega")
+
+    head = await _head(ch, org, memory_id)
+    assert head["sha"] == out.content_sha256 != first["sha"]
+    assert head["entities"] == ["orion", "vega"]
+    assert await _links(ch, org, memory_id, head["sha"]) == _pairs("orion", "vega")
+
+
+async def test_a_revision_of_a_declared_row_mines_no_name(ch, org) -> None:
+    """A revision that mines beside the row's entities links `panama` and `canal`."""
+    memory_id = await _written(ch, org, "Orion ships with Vega", ["Orion", "Vega"])
+
+    await _revised(org, memory_id, value="Orion ships with Vega through the Panama canal")
+
+    head = await _head(ch, org, memory_id)
+    assert head["entities"] == ["orion", "vega"]
+    assert await _links(ch, org, memory_id, head["sha"]) == _pairs("orion", "vega")
+
+
+async def test_a_revision_that_declares_entities_replaces_the_rows_list(ch, org) -> None:
+    """A revision that ignores its `entities` keeps `vega` and never links `panama canal`."""
+    memory_id = await _written(ch, org, "Orion ships with Vega", ["Orion", "Vega"])
+
+    await _revised(
+        org,
+        memory_id,
+        value="Orion ships with Vega through the Panama canal",
+        entities=["Orion", "Panama Canal"],
+    )
+
+    head = await _head(ch, org, memory_id)
+    assert head["entities"] == ["orion", "panama canal"]
+    assert await _links(ch, org, memory_id, head["sha"]) == _pairs("orion", "panama canal")
+
+
+async def test_a_revision_of_an_undeclared_row_is_mined_as_before(ch, org) -> None:
+    """A revision that mines nothing for a row with no entities leaves its new value
+    out of the graph."""
+    memory_id = await _written(ch, org, "Orion ships with Vega", [])
+
+    await _revised(org, memory_id, value="Orion ships with Lyra")
+
+    head = await _head(ch, org, memory_id)
+    assert head["entities"] == []
+    links = await _links(ch, org, memory_id, head["sha"])
+    assert ("lyra", "orion") in links
+    assert not any("vega" in pair for pair in links)
+
+
+async def test_redeclaring_entities_for_the_same_value_removes_the_pairs_no_longer_declared(
+    ch, org
+) -> None:
+    """A write that leaves the links of the first declaration keeps `lyra` linked to a
+    value whose row no longer names it."""
+    memory_id = await _written(ch, org, "Orion ships with Vega and Lyra", ["Orion", "Vega", "Lyra"])
+    first = await _head(ch, org, memory_id)
+
+    out = await _revised(org, memory_id, entities=["Orion", "Vega"])
+
+    head = await _head(ch, org, memory_id)
+    assert head["sha"] == out.content_sha256 == first["sha"]
+    assert head["entities"] == ["orion", "vega"]
+    assert await _links(ch, org, memory_id, head["sha"]) == _pairs("orion", "vega")
+    # No other row names `lyra`, so its two edges ended with their links.
+    assert await _open_edge_pairs(ch, org) == _pairs("orion", "vega")
+
+
+async def test_an_empty_declaration_leaves_the_row_no_pair(ch, org) -> None:
+    """A revision that reads `[]` as "not sent" keeps the pair of `orion` and `vega`."""
+    memory_id = await _written(ch, org, "Orion ships with Vega", ["Orion", "Vega"])
+
+    # The revision awaits its projection, so a pair it made would be in once it answers.
+    await _revised(org, memory_id, value="Orion ships with Vega and Lyra", entities=[])
+
+    head = await _head(ch, org, memory_id)
+    assert head["entities"] == []
+    assert await _links(ch, org, memory_id, head["sha"]) == set()
+
+
+async def test_concurrent_revisions_leave_the_links_of_the_heads_entities(ch, org) -> None:
+    """Eight writes at once declare one of two lists for the value the row holds. A drop
+    that reads the row before a later write lands, or that deletes that write's links,
+    leaves links the head's list does not describe."""
+    from server.memory.app import after_write
+    from server.memory.store.pg_memory import AdmissionContendedError
+
+    memory_id = await _written(ch, org, "Orion ships with Vega and Lyra", ["Orion", "Vega"])
+    lists = (["Orion", "Vega", "Lyra"], ["Orion", "Lyra"])
+
+    done = await asyncio.gather(
+        *(_revised(org, memory_id, entities=lists[n % 2]) for n in range(8)),
+        return_exceptions=True,
+    )
+    await after_write.drain()
+
+    # A write refused over a head another one moved wrote nothing.
+    assert [d for d in done if isinstance(d, BaseException)] == [
+        d for d in done if isinstance(d, AdmissionContendedError)
+    ]
+    assert any(not isinstance(d, BaseException) for d in done)
+    head = await _head(ch, org, memory_id)
+    assert head["entities"] in (["orion", "vega", "lyra"], ["orion", "lyra"])
+    assert await _links(ch, org, memory_id, head["sha"]) == _pairs(*head["entities"])

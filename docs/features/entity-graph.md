@@ -78,6 +78,27 @@ A point write (`memory.set`, `memory.update`, `memory.update_by_id`) writes the 
 Automatic extraction runs on the bulk path: `memory.set_from_messages`, or a bulk writer that supplies relations.
 With the stock fake providers, only the entities you pass form edges.
 
+### Entities on a revision
+
+`memory.update` and `memory.update_by_id` take `entities`, in the same form as `memory.set`. The new version stores
+the list, and its pairs are linked to the new value.
+
+| The revision sends             | The row stores entities | The new version's entities                     | Pairs linked to the new value         |
+| ------------------------------ | ----------------------- | ---------------------------------------------- | ------------------------------------- |
+| `entities`                     | either                  | The list sent. `[]` says the value names none. | The pairs of the list.                |
+| A new value and no `entities`  | yes                     | The stored entities the new text still names.  | The pairs of the entities kept.       |
+| A new value and no `entities`  | no                      | None.                                          | The pairs of the names mined from it. |
+| No new value and no `entities` | either                  | The stored entities.                           | Unchanged.                            |
+
+- A name is still named when each of its words is a word of the new text, or begins one: the test that decides
+  whether a revision still states a relation. A row that stores entities is never mined on a revision.
+- The stored entities are the ones the row's writer declared, or the ones the `entity_extractor` worker tagged a row
+  written without them. The two are stored alike, so a revision treats them alike.
+- Fewer than two entities make no pair.
+- A write that sends `entities` for the value the row already holds removes, after it answers, the row's links at
+  that value to every pair the list does not make. An edge that no other row names ends with its link.
+- A `high` row's revision projects no pair. Its stored entities follow the same table.
+
 ## Operations
 
 | Operation                    | Role   | Answers                                                                                                       |

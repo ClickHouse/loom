@@ -38,13 +38,14 @@ from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import same_key_mark
 from server.memory.app.edge_links import (
+    drop_redeclared_edges_beside,
     drop_undeclared_edges_beside,
     owes_undeclared_drop,
     project_revised_edges,
 )
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.projection_errors import ProjectionScope
-from server.memory.app.set_entities import declared_entities
+from server.memory.app.set_entities import declared_entities, revision_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import copied_trace
@@ -384,7 +385,7 @@ def _update_embedding_row(
         valid_to=getattr(existing, "valid_to", None),
         expires_at=getattr(existing, "expires_at", None),
         tags=memory_row["tags"],
-        entities=list(getattr(existing, "entities", []) or []),
+        entities=list(memory_row["entities"]),
         files=list(getattr(existing, "files", None) or []),
         concepts=memory_row["concepts"],
         temporal_anchor=getattr(existing, "temporal_anchor", None),
@@ -461,30 +462,54 @@ def _check_update_precondition(input: Any, existing: MemoryRow) -> None:
         )
 
 
+def _revision_entities(
+    sent: Sequence[str] | None, existing: MemoryRow, new_value: Any, new_sha: str
+) -> list[str] | None:
+    """`revision_entities` for a revision of `existing` that sent the entities `sent`."""
+    changed = new_sha != existing.content_sha256
+    return revision_entities(sent, existing.entities, new_value if changed else None)
+
+
+def _entities_column(
+    sent: Sequence[str] | None, existing: MemoryRow, new_value: Any, new_sha: str
+) -> dict[str, list[str]]:
+    """The `entities` of the new version, when they are not the replaced one's."""
+    entities = _revision_entities(sent, existing, new_value, new_sha)
+    return {} if entities is None else {"entities": entities}
+
+
 async def _revised_edges(
     existing: MemoryRow,
     memory_row: dict[str, Any],
     new_value: Any,
     new_sha: str,
     sensitivity: str,
+    sent: Sequence[str] | None,
     *,
     op: str,
     ch: Any,
 ) -> None:
-    """The edges of a revision's new value; a 'high' row keeps only its declared
-    entities' edges, so what any value's text gave the graph goes, after the response."""
-    if new_sha != existing.content_sha256:
-        await project_revised_edges(memory_row, new_value, op=op, ch=ch)
-    declared = declared_entities(memory_row.get("entities"))
-    if sensitivity == "high" and owes_undeclared_drop(existing, declared):
-        scope = ProjectionScope(
-            org=existing.org,
-            namespace=existing.namespace,
-            agent=str(existing.agent),
-            user_id=str(existing.user_id),
-        )
-        memory_id = str(existing.memory_id)
-        await drop_undeclared_edges_beside(scope, {memory_id: int(memory_row["version"])}, op=op)
+    """The edges of a revision's new value: the pairs of its entities (`sent`, or the
+    row's that the value still names), else of the names mined from it. A 'high' row
+    keeps only its declared entities' edges, so what any value's text gave the graph
+    goes, after the response; so do the links of an unchanged value to the pairs the
+    entities sent for it do not make."""
+    revalued = new_sha != existing.content_sha256
+    entities = _revision_entities(sent, existing, new_value, new_sha)
+    if revalued or entities is not None:
+        await project_revised_edges(memory_row, new_value, op=op, ch=ch, entities=entities)
+    scope = ProjectionScope(
+        org=existing.org,
+        namespace=existing.namespace,
+        agent=str(existing.agent),
+        user_id=str(existing.user_id),
+    )
+    memory_id, version = str(existing.memory_id), int(memory_row["version"])
+    if sensitivity == "high":
+        if owes_undeclared_drop(existing, declared_entities(memory_row.get("entities"))):
+            await drop_undeclared_edges_beside(scope, {memory_id: version}, op=op)
+    elif sent is not None and not revalued:
+        drop_redeclared_edges_beside(scope, memory_id, new_sha, version, op=op)
 
 
 async def _update_sensitivity(
@@ -1004,8 +1029,8 @@ async def _write_revision(
     """The write half shared by memory.update_by_id and memory.update:
     lock, expiry/revive, hash precondition, char cap, blacklist, one new
     version row, its audit row, embedding refresh. `input` carries value / tags / concepts /
-    if_match_sha256 / char_limit / revive (and, for memory.update, confidence). `pipeline`:
-    the revision is one nobody asked for (`revise_as_pipeline`), which may give the
+    entities / if_match_sha256 / char_limit / revive (and, for memory.update, confidence).
+    `pipeline`: the revision is one nobody asked for (`revise_as_pipeline`), which may give the
     row's `files`; a caller's keeps them."""
     import server.memory.store as memory_repo
 
@@ -1083,6 +1108,7 @@ async def _write_revision(
         tags=new_tags,
         concepts=new_concepts,
         sensitivity=sensitivity,
+        **_entities_column(input.entities, existing, new_value, new_sha),
         **({"expires_at": None} if input.revive else {}),
         **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
@@ -1157,7 +1183,9 @@ async def _write_revision(
             await _revision_supersession(
                 input.org, existing, serialized_value, ch, (await cfg_task).policy, follows
             )
-        await _revised_edges(existing, memory_row, new_value, new_sha, sensitivity, op=op, ch=ch)
+        await _revised_edges(
+            existing, memory_row, new_value, new_sha, sensitivity, input.entities, op=op, ch=ch
+        )
         await project_stated_relations(
             memory_row, new_value, input.relations, revised=True, op=op, ch=ch
         )

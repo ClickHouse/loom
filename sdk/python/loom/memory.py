@@ -1898,6 +1898,7 @@ class MemoryClient:
         char_limit: int | None = None,
         tags: Sequence[str] | None = None,
         concepts: Sequence[str] | None = None,
+        entities: Sequence[str] | None = None,
         relations: Sequence[tuple[str, str, str]] | None = None,
         revive: bool = False,
     ) -> dict[str, Any]:
@@ -1917,6 +1918,9 @@ class MemoryClient:
         to rewrite the row's facets (the whole row is re-emitted and the
         embedding refreshed, so a key-facet vector follows the tags).
         `relations`: the facts the new value states, as `set()` takes them.
+        `entities`: the entities the new value names, as `set()` takes them
+        (`[]` names none); unset, the row keeps its entities the new value
+        still names.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -1934,6 +1938,8 @@ class MemoryClient:
             payload["tags"] = list(tags)
         if concepts is not None:
             payload["concepts"] = list(concepts)
+        if entities is not None:
+            payload["entities"] = list(entities)
         if relations:
             payload["relations"] = [list(f) for f in relations]
         return await self._agent.transport.post(
@@ -1956,6 +1962,7 @@ class MemoryClient:
         concepts: Sequence[str] | None = None,
         confidence: float | None = None,
         reason: str = "",
+        entities: Sequence[str] | None = None,
         relations: Sequence[tuple[str, str, str]] | None = None,
         revive: bool = False,
         run_id: str | None = None,
@@ -1972,7 +1979,7 @@ class MemoryClient:
         (detail lists the candidate rows) or PRECONDITION_FAILED.
 
         `run_id` stamps the revision with a run; unset, the active
-        `run_scope`'s.
+        `run_scope`'s. `entities`: as `update_by_id()` takes them.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -1998,6 +2005,8 @@ class MemoryClient:
             payload["confidence"] = confidence
         if reason:
             payload["reason"] = reason
+        if entities is not None:
+            payload["entities"] = list(entities)
         if relations:
             payload["relations"] = [list(f) for f in relations]
         run_id = run_id or current_run_id()

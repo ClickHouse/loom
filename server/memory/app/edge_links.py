@@ -1,5 +1,6 @@
 """The co-occurrence edges a point write or a revision projects, and the drop of a
-'high' row's links to pairs it does not declare."""
+row's links to pairs it does not declare: a 'high' row's, and those of a value whose
+entities a write declared again."""
 
 from __future__ import annotations
 
@@ -10,7 +11,6 @@ from types import SimpleNamespace
 from typing import Any
 
 from server.core.ch import get_client
-from server.core.ch_params import chunks
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import graph_holders, projections, set_entities
@@ -24,7 +24,9 @@ from server.memory.app.projection_failures import (
     EDGES_RESTORE,
     record_projection_failure,
 )
+from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, edge_holder_sql
+from server.memory.store import edge_row_links
 from server.memory.store.rows import version_time
 
 log = logging.getLogger(__name__)
@@ -200,25 +202,14 @@ async def _drop_links_of(
     )
     # Read again right before the DELETE: a row re-set plain since the first read keeps
     # its links, and one re-set high naming more entities keeps those. The restore (or
-    # its replay) covers a write landing after this read. Parameters only: a mutation
-    # with a subquery is refused on a replicated table.
+    # its replay) covers a write landing after this read.
     high = await _rows_still_high(input, sorted({memory_id for memory_id, *_ in drop}), ch=ch)
     deleted = [
         (memory_id, sha, a, b)
         for memory_id, sha, a, b in drop
         if memory_id in high and not {a, b} <= high[memory_id]
     ]
-    for part in chunks(deleted):
-        await ch.execute(
-            """
-            DELETE FROM loom.entity_edge_rows
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND memory_id IN {ids:Array(UUID)}
-              AND (toString(memory_id), toString(content_sha256), entity_a, entity_b)
-                  IN {links:Array(Tuple(String, String, String, String))}
-            """,
-            params={**params, "ids": sorted({memory_id for memory_id, *_ in part}), "links": part},
-        )
+    await edge_row_links.delete_links(ch, org=input.org, namespace=input.namespace, links=deleted)
     try:
         await _restore_kept_links(input, drop, set(deleted), close_ids, ch=ch)
     except Exception as e:  # noqa: BLE001 — recorded; the projection repair restores them
@@ -401,18 +392,81 @@ async def drop_undeclared_edges_beside(input: Any, versions: Mapping[str, int], 
     after_write.schedule(drop(), name=f"{op}.drop-undeclared", scope=(input.org, input.namespace))
 
 
-async def project_revised_edges(row: Mapping[str, Any], value: Any, *, op: str, ch: Any) -> None:
+async def _redeclared(scope: Any, memory_id: str, sha: str, *, ch: Any) -> set[str] | None:
+    """The entities of the row `memory_id` while it holds the value `sha` and is not
+    'high'; None otherwise (a later value's links are its own, and a 'high' row's drop
+    is `drop_undeclared_links`)."""
+    stored = await edge_row_links.holder_entities(
+        ch, org=scope.org, namespace=scope.namespace, memory_id=memory_id, content_sha256=sha
+    )
+    if stored is None:
+        return None
+    return set(set_entities.declared_entities(public_entities(stored)))
+
+
+async def drop_redeclared_links(
+    scope: Any, memory_id: str, sha: str, version: int, *, ch: Any
+) -> None:
+    """A write declared the entities of the row `memory_id` for the value `sha` it
+    already held: the row's links at that value to a pair its entities do not make go,
+    and those pairs' edges end when that write (`version`) landed unless another row
+    names them. The row is read as it is now, after its links: a link a later write
+    made is read with that write's entities, so of two such writes the links kept are
+    the head's. The links go first: a link at the row's current value holds its edge
+    open (`end_edges`)."""
+    org, namespace = scope.org, scope.namespace
+    linked = await edge_row_links.pairs_at(
+        ch, org=org, namespace=namespace, memory_id=memory_id, content_sha256=sha
+    )
+    keep = await _redeclared(scope, memory_id, sha, ch=ch) if linked else None
+    if keep is None:
+        return
+    drop = [pair for pair in linked if not set(pair) <= keep]
+    await edge_row_links.delete_links(
+        ch, org=org, namespace=namespace, links=[(memory_id, sha, a, b) for a, b in drop]
+    )
+    at = version_time(version)
+    await projections.end_edges(
+        ch, org=org, namespace=namespace, ends=[(a, b, at) for a, b in drop], open_only=True
+    )
+
+
+def drop_redeclared_edges_beside(
+    scope: Any, memory_id: str, sha: str, version: int, *, op: str
+) -> None:
+    """`drop_redeclared_links` after the response. A failure is the task's warning: the
+    next write that declares the row's entities for that value drops them."""
+    from server.memory.app import after_write
+
+    after_write.schedule(
+        drop_redeclared_links(scope, memory_id, sha, version, ch=get_client()),
+        name=f"{op}.drop-redeclared",
+        scope=(scope.org, scope.namespace),
+    )
+
+
+async def project_revised_edges(
+    row: Mapping[str, Any],
+    value: Any,
+    *,
+    op: str,
+    ch: Any,
+    entities: Sequence[str] | None = None,
+) -> None:
     """The co-occurrence edges a revision's new `value` names, linked to its `row` (the
-    `loom.memory` row holding it), as `memory.set` projects them. Written before the
-    close of what the revision dropped, so an edge its new value still names stays
-    open. A row that may not hold graph facts (`holds_graph_facts`: retired, 'high',
-    ...) projects none. Fail-open: a failed write is recorded for the projection
-    repair to replay."""
+    `loom.memory` row holding it), as `memory.set` projects them: the pairs of
+    `entities` (the revision's own, or the row's that the value still names), and with
+    None the names mined from the value. Written before the close of what the revision
+    dropped, so an edge its new value still names stays open. A row that may not hold
+    graph facts (`holds_graph_facts`: retired, 'high', ...) projects none. Fail-open: a
+    failed write is recorded for the projection repair to replay."""
     if not graph_holders.holds_graph_facts(row):
         return
-    scope = SimpleNamespace(tags=row.get("tags"), source_trace=row.get("source_trace", ""))
-    # From the new value only: the row's stored `entities` describe the value it replaced.
-    ents = set_entities.set_entities_for_projection(scope, value)
+    if entities is None:
+        scope = SimpleNamespace(tags=row.get("tags"), source_trace=row.get("source_trace", ""))
+        ents = set_entities.set_entities_for_projection(scope, value)
+    else:
+        ents = set_entities.declared_entities(entities)
     if len(ents) < 2:
         return
     write, results = projections.as_bulk_write(row, value, [])
