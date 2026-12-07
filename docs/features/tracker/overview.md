@@ -69,8 +69,9 @@ repository not listed is never read.
 Readers join with `namespace.join` (`role: "viewer"`): an open namespace admits at once,
 service accounts included. A restricted one takes no join from a reader with no grant or
 request there, and answers as for an absent name: its admin adds the reader
-(`grants.invite` for a person, `grants.create` for a service account). Layouts and enforcement are in
-[public and private](record-contract.md#public-and-private); the access model is in
+(`grants.invite` for a person, `grants.create` for a service account). Layouts and
+enforcement are in [public and private](record-contract.md#public-and-private); the
+access model is in
 [identities and namespaces](../../concepts/identities-and-namespaces.md).
 
 ## The operations

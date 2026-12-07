@@ -358,7 +358,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Call on 'what's shared in my org' / 'any team spaces I can join', "
         "then namespace.join a row. A private namespace other than a "
         "repository is not listed: ask for it by name with namespace.join, "
-        "or have an admin add the user via grants.create."
+        "or have an admin add a person via grants.invite or a service account "
+        "via grants.create."
     ),
     "namespace.join": (
         "Self-join a namespace or ask its admins for a role: viewer on an "
@@ -367,8 +368,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "grants.approve. A closed namespace, one whose row is restricted where "
         "the caller has no grant or request (unless a repository whose rule "
         "resolves to approval), a collection and a repository writer join are "
-        "refused; to a closed or restricted namespace an admin adds the user "
-        "via grants.create."
+        "refused; to a closed or restricted namespace an admin adds a person "
+        "via grants.invite or a service account via grants.create."
     ),
     "namespace.leave": (
         "Drop the caller's grant on a namespace. Call when the user "
