@@ -139,7 +139,6 @@ def test_build_rows_marks_touch_from_tracker_and_summarises() -> None:
         tracker_facts=tracker_facts,
         tracker_edges=edges,
         frames=["loadDataParts"],
-        qa_ok=True,
     )
     by = {r.pr_number: r for r in rows}
     assert [r.pr_number for r in rows] == [900, 850, 800, 700]
@@ -165,7 +164,8 @@ def test_build_rows_marks_touch_from_tracker_and_summarises() -> None:
     assert summary["caused_issues"] == [100] and summary["authors"] == ["a", "b", "c"]
     assert summary["note"].startswith(
         "3 PRs touched this function in the 60-PR window (2026-06-01 → 2026-09-01); "
-        "2 have a diff naming it or a review comment inside it (1 fix); 1 were fixes; 1 revert"
+        "2 have a diff naming it or a review comment inside the function (1 fix); 1 were fixes;"
+        " 1 revert"
     )
     assert "2 open issues name it today" in summary["note"]
 
@@ -327,7 +327,6 @@ def test_build_rows_keep_the_files_a_pr_changed() -> None:
         tracker_facts={},
         tracker_edges=[],
         frames=[],
-        qa_ok=False,
     )
     assert rows[0].files == ["app/items.py", "tests/test_items.py"]
 
@@ -341,7 +340,6 @@ def test_without_tracker_rows_stay_file_level_and_the_note_says_so() -> None:
         tracker_facts={},
         tracker_edges=[],
         frames=["loadDataParts"],
-        qa_ok=False,
     )
     by = {r.pr_number: r for r in rows}
     # 700's description names the function: text is no evidence the function changed
@@ -644,7 +642,6 @@ async def test_without_a_tracker_record_only_a_review_comment_names_the_function
             tracker_facts={950: {"matched_symbols": []}} if qa_ok else {},
             tracker_edges=[],
             frames=["Exception"],
-            qa_ok=qa_ok,
         )
         by = {r.pr_number: r.touches_symbol for r in rows}
         recorded = "false" if qa_ok else "unknown"
@@ -663,7 +660,6 @@ async def test_without_a_tracker_record_only_a_review_comment_names_the_function
         tracker_facts={},
         tracker_edges=[],
         frames=["Exception"],
-        qa_ok=False,
     )
     counts = sh.summarize(titles_only, window_prs=10, open_issues=0, qa_ok=False)
 

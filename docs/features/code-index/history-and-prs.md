@@ -241,8 +241,8 @@ values are tried in this order:
 - `gaps`: something to act on; `verdict_causes` names each: `uncovered_symbol` (the
   coverage claim of a touched definition or setting says `uncovered`),
   `symbol_with_regressions` (a fix PR that names a touched definition, a revert that
-  touched it (or, without the tracker record, its file), or an issue traced back to a PR
-  that touched it),
+  touched it, or an issue traced back to a PR that touched it; without the tracker record,
+  a revert that touched its file counts),
   `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
 - `unsettled`, when what the brief is of was not read in full:
   - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (a source path with hunks
@@ -336,14 +336,14 @@ A change to what a brief stores or how its verdict reads it raises the payload v
 in the payload). A stored brief of the current version is served as it was built, unless it
 is a merged PR's brief stored by a build before a rule it needs: with a drifted file by a
 build that does not place drifted lines (its payload has no `drift_placed`), or with history
-verdict `regressions` by a build that let a title name a function (no `history_named`).
-Every merged build sets both; an open PR's brief is built again only at a new head or
-payload version. A read of that brief, or of a brief of an older version, builds it again, a
-merged PR's from its own merge commit and an open PR's at the same head, and stores the new
-brief in its place (`source` names the build); a read after that serves it as stored. The
-old brief is served instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, or
-`symbols:drifted:<n>` for a drifted brief of the current version, and `degraded` names
-`code.review_brief: stale_brief_served` with the reason. That happens when:
+verdict `regressions` by a build that let a title or description name a function (no
+`history_named`). Every merged build sets both; an open PR's brief is built again only at a
+new head or payload version. A read of that brief, or of a brief of an older version, builds
+it again, a merged PR's from its own merge commit and an open PR's at the same head, and
+stores the new brief in its place (`source` names the build); a read after that serves it as
+stored. The old brief is served instead, its verdict `gaps`, or `unsettled` with
+`brief:v<n>`, or `symbols:drifted:<n>` for a drifted brief of the current version, and
+`degraded` names `code.review_brief: stale_brief_served` with the reason. That happens when:
 
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository, its mirror does not hold the merge commit

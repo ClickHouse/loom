@@ -105,7 +105,6 @@ def build_rows(
     tracker_facts: dict[int, dict[str, Any]],
     tracker_edges: list[dict[str, Any]],
     frames: list[str],
-    qa_ok: bool,
 ) -> list[PrRow]:
     """The timeline rows, newest first, from the loom PR rows and whatever
     QA supplied. A PR whose QA diff names none of `frames` is kept but
@@ -223,7 +222,7 @@ def summarize(
     if named:
         parts.append(
             f"{len(named)} {'have' if len(named) != 1 else 'has'}"
-            f" {'a diff naming it or ' if qa_ok else ''}a review comment inside it"
+            f" {'a diff naming it or ' if qa_ok else ''}a review comment inside the function"
             f" ({len(named_fixes)} fix{'es' if len(named_fixes) != 1 else ''})"
         )
     if fixes:

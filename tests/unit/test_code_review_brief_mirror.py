@@ -748,7 +748,7 @@ async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_on
     demo: dict[str, Any],
 ) -> None:
     """A merged brief of this payload version stored with history verdict `regressions`
-    and no `history_named` (by a build that let a title name a function) is
+    and no `history_named` (by a build that let a title or description name a function) is
     built again on read, and the build marks itself, so the next read serves it. A marked
     one, an open PR's, or one of another history verdict is served as stored."""
     repo = demo["repo"]
