@@ -135,7 +135,9 @@ class CodeUnit(BaseModel):
         data: dict[str, Any] = handler(self)
         for k in _OPTIONAL_WHEN_EMPTY:
             v = data.get(k)
-            if v in ("", 0, False, [], None) or (k == "granularity" and v == _DEFAULT_GRANULARITY):
+            if v in ("", 0, False, [], {}, None) or (
+                k == "granularity" and v == _DEFAULT_GRANULARITY
+            ):
                 data.pop(k, None)
         if self.granularity == "skeleton":
             data["outline"] = data.get("outline", [])  # the key is the contract, even when empty

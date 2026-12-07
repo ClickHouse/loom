@@ -26,7 +26,7 @@ from server.code.app.enrich import bounded
 from server.code.app.own_callees import own_callees
 from server.code.app.symbol.resolve import walk_ids
 from server.code.app.symbol.uses import _mention_leg
-from server.code.domain.units import symbol_signature
+from server.code.domain.units import readable_signature, symbol_signature
 from server.code.store.index import CodeRepo
 from server.observability import degradations
 
@@ -109,7 +109,11 @@ async def _callees(
     signatures: dict[str, str] = {}
     for d in definitions:
         for sid in walk_ids(d):
-            signatures.setdefault(sid, symbol_signature(d))
+            if sig := symbol_signature(d):
+                signatures.setdefault(sid, sig)
+    missing = [r for r in picked if str(r["to_symbol_id"]) not in signatures]
+    if missing:
+        await _parser_signatures(repo, org, ns, missing, definitions, signatures)
     callees = [
         {
             "name": str(r["to_qualified_name"]),
@@ -120,3 +124,44 @@ async def _callees(
         for r in picked
     ]
     return callees, len(first) > len(picked) or len(rows) >= CALLEE_READ_CAP
+
+
+async def _parser_signatures(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    missing: list[dict[str, Any]],
+    definitions: list[dict[str, Any]],
+    signatures: dict[str, str],
+) -> None:
+    """Fill `signatures` for the callees whose row carries none. A Python edge of the
+    compiler tier points at its own row, whose signature is the `()` placeholder; the
+    parser's row of the same definition has the parameters. The name read joins the two
+    (`tier_ids`, one keyed read per callee), and one id read takes the parser rows.
+    A read that fails leaves the signature ''."""
+    where = {str(d["symbol_id"]): d for d in definitions}
+    targets = [where[sid] for r in missing if (sid := str(r["to_symbol_id"])) in where]
+    try:
+        joined = await asyncio.gather(
+            *(
+                repo.symbols_by_name(
+                    org, ns, str(t["qualified_name"]), path=str(t["path"]), limit=5
+                )
+                for t in targets
+            )
+        )
+        twin_of: dict[str, str] = {}
+        for target, rows in zip(targets, joined, strict=True):
+            sid = str(target["symbol_id"])
+            for r in rows:
+                if sid in (r.get("tier_ids") or ()):
+                    twin_of.update({t: sid for t in r["tier_ids"] if t != sid})
+        parsers = await repo.symbols_by_ids(org, ns, list(twin_of)) if twin_of else []
+    except Exception as e:  # noqa: BLE001 — the callees are served without these signatures
+        degradations.partial("code_index", "edit_callee_signatures_dropped", e)
+        return
+    for p in parsers:
+        owner = twin_of.get(str(p["symbol_id"]))
+        sig = readable_signature(p.get("signature"))
+        if owner and str(p.get("tier")) != "scip" and sig:
+            signatures.setdefault(owner, sig)
