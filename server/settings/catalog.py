@@ -2064,11 +2064,16 @@ class CodeSettings(BaseModel):
     code_citations_git_call_timeout_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
     # Seconds the git diff behind code.conventions may run.
     code_conventions_diff_timeout_s: Annotated[float, LIVE] = Field(default=25.0, gt=0)
+    # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
+    # time; the rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch,
+    # and 64 is what its `diff_batch` budget prices.
+    code_edit_context_diff_names: Annotated[int, LIVE] = Field(default=64, ge=8, le=64)
     # Seconds a repository job's egress tunnel waits to connect to its upstream host.
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
     # Seconds one enrichment of a code result may take before it is left empty. A code.grep
-    # that reads lessons holds it back from its `lead` budget (1 s), so a value near that
-    # serves such a call no `lead` block.
+    # that reads lessons holds it back from its `lead` budget (1 s, scaled by
+    # LOOM_LATENCY_BUDGET_MULTIPLIER and overrides), so a value near that serves such a call
+    # no `lead` block.
     code_enrich_timeout_s: Annotated[float, LIVE] = Field(default=0.5, gt=0)
     # Incoming call sites read before ranking usage examples. The coverage lookup
     # accepts up to 50 paths.
@@ -6180,23 +6185,22 @@ class TrackerSettings(BaseModel):
     """The tracker plane: records, duplicate checks, bisect."""
 
     # --- tracker record, read live -------------------------
-    # Per-statement `max_execution_time` on the remote, seconds; the client's receive
-    # timeout is this plus 5 s.
+    # `max_execution_time` on the remote of a read that sends no budget, seconds; the receive
+    # timeout is the larger of this and the largest tracker read budget, plus 5 s.
     tracker_live_timeout_s: float = 1.5
-    # Caller-side budget per read, ms: past it the read is `tracker_unavailable` and
-    # counts against the breaker.
+    # Caller-side budget of a tracker read that names none of its own, ms: past it the read
+    # is `tracker_unavailable`; a cut does not count against the breaker.
     tracker_live_budget_ms: int = 300
     # Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an
     # empty result is kept at most 60 s.
     tracker_live_cache_ttl_s: float = 300.0
     # Kill switch: off = every tracker read answers `tracker_unavailable`.
     tracker_live_serve: bool = True
-    # Budget of the bisect candidate read, which scans a release range's diffs, ms: a
-    # triage step, not an interactive one.
+    # Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate
+    # reads among them, ms: triage steps, not interactive ones.
     tracker_live_bisect_budget_ms: int = 6000
-    # Budget of the text-index reads (similar bugs, threads, changelog, PRs by
-    # path, area escalations / incidents by term), ms; above the 300 ms interactive
-    # budget.
+    # Budget of the tracker reads that ask for it, the text-index and graph reads among
+    # them, ms; above the 300 ms default.
     tracker_live_text_budget_ms: int = 900
     # Consecutive failures of a tracker source's credential that open its breaker.
     tracker_circuit_failure_threshold: int = 3
@@ -6431,8 +6435,8 @@ class TrackerSettings(BaseModel):
     # The repository whose CI `tracker_checks_from` is; '' = the namespace's only
     # repository.
     tracker_checks_repo: str = ""
-    # Budget of the per-test history read, ms: play scans the whole window by its time
-    # key, far past the 300 ms interactive budget.
+    # Budget of the CI-checks reads behind the test signal (a test's history, the fail-hour
+    # baseline, its co-failure hours), ms: far past the 300 ms default.
     tracker_live_checks_budget_ms: int = 8000
     # Window of the test-signal history read, days.
     tracker_test_signal_window_days: int = 30
@@ -7270,9 +7274,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "named_batch": up to eight `names` read side by side, names that reach the same
     # definition the same way reading it once; four runs of 40 batches of a merged pull
     # request's changed `path:line` lines, with `include_lessons=false`, measured p50
-    # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take
-    # it unmeasured.
-    "code.edit_context": {"named_batch": 1600},
+    # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take it
+    # unmeasured. "diff_batch": a `diff`'s runs of changed lines, up to
+    # `code_edit_context_diff_names` (64), read eight at a time: priced as eight
+    # `named_batch` reads one after another, unmeasured. It prices the 64-name case, so a
+    # diff of nine to a few dozen names is priced loose.
+    "code.edit_context": {"diff_batch": 12800, "named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.

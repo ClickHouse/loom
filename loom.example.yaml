@@ -2473,13 +2473,19 @@ settings:
   # Seconds the git diff behind code.conventions may run. [live]
   # code_conventions_diff_timeout_s: 25.0
 
+  # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
+  # time; the rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch,
+  # and 64 is what its `diff_batch` budget prices. [live]
+  # code_edit_context_diff_names: 64
+
   # Seconds a repository job's egress tunnel waits to connect to its upstream host.
   # [live]
   # code_egress_connect_timeout_s: 15.0
 
   # Seconds one enrichment of a code result may take before it is left empty. A
-  # code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value
-  # near that serves such a call no `lead` block. [live]
+  # code.grep that reads lessons holds it back from its `lead` budget (1 s, scaled by
+  # LOOM_LATENCY_BUDGET_MULTIPLIER and overrides), so a value near that serves such a
+  # call no `lead` block. [live]
   # code_enrich_timeout_s: 0.5
 
   # Incoming call sites read before ranking usage examples. The coverage lookup accepts
@@ -5986,12 +5992,13 @@ settings:
 
   # --- tracker record, read live ---
 
-  # Per-statement `max_execution_time` on the remote, seconds; the client's receive
-  # timeout is this plus 5 s. [restart]
+  # `max_execution_time` on the remote of a read that sends no budget, seconds; the
+  # receive timeout is the larger of this and the largest tracker read budget, plus 5 s.
+  # [restart]
   # tracker_live_timeout_s: 1.5
 
-  # Caller-side budget per read, ms: past it the read is `tracker_unavailable` and
-  # counts against the breaker. [restart]
+  # Caller-side budget of a tracker read that names none of its own, ms: past it the
+  # read is `tracker_unavailable`; a cut does not count against the breaker. [restart]
   # tracker_live_budget_ms: 300
 
   # Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an
@@ -6001,12 +6008,12 @@ settings:
   # Kill switch: off = every tracker read answers `tracker_unavailable`. [restart]
   # tracker_live_serve: true
 
-  # Budget of the bisect candidate read, which scans a release range's diffs, ms: a
-  # triage step, not an interactive one. [restart]
+  # Budget of the tracker scans that ask for it, the bisect candidate, link and
+  # duplicate reads among them, ms: triage steps, not interactive ones. [restart]
   # tracker_live_bisect_budget_ms: 6000
 
-  # Budget of the text-index reads (similar bugs, threads, changelog, PRs by path, area
-  # escalations / incidents by term), ms; above the 300 ms interactive budget. [restart]
+  # Budget of the tracker reads that ask for it, the text-index and graph reads among
+  # them, ms; above the 300 ms default. [restart]
   # tracker_live_text_budget_ms: 900
 
   # Consecutive failures of a tracker source's credential that open its breaker.
@@ -6314,8 +6321,9 @@ settings:
   # repository. [restart]
   # tracker_checks_repo: ""
 
-  # Budget of the per-test history read, ms: play scans the whole window by its time
-  # key, far past the 300 ms interactive budget. [restart]
+  # Budget of the CI-checks reads behind the test signal (a test's history, the
+  # fail-hour baseline, its co-failure hours), ms: far past the 300 ms default.
+  # [restart]
   # tracker_live_checks_budget_ms: 8000
 
   # Window of the test-signal history read, days. [restart]
