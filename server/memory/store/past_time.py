@@ -410,8 +410,8 @@ async def key_of_id(
     ch: _CHClient | None = None,
 ) -> KeyId | None:
     """The key in `namespace` whose newest version under `memory_id` is the newest of
-    the id there, found by the id's skip index; None when the history holds none in
-    scope."""
+    the id there. The Postgres head can locate a key whose history is still owed.
+    Both lookups use the caller's read scope."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "mid": memory_id}
     row = await ch.query_one(
@@ -425,6 +425,11 @@ async def key_of_id(
         """,
         params=params,
     )
+    if row is None and pg.enabled():
+        # The timed read waits for publication after it has a key to read.
+        row = await pg_memory.head_by_id(
+            memory_id, org=org, namespace=namespace, scope=scope, include_tombstoned=True
+        )
     return None if row is None else _key_id(row)
 
 

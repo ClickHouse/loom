@@ -10,10 +10,12 @@ from typing import Any
 import pytest
 
 from server.core.past_time import Instants
+from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.app import past_time
 from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import Head, KeyBounds, Registration
 from server.memory.store.rows import MemoryRow
+from tests.unit.ch_fake import RecordingCH
 
 NOW = datetime(2030, 5, 1, 12, 0, tzinfo=UTC)
 KEY = ("a", "-", "-", "k")
@@ -47,6 +49,35 @@ def _bounds(newest: int, **kw: Any) -> KeyBounds:
 
 
 INSTANTS = Instants(clock="record", record_ns=_ns(NOW - timedelta(hours=2)))
+
+
+@pytest.mark.parametrize("session", ["writer-session", "other-session"])
+async def test_an_unpublished_id_resolves_only_in_its_read_scope(
+    monkeypatch: pytest.MonkeyPatch, session: str
+) -> None:
+    from server.core import pg
+    from server.memory.store import past_time as store
+    from server.memory.store import pg_memory
+
+    row = {
+        "agent": "a",
+        "user_id": "writer",
+        "session_id": "writer-session",
+        "memory_key": "k",
+    }
+
+    async def head_by_id(_id: str, *, scope: ReadFilters, **_: Any) -> dict[str, str] | None:
+        return row if row_in_read_scope(scope, row["user_id"], row["session_id"]) else None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "head_by_id", head_by_id)
+    ch = RecordingCH().on("FROM loom.memory_versions", [])
+    scope = ReadFilters(scope="own_session", user_id="writer", session_id=session)
+    key = await store.key_of_id(
+        "o", "ns", "00000000-0000-0000-0000-000000000001", scope=scope, ch=ch
+    )
+    expected = ("a", "writer", "writer-session", "k") if session == "writer-session" else None
+    assert key == expected
 
 
 # ------------------------------------------------------------------ the head check
