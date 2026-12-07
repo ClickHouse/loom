@@ -1,7 +1,8 @@
 """Who reads which knowledge reports, over the wire with tokens of distinct people: a
 reporter finds their own reports again, an admin lists every report and the ones assigned
-to them, a cut list says so, and a report whose target was deleted keeps its words for
-its reporter alone until the reporter's erasure removes it."""
+to them, a cut list says so, a report with no target is resolved by a reference that
+names only what the whole namespace is served, and a report whose target was deleted
+keeps its words for its reporter alone until the reporter's erasure removes it."""
 
 from __future__ import annotations
 
@@ -291,3 +292,99 @@ async def test_listing_while_reports_are_filed_never_serves_another_caller_s_row
     every = set().union(*filed.values())
     assert len(every) == PEOPLE * FILED
     assert await team.listed(team.token("mia", "admin")) == (every, False)
+
+
+async def test_a_reference_names_only_what_the_whole_namespace_is_served(team: _Team) -> None:
+    """Over the wire, with the fleet gate reading the server's own heartbeat. A key only
+    a user's row or another namespace holds is refused with the detail of a key nothing
+    holds, so the answer confirms neither; the namespace-wide fact resolves the report,
+    and its reporter reads the reference with the revision the server read."""
+    ann, admin = team.token("ann", "writer"), team.token("mia", "admin")
+    filed = await team.call(
+        ann, "knowledge.reports.submit", agent="cli", kind="missing", problem="No refunds page."
+    )
+    report_id = filed["report_id"]
+    await team.call(
+        ann,
+        "memory.set",
+        agent="cli",
+        user_id=team.name("ann"),
+        memory_key="refunds/private",
+        value="Ann's note on refunds.",
+    )
+    # The same org's other namespace holds a fact under a key this one does not.
+    other = f"{team.ns}-other"
+    elsewhere = team.mint(org=team.org, namespaces=[other], roles=["writer"], subject="eve")
+    wrote = await team.http.post(
+        "/v1/memory.set",
+        json={
+            "org": team.org,
+            "namespace": other,
+            "agent": "cli",
+            "memory_key": "refunds/elsewhere",
+            "value": "Refunds elsewhere take 30 days.",
+        },
+        headers={"Authorization": f"Bearer {elsewhere}"},
+    )
+    assert wrote.status_code == 200, wrote.text[:300]
+
+    resolve = {"report_id": report_id, "action": "resolve", "resolution_kind": "memory"}
+    details = []
+    for memory_key in ("refunds/private", "refunds/elsewhere", "refunds/absent"):
+        got = await team.send(
+            admin,
+            "knowledge.reports.update",
+            **resolve,
+            resolution_key=memory_key,
+            resolution_agent="cli",
+        )
+        assert got.status_code == 422, got.text[:300]
+        detail = got.json()["detail"]
+        details.append((detail["code"], detail["reason"], detail["message"]))
+    assert len(set(details)) == 1
+    assert details[0][:2] == ("VALIDATION_FAILED", "reference_gone")
+    # Words are not a reference, and a caller below admin resolves nothing.
+    words = await team.send(
+        admin,
+        "knowledge.reports.update",
+        report_id=report_id,
+        action="resolve",
+        resolution_revision="See the FAQ.",
+    )
+    assert words.status_code == 422, words.text[:300]
+    assert words.json()["detail"]["reason"] == "reference_missing"
+    below = await team.send(
+        ann,
+        "knowledge.reports.update",
+        **resolve,
+        resolution_key="refunds/absent",
+        resolution_agent="cli",
+    )
+    assert below.status_code == 403, below.text[:300]
+    # No refusal wrote a version.
+    unchanged = await team.report(ann, report_id)
+    assert (unchanged["state"], unchanged["version"], unchanged["resolution_kind"]) == (
+        "open",
+        1,
+        "",
+    )
+
+    key = {"agent": "cli", "memory_key": "refunds/policy"}
+    await team.call(admin, "memory.set", **key, value="Refunds are paid within 14 days.")
+    fact = await team.call(admin, "memory.get", **key)
+    done = await team.call(
+        admin,
+        "knowledge.reports.update",
+        **resolve,
+        resolution_key="refunds/policy",
+        resolution_agent="cli",
+    )
+    assert (done["state"], done["version"]) == ("resolved", 2)
+    for token in (ann, admin):
+        got = await team.report(token, report_id)
+        assert (
+            got["resolution_kind"],
+            got["resolution_key"],
+            got["resolution_agent"],
+            got["resolution_revision"],
+        ) == ("memory", "refunds/policy", "cli", fact["version_text"])

@@ -646,8 +646,8 @@ describe("acting on an opened report", () => {
     ],
     [
       "409 ERASURE_RUNNING",
-      refused(409, "ERASURE_RUNNING", "an erasure reaching this report is running; retry after it"),
-      ["an erasure reaching this report is running; retry after it"],
+      refused(409, "ERASURE_RUNNING", "an erasure reaching this record is running; retry after it"),
+      ["an erasure reaching this record is running; retry after it"],
     ],
     [
       "a refusal that waiting does not change, 403",

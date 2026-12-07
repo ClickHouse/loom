@@ -923,6 +923,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.corrections.open",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.corrections.get",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.citations.check",
         true,
         true,
@@ -26181,6 +26195,312 @@ impl KnowledgeCitationsCheckInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionLimits {
+    #[serde(default = "default_correction_limits_max_stages")]
+    pub max_stages: Integer,
+    #[serde(default = "default_correction_limits_max_refs")]
+    pub max_refs: Integer,
+    #[serde(default = "default_correction_limits_max_usd")]
+    pub max_usd: f64,
+    #[serde(default = "default_correction_limits_max_idle_s")]
+    pub max_idle_s: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionInputKind {
+    #[serde(rename = "report")]
+    Report,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "gap")]
+    Gap,
+    #[serde(rename = "run")]
+    Run,
+    #[serde(rename = "reflection")]
+    Reflection,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionInput {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub kind: CorrectionInputKind,
+    #[serde(default = "default_correction_input_revision")]
+    pub revision: Integer,
+    #[serde(default = "default_correction_input_revision_text")]
+    pub revision_text: String,
+    #[serde(default = "default_correction_input_sha256")]
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Correction {
+    pub correction_id: String,
+    pub version: Integer,
+    pub namespace: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub opened_by: String,
+    pub attempt: Integer,
+    #[serde(default = "default_correction_run_id")]
+    pub run_id: String,
+    pub state: CorrectionState,
+    #[serde(default = "default_correction_result")]
+    pub result: String,
+    #[serde(default = "default_correction_reason")]
+    pub reason: String,
+    #[serde(default = "default_correction_cost_usd")]
+    pub cost_usd: f64,
+    pub limits: CorrectionLimits,
+    #[serde(default = "default_correction_inputs")]
+    pub inputs: Vec<CorrectionInput>,
+    #[serde(default = "default_correction_interrupted")]
+    pub interrupted: bool,
+    #[serde(default = "default_correction_actions")]
+    pub actions: Vec<String>,
+    #[serde(default = "default_correction_action_reasons")]
+    pub action_reasons: std::collections::HashMap<String, String>,
+    pub opened_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsGetOutput {
+    pub found: bool,
+    #[serde(default = "default_knowledge_corrections_get_output_correction")]
+    pub correction: Option<Correction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsGetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub correction_id: String,
+}
+impl KnowledgeCorrectionsGetInput {
+    pub fn new(correction_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            correction_id: correction_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeCorrectionsGetOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.corrections.get", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsOpenOutput {
+    pub correction: Correction,
+    pub resumed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsOpenInputCorrectionLimits {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_stages: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_refs: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_usd: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_idle_s: Option<Integer>,
+}
+impl Default for KnowledgeCorrectionsOpenInputCorrectionLimits {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeCorrectionsOpenInputCorrectionLimits {
+    pub fn new() -> Self {
+        Self {
+            max_stages: None,
+            max_refs: None,
+            max_usd: None,
+            max_idle_s: None,
+        }
+    }
+    pub fn max_stages(mut self, max_stages: impl Into<Integer>) -> Self {
+        self.max_stages = Some(max_stages.into());
+        self
+    }
+    pub fn max_refs(mut self, max_refs: impl Into<Integer>) -> Self {
+        self.max_refs = Some(max_refs.into());
+        self
+    }
+    pub fn max_usd(mut self, max_usd: f64) -> Self {
+        self.max_usd = Some(max_usd);
+        self
+    }
+    pub fn max_idle_s(mut self, max_idle_s: impl Into<Integer>) -> Self {
+        self.max_idle_s = Some(max_idle_s.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsOpenInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    pub inputs: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limits: Option<KnowledgeCorrectionsOpenInputCorrectionLimits>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+}
+impl KnowledgeCorrectionsOpenInput {
+    pub fn new(inputs: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            session_id: None,
+            inputs: inputs.into_iter().map(Into::into).collect(),
+            limits: None,
+            run_id: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn limits(mut self, limits: KnowledgeCorrectionsOpenInputCorrectionLimits) -> Self {
+        self.limits = Some(limits);
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeCorrectionsOpenOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.corrections.open", &self, options)
+            .await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DatasetColumnOut {
@@ -29152,6 +29472,19 @@ pub enum KnowledgeReportDetailTargetKind {
     Document,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportDetailResolutionKind {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "shared")]
+    Shared,
+    #[serde(rename = "document")]
+    Document,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeReportDetail {
@@ -29187,6 +29520,12 @@ pub struct KnowledgeReportDetail {
     pub reason: String,
     #[serde(default = "default_knowledge_report_detail_resolution_revision")]
     pub resolution_revision: String,
+    #[serde(default = "default_knowledge_report_detail_resolution_kind")]
+    pub resolution_kind: KnowledgeReportDetailResolutionKind,
+    #[serde(default = "default_knowledge_report_detail_resolution_key")]
+    pub resolution_key: String,
+    #[serde(default = "default_knowledge_report_detail_resolution_agent")]
+    pub resolution_agent: String,
     #[serde(default = "default_knowledge_report_detail_target_readable")]
     pub target_readable: bool,
     #[serde(default = "default_knowledge_report_detail_filed_by_me")]
@@ -29785,6 +30124,19 @@ pub enum KnowledgeReportsUpdateInputAction {
     Reopen,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportsUpdateInputResolutionKind {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "shared")]
+    Shared,
+    #[serde(rename = "document")]
+    Document,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeReportsUpdateInput {
@@ -29824,6 +30176,24 @@ pub struct KnowledgeReportsUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub resolution_kind: Option<KnowledgeReportsUpdateInputResolutionKind>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub resolution_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub resolution_agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub related: Option<Vec<String>>,
     #[serde(
         default,
@@ -29841,6 +30211,9 @@ impl KnowledgeReportsUpdateInput {
             action: None,
             reason: None,
             resolution_revision: None,
+            resolution_kind: None,
+            resolution_key: None,
+            resolution_agent: None,
             related: None,
             expected_version: None,
         }
@@ -29867,6 +30240,21 @@ impl KnowledgeReportsUpdateInput {
     }
     pub fn resolution_revision(mut self, resolution_revision: impl Into<String>) -> Self {
         self.resolution_revision = Some(resolution_revision.into());
+        self
+    }
+    pub fn resolution_kind(
+        mut self,
+        resolution_kind: KnowledgeReportsUpdateInputResolutionKind,
+    ) -> Self {
+        self.resolution_kind = Some(resolution_kind);
+        self
+    }
+    pub fn resolution_key(mut self, resolution_key: impl Into<String>) -> Self {
+        self.resolution_key = Some(resolution_key.into());
+        self
+    }
+    pub fn resolution_agent(mut self, resolution_agent: impl Into<String>) -> Self {
+        self.resolution_agent = Some(resolution_agent.into());
         self
     }
     pub fn related(mut self, related: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -73313,6 +73701,54 @@ fn default_knowledge_citations_check_output_reason_counts(
 ) -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_correction_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_result() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_cost_usd() -> f64 {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_limits_max_stages() -> Integer {
+    serde_json::from_str("20").expect("schema default")
+}
+fn default_correction_limits_max_refs() -> Integer {
+    serde_json::from_str("50").expect("schema default")
+}
+fn default_correction_limits_max_usd() -> f64 {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_limits_max_idle_s() -> Integer {
+    serde_json::from_str("3600").expect("schema default")
+}
+fn default_correction_input_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_input_revision_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_input_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_inputs() -> Vec<CorrectionInput> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_interrupted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_correction_actions() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_action_reasons() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_corrections_get_output_correction() -> Option<Correction> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_dataset_out_sheet() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -73762,6 +74198,15 @@ fn default_knowledge_report_detail_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_report_detail_resolution_revision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_resolution_kind() -> KnowledgeReportDetailResolutionKind {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_resolution_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_resolution_agent() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_report_detail_target_readable() -> bool {

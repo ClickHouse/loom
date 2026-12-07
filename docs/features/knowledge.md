@@ -1685,7 +1685,7 @@ A cursor is refused with 422, never read as a first page:
 | `CURSOR_NEEDS_ORDER_RECENT` | `cursor` is sent without `order: "recent"`.                                    | `order: "recent"`; relevance order is not paged.    |
 
 A server that predates `cursor` names it in `ignored_args` and answers the first page
-again: stop reading there ([rolling upgrades](../architecture/rolling-upgrades.md), rule 121). The Python
+again: stop reading there ([rolling upgrades](../architecture/rolling-upgrades.md), rule 123). The Python
 client's `search_page` raises `LoomError` on such an answer.
 
 **The hit's document.** Every hit also carries three fields of its document, so an agent
@@ -2955,7 +2955,10 @@ An agent or client that finds a memory claim or a document wrong or outdated, or
 knowledge missing, files a report with `knowledge.reports.submit`. A report never edits
 its target. The namespace's admins read the queue with `knowledge.reports.list`, open a
 report with `knowledge.reports.get`, and take, resolve with the revision that fixed the
-target, or dismiss it with `knowledge.reports.update`. A reporter lists the reports they
+target, or dismiss it with `knowledge.reports.update`. A report with no target, about
+missing knowledge, is resolved by naming the memory or document that now holds it
+(`resolution_kind`, `resolution_key` and, for a memory row, `resolution_agent`), and the
+server stores the revision it read there. A reporter lists the reports they
 filed with the same `knowledge.reports.list`, which serves anyone below admin their own
 reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
 
@@ -2968,8 +2971,9 @@ report with the acts its state allows. An admin takes or releases it, asks its r
 for evidence, dismisses or reopens it, each of the three with a reason, and links a
 related report by its id; a link is added to the report's links and merges nothing. The
 person who filed a report that waits for evidence adds a run's id as evidence, which
-sends the report back to the admin who took it, or to the queue. Resolving a report with
-the revision that fixed its target is done through the API, the SDKs or `loom call`.
+sends the report back to the admin who took it, or to the queue. Resolving a report, with
+the revision that fixed its target or with a reference, is done through the API, the SDKs
+or `loom call`.
 
 ```bash
 curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \
@@ -2978,7 +2982,9 @@ curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LO
 ```
 
 The reporter, the read checks, the states and their erasure are in
-[knowledge reports](../architecture/knowledge-reports.md).
+[knowledge reports](../architecture/knowledge-reports.md). A host that investigates
+reports, facts or documents records the investigation as a
+[correction](../architecture/corrections.md) with `knowledge.corrections.open`.
 
 ## Settings
 

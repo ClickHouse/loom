@@ -3,7 +3,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { getReport, type ReportDetail } from "../../api/reports";
-import { NameBadge } from "../../components/AgentBadge";
+import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { CopyButton } from "../../components/CopyButton";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { Modal } from "../../components/ui/Modal";
@@ -194,6 +194,29 @@ function resolvedWith(kind: string | undefined, text: string): ReactNode {
   return written ? <ListTime time={written} /> : text;
 }
 
+const REFERENCE_LABEL: Record<string, string> = {
+  memory: "Memory",
+  shared: "Shared memory",
+  document: "Document",
+};
+
+/** What a report with no target was resolved with: the memory or document that holds the
+ *  knowledge, and the revision the server read there, a memory's as its write time. */
+function resolvedBy(report: ReportDetail): ReactNode {
+  const kind = report.resolution_kind;
+  if (!kind) return null;
+  const text = report.resolution_revision ?? "";
+  const written = kind === "document" ? null : versionTime(text);
+  return (
+    <span className="flex flex-wrap items-center gap-x-2">
+      <span>{REFERENCE_LABEL[kind] ?? kind}</span>
+      <span className="break-all font-mono">{report.resolution_key}</span>
+      {report.resolution_agent && <AgentBadge agent={report.resolution_agent} />}
+      {written ? <ListTime time={written} /> : /^[1-9]\d*$/.test(text) && <span>Revision {text}</span>}
+    </span>
+  );
+}
+
 function ReportBody({
   report,
   org,
@@ -270,7 +293,9 @@ function ReportBody({
           ? REASON_CHANGED
           : null
       : null;
-  const resolution = report.resolution_revision ? resolvedWith(report.target_kind, report.resolution_revision) : null;
+  const resolution =
+    resolvedBy(report) ??
+    (report.resolution_revision ? resolvedWith(report.target_kind, report.resolution_revision) : null);
   const reasonLabel = REASON_LABEL[report.state] ?? "Reason";
 
   return (
