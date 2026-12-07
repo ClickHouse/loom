@@ -558,7 +558,6 @@ export default function App() {
                   "ok",
                 );
               } else if (granter) {
-                // Not drawn as an approval: it may follow a rejection.
                 toast(
                   `Your ${word(asked)} request on ${ns} is no longer waiting: you're a ${word(row.role)} there`,
                   "info",

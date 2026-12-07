@@ -42,15 +42,17 @@ describe("Browse: pending join cache", () => {
     useStore.setState({ whoami: null, identity: null });
   });
 
-  it("keys the cache on the whoami subject", async () => {
+  it("keys the cache on the org and the whoami subject", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme" } });
     await requestWriter();
-    await waitFor(() => expect(localStorage.getItem("loom_pending_v1_alice")).toBe(JSON.stringify(["shared::writer"])));
+    await waitFor(() =>
+      expect(localStorage.getItem("loom_pending_v2_acme/alice")).toBe(JSON.stringify(["shared::writer"])),
+    );
   });
 
-  it("keys the cache on the org when whoami has no subject", async () => {
+  it("keys the cache on the org alone when whoami has no subject", async () => {
     useStore.setState({ whoami: { authenticated: true, org: "acme" } });
     await requestWriter();
-    await waitFor(() => expect(localStorage.getItem("loom_pending_v1_acme")).toBe(JSON.stringify(["shared::writer"])));
+    await waitFor(() => expect(localStorage.getItem("loom_pending_v2_acme/")).toBe(JSON.stringify(["shared::writer"])));
   });
 });

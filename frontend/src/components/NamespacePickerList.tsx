@@ -312,7 +312,7 @@ export function NamespacePickerList({
       !(await confirmAction({
         title: `Withdraw your ${role} request on ${ns}?`,
         // Only a member's request carries a pending role: it waits beside their grant.
-        message: withdrawWords(true, false),
+        message: withdrawWords({ held: true }),
         confirmLabel: "Withdraw",
       }))
     )
@@ -698,7 +698,7 @@ function NamespaceRow({
         aria-current={active ? "true" : undefined}
         className="flex-1 min-w-0 text-left flex items-center gap-2 px-2 py-1.5 rounded-sm text-text"
       >
-        <RoleIcon role={r.role} />
+        <RoleIcon role={r.role} kind={r.kind} />
         <span className="flex-1 min-w-0">
           <span className="text-sm truncate block">{first}</span>
           {second && <span className="text-xs text-text-muted truncate block">{second}</span>}
@@ -729,11 +729,12 @@ function NamespaceRow({
   );
 }
 
-function RoleIcon({ role }: { role: MyNamespaceEntry["role"] }) {
+function RoleIcon({ role, kind }: { role: MyNamespaceEntry["role"]; kind?: MyNamespaceEntry["kind"] }) {
   if (role === "admin") {
-    return <Icon name="star" size="xs" color="var(--color-text-muted)" aria-label="You're admin" />;
+    return <Icon name="star" size="xs" color="var(--color-text-muted)" aria-label={`You're ${roleWord(kind, role)}`} />;
   }
-  return <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label={role} />;
+  const label = role === "jwt" ? "Your token's access" : roleWord(kind, role);
+  return <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label={label} />;
 }
 
 function VisibilityBadge({ v }: { v: MyNamespaceEntry["visibility"] }) {

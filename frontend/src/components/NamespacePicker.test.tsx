@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { ApiError } from "../lib/errors";
@@ -94,7 +95,7 @@ describe("NamespacePicker withdraw", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: /^pending writer$/ })).toBeNull());
   });
 
-  it("names a repository's request in its roles, and says the member keeps their role", async () => {
+  it("names a repository's role and request in its roles, and says the member keeps their role", async () => {
     const repo: MyNamespaceEntry = { ...pending, namespace: "code-x", kind: "code", pending_role: "admin" };
     vi.mocked(listMine).mockResolvedValueOnce([repo]).mockResolvedValueOnce([]);
     vi.mocked(cancelNamespaceRequest).mockResolvedValueOnce({} as never);
@@ -110,7 +111,14 @@ describe("NamespacePicker withdraw", () => {
       </>,
     );
     fireEvent.click(screen.getByRole("button", { name: /code-x/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /^pending maintainer$/ }));
+    const withdraw = await screen.findByRole("button", { name: /^pending maintainer$/ });
+    // A reader's own row reads in the repository's words too.
+    expect(screen.getByLabelText("reader")).toBeInTheDocument();
+    await userEvent.setup().hover(withdraw);
+    await waitFor(() =>
+      expect(withdraw).toHaveAccessibleDescription("maintainer request awaiting admin approval — click to withdraw"),
+    );
+    fireEvent.click(withdraw);
     await waitFor(() =>
       expect(confirmAction).toHaveBeenCalledWith({
         title: "Withdraw your maintainer request on code-x?",

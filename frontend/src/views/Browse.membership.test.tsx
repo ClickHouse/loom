@@ -181,7 +181,12 @@ describe("Namespaces in your org: a join beside a request names the request on f
       const user = userEvent.setup();
       render(<Browse />);
       // A claim is no grant: the row offers a join, and the dialog is a newcomer's.
-      await user.click(await screen.findByRole("button", { name: "Join" }));
+      const join = await screen.findByRole("button", { name: "Join" });
+      await user.hover(join);
+      await waitFor(() =>
+        expect(join).toHaveAccessibleDescription("Your token gives you access here — join or request a role"),
+      );
+      await user.click(join);
       const dialog = screen.getByRole("dialog");
       expect(dialog).toHaveTextContent("Join alpha");
       expect(dialog).toHaveTextContent("Your token gives you access here.");

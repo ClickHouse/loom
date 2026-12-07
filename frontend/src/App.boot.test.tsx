@@ -8,6 +8,7 @@
 //   - the view's chunk is preloaded for the URL before any answer,
 //   - the page's first data read leaves while list_mine is still pending,
 //   - the late list_mine answer does not replay the page's reads.
+import { pendingKey } from "./lib/pendingKey";
 import { act, cleanup, fireEvent, render, screen } from "./test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -237,8 +238,8 @@ describe("boot order", () => {
       }),
     );
     render(<App />);
-    await until(() => localStorage.getItem("loom_pending_v1_alice") !== null);
-    expect(localStorage.getItem("loom_pending_v1_alice")).toBe(JSON.stringify([`${NS}::writer`]));
+    await until(() => localStorage.getItem(pendingKey("alice", ORG)) !== null);
+    expect(localStorage.getItem(pendingKey("alice", ORG))).toBe(JSON.stringify([`${NS}::writer`]));
   });
 
   /** Boot with these membership rows (or list_mine failing with that status), `grants`
@@ -249,15 +250,19 @@ describe("boot order", () => {
     grants: Record<string, { role: string; by: string } | number>,
     saved: string[],
   ) {
-    localStorage.setItem("loom_pending_v1_alice", JSON.stringify(saved));
+    localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(saved));
     const read = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const path = url
         .replace(/^https?:\/\/[^/]+/, "")
         .split("?")[0]
         .replace("/v1/", "");
-      if (path === "whoami")
-        return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+      if (path === "whoami") {
+        // list_mine lists a token's claim (a `jwt` row) only where the claim names the namespace.
+        const claims = typeof rows === "number" ? [] : rows.filter((r) => "role" in r && r.role === "jwt");
+        const named = claims.map((r) => (r as { namespace: string }).namespace);
+        return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS, ...named], roles: ["ADMIN"] });
+      }
       if (path === "namespace.list_mine")
         return typeof rows === "number"
           ? new Response("{}", { status: rows })
@@ -310,11 +315,11 @@ describe("boot order", () => {
     expect(below.closest("[data-toast-kind]")).toHaveAttribute("data-toast-kind", "info");
     expect(screen.queryByText(/approved your admin request on docs/)).toBeNull();
     expect(await screen.findByText("Your writer request on lab2 was approved")).toBeInTheDocument();
-    await until(() => localStorage.getItem("loom_pending_v1_alice") === "[]");
+    await until(() => localStorage.getItem(pendingKey("alice", ORG)) === "[]");
     // A grant below the request whose granter is unread may be the requester's own row.
     expect(screen.queryByText(/ on (ops|gone|docs2|tok)\b/)).toBeNull();
-    // A namespace with no row, or only the token's claim, is not asked about: a claim is no
-    // grant, and grants.list would refuse the caller there.
+    // A namespace with no row is not asked about, as grants.list would refuse the caller
+    // there, nor is one with only the token's claim: a claim has no grant row, so no granter.
     expect(grantsRead(read, "gone")).toBe(false);
     expect(grantsRead(read, "tok")).toBe(false);
   });
@@ -335,11 +340,21 @@ describe("boot order", () => {
     ).toBeInTheDocument();
   });
 
+  it("decides a request only from its own org's membership list", async () => {
+    // alice's writer request on lab waits in another org; here ann granted her writer on a lab.
+    localStorage.setItem(pendingKey("alice", "beta"), JSON.stringify(["lab::writer"]));
+    const read = bootWith([member("lab", "writer")], { lab: { role: "writer", by: "ann" } }, []);
+    await until(() => read.mock.calls.some(([u]) => String(u).includes("namespace.list_mine")));
+    await settle();
+    expect(screen.queryByText(/approved your writer request on lab/)).toBeNull();
+    expect(localStorage.getItem(pendingKey("alice", "beta"))).toBe(JSON.stringify(["lab::writer"]));
+  });
+
   it("keeps the waiting list when the membership read fails", async () => {
     const read = bootWith(500, {}, ["lab::writer"]);
     await until(() => read.mock.calls.some(([u]) => String(u).includes("namespace.list_mine")));
     await settle();
-    expect(localStorage.getItem("loom_pending_v1_alice")).toBe(JSON.stringify(["lab::writer"]));
+    expect(localStorage.getItem(pendingKey("alice", ORG))).toBe(JSON.stringify(["lab::writer"]));
     expect(grantsRead(read, "lab")).toBe(false);
   });
 

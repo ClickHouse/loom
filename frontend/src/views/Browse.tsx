@@ -358,7 +358,7 @@ export function Browse() {
       !(await confirmAction({
         title: `Withdraw your request on ${ns}?`,
         // The role map holds roles held only, so a row whose request is all the caller has is absent.
-        message: withdrawWords(myRole.has(ns), !!whoami?.namespaces?.includes(ns)),
+        message: withdrawWords({ held: myRole.has(ns), claimed: !!whoami?.namespaces?.includes(ns) }),
         confirmLabel: "Withdraw",
       }))
     )
@@ -1066,7 +1066,7 @@ function JoinDialog({
             <>
               Your <strong>{role}</strong> request waits in the admin queue — you'll get a notification once it's
               approved.
-              {/* A token's claim is told below what a request does to it. */}
+              {/* The claim's holder reads what a request does to the claim in the notice below. */}
               {currentRole !== "jwt" &&
                 (holdsGrant
                   ? " You keep your current access meanwhile."

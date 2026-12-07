@@ -38,7 +38,7 @@ export function PendingRequestNotice({
     if (
       !(await confirmAction({
         title: `Withdraw your ${requested} request on ${entry.namespace}?`,
-        message: withdrawWords(held, !!named?.includes(entry.namespace)),
+        message: withdrawWords({ held, claimed: !!named?.includes(entry.namespace) }),
         confirmLabel: "Withdraw",
       }))
     )

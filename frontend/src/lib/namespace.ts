@@ -52,7 +52,7 @@ export const roleWord = (kind: string | undefined, role: string) => (kind === "c
 
 /** What withdrawing a request leaves: a member keeps the role they hold, and anyone else had
  *  only the request. A token that names the namespace stays capped by the withdrawn row. */
-export const withdrawWords = (held: boolean, claimed: boolean) =>
+export const withdrawWords = ({ held, claimed = false }: { held: boolean; claimed?: boolean }) =>
   held
     ? "Keeps your current access; the request just leaves the admin queue."
     : `The admins stop seeing it.${claimed ? " Your token's access here does not come back: the withdrawn request still caps it." : ""} You can ask again any time.`;
