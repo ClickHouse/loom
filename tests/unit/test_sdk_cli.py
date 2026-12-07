@@ -269,6 +269,25 @@ def test_a_validation_failure_says_which_field(wire, capsys) -> None:
     assert "body.value: Field required" in capsys.readouterr().err
 
 
+def test_a_refusal_with_a_reason_prints_it(wire, capsys) -> None:
+    """A caller of `loom call` reads why a call was refused from the code, not the words."""
+    call = ["call", "knowledge.reports.update", "report_id=r", "action=resolve", "--org", "acme"]
+    refused = {"code": "VALIDATION_FAILED", "message": "the target is gone"}
+    wire.status, wire.body = 422, {"detail": {**refused, "reason": "target_gone"}}
+    assert cli.main(call) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "loom call: [VALIDATION_FAILED] the target is gone",
+        "  reason: target_gone",
+    ]
+    # A detail that names no reason, or one that is not text, prints the line alone.
+    for detail in (refused, {**refused, "reason": ""}, {**refused, "reason": {"a": 1}}):
+        wire.body = {"detail": detail}
+        assert cli.main(call) == 1
+        assert capsys.readouterr().err.splitlines() == [
+            "loom call: [VALIDATION_FAILED] the target is gone"
+        ]
+
+
 def test_token_create_sends_the_namespaces_in_flag_order(wire) -> None:
     argv = ["token", "create", "--name", "ci", "--namespace-role", "support=writer"]
     argv += ["--namespace", "docs", "--namespace-role", "ops=viewer", "--ttl-days", "0"]
