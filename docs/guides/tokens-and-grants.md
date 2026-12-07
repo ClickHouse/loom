@@ -449,7 +449,8 @@ A namespace's directory row (`namespace.register`) says who may join it:
 
 `inherit` resolves to `open` for a public namespace that does not require approval, and to
 `approval` otherwise. `namespace.join` takes a `role` (default `writer`; ask for `viewer` to
-be admitted at once on an open namespace) and decides:
+be admitted at once on an open namespace) and decides as below; a restricted namespace
+admits nobody at once, so there a `viewer` join is pending too:
 
 | Policy     | `viewer` join  | `writer` / `admin` join |
 | ---------- | -------------- | ----------------------- |

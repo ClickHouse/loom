@@ -114,8 +114,8 @@ rows.
 | `requires_approval` | `true`, `false`                                 | Read only under `inherit`: every join then waits for an admin (`grants.approve`).                                                         |
 | `classification`    | `standard` (default), `restricted`              | Switches every widening default off (below).                                                                                              |
 
-On an `open` namespace a `viewer` join is active at once and a `writer` or `admin` join
-is pending until an admin approves it; on `approval` every join is pending; `closed`
+On an `open` namespace a `viewer` join is active at once (pending on a restricted one) and
+a `writer` or `admin` join is pending until an admin approves it; on `approval` every join is pending; `closed`
 refuses joins.
 
 A **restricted** namespace (`classification=restricted` on its directory row, or on its
