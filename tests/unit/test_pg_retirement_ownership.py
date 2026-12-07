@@ -238,7 +238,11 @@ class Pool:
         self.releases.append(conn)
 
 
-async def test_failed_close_is_retained_until_later_positive_census(ownership):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_close_is_retained_until_later_positive_census(ownership, monkeypatch):
+    clock = ManualClock()
+    monkeypatch.setattr(pg, "time", clock)  # deadlines are spent only while every task waits
+    monkeypatch.setattr(barrier, "monotonic", clock.monotonic)
     world = ownership
     gate = stopped_gate()
     gate.pg_sealed = True
@@ -246,17 +250,22 @@ async def test_failed_close_is_retained_until_later_positive_census(ownership):
     pool = Pool(fail=True)
     pg._pools[loop] = pool
     peer = backend(world, provider_process.participant_tag(provider_process.process_identity()))
-    assert not await barrier.retire_process(world, end=time.monotonic() + 0.2)
-    child = pg._closing[loop]
-    assert child.done() and pg._pools[loop] is pool
-    assert pool.close_calls == 1 and not world.rows
-    world.sessions.pop(peer.pid)
-    assert await barrier.retire_process(world, end=time.monotonic() + 0.2)
+    with idle_time(loop, clock):
+        assert not await barrier.retire_process(world, end=clock() + 0.2)
+        child = pg._closing[loop]
+        assert child.done() and pg._pools[loop] is pool
+        assert pool.close_calls == 1 and not world.rows
+        world.sessions.pop(peer.pid)
+        assert await barrier.retire_process(world, end=clock() + 0.2)
     assert len(world.rows) == 1 and pool.close_calls == 1
     assert loop not in pg._pools and loop not in pg._closing
 
 
-async def test_pending_resistant_close_keeps_one_child_and_ownership(ownership):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_resistant_close_keeps_one_child_and_ownership(ownership, monkeypatch):
+    clock = ManualClock()
+    monkeypatch.setattr(pg, "time", clock)  # deadlines are spent only while every task waits
+    monkeypatch.setattr(barrier, "monotonic", clock.monotonic)
     world = ownership
     gate = stopped_gate()
     gate.pg_sealed = True
@@ -264,20 +273,21 @@ async def test_pending_resistant_close_keeps_one_child_and_ownership(ownership):
     finish = asyncio.Event()
     pool = Pool(finish=finish)
     pg._pools[loop] = pool
-    try:
-        assert not await pg.close_pool_until(end=time.monotonic() + 0.01)
-        child = pg._closing[loop]
-        assert not child.done() and gate.active == 1
-        assert not await pg.close_pool_until(end=time.monotonic())
-        assert pg._closing[loop] is child and pool.close_calls == 1
-        assert not gate.quiescent and not world.rows
-    finally:
-        finish.set()
-        if loop in pg._closing:
-            await asyncio.gather(pg._closing[loop], return_exceptions=True)
-        await asyncio.sleep(0)
-    assert gate.quiescent and pg._pools[loop] is pool
-    assert await barrier.retire_process(world, end=time.monotonic() + 0.2)
+    with idle_time(loop, clock):
+        try:
+            assert not await pg.close_pool_until(end=clock() + 0.01)
+            child = pg._closing[loop]
+            assert not child.done() and gate.active == 1
+            assert not await pg.close_pool_until(end=clock())
+            assert pg._closing[loop] is child and pool.close_calls == 1
+            assert not gate.quiescent and not world.rows
+        finally:
+            finish.set()
+            if loop in pg._closing:
+                await asyncio.gather(pg._closing[loop], return_exceptions=True)
+            await asyncio.sleep(0)
+        assert gate.quiescent and pg._pools[loop] is pool
+        assert await barrier.retire_process(world, end=clock() + 0.2)
     assert len(world.rows) == 1 and pool.close_calls == 1
 
 
@@ -315,7 +325,7 @@ async def test_repeated_cancellation_preserves_first_error_and_original_close_en
             with pytest.raises(asyncio.CancelledError) as found:
                 await task
             assert str(found.value) == "first close cancellation"
-            assert len(timeouts) == 1 and 0 < timeouts[0] <= end - start
+            assert timeouts == [end - start]  # the close got the whole budget
             assert aborted and len(children) == 1 and clock() == end
         finally:
             finish.set()

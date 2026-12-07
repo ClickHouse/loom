@@ -73,7 +73,7 @@ async def test_outer_signals_do_not_abort_pending_public_close(monkeypatch) -> N
             with pytest.raises(asyncio.CancelledError, match="first close interruption"):
                 await task
             assert not conn.aborted
-            assert len(conn.timeouts) == 1
+            assert conn.timeouts == [0.5]  # the close got the whole budget
         finally:
             conn.finished.set()
             await asyncio.gather(task, return_exceptions=True)
@@ -120,7 +120,7 @@ async def test_first_outer_cancel_survives_a_later_close_failure(later: BaseExce
 
     task = asyncio.create_task(captured())
     try:
-        await conn.started.wait()
+        await asyncio.wait_for(conn.started.wait(), 1)
         task.cancel("first close interruption")
         await asyncio.sleep(0)
         assert not task.done()
