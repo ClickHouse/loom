@@ -35,6 +35,7 @@ from uuid import UUID
 import anyio
 
 from server.cli._paths import write_private
+from server.identity.domain.instance_map import org_name_fits
 
 FORMAT = "loom-instance-bundle"
 VERSION = 1
@@ -304,6 +305,7 @@ def _shaped(m: dict[str, Any]) -> bool:
     namespaces are of its orgs, as every export writes them."""
     return (
         _names(m.get("orgs"))
+        and all(map(org_name_fits, m["orgs"]))
         and _by_org(m.get("namespaces"))
         and set(m["namespaces"]) == set(m["orgs"])
         and _by_org(m.get("content"))

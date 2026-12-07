@@ -15,6 +15,7 @@ from server.auth import machines, tenancy
 from server.auth.authz import is_own_platform_admin
 from server.auth.context import current_auth
 from server.core import ch, leases
+from server.core.cell import ORG_MAX_BYTES
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     AuthInsufficientError,
@@ -36,7 +37,7 @@ from server.identity.api.models_instance import (
     TransferListInput,
     TransferListOutput,
 )
-from server.identity.domain.instance_map import load_map, named_orgs, quoted
+from server.identity.domain.instance_map import load_map, named_orgs, org_name_fits, quoted
 from server.identity.store import instance_transfers as store
 from server.memory.app.provenance import writer_actor
 from server.settings import settings
@@ -129,6 +130,10 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
     actor = _admin()
     await require_rollout()
     orgs = sorted(set(inp.orgs))
+    if not all(map(org_name_fits, orgs)):  # outside cell mode, every name is held
+        raise ValidationError(
+            f"an org name is longer than {ORG_MAX_BYTES} bytes, or not UTF-8 text"
+        )
     if missing := [o for o in orgs if not await tenancy.is_held(o)]:
         raise ValidationError(f"this cell does not hold {', '.join(map(quoted, missing))}")
     # A bundle stored now must hold none of what a recent erasure deleted, and the export
@@ -257,6 +262,14 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
             )
         if inp.seq > row["parts"]:
             raise ValidationError(f"part {inp.seq} skips part {row['parts']}")
+        if to_naive_utc(row["expires_at"]) <= naive_utc_now():  # TTL drops its parts
+            error = (
+                "the upload ran past the retention from its first part "
+                "(LOOM_INSTANCE_BUNDLE_RETENTION_HOURS)"
+            )
+            await store.write(store.next_row(row, status="failed", error=error))
+            await store.drop_parts(row["id"])
+            raise PreconditionFailedError(f"transfer {row['id']}: {error}; upload it again")
     await store.put_part(row["id"], inp.seq, data, row["expires_at"])
     # The last part queues the upload for the worker's check, once every part is stored.
     last = {"status": "queued", "sha256": inp.sha256} if inp.last else {}
@@ -269,8 +282,13 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
     version = int(row["version"]) + gained
     row = {**row, **last, "parts": parts, "version": version, "updated_at": naive_utc_now()}
     await store.write(row)
-    if (current := await store.get(row["id"])) is None or current["status"] == "deleted":
-        await store.drop_parts(row["id"])  # deleted while this part was stored
+    current = await store.get(row["id"])
+    if current is None or current["status"] in ("deleted", "failed"):
+        await store.drop_parts(row["id"])  # ended while this part was stored
+        if current is not None and current["status"] == "failed":  # by the idle check
+            raise PreconditionFailedError(
+                f"transfer {row['id']} failed: {current['error']}; upload it again"
+            )
         raise NotFoundError(f"no transfer {row['id']!r}")
     return transfer(row)
 

@@ -113,7 +113,7 @@ def parse_map(raw: Any) -> MapFile:
     if unknown:
         # Quoted first: YAML keys may be numbers too, which do not sort with names.
         raise MapError(f"unknown map keys: {', '.join(sorted(map(quoted, unknown)))}")
-    orgs = raw.get("orgs") or {}
+    orgs = {} if raw.get("orgs") is None else raw["orgs"]
     if not isinstance(orgs, dict) or not all(
         isinstance(k, str) and isinstance(v, str) and v for k, v in orgs.items()
     ):
@@ -154,23 +154,34 @@ def load_map(text: str) -> MapFile:
     return parse_map(raw)
 
 
+def org_name_fits(org: str) -> bool:
+    """Whether a cell may hold an org of this name: UTF-8 text of `ORG_MAX_BYTES` bytes at
+    most (a YAML or JSON escape may give a lone surrogate, which no text column holds)."""
+    try:
+        return len(org.encode()) <= ORG_MAX_BYTES
+    except UnicodeEncodeError:
+        return False
+
+
 def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
     """Every org an import of `source_orgs` under `rules` names: each source org, each org
     an entry of the map may name, and the target orgs they land in. An org's name may hold
     `/`, so a `<org>/<name>` key names each of its prefixes up to a `/`: more orgs than
     the plan reads, which only lets an erasure in one of them hold the import at its
     queuing until it completes, end the import, or drop the bundle of one that began to
-    apply. A key with a `/` past `ORG_MAX_BYTES` characters, or a map naming more than
-    `MAP_ORGS_MAX` orgs, is refused: the set stays small, and no org a key may name goes
-    unnamed."""
+    apply. A map naming an org no cell may hold (`org_name_fits`), or more than
+    `MAP_ORGS_MAX` orgs, is refused: the set stays small, each name fits a query's field,
+    and no org a key may name goes unnamed."""
     named = {*source_orgs, *rules.orgs, *rules.orgs.values()}
     for key in (*rules.namespaces, *rules.subjects):
         i = key.find("/")
         while i >= 0 and len(named) <= MAP_ORGS_MAX:
-            if i > ORG_MAX_BYTES:
+            if i > ORG_MAX_BYTES:  # as many bytes at least: no longer prefix fits
                 raise MapError(f"a map key names an org longer than {ORG_MAX_BYTES} bytes")
             named.add(key[:i])
             i = key.find("/", i + 1)
     if len(named) > MAP_ORGS_MAX:
         raise MapError(f"the map names more than {MAP_ORGS_MAX} orgs, counting each key's prefixes")
+    if not all(map(org_name_fits, named)):
+        raise MapError(f"the map names an org longer than {ORG_MAX_BYTES} bytes, or not UTF-8 text")
     return sorted(named)

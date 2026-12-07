@@ -200,6 +200,11 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         {**shaped, "sections": {**shaped["sections"], "bots": {"file": "bots.jsonl.gz"}}},
         {**shaped, "left_behind": {}},
         {**shaped, "left_behind": {**shaped["left_behind"], "rows": [{"kind": "memories"}]}},
+        # An org no cell may hold, which the transfer's erasure read takes as a parameter.
+        *(
+            {**shaped, "orgs": [org], "namespaces": {org: []}}
+            for org in ("\U0001f600" * 513, "\ud800")
+        ),
     ):
         (out / "manifest.json").write_text(json.dumps(broken))
         with pytest.raises(

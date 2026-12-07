@@ -112,7 +112,8 @@ it:
 2. **Upload** the tar on the target (`instance.bundle.put_part`, from part 0; the last
    part may name the tar's SHA-256). The worker unpacks it, checks every file against the
    manifest, and the upload is `ready`, kept for the retention from its first part. An
-   upload that takes no part for an hour is failed and its parts dropped.
+   upload that takes no part for an hour, or one still taking parts when the retention
+   runs out, is failed and its parts dropped.
 3. **Plan** (`instance.import` with the stored bundle's id and the map file's YAML; a map
    that does not parse is refused at once): the transfer ends `done` with the plan's
    lines and digest in its `result`, and writes nothing; a plan with problems ends

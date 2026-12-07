@@ -654,6 +654,39 @@ async def test_a_leftover_whose_drop_fails_does_not_stop_the_queue(
     assert ledger.rows[t.id]["status"] == "ready" and ("left", 0) in ledger.parts
 
 
+async def test_a_part_past_its_uploads_retention_fails_the_upload(ledger: _Store) -> None:
+    """The parts of an upload expire by TTL at the retention from its first part: a part
+    after it ends the upload, which would hold only its later parts, and names why."""
+    one = base64.b64encode(b"x").decode()
+    t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
+    ledger.rows[t.id]["expires_at"] = naive_utc_now() - timedelta(seconds=1)
+    with pytest.raises(PreconditionFailedError, match="RETENTION_HOURS\\); upload it again"):
+        await h.handle_put_part(BundlePutPartInput(transfer_id=t.id, seq=1, data_b64=one))
+    row = ledger.rows[t.id]
+    assert row["status"] == "failed" and "ran past the retention" in row["error"]
+    assert ledger.parts == {}
+
+
+async def test_a_part_stored_as_the_idle_check_fails_its_upload_is_refused(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The idle check's failed version wins over a part's row written meanwhile: the part
+    is answered with the failure, not stored as if the upload took it."""
+    one = base64.b64encode(b"x").decode()
+    t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
+    stored = ledger.put_part
+
+    async def put_part(tid: str, seq: int, data: bytes, expires_at: Any) -> None:
+        await stored(tid, seq, data, expires_at)
+        ledger.rows[tid]["updated_at"] -= timedelta(hours=2)  # as the idle scan read it
+        assert await _pass() == 1
+
+    monkeypatch.setattr(store, "put_part", put_part)
+    with pytest.raises(PreconditionFailedError, match="failed: the upload took no part"):
+        await h.handle_put_part(BundlePutPartInput(transfer_id=t.id, seq=1, data_b64=one))
+    assert ledger.rows[t.id]["status"] == "failed" and ledger.parts == {}
+
+
 async def test_an_upload_that_stops_taking_parts_is_failed_and_dropped(ledger: _Store) -> None:
     one = base64.b64encode(b"x").decode()
     t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
@@ -929,6 +962,35 @@ def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:
     many = "\n".join(f"  o{i}/bob: keep" for i in range(MAP_ORGS_MAX))
     with pytest.raises(ValidationError, match=f"names more than {MAP_ORGS_MAX} orgs"):
         named_orgs(["a"], load_map(f"subjects:\n{many}"))
+    # Bytes, not characters: 2048 of a 4-byte character are 8192 bytes. An `orgs` entry,
+    # source or target, is measured too, and a lone surrogate (a YAML escape) is no name.
+    wide = "\U0001f600" * 2048
+    for rules in (
+        {"subjects": {wide + "/bob": "keep"}},
+        {"orgs": {wide: "a"}},
+        {"orgs": {"a": wide}},
+        {"orgs": {"a": "\ud800"}},
+    ):
+        with pytest.raises(ValidationError, match="names an org longer than 2048 bytes"):
+            named_orgs(["a"], parse_map(rules))
+    assert named_orgs(["a"], parse_map({"orgs": {"a": "\U0001f600" * 512}}))[0] == "a"
+
+
+@pytest.mark.parametrize("orgs", ["false", "no", "0", "''", "[]"])
+def test_a_map_whose_orgs_is_not_a_mapping_is_refused(orgs: str) -> None:
+    """Only a missing or empty `orgs` renames nothing: `false` is no mapping of orgs."""
+    with pytest.raises(ValidationError, match="orgs: expected <source org>: <target org>"):
+        load_map(f"orgs: {orgs}")
+    assert load_map("orgs:").orgs == load_map("orgs: {}").orgs == {}
+
+
+async def test_an_export_of_an_org_no_cell_may_hold_is_refused(ledger: _Store) -> None:
+    """Outside cell mode every name is held: one past an org's bytes, or not UTF-8 text,
+    is refused before it is a query's parameter."""
+    for org in ("\U0001f600" * 513, "\ud800"):
+        with pytest.raises(ValidationError, match="longer than 2048 bytes, or not UTF-8"):
+            await h.handle_export(InstanceExportInput(orgs=["acme", org]))
+    assert ledger.rows == {}
 
 
 async def test_the_erasure_read_takes_its_orgs_in_parts_that_each_fit_a_field() -> None:
