@@ -51,8 +51,9 @@ const MIN_WHOLE_TESTS = 2;
 // a call can ask for by default.
 const CALL_TIMEOUT_SECONDS = 120;
 const MAX_CALL_TIMEOUT_SECONDS = 600;
-// The timeout a whole run needs is its measured seconds times this: pytest's
-// clock leaves out the interpreter's start, and a busy machine runs slower.
+// The timeout a whole run needs is its measured seconds times this, rounded
+// up to ten seconds: pytest's clock leaves out the interpreter's start, and a
+// busy machine runs slower.
 const TIMEOUT_FACTOR = 1.5;
 // A run that skipped a larger share of its cases did not run them.
 // The report counts an expected failure (xfail) as skipped, the summary line
@@ -301,7 +302,6 @@ export function parseClaim(repo, value) {
 /** The line a prompt carries. It is made of the claim's parts and never of
  *  the stored text, so a row written by another hand adds no sentence. */
 export function renderCost({ path: file, tests, seconds, filtered }) {
-  // Up to a multiple of ten seconds.
   const timeoutSeconds = Math.ceil((seconds * TIMEOUT_FACTOR) / 10) * 10;
   const over =
     timeoutSeconds <= MAX_CALL_TIMEOUT_SECONDS
