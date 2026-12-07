@@ -255,6 +255,22 @@ full repository path, and a `path:symbol` is looked up at that path, never by it
 suffix: a name the commit holds no file at is refused. `at_commit` with `clues`,
 which are text of the indexed head, is refused too.
 
+`diff` takes a unified diff in place of `names`. Each run of changed lines becomes a
+`path:line` name on the diff's old side, with the file's old path: the first line the
+run removes or rewrites, or the line that added lines follow (line 1 at the top of the
+file), and a name on a decorator whose `@` line the hunk shows, that line or a line of
+its call, moves down past the decorators the hunk shows to the definition they
+decorate. The old side is the revision the index holds, as for a working tree's diff,
+or `at_commit`, such as a merged PR's merge base. The first eight names are read as
+`names`, and the response's `names_not_read` lists the rest, up to 256, to send as
+`names`, eight per call, with the same `at_commit`; `names_not_listed` counts any past
+those. A file the diff adds, copies or deletes names no line, and neither does a file
+the index reads no definitions from, such as docs or plain config (by the language the
+index recorded for the file, or by its path alone for a file it does not hold or whose
+last ingest failed), or a path that a `path:line` name cannot spell, such as
+`Makefile`, so the eight go to source files. `diff` with `name`, `names` or `clues` is
+refused, and so is a diff that names no line.
+
 A batch of `names` can place a bare name that several files define. The files
 that place it hold the definitions of the batch's other names that spell a path
 (`path:symbol` or `path:line`) or have one definition. A name that resolves to
@@ -449,6 +465,19 @@ HTTP `as_of.page_fallback` is `search_scope_unrecorded` for `code.search` and
 
 `code.grep` includes linked lessons when available. Set `include_lessons: false`
 for a follow-up lookup when the relevant notes are already in context.
+
+The lessons an answer carries for its files take `code_state` from a check of
+their links against the repository's trunk. On an answer from another branch, a
+lesson that check found `fresh` or `moved` reads `code_state: "unknown"`, carries
+no `rev` or `code_moved`, and its `use_guidance` never reads
+`follow_if_applicable`. A lesson the check found `changed`, `unresolved` or
+`missing` reads as on trunk and still asks for a check. `unlinked` and an empty
+`code_state` report no check, so they read the same on every branch.
+
+A `code.symbol` lesson compares the branch's own definition with the text the
+memory was written against. Where the branch's files cannot be read, the lesson
+carries trunk's last `code_state` and `rev`, and its `use_guidance` is decided
+with the code state unknown, so it never reads `follow_if_applicable`.
 
 `code.search` has no response token cap by default. Set
 `LOOM_CODE_SEARCH_TOKEN_BUDGET` to a positive token count to set a deployment default;
@@ -722,8 +751,8 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
   its `hop`, `callers` and `via`.
 - `static_call`: a call chain links one of the file's tests to a touched definition
   (`links_to`), with the `hop` of the file's surest test and how many of its definitions the
-  walk reaches (`callers`). The surest test is one that uses a touched definition, itself or
-  through a test helper, then the nearest.
+  walk reaches (`callers`). The surest test is one that uses a touched definition itself,
+  then one that uses it through a test helper, then the nearest.
 - `stem_partner`: the file is named after an edited file: the `named_for` file of a
   Python module, or a test-map row whose name holds the stem of an edited file. It says
   nothing about a touched definition.
@@ -759,55 +788,57 @@ no call chain; it is a `stem_partner` row unless a call chain links the file too
 several files that carry the name, the one that shares more directories with the module
 is the named one. A tie names none, and a package's `__init__.py` has none.
 
-A `static_call` row whose test uses no touched definition, itself or through a test helper,
-a `test_map` row and a `file_neighbor` row are leads: a base class that every test reaches
+A `static_call` row whose test uses a touched definition only through another definition, a
+`test_map` row and a `file_neighbor` row are leads: a base class that every test reaches
 through its subclasses, a suite that runs every function of a directory, or a file many
 tests call into, links to dozens of test files. `tests` names at most four leads, the
 strongest first, beside every row of another kind, and `tests_unnamed` counts the leads left
 out. The file named after an edited module is never a lead, however the index reaches it. A
 `test_map` row of a file changed with the edited file in merged PRs ranks among the
-`static_call` rows: a lead, after the rows that say `must_run: true` and the one-hop leads,
-and ahead of a lead chain of two or more calls. The cut does not fall between
-`file_neighbor` rows the order cannot tell apart: when the fifth lead is as strong as the
-fourth, every neighbour of that strength is left out, so seven files that each call one
-definition of the edited file name none. `static_call` and `test_map` rows of one strength
-are cut by path: a change a call chain links to tests always names one. `tests_unnamed` is a
-lower bound: the index reads at most 200 test-map rows and 200 neighbour files, and counts
-no neighbour beside four or more other rows. It is 0 when four or fewer rows are leads.
+`static_call` rows: a lead, after the rows that say `must_run: true`, the leads whose test
+uses the change through a test helper and the one-hop leads, and ahead of a lead chain of
+two or more calls. The cut does not fall between `file_neighbor` rows the order cannot tell
+apart: when the fifth lead is as strong as the fourth, every neighbour of that strength is
+left out, so seven files that each call one definition of the edited file name none.
+`static_call` and `test_map` rows of one strength are cut by path: a change a call chain
+links to tests always names one. `tests_unnamed` is a lower bound: the index reads at most
+200 test-map rows and 200 neighbour files, and counts no neighbour beside four or more other
+rows. It is 0 when four or fewer rows are leads.
 
 Each row says `must_run`, and `must_run_total` counts the rows that say `true` before
 `limit`. A `changed_test` or `coverage` row, a `static_call` row whose test uses a touched
-definition, itself or through a test helper, and the file named after an edited module say
-`true`: they are the tests to run first. A test uses a definition itself when it calls it
-(or the class of a touched constructor), reads or writes it, or takes it as a fixture;
-through a helper when it calls one that does. The order lists these rows ahead of every
-other row, and the named file is never a lead, so the cut above never drops one. The named
-file says `true` because the repository keeps the module's tests there, not because its name
-says anything about a touched definition. A `static_call` row whose test reaches the change
-only through another definition, not a test helper, says `false`: a chain of two or more
-calls, a call of the function a touched nested function is defined in (which need not run
-the nested one), or an override or a subclass, as a test double is. The other `stem_partner`
-rows, and the `test_map` and `file_neighbor` rows, say `false` too. Those rows may not run
-the changed code, and a caller with a budget can leave them out.
+definition itself, and the file named after an edited module say `true`: they are the tests
+to run first. A test uses a definition itself when it calls it (or the class of a touched
+constructor), reads or writes it, or takes it as a fixture: one hop. The order lists these
+rows ahead of every other row, and the named file is never a lead, so the cut above never
+drops one. The named file says `true` because the repository keeps the module's tests there,
+not because its name says anything about a touched definition. A `static_call` row whose
+test reaches the change only through another definition says `false`: a test helper, a chain
+of two or more calls, a call of the function a touched nested function is defined in (which
+need not run the nested one), or an override or a subclass, as a test double is. The other
+`stem_partner` rows, and the `test_map` and `file_neighbor` rows, say `false` too. Those
+rows may not run the changed code, and a caller with a budget can leave them out. A coverage
+run or a changed test file makes a row `true` whatever the call chains say.
 
-A review brief names the first five tests of this list, one per test, in its `tests`
-section's `run_first` row, with the count of the test files it leaves out ([review
-briefs](history-and-prs.md#review-briefs-and-conventions)).
+A review brief names the first five `must_run` tests of this list, one per test, in its
+`tests` section's `run_first` row, and counts the `must_run` and the other test files it
+leaves out ([review briefs](history-and-prs.md#review-briefs-and-conventions)).
 
 The gate reads a test file (one under a test directory such as `tests/`, `test/` or `spec/`,
 or a test-named file such as `foo_test.go`) as a test, except a definition there that other
 tests call or take as a fixture (a `conftest.py` fixture, a builder): that is a helper. A
 test uses the change through a helper when the helper uses a touched definition itself or
-through another helper (a fixture built on a fixture), and says `true`; the `static_call`
-row of a file whose only use of the change is a helper says `false`. A function of a source
-file passes nothing on: a test that calls one is a lead. No path rule tells a helper from a
-test in every language, so the index reads some files as what they look like:
+through another helper (a fixture built on a fixture): its row says `false` and comes first
+among the leads. The row of a file whose only use of the change is a helper says `false`
+too. A function of a source file passes nothing on: a test that calls one is a lead. No path
+rule tells a helper from a test in every language, so the index reads some files as what
+they look like:
 
-- A helper whose callers the walk does not read says `true` like a test: any helper at
-  `depth` 1, a helper at the walk's last hop (at depth 2, a fixture built on a fixture),
-  and one whose callers fall past the hop's row limit, which the `truncated` cause says.
+- A helper whose callers the walk does not read says `true` like a test when it uses the
+  change itself: any helper at `depth` 1, and one at the first hop whose callers fall past
+  the hop's row limit, which the `truncated` cause says.
 - A test that another test calls reads as a helper, and its file's `static_call` row says
-  `false` unless another of its tests uses the change.
+  `false` unless another of its tests uses the change itself.
 
 The touched definitions land in two lists with different meanings:
 

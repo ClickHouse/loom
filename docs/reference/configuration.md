@@ -577,7 +577,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_INGEST_MAX_FILE_BYTES` | `int` | `1000000` |  | Files above this size are recorded (index_error) and not chunked. 0 = no cap. |
+| `LOOM_CODE_INGEST_MAX_FILE_BYTES` | `int` | `1000000` |  | Files above this size are recorded (index_error) and not chunked, and an open PR's overlay does not parse them. 0 = no cap. |
 | `LOOM_CODE_INGEST_DENYLIST_BUILTIN` | `bool` | `False` |  | True applies the built-in generated, minified and vendored ingest rules (code/app/index/denylist.py), which match 0.19% of rows. The `exclude` globs (CSV here, a list per repo entry) and the repo-local ignore file are always honoured. |
 | `LOOM_CODE_INGEST_EXCLUDE` | `str` | `''` |  | CSV of path globs never indexed (the scalar entry's `exclude`). |
 | `LOOM_CODE_EMBED_EXCLUDE` | `str` | `''` |  | CSV of path globs indexed but never described or embedded (the scalar entry's `embed_exclude`; not self-service entries); chunks already written keep their state. |
@@ -594,7 +594,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_RECONCILE_MAX_COMMITS` | `int` | `1000` |  | Max distinct chunk commits a run compares; past it the stale set is a floor (`truncated`). |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED` | `bool` | `True` |  | When the recorded parser/chunker/grammar stamp differs from the running process, re-chunk the namespace in paced batches per ingest pass. A first observation is recorded, never acted on. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` | `int` | `200` |  | Live paths re-chunked per ingest pass while the stamp differs. |
-| `LOOM_CODE_EXTRACTOR_RECHUNK_CONCURRENCY` | `int` | `4` |  | Files a re-chunk re-derives at once. A re-derive waits mostly on its ClickHouse reads and writes, so raising this shortens a heal roughly in proportion, at that much more concurrent load on the cluster. |
+| `LOOM_CODE_EXTRACTOR_RECHUNK_CONCURRENCY` | `int` | `4` |  | Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one interpreter, so raising this barely shortens a heal (32 at once healed at about the rate 4 does) and adds that much concurrent load on the cluster. |
 
 ### Dependents, closure repair and call guards
 
@@ -1580,7 +1580,7 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_SEARCH_KEY_MATCH_BOOST_SCALE` | `float` | `0.03` | live | Boost (cosine units) of a full-strength key match: a tie-break inside the pool's band, not a lever over it (a 0.5 scale lifted wrong rows over gold). |
 | `LOOM_MEMORY_SEARCH_ASSERTED_BOOST_SCALE` | `float` | `0.03` | live | Tie-break boost (cosine units) for a hand-asserted fact row (source_class 'asserted', not a hint:/procedure/summary:/obs: row) against derived rows; never a lever over a stronger match. 0 disables. |
 | `LOOM_MEMORY_SEARCH_KEY_MATCH_MODE` | `'always' \| 'gated' \| 'off'` | `'gated'` | live | When the key-match arm runs: "always" (every search; measured 585-781 ms p50 on live namespaces), "gated" (only when an added row could reach the served window: rrf/rerank pool, pool short of top_k, an under-covered identifier, or a pooled key already matching), "off". |
-| `LOOM_MEMORY_SEARCH_PER_KEY_CAP` | `int` | `3` | live | Rows of one memory_key kept by the final block, key-match and the entity follow (0 = no cap; the first two keep all for aggregational/temporal_diff), and one-per-key callers' over-fetch. |
+| `LOOM_MEMORY_SEARCH_PER_KEY_CAP` | `int` | `3` | live | Rows of one memory_key kept by the final block, key-match and the entity follow (0 = no cap; the first two keep all for aggregational/temporal_diff), and one-per-key callers' over-fetch. Above 1, the newest of a key's ranked rows takes the last place the block keeps for the key when rank alone leaves it out; top_k can end before that place. |
 | `LOOM_MEMORY_SEARCH_SET_CHUNK_ROWS` | `int` | `64` | live | How many of a writer's served rows of one key, those with the newest vectors, a pooled memory.set chunk is matched against, by value, to find the row it was cut from. |
 | `LOOM_MEMORY_SEARCH_CHUNK_DATE_SOURCE` | `'session' \| 'parent'` | `'session'` | live | How memory.search dates a chunk: "session" by its conversation's digest, "parent" by the session's first fact anchor. |
 | `LOOM_MEMORY_SEARCH_DIGEST_DESCENT_TOP_M` | `int` | `3` | live | Top session digests in the pool that digest descent expands: a digest among them adds its session's top facts as candidates (+300 ms ask p50); MemorySearchInput.digest_descent overrides. |

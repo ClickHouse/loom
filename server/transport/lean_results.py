@@ -19,6 +19,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from server.core.naming import SENTINEL
 from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
 
@@ -159,14 +160,14 @@ def search_reply_is_places(arguments: dict[str, Any] | None) -> bool:
 # breakpoints acts on, and that harness calls /v1/context.pack (the plugin
 # hooks do). Untrimmed, a pack of tokens_estimate ~1,000 costs ~3,600
 # response tokens over MCP.
-PACK_KEEP: tuple[str, ...] = ("rendered", "truncated")
+PACK_KEEP: tuple[str, ...] = ("rendered", "truncated", "use_guidance")
 
 
 def lean_pack(payload: Any) -> Any:
     """The MCP shape of a context.pack: the rendered bundle once, the
-    citations of its blocks (deduplicated, in pack order), `truncated` when
-    set, and the memory section's abstain / retrieval_risk verdict — the
-    one piece of section accounting a reader acts on."""
+    citations of its blocks (deduplicated, in pack order), guidance for
+    rendered items, `truncated` when set, and the memory section's abstain / retrieval_risk verdict.
+    """
     if not isinstance(payload, dict) or "rendered" not in payload:
         return payload
     out: dict[str, Any] = {k: payload[k] for k in PACK_KEEP if payload.get(k)}
@@ -419,7 +420,8 @@ def lean_search_result(
     `similarity` (rank_score carries the order), `status` (always active on a
     served row), `source_class`, `version` (a write receipt, not a read),
     `created_at` when the row carries a `valid_at` or `temporal_anchor` and no
-    `code_state` (the day a memory that names code was written), and
+    `code_state` (the day a memory that names code was written), `user_id` when
+    it is the placeholder of a row no user wrote, and
     `namespace` when it is the caller's home namespace; the memory section
     drops its zero counters. `explain=true` adds a `why` per hit to that shape
     when `why` is given."""
@@ -443,6 +445,8 @@ def lean_search_result(
             h.pop(k, None)
         if (h.get("valid_at") or h.get("temporal_anchor")) and not h.get("code_state"):
             h.pop("created_at", None)
+        if h.get("user_id") == SENTINEL:
+            h.pop("user_id", None)
         if home_ns and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)
     for k in ("bodies_returned", "bodies_elided", "tokens_returned", "scratchpad_blocks"):

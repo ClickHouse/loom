@@ -619,7 +619,13 @@ class QuestionResult:
     # Agreement and Cohen's kappa over the sample land in the summary, so an
     # accuracy is printed next to how much of it the judge can move.
     second_judge_label: str = ""
+    # What this run's build of the conversation recorded, copied to each of
+    # its question rows (`stamp_conversation`): the sessions that failed to
+    # ingest, and the memories the build wrote. The count is None, an empty
+    # cell, on a reused namespace and for a conversation with no turn to
+    # ingest; 0 is a build that had turns and wrote nothing.
     ingest_errors: int = 0
+    memories_written: int | None = None
 
 
 @dataclass
@@ -1632,9 +1638,11 @@ def compare_command(path_a: str, path_b: str, args: argparse.Namespace | None = 
     the pair (`bench/_gate.py`). The CSVs carry no plan, so the inventory is
     the union of the two files' questions, and a question one file lacks
     withholds the comparison. A row whose conversation's ingest failed
-    (`ingest_errors`) is a broken run of its file. Withheld: `paired_by` and
-    the gate's record. Published: `paired_compare` over the rows the gate
-    paired, so the report and the verdict read the same questions."""
+    (`ingest_errors`), or whose conversation that file's run built with no
+    memory written (`memories_written` of 0), is a broken run of its file.
+    Withheld: `paired_by` and the gate's record. Published: `paired_compare`
+    over the rows the gate paired, so the report and the verdict read the same
+    questions."""
     rows_a, rows_b = _load_rows(path_a), _load_rows(path_b)
     report = paired_compare(rows_a, rows_b)
     # The gate reads the per-question MAJORITY labels (the `repeat_labels`
@@ -1649,7 +1657,15 @@ def compare_command(path_a: str, path_b: str, args: argparse.Namespace | None = 
         return tuple(str(r.get(k, "")) for k in key)
 
     def broken(rows: list[dict[str, str]]) -> dict[Any, str]:
-        return {key_of(r): "failed_ingest" for r in rows if int(r.get("ingest_errors") or 0) > 0}
+        # One reason per question: a failed ingest keeps its own. An empty
+        # `memories_written` cell and a CSV without the column are no receipt.
+        out: dict[Any, str] = {}
+        for r in rows:
+            if int(r.get("ingest_errors") or 0) > 0:
+                out[key_of(r)] = "failed_ingest"
+            elif str(r.get("memories_written", "")).strip() == "0":
+                out[key_of(r)] = "zero_evidence"
+        return out
 
     gate = gate_from_args(
         args or argparse.Namespace(),
@@ -1704,11 +1720,16 @@ def stamp_conversation(
     `sample_id` is the dataset's: answer_question knows only the namespace,
     which carries a per-run nonce, so fresh runs pair. `ingest_errors` is the
     error count of the conversation's build, the receipt `--compare` reads as
-    a failed ingest; a reused namespace has no build in this run and reads 0."""
-    errors = next((len(b.errors) for b in builds if b.namespace == namespace), 0)
+    a failed ingest; a reused namespace has no build in this run and reads 0.
+    `memories_written` is what the build wrote, the receipt of a build that
+    wrote no memory. It stays None for a reused namespace, whose build the
+    earlier run holds, and for a build that ingested no turn, which had no
+    evidence to write."""
+    build = next((b for b in builds if b.namespace == namespace), None)
     for r in rows:
         r.sample_id = sample_id
-        r.ingest_errors = errors
+        r.ingest_errors = len(build.errors) if build else 0
+        r.memories_written = build.written if build and build.turns else None
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -2286,7 +2307,8 @@ def main() -> int:
         "same-context flips; rows pair by (sample_id, question_index) or, across "
         "fresh namespaces, by question text. Withheld, with no accuracy or delta, when "
         "the files hold different questions or too many rows of one come from a failed "
-        "ingest (--gate-failure-limit); --gate adds the statistical verdict block.",
+        "ingest or a build that wrote no memory (--gate-failure-limit); --gate adds the "
+        "statistical verdict block.",
     )
     p.add_argument(
         "--provenance",

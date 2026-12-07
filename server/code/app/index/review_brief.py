@@ -81,7 +81,7 @@ logger = logging.getLogger(__name__)
 # builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
 # a brief of this version by its own rules, so a new cause ships its reading there first
 # (rolling-upgrades rule 103).
-PAYLOAD_VERSION = 5
+PAYLOAD_VERSION = 6
 
 SECTION_ORDER: tuple[str, ...] = (
     "paths",

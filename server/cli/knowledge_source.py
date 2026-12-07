@@ -28,6 +28,8 @@ from server.cli._client import (
 )
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
+_NO_MINING = "Do not mine decisions from this source's documents."
+
 
 def register_knowledge_source_cli(ksub: Any) -> None:
     p = ksub.add_parser("source", help="A namespace's document sources, over a running server.")
@@ -52,17 +54,20 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="The file holding the source's read-only credential; - reads it from stdin",
     )
     p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
+    p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
     p_add.set_defaults(func=_cmd_add)
     p_update = ssub.add_parser(
         "update",
-        help="Add and remove a source's items or change its file kinds, the added items "
-        "probed with the stored credential (knowledge.source.update).",
+        help="Add and remove a source's items, change its file kinds or turn its decision "
+        "mining on or off, the added items probed with the stored credential "
+        "(knowledge.source.update).",
     )
     _common(p_update)
     p_update.add_argument("--name", required=True, help="The source's name in the namespace")
     _items(p_update)
     _include(p_update)
     _items(p_update, prefix="remove-", verb="remove")
+    _mining(p_update)
     p_update.set_defaults(func=_cmd_update)
     p_sync = ssub.add_parser(
         "sync-now",
@@ -297,6 +302,22 @@ def _include(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _mining(p: argparse.ArgumentParser) -> None:
+    """`--mining` and `--no-mining`; with neither, `mining` is None and the op keeps the
+    stored value."""
+    group = p.add_mutually_exclusive_group()
+    group.add_argument(
+        "--mining",
+        dest="mining",
+        action="store_true",
+        default=None,
+        help="Mine decisions from this source's documents.",
+    )
+    group.add_argument(
+        "--no-mining", dest="mining", action="store_false", default=None, help=_NO_MINING
+    )
+
+
 def _profile(p: argparse.ArgumentParser) -> None:
     p.add_argument("--worker-id", required=True, help="The profile's worker ID")
     p.add_argument("--profile-digest", required=True, help="The profile's digest")
@@ -445,6 +466,8 @@ def _cmd_add(args: argparse.Namespace) -> int:
         body["links"] = args.link
     if args.include:
         body["include"] = args.include
+    if args.no_mining:
+        body["mine_decisions"] = False
     return _call(args, "knowledge.source.add", body)
 
 
@@ -517,6 +540,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
     }
     if args.include:
         body["include"] = args.include
+    if args.mining is not None:
+        body["mine_decisions"] = args.mining
     return _call(args, "knowledge.source.update", body)
 
 

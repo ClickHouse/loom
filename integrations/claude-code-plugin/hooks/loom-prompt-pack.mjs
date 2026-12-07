@@ -63,6 +63,16 @@
 // stays until the read has settled or the exit grace has passed. A row whose
 // file the checkout does not hold prints nothing.
 //
+// Below that go at most two command conventions lines, for a bug report in a
+// Claude Code session on a POSIX host, with or without the test report, where
+// the memory plane runs (LOOM_TEST_REPORT=off stops them too): for each flag
+// that three or more earlier sessions in the repository added to a command of
+// a program they had already run, the sessions that did, the ones that had it
+// on their first run of the program and the ones that ran the program
+// (lib/command-flags.mjs). Its row is a second read by key, sent and waited
+// for as the test cost row's is. The lines of both rows are the repository's
+// own: a bug report whose search sends no pointers carries them alone.
+//
 // A search whose query reads as a bug report (twelve words or more, or a word
 // such as `error` or `crash`) asks the server's pick model
 // (LOOM_CODE_SEARCH_PICK_MODEL) to choose the pointers. It carries what is left
@@ -151,10 +161,16 @@ const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5
 const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS", 6000, { min: 200 }));
 // The test line is the test gate's: sent in the modes that name a test at edit time.
 const TEST_LINE = gateAdvises();
-// The test cost line is read from memory: only where that plane runs too. The
-// test report's switch is read with the line (`costLine`), in the library a
+// The test cost line and the command conventions lines are read from memory,
+// only where that plane runs: the library of each and its function that reads
+// the row. The test report's switch is read with each line, in the library a
 // bug report loads.
-const COST_LINE = planeEnabled("memory");
+const ROW_LINES = planeEnabled("memory")
+  ? [
+      ["../lib/test-cost.mjs", "costLine"],
+      ["../lib/command-flags.mjs", "flagsLine"],
+    ]
+  : [];
 
 const CONSUMER = "claude-code-prompt-pack";
 // The lookups a session makes as it starts: SessionStart's, and the MCP headers helper's.
@@ -228,7 +244,7 @@ function renderLookup(lookup, body, response, repo) {
  *  for the file `checkPointer` reads from them, inside what is left of the
  *  prompt's bound, which ends at `until`. It loads the test gate's library only
  *  for a prompt that has such a file (a bug report's cost line loads it too:
- *  `costNote`), and the test is noted so the gate does not name it again. */
+ *  `rowNote`), and the test is noted so the gate does not name it again. */
 async function testLine(pointers, prompt, root, payload, until) {
   const rel = checkPointer(pointers, prompt);
   const left = until - Date.now();
@@ -240,17 +256,17 @@ async function testLine(pointers, prompt, root, payload, until) {
   return check.text;
 }
 
-/** The test cost line of the session's repository, or "" (`costLine` in
- *  lib/test-cost.mjs, loaded only for a bug report, with the test gate's and
- *  the test report's libraries it imports, whether or not the session has a
- *  test report). Never rejects. `main`
- *  does not wait for it when the search answers first, and neither does the
- *  launcher, which exits with the answer; a script started on its own stays
- *  until the read has settled or the exit grace has passed (`scheduleExit`). */
-function costNote(payload, root, cwd, options) {
-  return import("../lib/test-cost.mjs")
-    .then(({ costLine }) => costLine(payload.session_id, root, () => resolveScope(cwd), options))
-    .catch(() => "");
+/** The line of one row of the session's repository, or "": the test cost
+ *  line (`costLine` in lib/test-cost.mjs) or the command conventions lines
+ *  (`flagsLine` in lib/command-flags.mjs). The library is loaded only for a
+ *  bug report, with the test gate's and the test report's libraries it
+ *  imports, whether or not the session has a test report. Never rejects.
+ *  `main` does not wait for it when the search answers first, and neither
+ *  does the launcher, which exits with the answer; a script started on its
+ *  own stays until the read has settled or the exit grace has passed
+ *  (`scheduleExit`). `scopeOf` resolves the checkout's scope once for both. */
+function rowNote([library, line], payload, root, scopeOf, options) {
+  return import(library).then((lib) => lib[line](payload.session_id, root, scopeOf, options)).catch(() => "");
 }
 
 async function main() {
@@ -302,17 +318,22 @@ async function main() {
   const options = { token, serverUrl: resolveServerUrl(), timeoutMs: left };
   const asked = requestLookup(lookup.op, body, options);
   // Started beside the search, once that is sent, and not waited for after it.
-  const cost = COST_LINE && pick && payload.session_id ? costNote(payload, root, cwd, options) : null;
+  let scope = null;
+  const scopeOf = () => (scope ??= resolveScope(cwd));
+  const rows = pick && payload.session_id ? ROW_LINES : [];
+  const lines = rows.map((row) => rowNote(row, payload, root, scopeOf, options));
   const res = await asked;
   // A search answer sends its places to edit, and the test line reads the same ones.
   const sent =
     lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: TOP_K, minConfidence: MIN_CONF }) : null;
   const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
   const check = TEST_LINE && text && sent ? await testLine(sent.pointers, prompt, root, payload, until) : "";
-  // What the read has answered by now, or nothing: a settled promise wins the race.
-  const note = cost && text && sent ? await Promise.race([cost, Promise.resolve("")]) : "";
+  // What each read has answered by now, or nothing: a settled promise wins the race.
+  // A row's line is the repository's own: it goes with or without pointers.
+  const notes = await Promise.all(lines.map((line) => Promise.race([line, Promise.resolve("")])));
   scheduleExit(0);
-  return text ? packPayload([text, check, note].filter(Boolean).join("\n")) : undefined;
+  const context = [text, check, ...notes].filter(Boolean).join("\n");
+  return context ? packPayload(context) : undefined;
 }
 
 runHookMain(main);
