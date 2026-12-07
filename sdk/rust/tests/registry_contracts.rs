@@ -3520,6 +3520,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.search:stale_dropped"
     );
+    assert_eq!(
+        encoded["live"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:live"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -5156,6 +5161,11 @@ fn knowledge_reports_list() {
         encoded["reports"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.reports.list:reports"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.reports.list:truncated"
     );
 }
 #[test]

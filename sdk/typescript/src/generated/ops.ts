@@ -4775,6 +4775,14 @@ export interface KnowledgeReportDetail {
   reason?: string;
   resolution_revision?: string;
   target_readable?: boolean;
+  /** True when the person behind your token filed this report. */
+  filed_by_me?: boolean;
+  /** The agent of the memory row the report is about; empty for a document, no target, or a row you cannot read now. */
+  target_agent?: string;
+  /** The user_id of that memory row; empty as target_agent is. */
+  target_user_id?: string;
+  /** The session_id of that memory row; empty as target_agent is. */
+  target_session_id?: string;
 }
 
 export interface KnowledgeReportsGetOutput {
@@ -4791,6 +4799,10 @@ export interface KnowledgeReportsListInput {
   target_key?: string;
   assignee?: string;
   reporter?: string;
+  /** Only reports whose assignee is the person behind your token; not accepted beside `assignee`. */
+  assigned_to_me?: boolean;
+  /** Only reports the person behind your token filed; not accepted beside `reporter`. */
+  filed_by_me?: boolean;
   limit?: number;
 }
 
@@ -4811,6 +4823,8 @@ export interface KnowledgeReport {
 
 export interface KnowledgeReportsListOutput {
   reports?: KnowledgeReport[];
+  /** True when more reports match than `limit`; narrow the filters to see the rest. */
+  truncated?: boolean;
 }
 
 export interface KnowledgeReportsSubmitInput {
@@ -4882,6 +4896,11 @@ export interface KnowledgeRestoreOutput {
   original?: "kept" | "gone" | "none";
 }
 
+export interface LiveSourceRef {
+  namespace: string;
+  name: string;
+}
+
 export interface KnowledgeSearchInput {
   org: string;
   namespace: string;
@@ -4904,6 +4923,8 @@ export interface KnowledgeSearchInput {
   formats?: string[];
   block_types?: string[];
   rerank?: string;
+  /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
+  live_sources?: LiveSourceRef[];
 }
 
 export interface SearchHit {
@@ -4948,12 +4969,36 @@ export interface SyncedFrom {
   uploaded_by?: string;
 }
 
+export interface KnowledgeLiveResults {
+  results?: KnowledgeLiveHit[];
+  sources?: LiveSourceOutcome[];
+  reason?: "" | "not_declared" | "not_served";
+}
+
+export interface KnowledgeLiveHit {
+  id: string;
+  title: string;
+  url: string;
+  provider: "gdrive" | "notion" | "linear";
+  content?: string;
+  source: LiveSourceRef;
+}
+
+export interface LiveSourceOutcome {
+  namespace: string;
+  name: string;
+  status: "searched" | "skipped" | "unavailable" | "cut_off" | "not_found";
+  hits?: number;
+  reason?: "" | "kind" | "owner" | "inactive" | "limit" | "hits" | "time";
+}
+
 export interface KnowledgeSearchOutput {
   results: SearchHit[];
   reranked_by?: string;
   embedding_model: string;
   namespaces_skipped?: string[];
   stale_dropped?: number;
+  live?: KnowledgeLiveResults | null;
 }
 
 export interface KnowledgeSourceCrawlOptions {
@@ -13752,7 +13797,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.reads", group: "knowledge", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "knowledge.reports.evidence", group: "knowledge", method: "reportsEvidence", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "knowledge.reports.get", group: "knowledge", method: "reportsGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true },
-  { name: "knowledge.reports.list", group: "knowledge", method: "reportsList", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
+  { name: "knowledge.reports.list", group: "knowledge", method: "reportsList", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "knowledge.reports.submit", group: "knowledge", method: "reportsSubmit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.reports.update", group: "knowledge", method: "reportsUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, clientTimeoutMs: 300000 },

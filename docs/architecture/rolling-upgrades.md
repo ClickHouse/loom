@@ -211,6 +211,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N-1's `knowledge.list` rows carry no `namespace`, on any list; one naming `namespaces`
     lists `namespace` alone there, and each build refuses the cursor the other wrote for
     such a list, so a client paging it starts again.
+    N-1 ignores `assigned_to_me` and `filed_by_me` on `knowledge.reports.list` and
+    names them in `ignored_args`, so an admin is answered the unfiltered queue there; its
+    answer carries no `truncated`, and it refuses a caller below admin with 403.
     `memory.set`'s `if_match_sha256='absent'` uses an existing, nonempty precondition
     field. A build without this meaning refuses it as a hash mismatch, including on a
     missing key, instead of storing an unconditional write. First creation may therefore

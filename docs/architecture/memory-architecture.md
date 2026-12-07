@@ -506,18 +506,18 @@ the later of two statements of one attribute in a batch retires the earlier.
 `memory.set_from_messages` runs a step pipeline over a `WorkflowState`
 (`memory/app/pipeline.py`, `DEFAULT_PIPELINE`) and writes through the bulk path:
 
-| Step                              | What it does                                                                            |
-| --------------------------------- | --------------------------------------------------------------------------------------- |
-| `loom.fetch_namespace_categories` | Loads the namespace's tag taxonomy.                                                     |
-| `loom.fetch_existing_memories`    | Shows the extractor the nearest stored memories so it does not repeat them.             |
-| `loom.llm_extract`                | The extraction call; long transcripts are split and merged.                             |
-| `loom.drop_recall_echoes`         | Drops facts that restate memories the session was served (`recalled_keys`).             |
-| `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote or read.               |
-| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                               |
-| `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping and plans.                        |
-| `loom.verify_durable`             | Coding sessions: a model pass drops non-durable and already stored facts. Fails open.   |
-| `loom.hash_dedup`                 | Drops facts whose canonical hash is already stored.                                     |
-| `loom.bulk_write`                 | Files bot rules to the learnings queue, then writes the rest through `memory.bulk_set`. |
+| Step                              | What it does                                                                                                                                                               |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.fetch_namespace_categories` | Loads the namespace's tag taxonomy.                                                                                                                                        |
+| `loom.fetch_existing_memories`    | Shows the extractor the nearest stored memories so it does not repeat them.                                                                                                |
+| `loom.llm_extract`                | The extraction call; long transcripts are split and merged.                                                                                                                |
+| `loom.drop_recall_echoes`         | Drops facts that restate memories the session was served (`recalled_keys`).                                                                                                |
+| `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote or read.                                                                                                  |
+| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                                                                                                                  |
+| `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping and plans.                                                                                                           |
+| `loom.verify_durable`             | Coding sessions: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open. |
+| `loom.hash_dedup`                 | Drops facts whose canonical hash is already stored.                                                                                                                        |
+| `loom.bulk_write`                 | Files bot rules to the learnings queue, then writes the rest through `memory.bulk_set`.                                                                                    |
 
 A request may reorder or skip steps, or name steps an operator registered
 (`register_step`); see the [extraction pipeline guide](../guides/extraction-pipeline.md).

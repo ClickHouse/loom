@@ -13,6 +13,9 @@ Then it writes from each build and reads from the other, and checks:
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
+- a request field only the newer build knows (`live_sources` on
+  `knowledge.search`) is answered by a build that knows it and named in
+  `ignored_args` by one that does not, and neither refuses the request;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -375,6 +378,7 @@ class Scenario:
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
         self.unknown_column_survives(ids)
+        self.live_selection_across()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -425,6 +429,33 @@ class Scenario:
             old.get("value") == "by N" and "verdict" not in old,
             "N-1 serves today's row for a read at another time, with no coverage",
         )
+
+    def live_selection_across(self) -> None:
+        """A `knowledge.search` naming one absent source: a build that knows the field
+        answers a `live` section with its one outcome, a build that does not names the
+        field in `ignored_args`. Neither refuses, and neither stays silent."""
+        named = {"namespace": self.ident["namespace"], "name": "absent"}
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "query": "mixed-version live selection",
+            "live_sources": [named],
+        }
+        for label in self.builds:
+            try:
+                out = self.call(label, "knowledge.search", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                out = {}
+            outcomes = (out.get("live") or {}).get("sources") or []
+            answered = len(outcomes) == 1 and all(
+                outcomes[0].get(key) == value for key, value in named.items()
+            )
+            ignored = "live_sources" in (out.get("ignored_args") or [])
+            self.check(
+                answered or ignored,
+                f"{label} answers a live selection or names it in ignored_args",
+            )
 
     def absence_precondition_across(self) -> None:
         for label in ("N", "N-1"):

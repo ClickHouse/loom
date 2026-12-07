@@ -467,7 +467,10 @@ number of the listed rows: its plan shows each row's key, proposer and preview, 
 optional reason for all of them, and sends the hashes the list served. **Accept…** takes
 at most 20: its plan reads each text whole, shows it with format and bidirectional
 control characters drawn as code points, says which proposals land in Conflicts, leaves
-out a text it could not read, and sends the hash of each read. A `high` row and a key
+out a text it could not read, and sends the hash of each read. Each plan shows, beside
+each key, the hash its decision sends: the first 12 digits, with the whole hash in a
+tooltip and behind a copy control. A row with no hash is left out of the call and says
+why. A `high` row and a key
 that more than one listed proposal holds have no checkbox and are decided from their own
 review. The result counts the proposals decided and gives one line for each one left
 pending, worded from its `code`, or with its `reason` sentence when the dashboard does

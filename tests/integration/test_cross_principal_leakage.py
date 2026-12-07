@@ -3726,3 +3726,93 @@ def test_past_time_get_revoked_token(control_plane_url, shared, ch_client, mint_
         description="the revoked token to be refused",
     )
     _same_as_a_key_never_written(read, key, nonce)
+
+
+def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_token) -> None:
+    """`knowledge.reports.list` serves a caller below admin only the reports they filed.
+    Fails when a row, a count or an error tells a viewer of the namespace that another
+    person's report exists, or when a caller outside the namespace is answered at all."""
+    org = unique_org("report-leak")
+    tag = uuid.uuid4().hex[:6]
+    ns = f"team-{tag}"
+    reporter_name, admin_name = f"rita-{tag}", f"adam-{tag}"
+
+    def person(subject: str, namespace: str, role: str, in_org: str = org) -> str:
+        return mint_test_token(
+            org=in_org,
+            namespaces=[namespace],
+            roles=[role],
+            subject=subject,
+            is_service_account=False,
+        )
+
+    reporter, admin = person(reporter_name, ns, "writer"), person(admin_name, ns, "admin")
+    viewer = person(f"vera-{tag}", ns, "viewer")
+    outsider = person(f"olga-{tag}", f"other-{tag}", "viewer")
+    foreign = person(f"finn-{tag}", ns, "viewer", unique_org("report-leak-x"))
+    key_nonce, problem_nonce = _canary(), _canary()
+    key = f"pricing/{key_nonce}"
+    scope = {"org": org, "namespace": ns}
+
+    def ask(token: str, op: str, **body: Any) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            r = _post(control_plane_url, token, op, {**scope, **body})
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
+    def ok(token: str, op: str, **body: Any) -> dict[str, Any]:
+        r = ask(token, op, **body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    ok(reporter, "memory.set", agent="a", memory_key=key, value="The plan is $10 a month.")
+    filing = {"agent": "a", "problem": f"The code is {problem_nonce} now."}
+    about = {"kind": "incorrect", "target_kind": "memory", "target_key": key}
+    ids = {
+        ok(reporter, "knowledge.reports.submit", **filing, **about)["report_id"],
+        ok(reporter, "knowledge.reports.submit", **filing, kind="missing")["report_id"],
+    }
+    taken = sorted(ids)[0]
+    ok(admin, "knowledge.reports.update", report_id=taken, action="take")
+
+    # Positive control: the namespace's admin lists both, and the one they took.
+    assert {r["report_id"] for r in ok(admin, "knowledge.reports.list")["reports"]} == ids
+    held = ok(admin, "knowledge.reports.list", assigned_to_me=True)["reports"]
+    assert [r["report_id"] for r in held] == [taken]
+
+    # A viewer of the namespace who filed nothing is answered the same empty list by
+    # every filter, the reporter's name and the target's key included.
+    filters: list[dict[str, Any]] = [
+        {},
+        {"reporter": reporter_name},
+        {"target_kind": "memory", "target_key": key},
+        {"states": ["open", "taken"]},
+        {"kinds": ["incorrect", "missing"]},
+        {"assignee": admin_name},
+        {"filed_by_me": True},
+        {"assigned_to_me": True},
+        {"limit": 1},
+    ]
+    for body in filters:
+        r = ask(viewer, "knowledge.reports.list", **body)
+        assert r.status_code == 200, f"{body}: {r.status_code} {r.text[:300]}"
+        assert (r.json()["reports"], r.json()["truncated"]) == ([], False), body
+        sent = json.dumps(body)
+        leaked = [s for s in (key_nonce, problem_nonce, *ids) if s in r.text and s not in sent]
+        assert not leaked, body
+    for report_id in ids:
+        assert ok(viewer, "knowledge.reports.get", report_id=report_id)["found"] is False
+
+    # A viewer of another namespace and a caller of another org are refused both reads.
+    for who, token in (("outsider", outsider), ("foreign", foreign)):
+        for op, body in (
+            ("knowledge.reports.list", {}),
+            ("knowledge.reports.list", {"reporter": reporter_name}),
+            ("knowledge.reports.get", {"report_id": taken}),
+        ):
+            r = ask(token, op, **body)
+            assert r.status_code in (403, 404), f"{who} {op}: {r.status_code} {r.text[:300]}"
+            assert not any(s in r.text for s in (key_nonce, problem_nonce, *ids)), (who, op)

@@ -113,3 +113,45 @@ def test_past_time_get_across_checks_what_each_build_answers(
     scenario = mixed_version.Scenario(old, blind, blind, 0)  # type: ignore[arg-type]
     scenario.past_time_get_across()
     assert scenario.failures[0].startswith("N answers a read at another time")
+
+
+@pytest.mark.parametrize(
+    ("answers", "failures"),
+    [
+        pytest.param(
+            {"N-1": {"results": [], "ignored_args": ["live_sources"]}, "N": "live"}, 0, id="older"
+        ),
+        pytest.param({"N-1": "live", "N": "live"}, 0, id="both-know-the-field"),
+        pytest.param({"N-1": {"results": []}, "N": "live"}, 1, id="silent"),
+        pytest.param({"N-1": None, "N": "live"}, 1, id="refused"),
+        pytest.param({"N-1": "live", "N": {"live": {"sources": []}}}, 1, id="no-outcome"),
+    ],
+)
+def test_each_build_answers_a_live_selection_or_names_it_in_ignored_args(
+    answers: dict[str, object], failures: int
+) -> None:
+    """Fails when a build that drops the field silently, refuses the request or answers
+    no outcome for the named source passes the gate."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(answers)  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    bodies = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        bodies.append((op, body))
+        answer = answers[build]
+        if answer is None:
+            raise AssertionError(f"{build} {op}: 422")
+        if answer == "live":
+            outcome = {**body["live_sources"][0], "status": "unavailable", "hits": 0}  # type: ignore[index]
+            return {"results": [], "live": {"results": [], "sources": [outcome]}}
+        return dict(answer)  # type: ignore[call-overload]
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.live_selection_across()
+    assert len(scenario.failures) == failures
+    assert {op for op, _ in bodies} == {"knowledge.search"}
+    assert all(
+        body["live_sources"] == [{"namespace": "mixed", "name": "absent"}] for _, body in bodies
+    )
