@@ -1457,6 +1457,24 @@ async def test_an_address_idna_refuses_leaves_the_others_told(
 
 
 @pytest.mark.asyncio
+async def test_a_join_request_whose_admin_addresses_idna_refuses_reads_no_limit(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No limit is read for an address the limits cannot fold, so the request keeps the
+    base budget."""
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        return ["ann@corp_lab.example"]
+
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"]
+    )
+    assert admins == [] and world.mail_asked == []
+    assert current_budget_shape() == ""
+
+
+@pytest.mark.asyncio
 async def test_a_delegated_tokens_request_counts_against_its_creator(
     world: World, admins: list[dict[str, Any]]
 ) -> None:

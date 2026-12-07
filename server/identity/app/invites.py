@@ -252,8 +252,6 @@ async def tell_admins(
     except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
         log.warning("join request mail: not sent: %s", type(e).__name__)
         return
-    if emails:
-        note_budget_shape("mail")  # the limits' reads, and any send, are mail work
     admitted: list[str] = []
     seen: set[str] = set()
     # One email per mailbox, as the limits spell it, and one address at a time, so the room
@@ -267,6 +265,7 @@ async def tell_admins(
             if box in seen:
                 continue
             seen.add(box)
+            note_budget_shape("mail")  # the limits' reads, and any send, are mail work
             if await _may_mail(org, maker, to):
                 admitted.append(to)
         except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it

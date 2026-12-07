@@ -4,6 +4,7 @@ read-only and joined, not inherited."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -408,7 +409,7 @@ async def test_a_waiting_viewer_request_on_an_open_namespace_is_granted(
 
 @pytest.mark.asyncio
 async def test_the_request_kept_beside_an_open_viewer_join_waits_for_the_admins(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Read back on clickhouse-local: after the join, the row is alice's active viewer
     grant, and the admins' pending list still holds her writer request, from when she
