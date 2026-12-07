@@ -1864,11 +1864,22 @@ CREATE TABLE IF NOT EXISTS loom.entity_edge_rows
     `content_sha256` FixedString(64),
     `entity_a` LowCardinality(String),
     `entity_b` LowCardinality(String),
-    INDEX pair_skip (entity_a, entity_b) TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX pair_skip (entity_a, entity_b) TYPE bloom_filter(0.01) GRANULARITY 4,
+    PROJECTION by_fact
+    (
+        SELECT *
+        ORDER BY
+            org,
+            namespace,
+            entity_a,
+            entity_b,
+            memory_id,
+            content_sha256
+    )
 )
 ENGINE = ReplacingMergeTree
 ORDER BY (org, namespace, memory_id, user_id, content_sha256, entity_a, entity_b)
-SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.entity_edges
 CREATE TABLE IF NOT EXISTS loom.entity_edges
@@ -1948,11 +1959,23 @@ CREATE TABLE IF NOT EXISTS loom.entity_triple_rows
     `relation` LowCardinality(String),
     `object` LowCardinality(String),
     `inferred` Bool,
-    INDEX triple_skip (subject, relation, object) TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX triple_skip (subject, relation, object) TYPE bloom_filter(0.01) GRANULARITY 4,
+    PROJECTION by_fact
+    (
+        SELECT *
+        ORDER BY
+            org,
+            namespace,
+            subject,
+            relation,
+            object,
+            memory_id,
+            content_sha256
+    )
 )
 ENGINE = ReplacingMergeTree
 ORDER BY (org, namespace, memory_id, user_id, content_sha256, subject, relation, object, inferred)
-SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.entity_triples
 CREATE TABLE IF NOT EXISTS loom.entity_triples
