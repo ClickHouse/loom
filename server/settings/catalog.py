@@ -263,6 +263,10 @@ class AuthSettings(BaseModel):
     # Origin used for server-side sign-in calls to the issuer, preserving its Host header.
     # Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged.
     oidc_backchannel_base_url: str = ""
+    # Space-separated scopes each sign-in also asks for, for a provider that needs one its
+    # discovery document does not list (Okta's org authorization server sends `groups` only
+    # when asked for it). Empty = none beyond the ones Loom picks.
+    oidc_extra_scopes: str = ""
     # JIT provisioning: a first OIDC sign-in with no account creates a personal
     # namespace in oidc_jit_org instead of being rejected. Off = fail closed.
     # oidc_jit_email_domains (comma-separated) restricts it; empty admits any

@@ -1,0 +1,246 @@
+"""`oidc.with_userinfo`: a thin ID token completed from the provider's UserInfo endpoint.
+
+In the code flow a provider may serve `email_verified` and `groups` only at UserInfo
+(OpenID Connect Core 5.4). Loom reads it only when the verified ID token lacks one of
+them, takes the reply only for the ID token's `sub`, and fills only what the ID token
+lacks. Sign-in and the platform-admin refresh check both read it, with the access token
+issued beside the ID token.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from fastapi import Response
+
+from server.auth import login, oauth, oidc
+from server.auth.jwt import verify_token
+from server.settings import settings
+from tests.unit.oauth_store_fake import MemoryOAuthStore
+
+pytestmark = pytest.mark.usefixtures("subjects_not_revoked", "auth_attempts")
+
+_ISS = "https://idp.example.com"
+_USERINFO = f"{_ISS}/userinfo"
+_REAL_CLIENT = httpx.AsyncClient
+_THIN = {"sub": "u1", "email": "ada@example.com", "name": "Ada"}  # no email_verified, no groups
+
+
+@pytest.fixture(autouse=True)
+def _provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def doc() -> dict[str, Any]:
+        return {
+            "authorization_endpoint": f"{_ISS}/authorize",
+            "userinfo_endpoint": _USERINFO,
+            "scopes_supported": ["openid", "email", "profile", "offline_access"],
+        }
+
+    monkeypatch.setattr(oidc, "_discover", doc)
+    monkeypatch.setattr(settings, "oidc_issuer", _ISS)
+    monkeypatch.setattr(settings, "oidc_backchannel_base_url", "")
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
+
+
+def _userinfo(monkeypatch: pytest.MonkeyPatch, respond: Any) -> list[httpx.Request]:
+    """Every UserInfo read answered by `respond`; the requests, as sent."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return respond(request)  # type: ignore[no-any-return]
+
+    def client(**kw: Any) -> httpx.AsyncClient:
+        return _REAL_CLIENT(transport=httpx.MockTransport(handler), **kw)
+
+    monkeypatch.setattr(oidc.httpx, "AsyncClient", client)
+    return seen
+
+
+def _answer(**claims: Any) -> Any:
+    return lambda request: httpx.Response(200, json=claims)
+
+
+async def test_a_thin_id_token_takes_email_verified_and_groups_from_userinfo(monkeypatch) -> None:
+    seen = _userinfo(
+        monkeypatch,
+        _answer(sub="u1", email="ada@example.com", email_verified=True, groups=["admins"]),
+    )
+    claims = await oidc.with_userinfo(dict(_THIN), "at-1")
+    [request] = seen
+    assert str(request.url) == _USERINFO
+    assert request.headers["authorization"] == "Bearer at-1"
+    assert oidc.verified_email(claims) == "ada@example.com"
+    assert oidc.in_platform_admin_group(claims)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"sub": "u2", "email": "ada@example.com", "email_verified": True},  # another subject
+        {"email": "ada@example.com", "email_verified": True},  # no subject
+        ["not", "claims"],
+    ],
+)
+async def test_a_reply_that_is_not_the_subjects_claims_is_ignored(monkeypatch, reply: Any) -> None:
+    _userinfo(monkeypatch, lambda request: httpx.Response(200, json=reply))
+    claims = await oidc.with_userinfo(dict(_THIN), "at-1")
+    assert claims == _THIN
+    assert oidc.verified_email(claims) == ""  # still unverified: the sign-in is refused
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(401, json={"error": "invalid_token"}),
+        httpx.Response(200, text="eyJhbGciOiJSUzI1NiJ9.e30.c2ln"),  # a signed (JWT) reply
+        httpx.Response(302, headers={"location": "https://elsewhere.example/"}),
+    ],
+)
+async def test_a_refused_or_unreadable_read_leaves_the_claims(monkeypatch, response) -> None:
+    _userinfo(monkeypatch, lambda request: response)
+    assert await oidc.with_userinfo(dict(_THIN), "at-1") == _THIN
+
+
+@pytest.mark.parametrize(
+    "respond",
+    [
+        lambda request: httpx.Response(503),
+        lambda request: (_ for _ in ()).throw(httpx.ConnectError("provider")),
+    ],
+)
+async def test_a_userinfo_outage_raises_provider_away(monkeypatch, respond) -> None:
+    _userinfo(monkeypatch, respond)
+    with pytest.raises(oidc.PROVIDER_AWAY):
+        await oidc.with_userinfo(dict(_THIN), "at-1")
+
+
+@pytest.mark.parametrize(
+    ("claims", "group", "token"),
+    [
+        ({**_THIN, "email_verified": True, "groups": ["admins"]}, "admins", "at-1"),
+        ({**_THIN, "email_verified": True}, "", "at-1"),  # groups are not asked for
+        (_THIN, "admins", ""),  # no access token to read it with
+    ],
+)
+async def test_nothing_is_read_when_nothing_is_missing_or_no_token_reads_it(
+    monkeypatch, claims: dict[str, Any], group: str, token: str
+) -> None:
+    seen = _userinfo(monkeypatch, _answer(sub="u1", email_verified=True))
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", group)
+    assert await oidc.with_userinfo(dict(claims), token) == claims
+    assert seen == []
+
+
+async def test_a_provider_without_the_endpoint_leaves_the_claims(monkeypatch) -> None:
+    async def doc() -> dict[str, Any]:
+        return {"authorization_endpoint": f"{_ISS}/authorize"}
+
+    seen = _userinfo(monkeypatch, _answer(sub="u1", email_verified=True))
+    monkeypatch.setattr(oidc, "_discover", doc)
+    assert await oidc.with_userinfo(dict(_THIN), "at-1") == _THIN
+    assert seen == []
+
+
+async def test_userinfo_never_replaces_what_the_id_token_asserts(monkeypatch) -> None:
+    # The ID token vouches for its own email; UserInfo only adds the groups it lacked.
+    _userinfo(
+        monkeypatch,
+        _answer(sub="u1", email="eve@example.com", email_verified=False, groups=["admins"]),
+    )
+    verified = {**_THIN, "email_verified": True}
+    claims = await oidc.with_userinfo(dict(verified), "at-1")
+    assert oidc.verified_email(claims) == "ada@example.com"
+    assert claims["groups"] == ["admins"]
+
+
+async def test_userinfo_verifies_only_the_address_it_names(monkeypatch) -> None:
+    # email and email_verified come from one place, never one address with another's flag.
+    _userinfo(monkeypatch, _answer(sub="u1", email="ada@new.example.com", email_verified=True))
+    claims = await oidc.with_userinfo(dict(_THIN), "at-1")
+    assert oidc.verified_email(claims) == "ada@new.example.com"
+
+
+async def test_extra_scopes_are_asked_once_each_whether_or_not_they_are_listed(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "oidc_extra_scopes", "groups  offline_access groups email")
+    url = await oidc.build_authorize_url(
+        redirect_uri="https://loom.example/oauth/callback",
+        state="s",
+        nonce="n",
+        code_challenge="c",
+        offline=True,
+    )
+    scope = parse_qs(urlsplit(url).query)["scope"][0].split()
+    assert scope == ["openid", "email", "profile", "offline_access", "groups"]
+
+
+@pytest.mark.parametrize("kind", ["dashboard", "mcp"])
+async def test_a_thin_id_tokens_person_signs_in_with_the_userinfo_claims(
+    monkeypatch, kind: str
+) -> None:
+    pending = {"kind": kind, "nonce": "n", "code_verifier": "v", "state": "s"}
+    signed_in: dict[str, Any] = {}
+    _userinfo(
+        monkeypatch,
+        _answer(sub="u1", email="ada@example.com", email_verified=True, groups=["admins"]),
+    )
+
+    async def exchange(**_k: Any) -> dict[str, str]:
+        return {"id_token": "t", "access_token": "at-1", "token_type": "Bearer"}
+
+    async def thin(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return dict(_THIN)
+
+    async def account(email: str, *_a: Any) -> login.Identity:
+        signed_in["email"] = email
+        return ("ada", "acme", ["ada"], ["writer"])
+
+    async def connect(_p: Any, identity: login.Identity, *_a: Any, **_k: Any) -> Response:
+        signed_in["roles"] = identity[3]
+        return Response(status_code=302)
+
+    class _Req:
+        client = None
+        query_params = {"code": "c", "state": "s"}
+        cookies = {
+            oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": int(time.time()) + 600})
+        }
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(oidc, "exchange_code", exchange)
+    monkeypatch.setattr(oidc, "verify_id_token", thin)
+    monkeypatch.setattr(oauth, "_account_for", account)
+    monkeypatch.setattr(oauth, "_connect_consent", connect)
+    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
+    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
+    resp = await oauth.oidc_callback(_Req())  # type: ignore[arg-type]
+    assert resp.status_code == 302
+    if kind == "dashboard":
+        token = verify_token(resp.headers["location"].split("#token=")[1])
+        signed_in["roles"] = [r.name.lower() for r in token.roles]
+    assert signed_in == {"email": "ada@example.com", "roles": ["platform_admin"]}
+
+
+@pytest.mark.parametrize(("token", "kept"), [("at-2", True), ("", False)])
+async def test_a_refresh_reads_the_group_with_the_access_token_issued_beside_it(
+    monkeypatch, token: str, kept: bool
+) -> None:
+    seen = _userinfo(
+        monkeypatch,
+        _answer(sub="u1", email="ada@example.com", email_verified=True, groups=["admins"]),
+    )
+
+    async def thin(_t: str) -> dict[str, Any]:
+        return dict(_THIN)
+
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", thin)
+    grant = {"roles": ["platform_admin"], "verified_email": "ada@example.com"}
+    assert await oauth._still_in_admin_group(grant, "t", token) is kept  # type: ignore[arg-type]
+    assert [r.headers["authorization"] for r in seen] == (["Bearer at-2"] if token else [])

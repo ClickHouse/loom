@@ -704,6 +704,7 @@ async def _exchange_at_idp(
         raise OAuthError("oidc_error") from e
     try:
         id_claims = await oidc.verify_id_token(tokens.get("id_token", ""), nonce=pending["nonce"])
+        id_claims = await oidc.with_userinfo(id_claims, str(tokens.get("access_token") or ""))
     except oidc.PROVIDER_AWAY as e:
         log.warning("oidc callback: the identity provider's discovery or keys are away: %s", e)
         await oidc.revoke(str(tokens.get("refresh_token") or ""))
@@ -1536,9 +1537,11 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
-    id_token = ""
+    id_token = access_token = ""
     if settings.oauth_login_provider == "oidc":
-        grant["upstream_refresh"], id_token = await _ask_identity_provider(grant, refresh_token)
+        grant["upstream_refresh"], id_token, access_token = await _ask_identity_provider(
+            grant, refresh_token
+        )
     elif grant["upstream_refresh"]:
         # Signed in through SSO, now off: nothing vouches for the user any more.
         raise _invalid_grant("single sign-on is off here; sign in again")
@@ -1551,7 +1554,7 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         raise _invalid_grant()
     # Asked only when LOOM_PLATFORM_ADMINS did not keep the role, of a session that held it.
     if roles != ["platform_admin"] and "platform_admin" in grant["roles"]:
-        if await _still_in_admin_group(grant, id_token):
+        if await _still_in_admin_group(grant, id_token, access_token):
             roles = ["platform_admin"]
         else:
             log.info("oauth refresh: session %s refreshes without platform_admin", grant["family"])
@@ -1563,12 +1566,14 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     )
 
 
-async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
-    """Whether the ID token the IdP issued with this refresh still puts the session's person
-    in `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. Asked only of a session that held platform_admin
-    (`_refresh_session`), so it never promotes. A missing token, one that fails verification
-    or one for another verified email answers no: the role ends. Discovery or the provider's
-    keys away raise `oidc.PROVIDER_AWAY`, and the refresh is retried."""
+async def _still_in_admin_group(grant: Grant, id_token: str, access_token: str) -> bool:
+    """Whether the ID token the IdP issued with this refresh, completed from its UserInfo
+    endpoint with the access token issued beside it (`oidc.with_userinfo`), still puts the
+    session's person in `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. Asked only of a session that held
+    platform_admin (`_refresh_session`), so it never promotes. A missing token, one that
+    fails verification or one for another verified email answers no: the role ends.
+    Discovery, the provider's keys or its UserInfo endpoint away raise `oidc.PROVIDER_AWAY`,
+    and the refresh is retried."""
     from server.auth import oidc
 
     if not settings.oidc_platform_admin_group:
@@ -1578,6 +1583,7 @@ async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
         return False
     try:
         id_claims = await oidc.verify_id_token_without_nonce(id_token)
+        id_claims = await oidc.with_userinfo(id_claims, access_token)
     except oidc.PROVIDER_AWAY:
         raise  # the refresh is retried with its token put back
     except Exception as e:  # noqa: BLE001 — an ID token that cannot be verified confers no role

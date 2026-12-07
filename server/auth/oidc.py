@@ -115,19 +115,21 @@ async def build_authorize_url(
     refreshes. With `LOOM_OIDC_PLATFORM_ADMIN_GROUP` set it asks for `groups` too,
     which a provider may need before it puts the claim in the ID token. Some IdPs
     reject a scope they don't list, so each only where the discovery document
-    advertises it."""
+    advertises it; `LOOM_OIDC_EXTRA_SCOPES` adds the ones a provider needs without
+    listing them."""
     doc = await _discover()
     listed = doc.get("scopes_supported") or []
-    scope = "openid email profile"
+    scopes = ["openid", "email", "profile"]
     if offline and "offline_access" in listed:
-        scope += " offline_access"
+        scopes.append("offline_access")
     if settings.oidc_platform_admin_group and "groups" in listed:
-        scope += " groups"
+        scopes.append("groups")
+    scopes += [s for s in dict.fromkeys(settings.oidc_extra_scopes.split()) if s not in scopes]
     params = {
         "response_type": "code",
         "client_id": settings.oidc_client_id,
         "redirect_uri": redirect_uri,
-        "scope": scope,
+        "scope": " ".join(scopes),
         "state": state,
         "nonce": nonce,
         "code_challenge": code_challenge,
@@ -178,6 +180,7 @@ class Refreshed(NamedTuple):
 
     refresh_token: str  # the one to keep next (the IdP may rotate it)
     id_token: str  # the ID token the IdP issued with it, unverified; '' when it sent none
+    access_token: str = ""  # the access token issued with it, for `with_userinfo`
 
 
 async def refresh(refresh_token: str) -> Refreshed:
@@ -195,7 +198,9 @@ async def refresh(refresh_token: str) -> Refreshed:
     except (httpx.HTTPError, ValueError, KeyError, TimeoutError) as e:
         raise UpstreamUnavailable(type(e).__name__) from e
     return Refreshed(
-        str(tokens.get("refresh_token") or refresh_token), str(tokens.get("id_token") or "")
+        str(tokens.get("refresh_token") or refresh_token),
+        str(tokens.get("id_token") or ""),
+        str(tokens.get("access_token") or ""),
     )
 
 
@@ -309,6 +314,40 @@ async def verify_id_token_without_nonce(id_token: str) -> dict[str, Any]:
         options={"require": ["exp", "iat", "aud", "iss"]},
     )
     return claims
+
+
+async def with_userinfo(claims: dict[str, Any], access_token: str) -> dict[str, Any]:
+    """Verified ID token `claims`, completed from the provider's UserInfo endpoint when they
+    lack `email_verified`, or `groups` while `LOOM_OIDC_PLATFORM_ADMIN_GROUP` is set: in the
+    code flow a provider may serve the scope claims only there (OpenID Connect Core 5.4), as
+    Okta's org authorization server does. The reply counts only for the ID token's `sub`
+    (5.3.2), and fills only what the ID token lacks: `email` and `email_verified` together,
+    so its verification never vouches for the ID token's address. No endpoint, a refused
+    read or a reply that is not the subject's claims leaves `claims` as they are; an
+    unreachable endpoint or a 5xx raises one of PROVIDER_AWAY."""
+    wanted = "email_verified" not in claims or (
+        bool(settings.oidc_platform_admin_group) and "groups" not in claims
+    )
+    endpoint = (await _discover()).get("userinfo_endpoint") if wanted and access_token else None
+    if not endpoint:
+        return claims
+    url, headers = _route(str(endpoint))
+    async with _client() as c:
+        r = await c.get(url, headers={**headers, "Authorization": f"Bearer {access_token}"})
+    if r.status_code >= 500:
+        r.raise_for_status()
+    try:
+        info = r.json() if r.status_code == 200 else None
+    except ValueError:  # a signed (JWT) reply or a proxy's page: nothing taken from it
+        info = None
+    if not isinstance(info, dict) or not claims.get("sub") or info.get("sub") != claims["sub"]:
+        return claims
+    merged = dict(claims)
+    if "email_verified" not in claims and "email" in info:
+        merged["email"], merged["email_verified"] = info["email"], info.get("email_verified")
+    if "groups" not in claims and "groups" in info:
+        merged["groups"] = info["groups"]
+    return merged
 
 
 def in_platform_admin_group(claims: dict[str, Any]) -> bool:

@@ -30,7 +30,9 @@ with their Loom password and approves. Nothing here needs configuring. See
    **Filter**, name `groups`, matching only that group. Its members sign in as
    platform admins ([below](#platform-admins)). The filter matches group names
    from every source, imported directories included, so pick a name no
-   connected directory can create.
+   connected directory can create. The org authorization server sends the
+   claim only when asked for the `groups` scope, which its discovery document
+   does not list, so also set `LOOM_OIDC_EXTRA_SCOPES=groups`.
 6. Copy the client ID and secret, then set:
 
 ```bash
@@ -42,17 +44,26 @@ LOOM_OIDC_CLIENT_SECRET=…
 ```
 
 Loom refuses to start when one of these is missing. The org authorization
-server is enough: Loom reads the ID token's standard claims, and `groups` when
-a platform-admin group is set.
+server is enough. Its ID tokens from a sign-in carry `email` but neither
+`email_verified` nor `groups`, and Loom reads those from its UserInfo endpoint
+(below).
 
 ### Scopes and claims
 
 Loom asks for `openid email profile`, plus `offline_access` when the
-provider's discovery document lists it (Okta's does), and `groups` when it
-lists that and a [platform-admin group](#platform-admins) is set. It needs:
+provider's discovery document lists it (Okta's does), `groups` when it lists
+that and a [platform-admin group](#platform-admins) is set, and each scope
+`LOOM_OIDC_EXTRA_SCOPES` names, listed or not. It needs:
 
 - `email` with `email_verified: true` — the account key. A sign-in without a
   verified email is refused.
+- When the verified ID token has no `email_verified`, or no `groups` while a
+  platform-admin group is set, Loom reads the provider's UserInfo endpoint
+  with the access token issued beside it. The reply counts only when its `sub`
+  is the ID token's, and fills only what the ID token lacks: `email` and
+  `email_verified` together, so it never vouches for an address the ID token
+  named, and `groups`. A provider with no UserInfo endpoint, or one that
+  refuses the read, leaves the ID token's claims as they are.
 - An Okta refresh token (from `offline_access`). Every Loom refresh, at most
   one access-token lifetime apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an
   hour by default), spends it at Okta first. A user deactivated in Okta, or
@@ -184,14 +195,16 @@ the roles it minted, so the audit log names who signed in as a platform admin
 and when.
 
 With the group set, sign-in asks for the `groups` scope where the provider's
-discovery document lists it (Okta's org authorization server needs it). With a
-custom authorization server, define the groups claim on that server and
-include it in the ID token. Each refresh, at most one access-token lifetime
-apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default), reads the
-ID token the provider issues with it: the role lasts while those ID tokens
-list the group. A refresh that brings no ID token Loom can verify for the same
-email refreshes without the role; while discovery or the provider's keys
-cannot be fetched, the refresh answers 503 and is retried with the role kept.
+discovery document lists it. Okta's org authorization server needs the scope
+without listing it: name it in `LOOM_OIDC_EXTRA_SCOPES` there. With a custom
+authorization server, define the groups claim on that server and include it
+in the ID token. Each refresh, at most one access-token lifetime apart
+(`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default), reads the ID
+token the provider issues with it, completed from its UserInfo endpoint as at
+sign-in: the role lasts while those claims list the group. A refresh that
+brings no ID token Loom can verify for the same email refreshes without the
+role; while discovery, the provider's keys or its UserInfo endpoint cannot be
+reached, the refresh answers 503 and is retried with the role kept.
 A refresh never adds the role: a person added to the group signs in again to
 get it. The group confers `platform_admin` alone and maps to no namespace
 grant. Taking someone out of the group leaves the `--platform-admin` bots

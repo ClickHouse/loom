@@ -729,6 +729,11 @@ settings:
   # unchanged. [restart]
   # oidc_backchannel_base_url: ""
 
+  # Space-separated scopes each sign-in also asks for, for a provider that needs one its
+  # discovery document does not list (Okta's org authorization server sends `groups`
+  # only when asked for it). Empty = none beyond the ones Loom picks. [restart]
+  # oidc_extra_scopes: ""
+
   # JIT provisioning: a first OIDC sign-in with no account creates a personal namespace
   # in oidc_jit_org instead of being rejected. Off = fail closed. oidc_jit_email_domains
   # (comma-separated) restricts it; empty admits any verified email the IdP

@@ -6154,6 +6154,11 @@
           "type": "string",
           "description": "Client id registered at the IdP; also the audience each id_token must carry."
         },
+        "oidc_extra_scopes": {
+          "default": "",
+          "type": "string",
+          "description": "Space-separated scopes each sign-in also asks for, for a provider that needs one its discovery document does not list (Okta's org authorization server sends `groups` only when asked for it). Empty = none beyond the ones Loom picks."
+        },
         "oidc_issuer": {
           "default": "",
           "type": "string",
