@@ -82,12 +82,13 @@ class _CH:
     def __init__(self, row: dict[str, Any] | None) -> None:
         self.row = row
         self.inserted: list[dict[str, Any]] = []
+        self.admins: list[str] = []
 
     async def query_one(self, *_: Any, **__: Any) -> dict[str, Any] | None:
         return self.row
 
     async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
-        return []
+        return [{"subject": a} for a in self.admins]
 
 
 def _wire(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> _CH:
@@ -263,6 +264,52 @@ async def test_a_second_request_stays_a_request(monkeypatch: pytest.MonkeyPatch)
     assert out.status == "pending" and out.requested_role == "admin"
     (row,) = ch.inserted
     assert (row["status"], row["role"], row["pending_role"]) == ("pending", "admin", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("held", "role", "told"),
+    [
+        (None, "writer", True),  # a new request
+        ({"role": "viewer", "status": "active"}, "writer", True),  # a member asking for more
+        ({"role": "writer", "status": "pending"}, "writer", False),  # the same request again
+        # A member's same elevation again.
+        ({"role": "viewer", "status": "active", "pending_role": "writer"}, "writer", False),
+        ({"role": "writer", "status": "active"}, "viewer", False),  # held already
+    ],
+)
+async def test_a_new_request_tells_the_admins_after_the_claim(
+    monkeypatch: pytest.MonkeyPatch, held: dict[str, Any] | None, role: str, told: bool
+) -> None:
+    import contextlib
+
+    import server.identity.app.namespace_membership as ns
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(monkeypatch, _row(kind="memory", join_policy="approval"))
+    ch.admins = ["ann"]
+    claimed: list[bool] = []
+    calls: list[tuple[Any, ...]] = []
+
+    @contextlib.asynccontextmanager
+    async def claim(*_: Any) -> Any:
+        claimed.append(True)
+        yield
+        claimed.pop()
+
+    async def tell(*a: Any) -> None:
+        calls.append((*a, bool(claimed)))
+
+    async def find(*_: Any, **__: Any) -> GrantState | None:
+        return None if held is None else GrantState.from_row({**held, "granted_by": "ann"})
+
+    monkeypatch.setattr(ns, "grant_change", claim)
+    monkeypatch.setattr(ns, "tell_admins", tell)
+    monkeypatch.setattr(grants_repo, "find_any_grant", find)
+    await ns.handle_namespace_join(_join(role))
+    # Outside the claim, which a slow mail server must not hold.
+    want = [("clickhouse", "code-clickhouse", "memory", "alice", role, ["ann"], False)]
+    assert calls == (want if told else [])
 
 
 # --- registry writers carry the column ----------------------------------------------

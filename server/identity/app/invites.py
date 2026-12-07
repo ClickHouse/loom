@@ -24,6 +24,7 @@ claim makes cannot make one.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import UTC, datetime
@@ -219,6 +220,35 @@ async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
     except Exception as e:  # noqa: BLE001 — the grant is written; its notice must not fail it
         log.warning("invite notice: not sent: %s", type(e).__name__)
         return False
+
+
+async def tell_admins(
+    org: str, namespace: str, kind: str, requester: str, role: str, admins: list[str]
+) -> None:
+    """Email each of `admins` whose account has an email that `requester` asks for `role`
+    on `namespace`, as the server sends mail and the mail limits allow, counted against the
+    person behind the request (`_maker`), so tokens they delegate do not multiply theirs.
+    The request is on file, so nothing here fails the join."""
+    if not admins or not invite_mail.can_send():
+        return
+    url = invite_mail.link_base() + _opens(namespace, kind)
+
+    async def tell(to: str) -> None:
+        try:
+            if await _may_mail(org, _maker(), to):
+                await invite_mail.send_request(
+                    to, requester=_inviter(requester), namespace=namespace, role=role, url=url
+                )
+        except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
+            log.warning("join request mail: not sent: %s", type(e).__name__)
+
+    try:
+        emails = await namespaces_repo.login_emails(org, admins)
+    except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
+        log.warning("join request mail: not sent: %s", type(e).__name__)
+        return
+    # Side by side: the join answers after the slowest send, not after each in turn.
+    await asyncio.gather(*(tell(to) for to in emails))
 
 
 def _opens(namespace: str, kind: str | None) -> str:

@@ -1,7 +1,8 @@
-"""The emails `grants.invite` sends over SMTP when `smtp_url`, `mail_from` and
-`public_base_url` are set: an invitation link, and a notice to a person granted at once.
-A failed send is logged and reported as not sent: the invitation stands, and whoever made
-it copies the link instead, or the grant stands untold."""
+"""The emails Loom sends over SMTP when `smtp_url`, `mail_from` and `public_base_url` are
+set: `grants.invite`'s invitation link and its notice to a person granted at once, and
+`namespace.join`'s word to a namespace's admins of a request. A failed send is logged and
+reported as not sent: the invitation stands, and whoever made it copies the link instead,
+the grant stands untold, or the request waits in the dashboard."""
 
 from __future__ import annotations
 
@@ -76,6 +77,16 @@ def _notice(to: str, *, inviter: str, namespace: str, role: str, url: str) -> Em
     return msg
 
 
+def _request(to: str, *, requester: str, namespace: str, role: str, url: str) -> EmailMessage:
+    lead = f"{requester} asks for access" if requester else "Someone asks for access"
+    msg, where = _headers(to, lead=lead, namespace=namespace)
+    msg.set_content(
+        f"{lead} to {where}, with the role {role}.\n\n"
+        f"You are an admin there. Approve or decline the request in Loom:\n{url}\n"
+    )
+    return msg
+
+
 def _send(msg: EmailMessage) -> None:
     u = urlsplit(settings.smtp_url)
     host = u.hostname or ""
@@ -125,6 +136,14 @@ async def send_notice(to: str, *, inviter: str, namespace: str, role: str, url: 
     True when the mail server took it."""
     return await _deliver(
         lambda: _notice(to, inviter=inviter, namespace=namespace, role=role, url=url)
+    )
+
+
+async def send_request(to: str, *, requester: str, namespace: str, role: str, url: str) -> bool:
+    """Tell `to`, an admin of `namespace` checked by the caller as mailable, that
+    `requester` asks for `role` there; True when the mail server took it."""
+    return await _deliver(
+        lambda: _request(to, requester=requester, namespace=namespace, role=role, url=url)
     )
 
 

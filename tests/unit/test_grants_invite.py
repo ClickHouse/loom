@@ -1270,6 +1270,111 @@ async def test_the_notice_says_where_the_role_is(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
+async def test_a_join_request_says_who_asks_and_where(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[Any] = []
+    monkeypatch.setattr(invite_mail, "_send", sent.append)
+    monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
+    url = "https://x/memories?namespace=team"
+    args = {"namespace": "team", "role": "writer", "url": url}
+    assert await invite_mail.send_request("ann@example.com", requester="pat", **args)
+    assert (sent[0]["To"], sent[0]["Subject"]) == (
+        "ann@example.com",
+        "pat asks for access to team on Loom",
+    )
+    assert sent[0].get_content() == (
+        "pat asks for access to the Loom namespace team, with the role writer.\n\n"
+        f"You are an admin there. Approve or decline the request in Loom:\n{url}\n"
+    )
+    assert await invite_mail.send_request("ann@example.com", requester="", **args)
+    assert sent[1]["Subject"] == "Someone asks for access to team on Loom"
+
+
+@pytest.fixture
+def admins(world: World, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The requests `tell_admins` sends; each admin but `ci-bot` has an account email."""
+    sent: list[dict[str, Any]] = []
+
+    async def request(to: str, **kw: Any) -> bool:
+        sent.append({"to": to, **kw})
+        return True
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        world.login_reads.extend(subjects)
+        return [f"{s}@example.com" for s in subjects if s != "ci-bot"]
+
+    monkeypatch.setattr(mod.invite_mail, "send_request", request)
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
+    signed_in("pat")
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_a_join_request_emails_each_admin_with_an_account_email(
+    world: World, admins: list[dict[str, Any]]
+) -> None:
+    """Counted against the requester, and linked to the page that shows the namespace."""
+    await mod.tell_admins("o", "api", "code", "pat", "viewer", ["ann", "ci-bot", "bea"])
+    assert sorted(admins, key=lambda m: m["to"]) == [
+        {
+            "to": f"{a}@example.com",
+            "requester": "pat",
+            "namespace": "api",
+            "role": "viewer",
+            "url": "https://loom.example/repositories?repo=api",
+        }
+        for a in ("ann", "bea")
+    ]
+    assert sorted(world.mail_asked) == [
+        ("o", "pat", "ann@example.com"),
+        ("o", "pat", "bea@example.com"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_tokens_request_counts_against_its_creator(
+    world: World, admins: list[dict[str, Any]]
+) -> None:
+    """And names nobody: the request is the service account's."""
+    signed_in("sa:pat-7f3a2b", service=True, creator="pat")
+    await mod.tell_admins("o", "team", "memory", "sa:pat-7f3a2b", "viewer", ["ann"])
+    assert world.mail_asked == [("o", "pat", "ann@example.com")]
+    assert [m["requester"] for m in admins] == [""]
+
+
+@pytest.mark.asyncio
+async def test_a_join_request_emails_no_admin_past_a_limit_or_with_no_mail(
+    world: World, admins: list[dict[str, Any]]
+) -> None:
+    world.may_mail = False
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann"])
+    assert admins == [] and world.mail_asked == [("o", "pat", "ann@example.com")]
+    # A server that sends no mail reads no admin's email, nor counts a limit.
+    world.can_send, world.login_reads, world.mail_asked = False, [], []
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann"])
+    assert world.login_reads == [] and world.mail_asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_fails", [False, True])
+async def test_a_join_request_stands_when_its_email_cannot_be_sent(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, read_fails: bool
+) -> None:
+    """A mail limit, or the admins' emails, that cannot be read: logged, never raised, since
+    the request is on file."""
+
+    async def down(*_: Any, **__: Any) -> list[str]:
+        raise BackendUnavailableError("down")
+
+    if read_fails:
+        monkeypatch.setattr(mod.namespaces_repo, "login_emails", down)
+    else:
+        world.mail_error = BackendUnavailableError("down")
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann"])
+    assert admins == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("subject", "service", "creator", "via", "named"),
     [

@@ -28,6 +28,7 @@ from server.identity.api.models import (
     _MineEntry,
 )
 from server.identity.app import namespace as _registry
+from server.identity.app.invites import tell_admins
 from server.identity.domain import join_policy as _jp
 from server.observability import degradations
 from server.operations.base import grant_rank
@@ -40,7 +41,8 @@ async def handle_namespace_join(
 
     `viewer` on a public namespace is auto-active. `writer`/`admin`, any
     role on a `requires_approval` namespace, and any join of a private
-    namespace land `pending` — zero access until an admin approves.
+    namespace land `pending` — zero access until an admin approves; a new
+    request emails the namespace's admins (`invites.tell_admins`).
     Idempotent: re-joining at or below the current role is a no-op.
     """
     from server.core.errors import ValidationError
@@ -49,11 +51,16 @@ async def handle_namespace_join(
         raise ValidationError("a collection is shared by grants, not joined")
     caller = _registry.resolve_subject(input.subject)
     async with grant_change(input.org, input.namespace, caller):
-        return await _join(input, caller)
+        out, asked = await _join(input, caller)
+    if asked is not None:
+        # After the claim, which a slow mail server must not hold.
+        await tell_admins(input.org, input.namespace, asked, caller, input.role, out.pending_admins)
+    return out
 
 
-async def _join(input: NamespaceJoinInput, caller: str) -> NamespaceJoinOutput:
-    """The join, under the grant's claim."""
+async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOutput, str | None]:
+    """The join, under the grant's claim, and the namespace's kind when it made a request
+    its admins are emailed of."""
 
     ch = get_client()
     row = await ch.query_one(
@@ -122,7 +129,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> NamespaceJoinOutput:
                     else []
                 ),
                 joined_at=now,
-            )
+            ), None
         # Same pending request already on file → no-op, return pending state.
         if gated and existing_pending == input.role:
             return NamespaceJoinOutput(
@@ -137,7 +144,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> NamespaceJoinOutput:
                     input.namespace,
                 ),
                 joined_at=now,
-            )
+            ), None
 
     if gated:
         # No active grant → status='pending' row (zero access until an
@@ -169,7 +176,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> NamespaceJoinOutput:
                 requested_role=input.role,
                 pending_admins=pending_admins,
                 joined_at=now,
-            )
+            ), kind
 
         base_role = existing.role
         await grants_repo.insert_row(
@@ -196,7 +203,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> NamespaceJoinOutput:
             requested_role=input.role,
             pending_admins=pending_admins,
             joined_at=now,
-        )
+        ), kind
 
     # Ungated path — single row, exact role requested.
     await grants_repo.insert_row(
@@ -220,7 +227,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> NamespaceJoinOutput:
         role=input.role,
         status="active",
         joined_at=now,
-    )
+    ), None
 
 
 async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]:
