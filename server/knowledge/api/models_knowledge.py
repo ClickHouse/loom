@@ -234,6 +234,9 @@ class _SearchHit(BaseModel):
     _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
     # The document's date a search ordered by date sorted this hit by; not served.
     _dated_at: datetime | None = PrivateAttr(default=None)
+    # The document version of the chunk the hit serves: with the date and the address,
+    # the hit's row in a search ordered by date; not served.
+    _doc_version: int = PrivateAttr(default=0)
 
 
 class KnowledgeSearchInput(BaseModel):
@@ -276,6 +279,10 @@ class KnowledgeSearchInput(BaseModel):
     # `since` compares, one unscored hit per document; it needs `search_mode: "lexical"`
     # and takes no `rerank` or `narrow_spans`. Default relevance: hits best first.
     order: Literal["relevance", "recent"] = "relevance"
+    # The `next_cursor` of the page before, to read the next page of a search with
+    # `order: "recent"`; send it with the same query and filters (`top_k` may change).
+    # Unset reads the first page.
+    cursor: str | None = None
     # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
     # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous
     # in the corpus (paths, boilerplate) where the lexical leg cannot
@@ -382,8 +389,13 @@ class KnowledgeSearchOutput(BaseModel):
     # current version does not serve them (an older version still being retired, a
     # deleted document, a write not committed); 0 otherwise.
     stale_dropped: int = 0
+    # With `order: "recent"`: the `cursor` that reads the next page, or null when no
+    # document follows this page. A page can hold fewer than `top_k` hits and still
+    # have one. Absent in relevance order, which is not paged.
+    next_cursor: str | None = None
     # What the request's `live_sources` returned and one outcome per source; absent
-    # when the request named none.
+    # when the request named none. It is not paged: a request that sends `cursor` and
+    # `live_sources` searches the live sources again.
     live: KnowledgeLiveResults | None = None
 
     @model_serializer(mode="wrap")
@@ -391,6 +403,10 @@ class KnowledgeSearchOutput(BaseModel):
         data: dict[str, Any] = handler(self)
         if data.get("live") is None:
             data.pop("live", None)
+        # A search ordered by date sets `next_cursor`, null included; no other answer
+        # carries the key.
+        if "next_cursor" not in self.model_fields_set:
+            data.pop("next_cursor", None)
         return data
 
 

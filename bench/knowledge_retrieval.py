@@ -155,7 +155,7 @@ def mean_by_kind(rows: list[dict]) -> dict[str, dict[str, float]]:
 
 # Fields that define the measurement: the depth the metrics are computed at, what is
 # searched, the filters that would score a subset of the corpus as the whole, and the
-# order: a page ordered by date is not a ranking these metrics score.
+# order and its cursor: a page ordered by date is not a ranking these metrics score.
 FIXED_FIELDS = (
     "top_k",
     "org",
@@ -175,6 +175,7 @@ FIXED_FIELDS = (
     "block_types",
     "live_sources",
     "order",
+    "cursor",
 )
 # The ranking knobs an arm may set. An allow-list: a field added to knowledge.search later
 # is refused until it is named here, and the unit test fails until it is in one list.

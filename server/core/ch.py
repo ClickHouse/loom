@@ -568,6 +568,10 @@ HEARTBEAT_SLOTS = 1
 # streamed read its client pulls slowly cannot hold a proof back. Each session owns a
 # transport of its own, outside the connector: its statements take no pool slot. A
 # constant, as the two above: nothing in a deployment's shape sets another value.
+# Requests share a proof (`server.knowledge.store.mirror_latch`), so the depth bounds a
+# request's wait and not the proofs a second: a request waits for a slot and then for
+# its proof, inside five seconds. More slots shorten the wait for one when proofs are
+# slow: two serve a proof of up to two seconds, and a slower one needs four.
 PROOF_SLOTS = 4
 
 _heartbeat_slot_var: ContextVar[bool] = ContextVar("ch_heartbeat_slot", default=False)
@@ -1044,6 +1048,10 @@ class CHClient:
     _stream_slots: asyncio.Semaphore
     _heartbeat_slots: asyncio.Semaphore
     _proof_slots: asyncio.Semaphore
+    # What `server.knowledge.store.mirror_latch` shares between requests: for each kind of
+    # proof the group whose proof has not taken a slot yet, and every proof task alive.
+    proof_waiting: dict[str, Any]
+    proof_tasks: set[asyncio.Task[None]]
     _reconnect_lock: asyncio.Lock
     _coordination_idle: list[_CoordinationTransport]
     _disconnecting: bool
@@ -1070,6 +1078,8 @@ class CHClient:
         d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
         d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
         d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
+        d.setdefault("proof_waiting", {})
+        d.setdefault("proof_tasks", set())
         # Transports the last proofs returned, at most `PROOF_SLOTS`: a full gate of
         # proofs builds no driver.
         d.setdefault("_coordination_idle", [])
@@ -1088,20 +1098,19 @@ class CHClient:
         no pool slot and no traffic-class settings.
         `stage` is told `gate`, `channel` and `ready` as the wait for a slot, the channel
         open and the ready check each begin: a session refused while it is entered never
-        reaches its caller, so the caller times the entry by these names.
+        reaches its caller, so the caller times the entry by these names. `channel` stays
+        ahead of the session's first statement: a shared proof closes its group and
+        starts its deadline there.
         """
         report = stage or _unreported
-        self._ensure_state()
-        if (
-            _coordination_session.get() is not None
-            or _analyst_var.get() is not None
-            or self._disconnecting
-        ):
+        if self.coordination_refused():
             raise CoordinationSessionLost()
         session = _CoordinationSession(self, self.client, self.generation, uuid.uuid4().hex)
         configuration = dict(self._connection_config)
         report("gate")
-        # Lifetime capacity shares the caller's proof deadline, not a statement's wait.
+        # No statement's wait bounds this one. A proof's first session waits for as long
+        # as a request waits for the proof, each inside its own deadline; a later
+        # session of the same proof waits inside the proof's deadline.
         await self._proof_slots.acquire()
         token = _coordination_session.set(session)
         failed = True
@@ -1134,6 +1143,18 @@ class CHClient:
                 await self._return_coordination_transport(session, configuration, reusable)
             finally:
                 self._proof_slots.release()
+
+    def coordination_refused(self) -> bool:
+        """Whether `coordination_session` refuses the caller where it stands: inside a
+        session, under an analyst identity, or on a client that is disconnecting. A
+        caller whose session is entered by another task asks this itself, since that
+        task carries none of its context."""
+        self._ensure_state()
+        return (
+            _coordination_session.get() is not None
+            or _analyst_var.get() is not None
+            or self._disconnecting
+        )
 
     async def _return_coordination_transport(
         self, session: _CoordinationSession, configuration: dict[str, Any], reusable: bool
@@ -1173,7 +1194,13 @@ class CHClient:
         self._ensure_state()
         self._disconnecting = True
         idle, self._coordination_idle = self._coordination_idle, []
+        proofs = list(self.proof_tasks)
+        for proof in proofs:
+            proof.cancel()
         try:
+            # A cancelled proof refuses its requests and returns its slot and its channel
+            # before the drivers close.
+            await asyncio.gather(*proofs, return_exceptions=True)
             retired = list(self._retired.values())
             self._retired.clear()
             for old in retired:
@@ -2014,6 +2041,9 @@ PROJECTED_TABLES: frozenset[str] = frozenset(
         # the credit's `consumer` column; a
         # build ahead of the service's schema keeps writing the credit.
         "loom.memory_usage_events",
+        # the receipt's `consumer` column; a build ahead of the service's schema
+        # keeps the receipt, which then reads as naming no consumer.
+        "loom.read_receipts",
     }
 )
 # (table, column) pairs already warned about — one line per process.

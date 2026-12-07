@@ -659,7 +659,11 @@ for `embedding_worker` once its memory row is in, as its request queues a batch 
 publishes itself; a queue that fails leaves the publish as it is. A key whose newest
 revision in the publish gets its document from a claim of the same publish (a
 `memory.set` and a pin of it, a restored row under a `memory.set`) is not queued: the
-stub would land at that document's version. Claims are published a
+stub would land at that document's version. Between a publish's memory insert and its
+document insert the row has no search document, whatever the age of its version:
+`embedding_worker`'s orphan scan reads from Postgres, in one statement for its batch, the
+keys whose search document a delivery that is not parked still owes, and queues no stub
+for them, so the document lands with its conflict mark. Claims are published a
 namespace at a time, and one by one when a namespace's batch fails, so a revision ClickHouse keeps refusing holds back
 only itself. At `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes (a refused row, a
 refused Postgres statement, a lease that ran out during the publish) a delivery owing
@@ -1540,6 +1544,31 @@ The server's own `synchronous_commit` default does not matter: Loom's sessions s
 | What Loom checks              | the same boot check                           | the same boot check                                                                                                                |
 
 Both are the operator's configuration, not code ([Postgres operations](../operations/postgres.md)).
+
+## The source worker's secret mount
+
+One store holds state outside Postgres, ClickHouse and the document bucket: the KV v2
+mount of a [source worker](mcp-source-worker.md#credentials), which keeps the upstream
+credential of each account the worker reads through. Loom has no client for it. A worker
+account row names a connection and its generation and never a credential, and every read
+needs a grant Loom signs from that row.
+
+- **Writers.** An operator writes a connection's record by hand. A worker whose profile
+  has an authorization block writes a binding record, created once, and a token record
+  beside it, both under its own worker id; it deletes only token records and revokes
+  only binding records it wrote. Loom writes nothing there.
+- **Erasure.** A namespace erasure and an owner's deletion remove the account rows, the
+  challenges and the reader links in Loom's stores
+  ([worker account stores](mcp-source-worker-boundary.md#worker-account-stores)) and send
+  the worker nothing. The record and its token stay in the mount until the operator
+  revokes or deletes them at the backend; with the account row gone, Loom signs no grant
+  for the connection and the worker reads nothing through it.
+- **A restore of Postgres.** No Postgres or ClickHouse backup holds the mount, and a
+  restore changes nothing in it. A record written after the recovery point has no
+  account row, so no grant names it. An account row the restore brings back answers by
+  the record's present state: `denied` for one revoked since, `reconnect` for one
+  deleted since
+  ([restores](../operations/backup-and-recovery.md#connected-account-authority-after-a-restore)).
 
 ## Cells
 

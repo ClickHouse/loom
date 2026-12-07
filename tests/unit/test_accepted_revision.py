@@ -1,5 +1,6 @@
 """`accepted_revision.refusal`: whether readers are served a memory row's head as
-accepted, from the head `readable_version` found and the shared copy at its key."""
+accepted, from the head `readable_version` found and the shared copy at its key; and
+`shared_revision`, the version of a key's live shared copy."""
 
 from __future__ import annotations
 
@@ -137,3 +138,25 @@ def test_a_copy_that_does_not_decode_raises(monkeypatch: pytest.MonkeyPatch) -> 
     _Shared(monkeypatch, {KEY: {**_copy(REPORTED), "value": "{not json"}})
     with pytest.raises(json.JSONDecodeError):
         _refusal(_head())
+
+
+def test_the_shared_revision_is_the_live_copy_s_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A demoted copy, or a read that is not strong, would name a revision no reader is
+    served; a failed read must fail the caller, never answer as no copy."""
+    shared = _Shared(monkeypatch, {KEY: _copy(CORRECTED, version=11)})
+
+    def revision(key: str = KEY) -> int | None:
+        return asyncio.run(accepted_revision.shared_revision(ORG, NS, key))
+
+    assert revision() == 11
+    assert revision("pricing/none") is None
+    shared.copies[KEY] = _copy(CORRECTED, tombstoned_at=datetime(2026, 1, 5))
+    assert revision() is None
+    assert shared.reads == [
+        (ORG, NS, KEY, True),
+        (ORG, NS, "pricing/none", True),
+        (ORG, NS, KEY, True),
+    ]
+    shared.copies[KEY] = RuntimeError("loom.shared could not be read")
+    with pytest.raises(RuntimeError, match="could not be read"):
+        revision()

@@ -7,6 +7,8 @@ or is out of order."""
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 from datetime import datetime
 from typing import Any
 
@@ -228,3 +230,251 @@ async def test_a_search_during_rewrites_serves_each_document_once_newest_first(
     # After the last round every document answers once, by its last date.
     last = {e["source_uri"]: e["source_modified_at"] for e in entries(4)}
     assert {h["source_uri"]: _dated(h).isoformat() for h in settled} == last
+
+
+async def _page(c: httpx.AsyncClient, org: str, **body: Any) -> dict[str, Any]:
+    """One page of a search ordered by date: the whole answer, with its `next_cursor`."""
+    request = {
+        "query": "harbour",
+        "search_mode": "lexical",
+        "order": "recent",
+        "namespace_scope": "this",
+        **body,
+    }
+    answer = await _op(c, "knowledge.search", org, **request)
+    assert "ignored_args" not in answer, answer["ignored_args"]
+    return answer
+
+
+async def _all_pages(c: httpx.AsyncClient, org: str, **body: Any) -> list[list[dict[str, Any]]]:
+    """Every page, read by following `next_cursor` until it is null."""
+    pages: list[list[dict[str, Any]]] = []
+    cursor = None
+    for _ in range(100):
+        answer = await _page(c, org, **body, **({"cursor": cursor} if cursor else {}))
+        pages.append(list(answer["results"]))
+        cursor = answer["next_cursor"]
+        if cursor is None:
+            return pages
+    raise AssertionError("the search never answered a null next_cursor")
+
+
+@pytest.mark.asyncio
+async def test_pages_follow_the_cursor_across_namespaces_and_live_versions(
+    control_plane_url: str,
+) -> None:
+    """Fourteen documents in two namespaces, nine of them sharing one date, one written
+    twice with both versions live and dated either side of a page edge, are read in
+    pages of three. Fails when a document answers on two pages or on none, when the
+    pages are out of the order by date, namespace and address, when the last page
+    carries a cursor, or when a cursor made for two namespaces is taken with one."""
+    org = unique_org("order-recent-pages")
+    other = "annex"
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await _write(c, org, [_entry(f"tie-{n}", _day(10)) for n in range(5)])
+        await _write(c, org, [_entry(f"dated-{n}", _day(11 + n)) for n in range(4)])
+        ties = [_entry(f"tie-{n}", _day(10)) for n in range(5, 9)]
+        answer = await _op(
+            c, "knowledge.bulk_add", org, namespace=other, entries=ties, replace=True
+        )
+        assert "ignored_args" not in answer, answer
+        # `knowledge.add` again at one address keeps both versions live.
+        for at in (_day(20), _day(2)):
+            await _op(c, "knowledge.add", org, **_entry("twice", at))
+        both = {"namespaces": [other], "top_k": 3}
+        pages = await _all_pages(c, org, **both)
+        served = [(h["namespace"], h["source_uri"]) for page in pages for h in page]
+        assert len(served) == len(set(served)) == 14, served
+        assert served[0] == (NS, "twice")
+        # Nine documents share the 10th: namespace, then address, both descending.
+        assert served[5:] == sorted(served[5:], reverse=True)
+        assert [len(page) for page in pages] == [3, 3, 3, 3, 2]
+        # One page of the same request holds the same documents in the same order.
+        whole = await _page(c, org, namespaces=[other], top_k=50)
+        assert [(h["namespace"], h["source_uri"]) for h in whole["results"]] == served
+        assert whole["next_cursor"] is None
+
+        first = await _page(c, org, **both)
+        # The page size may change between pages. The live section is not paged: a
+        # later page that names a live source searches it again.
+        second = await _page(
+            c,
+            org,
+            namespaces=[other],
+            top_k=5,
+            cursor=first["next_cursor"],
+            live_sources=[{"namespace": NS, "name": "absent"}],
+        )
+        assert [(h["namespace"], h["source_uri"]) for h in second["results"]] == served[3:8]
+        assert len(second["live"]["sources"]) == 1 and second["live"]["results"] == []
+        # The namespaces are part of what the cursor was made with.
+        refused = await _post(
+            c,
+            "knowledge.search",
+            org,
+            query="harbour",
+            search_mode="lexical",
+            order="recent",
+            namespace_scope="this",
+            top_k=3,
+            cursor=first["next_cursor"],
+        )
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["code"] == "CURSOR_FILTERS_CHANGED"
+
+
+@pytest.mark.asyncio
+async def test_two_live_versions_of_one_date_are_two_positions_and_one_answer(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """`pair` is written twice with one date and both versions stay live, between a
+    newer and an older document, and the result is read in pages of one. The cursor
+    after `pair` names its newer version; a cursor that names a position before both
+    versions reads `pair` again, and one that names the older version reads past it.
+    Fails when the position leaves out the version, so a page that starts between the
+    two versions cannot be told from one that starts after both, or when `pair`
+    answers on two pages."""
+    org = unique_org("order-recent-same-date")
+
+    def fields(cursor: str) -> dict[str, Any]:
+        return dict(json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))))
+
+    def cursor(**position: Any) -> str:
+        return base64.urlsafe_b64encode(json.dumps(position).encode()).decode().rstrip("=")
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await _write(c, org, [_entry("newest", _day(12)), _entry("old", _day(5))])
+        for _ in range(2):
+            await _op(c, "knowledge.add", org, **_entry("pair", _day(10)))
+        pages = await _all_pages(c, org, top_k=1)
+        assert [[h["source_uri"] for h in page] for page in pages] == [
+            ["newest"],
+            ["pair"],
+            ["old"],
+        ]
+        first = await _page(c, org, top_k=1)
+        second = await _page(c, org, top_k=1, cursor=first["next_cursor"])
+        position = fields(second["next_cursor"])
+        versions = sorted(
+            int(row[0])
+            for row in ch_client.query(
+                "SELECT DISTINCT doc_version FROM loom.chunks WHERE org = {org:String}"
+                " AND namespace = {ns:String} AND source_uri = 'pair'",
+                parameters={"org": org, "ns": NS},
+            ).result_rows
+        )
+        assert len(versions) == 2 and (position["uri"], position["dv"]) == ("pair", versions[1])
+        # Before both versions: `pair` is unread and answers.
+        before = await _page(c, org, top_k=1, cursor=cursor(**{**position, "dv": versions[1] + 1}))
+        assert [h["source_uri"] for h in before["results"]] == ["pair"]
+        # At the older version: both are read, and the page holds the next document.
+        after = await _page(c, org, top_k=1, cursor=cursor(**{**position, "dv": versions[0]}))
+        assert [h["source_uri"] for h in after["results"]] == ["old"]
+
+
+@pytest.mark.asyncio
+async def test_cursor_refusals_carry_their_codes_and_serve_no_first_page(
+    control_plane_url: str,
+) -> None:
+    """Fails when a cursor that cannot be read, one of another version, one made for
+    other filters or one sent in relevance order is answered with a page."""
+    org = unique_org("order-recent-cursor-refused")
+
+    def cursor(**fields: Any) -> str:
+        return base64.urlsafe_b64encode(json.dumps(fields).encode()).decode().rstrip("=")
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await _write(c, org, [_entry(f"vessel-{n}", _day(n + 1)) for n in range(3)])
+        first = await _page(c, org, top_k=1)
+        good = first["next_cursor"]
+        assert good
+        position = json.loads(base64.urlsafe_b64decode(good + "=" * (-len(good) % 4)))
+        assert set(position) == {"v", "at", "ns", "uri", "dv", "f"}
+        versionless = {name: value for name, value in position.items() if name != "dv"}
+        scoped = {
+            "query": "harbour",
+            "search_mode": "lexical",
+            "order": "recent",
+            "namespace_scope": "this",
+            "top_k": 1,
+        }
+        ranked = {"query": "harbour", "namespace_scope": "this", "top_k": 1, "cursor": good}
+        refused = [
+            ("CURSOR_INVALID", "Start again", {**scoped, "cursor": "not a cursor"}),
+            ("CURSOR_INVALID", "Start again", {**scoped, "cursor": ""}),
+            ("CURSOR_INVALID", "Start again", {**scoped, "cursor": "A" * 20000}),
+            # A position names a row: its document version is a whole number.
+            ("CURSOR_INVALID", "Start again", {**scoped, "cursor": cursor(**versionless)}),
+            (
+                "CURSOR_INVALID",
+                "Start again",
+                {**scoped, "cursor": cursor(**{**position, "dv": -1})},
+            ),
+            (
+                "CURSOR_VERSION_UNKNOWN",
+                "Start again",
+                {**scoped, "cursor": cursor(**{**position, "v": 2})},
+            ),
+            (
+                "CURSOR_FILTERS_CHANGED",
+                "Send the filters",
+                {**scoped, "tags": ["x"], "cursor": good},
+            ),
+            (
+                "CURSOR_FILTERS_CHANGED",
+                "Send the filters",
+                {**scoped, "query": "berth", "cursor": good},
+            ),
+            ("CURSOR_NEEDS_ORDER_RECENT", "Set order", ranked),
+        ]
+        for code, fix, body in refused:
+            r = await _post(c, "knowledge.search", org, **body)
+            assert r.status_code == 422, (code, r.text)
+            detail = r.json()["detail"]
+            assert detail["code"] == code and detail["message"].startswith(fix), detail
+        # The cursor itself still reads the next page.
+        second = await _page(c, org, top_k=1, cursor=good)
+        assert [h["source_uri"] for h in second["results"]] == ["vessel-1"]
+        # A position in a namespace the request does not read bounds the page and adds
+        # none of that namespace's documents.
+        await _op(
+            c,
+            "knowledge.bulk_add",
+            org,
+            namespace="annex",
+            entries=[_entry("hidden", _day(1))],
+            replace=True,
+        )
+        forged = cursor(**{**position, "ns": "annex", "uri": "hidden"})
+        page = await _page(c, org, top_k=5, cursor=forged)
+        assert {h["namespace"] for h in page["results"]} == {NS}
+        # Relevance order answers no cursor.
+        answer = await _op(
+            c, "knowledge.search", org, query="harbour", namespace_scope="this", rerank="none"
+        )
+        assert "next_cursor" not in answer
+
+
+@pytest.mark.asyncio
+async def test_paging_while_documents_are_written_repeats_and_skips_nothing(
+    control_plane_url: str,
+) -> None:
+    """Thirty documents are read in pages of four while a writer adds twelve newer ones.
+    Fails when a document is served twice, when one of the thirty, each older than
+    every cursor, is never served, or when the pages are out of date order."""
+    org = unique_org("order-recent-paging")
+    seeded = {f"vessel-{i:02d}": _day(1 + i % 20) for i in range(30)}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        await _write(c, org, [_entry(uri, at) for uri, at in seeded.items()])
+
+        async def write_newer() -> None:
+            for n in range(12):
+                at = f"2024-04-{n + 1:02d}T09:00:00+00:00"
+                await _write(c, org, [_entry(f"arrival-{n:02d}", at)])
+
+        _, pages = await asyncio.gather(write_newer(), _all_pages(c, org, top_k=4))
+    served = [h["source_uri"] for page in pages for h in page]
+    assert len(served) == len(set(served)), served
+    assert set(seeded) <= set(served), sorted(set(seeded) - set(served))
+    keys = [(_dated(h), h["namespace"], h["source_uri"]) for page in pages for h in page]
+    assert keys == sorted(keys, reverse=True), keys

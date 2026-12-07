@@ -908,6 +908,14 @@
               "body",
               "options"
             ],
+            "corrections_get": [
+              "body",
+              "options"
+            ],
+            "corrections_open": [
+              "body",
+              "options"
+            ],
             "dataset_approve": [
               "body",
               "options"
@@ -3009,6 +3017,20 @@
           "since",
           "until",
           "order",
+          "cursor",
+          "extra"
+        ],
+        "search_page": [
+          "query",
+          "tags",
+          "since_seconds",
+          "top_k",
+          "uri_prefix",
+          "tags_every",
+          "since",
+          "until",
+          "order",
+          "cursor",
           "extra"
         ],
         "synthesize": [
@@ -3119,7 +3141,10 @@
           "memory_keys",
           "user_id",
           "session_id",
-          "fields"
+          "fields",
+          "known_as_of",
+          "as_of",
+          "stated_dates_only"
         ],
         "bulk_set": [
           "entries",
@@ -3177,14 +3202,19 @@
           "session_id",
           "run_id",
           "agent_id",
+          "known_as_of",
           "as_of",
+          "version",
+          "stated_dates_only",
           "if_version",
           "fields",
           "follow"
         ],
         "get_by_id": [
           "memory_id",
-          "as_of"
+          "known_as_of",
+          "as_of",
+          "stated_dates_only"
         ],
         "history": [
           "memory_key",
@@ -4190,6 +4220,7 @@
     "NETWORK_ERROR_CODE",
     "NotFound",
     "OpsClient",
+    "PastTimeNotAnswered",
     "PreconditionFailed",
     "ROLE_RANK",
     "RateLimit",

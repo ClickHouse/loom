@@ -48,7 +48,9 @@ starts one asyncio task per enabled spec and owns its loop:
 - **Deadline.** Each pass runs under a timeout: the row's `max_pass_seconds`,
   else four intervals clamped to between 60 s and 900 s
   (`default_max_pass_seconds`). A pass past its deadline is cancelled and
-  counted as a failure.
+  counted as a failure. A second before it, a pass still running logs where its
+  tasks wait, at WARNING
+  ([a pass runs to its deadline](../operations/troubleshooting.md#a-worker-pass-runs-to-its-deadline)).
 - **Failure and backoff.** A failed pass is retried after an exponential
   backoff of 1, 2, 4 … seconds, capped at 60 s. A pass cut at its deadline, or
   a worker whose interval is longer than its deadline (the daily and weekly

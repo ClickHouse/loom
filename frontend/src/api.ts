@@ -524,6 +524,40 @@ export interface MemoryDetail {
   resolved_from?: string;
   /** The code the memory is linked to; `symbol` is "" for a file link. */
   code?: CodeLink[];
+  /** Only on a read with `known_as_of` or `as_of`: what the key answers at that time
+   *  (`value`, `no_recorded_assertion`, `not_retained`, `withdrawn`, `ended`, `redacted`,
+   *  `pending`), the served version's times, and what the answer covers. An answer to
+   *  such a read without `coverage` is not an answer for the time asked. */
+  verdict?: string;
+  coverage?: Coverage | null;
+  recorded_at?: string | null;
+  superseded_at?: string | null;
+  /** `current` | `changed` | `deleted`: what happened to the key after the version served. */
+  since?: string | null;
+  /** `refused` when the text matches a deletion and is not served. */
+  withheld?: string | null;
+  /** Who wrote the version served. */
+  actor?: string;
+}
+
+/** One reason an answer about the past may leave something out. */
+export interface CoverageGap {
+  kind: string;
+  reason: string;
+  count?: number | null;
+}
+
+/** What an answer about the past covers (`coverage` of a read with a time field). */
+export interface Coverage {
+  clock: string;
+  known_as_of: string;
+  as_of?: string | null;
+  namespace: string;
+  /** True exactly when `gaps` is empty. */
+  complete: boolean;
+  gaps: CoverageGap[];
+  /** The block in one line. */
+  summary: string;
 }
 
 export interface CodeLink {

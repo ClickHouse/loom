@@ -28,6 +28,7 @@ import sys
 import time
 import typing
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -331,6 +332,9 @@ class _Seed:
         # Canaries in the conversation, run, working-memory and policy planes.
         self.thread_id = ""
         self.run_id = ""
+        # A correction opened on a run whose id holds a nonce, and that run.
+        self.correction_run = ""
+        self.correction_id = ""
         # The memory the canary run read: its key holds a nonce.
         self.read_key = ""
         self.policy_id = ""
@@ -425,6 +429,9 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         # Point the conversation / run / working-memory / policy reads at tenant A's canaries
         "thread_id": seed.thread_id or "canary-thread",
         "run_id": seed.run_id or "run-canary",
+        # The canary correction and the run it was opened on.
+        "inputs": [f"run:{seed.correction_run or 'run-canary'}"],
+        "correction_id": seed.correction_id or f"cor-{'0' * 20}-01",
         "policy_id": seed.policy_id or "canary-policy",
         "block_key": "scratchpad",
         "block_keys": ["scratchpad"],
@@ -501,12 +508,20 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
     return out
 
 
-def _probe_bodies(payload: dict[str, Any], owner: str) -> list[dict[str, Any]]:
+def _probe_bodies(
+    payload: dict[str, Any], owner: str, model: type | None = None
+) -> list[dict[str, Any]]:
     """The walk's body, plus one naming the saved canary's owner when the body
-    names no user, so only the gate stands between a caller and the canary."""
+    names no user, so only the gate stands between a caller and the canary, plus
+    one asking for another time when `model` has the record-time field: that read
+    answers from the version history, behind the same gate."""
+    bodies = [payload]
     if payload.get("user_id") == "-":
-        return [payload, {**payload, "user_id": owner}]
-    return [payload]
+        bodies.append({**payload, "user_id": owner})
+    if model is not None and "known_as_of" in getattr(model, "model_fields", {}):
+        asked = datetime.now(UTC).isoformat()
+        bodies += [{**body, "known_as_of": asked} for body in list(bodies)]
+    return bodies
 
 
 def _leak_in(seed: _Seed, op_name: str, response: httpx.Response) -> list[str]:
@@ -817,6 +832,27 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     )
     assert r.status_code == 200, r.text
     s.run_id = str(r.json().get("run_id") or "")
+    # A correction opened on a run whose id holds a nonce, with that run as its run:
+    # knowledge.corrections.get and a repeated open as B must not show either.
+    n_cor = _canary()
+    s.nonces.append(n_cor)
+    s.correction_run = f"canary-run-{n_cor}"
+    scope = {"org": org, "namespace": s.ns_a, "agent": "a"}
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "run.begin",
+        {**scope, "run_id": s.correction_run, "goal": "check a doubtful fact"},
+    )
+    assert r.status_code == 200, r.text
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.corrections.open",
+        {**scope, "inputs": [f"run:{s.correction_run}"], "run_id": s.correction_run},
+    )
+    assert r.status_code == 200 and r.json()["correction"]["run_id"] == s.correction_run, r.text
+    s.correction_id = str(r.json()["correction"]["correction_id"])
     # One read under the run, left open, so run.reliance lists an item that holds a nonce.
     n_read = _canary()
     s.nonces.append(n_read)
@@ -1070,8 +1106,10 @@ def test_every_read_op_against_namespace_a_leaks_nothing(
         if payload is None:
             unbuildable.append(op.name)
             continue
-        for body in _probe_bodies(payload, _SAVED_USER):
-            label = f"{op.name}/{body.get('user_id', '-')}"
+        for body in _probe_bodies(payload, _SAVED_USER, op.input_model):
+            label = (
+                f"{op.name}/{body.get('user_id', '-')}/{'then' if 'known_as_of' in body else 'now'}"
+            )
             r = _post(control_plane_url, tokens[who], op.name, body)
             if body is payload and r.status_code == 422:
                 unbuildable.append(op.name)
@@ -2571,7 +2609,7 @@ def test_every_read_op_against_a_collection_leaks_nothing(
             payload = _synth_payload(op.input_model, seed=shared.seed, namespace=namespace)
             if payload is None:
                 continue
-            for body in _probe_bodies(payload, "owner"):
+            for body in _probe_bodies(payload, "owner", op.input_model):
                 label = f"{op.name}@{namespace}/{body.get('user_id', '-')}"
                 r = post(op.name, body)
                 if r.status_code in (400, 422):  # unbuildable, or `@me` for a non-gateway caller
@@ -3504,6 +3542,217 @@ def test_a_viewers_skill_usage_names_no_draft_and_no_unpublished_revision(
         refused = _post(control_plane_url, outsider, "skill.usage", {**at, **body})
         assert refused.status_code == 403, f"{body}: {refused.status_code}"
         assert not any(s in refused.text for s in (nonce, live["content_sha256"]))
+
+
+# ---------------------------------------------------------------- reads of another time
+#
+# memory.get, memory.get_by_id and memory.bulk_get with a time field answer from the
+# version history. The history holds every version of every tenant, so each case
+# compares the answer with that of a key or id that never existed: verdict, coverage
+# and all.
+
+
+def _past_time_calls(seed: _Seed, asked: str) -> list[tuple[str, dict[str, Any]]]:
+    key = {"org": seed.org, "namespace": seed.ns_a, "agent": "a"}
+    return [
+        ("memory.get", {**key, "memory_key": seed.keys[0], "known_as_of": asked}),
+        ("memory.get", {**key, "memory_key": seed.keys[0], "as_of": asked}),
+        ("memory.bulk_get", {**key, "memory_keys": seed.keys[:2], "known_as_of": asked}),
+        ("memory.get_by_id", {"org": seed.org, "memory_id": seed.memory_ids[0], "as_of": asked}),
+        (
+            "memory.get_by_id",
+            {"org": seed.org, "memory_id": seed.memory_ids[0], "known_as_of": asked},
+        ),
+    ]
+
+
+def _answer(response: httpx.Response) -> dict[str, Any]:
+    """A read's body without the record time the server chose for a request that
+    named none: it is the request's own clock, different on every call."""
+    body = dict(response.json())
+    coverage = body.get("coverage")
+    if coverage and coverage["record_defaulted"]:
+        body["coverage"] = {k: v for k, v in coverage.items() if k != "known_as_of"}
+    return body
+
+
+def test_past_time_get_other_namespace(control_plane_url, seed, tokens) -> None:
+    """Tenant A reads its canary at another time; a caller of another namespace or
+    another org gets none of it from any of the three reads."""
+    asked = datetime.now(UTC).isoformat()
+    for op, body in _past_time_calls(seed, asked):
+        own = _post(control_plane_url, tokens["a_writer"], op, body)
+        assert own.status_code == 200, own.text
+        assert seed.leaked(own.text), f"tenant A cannot read its own canary through {op}"
+        for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+            r = _post(control_plane_url, tokens[who], op, body)
+            assert r.status_code in _OK_STATUSES, (who, op, r.status_code, r.text)
+            assert not seed.leaked(r.text), (who, op, r.text)
+
+
+def test_past_time_get_by_id_foreign(control_plane_url, seed, tokens) -> None:
+    """An id of another namespace, at another time, answers as an id that never
+    existed: the same body, coverage included, so the answer confirms nothing."""
+    asked = datetime.now(UTC).isoformat()
+    for field in ("known_as_of", "as_of"):
+        for who in ("b_writer", "b_viewer", "other_org"):
+            org = f"{seed.org}-other" if who == "other_org" else seed.org
+            foreign = _post(
+                control_plane_url,
+                tokens[who],
+                "memory.get_by_id",
+                {"org": org, "memory_id": seed.memory_ids[0], field: asked},
+            )
+            absent = _post(
+                control_plane_url,
+                tokens[who],
+                "memory.get_by_id",
+                {"org": org, "memory_id": str(uuid.uuid4()), field: asked},
+            )
+            assert foreign.status_code == absent.status_code == 200, (who, foreign.text)
+            assert _answer(foreign) == _answer(absent), (who, field)
+            assert foreign.json()["found"] is False and not seed.leaked(foreign.text)
+
+
+def _past_row(org: str, namespace: str, key: str, text: str, user: str, session: str) -> dict:
+    at = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=3)
+    since_epoch = at - datetime(1970, 1, 1, tzinfo=UTC)
+    return {
+        "org": org,
+        "namespace": namespace,
+        "agent": "a",
+        "user_id": user,
+        "session_id": session,
+        "memory_key": key,
+        "memory_id": str(uuid.uuid4()),
+        "memory_type": "semantic",
+        "value": text,
+        "version": (since_epoch.days * 86_400 + since_epoch.seconds) * 1_000_000_000,
+        "created_at": at,
+        "updated_at": at,
+        "actor": "human:owner",
+        "source_class": "asserted",
+    }
+
+
+@pytest.mark.parametrize("scope", ["own_user", "own_session"])
+def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scope: str) -> None:
+    """A token narrowed to one user's rows, or to one session's, reads nothing of
+    another's at another time: the answer is that of a key that never existed."""
+    from server.auth.jwt import mint_token
+
+    org, ns = unique_org("leak-past"), "past"
+    nonce = _canary()
+    row = _past_row(org, ns, "note", f"{nonce} private note", "u-1", "s-1")
+    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
+    asked = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+    def token(user: str) -> str:
+        return mint_token(
+            subject=f"sa:past-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            ttl_seconds=900,
+            is_service_account=True,
+            read_scope=scope,
+            read_user_id=user,
+        )
+
+    def read(user: str, session: str, key: str, **extra: Any) -> httpx.Response:
+        body = {"org": org, "namespace": ns, "agent": "a", "user_id": user, "session_id": session}
+        if "memory_keys" in extra:
+            return _post(control_plane_url, token(user), "memory.bulk_get", {**body, **extra})
+        return _post(
+            control_plane_url, token(user), "memory.get", {**body, "memory_key": key, **extra}
+        )
+
+    own = read("u-1", "s-1", "note", known_as_of=asked)
+    assert own.status_code == 200 and nonce in own.text, own.text
+    other = ("u-2", "s-1") if scope == "own_user" else ("u-1", "s-2")
+    for field in ("known_as_of", "as_of"):
+        theirs = read(*other, "note", **{field: asked})
+        absent = read(*other, "never-written", **{field: asked})
+        assert theirs.status_code == absent.status_code == 200, theirs.text
+        assert nonce not in theirs.text
+        assert _answer(theirs) == _answer(absent), (scope, field)
+    bulk = read(*other, "", memory_keys=["note"], known_as_of=asked)
+    assert bulk.status_code == 200 and nonce not in bulk.text, bulk.text
+    assert bulk.json()["missing"] == ["note"]
+
+
+def _shared_memory_canary(shared: _Shared, ch_client, user: str) -> tuple[str, str, str]:
+    """A memory of `user` in the shared collection, written hours ago: its key, its
+    nonce and a record time after the write. An end user's token reads its own
+    user's rows, so only the grant stands between `user` and this one."""
+    key, nonce = f"past-{uuid.uuid4().hex[:8]}", _canary()
+    row = _past_row(shared.org, shared.parent, key, f"{nonce} renewal date", user, "-")
+    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
+    return key, nonce, (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+
+def _same_as_a_key_never_written(
+    read: typing.Callable[[str, str], httpx.Response], key: str, nonce: str
+) -> None:
+    """`read(key, field)` answers a key that holds the canary as it answers one
+    that was never written: the same status and body, coverage included."""
+    for field in ("known_as_of", "as_of"):
+        theirs, absent = read(key, field), read(f"never-{uuid.uuid4().hex[:8]}", field)
+        assert theirs.status_code == absent.status_code, (field, theirs.text, absent.text)
+        assert theirs.status_code in {200, 401, 403, 404}, (field, theirs.text)
+        assert nonce not in theirs.text, (field, theirs.text)
+        assert _answer(theirs) == _answer(absent), (field, theirs.text, absent.text)
+
+
+def test_past_time_get_revoked_grant(control_plane_url, shared, ch_client) -> None:
+    """A user whose grant on a collection was revoked reads nothing of it at another
+    time: the answer is that of a key that never existed."""
+
+    def read(user: str, memory_key: str, field: str, asked: str) -> httpx.Response:
+        body = {"org": shared.org, "namespace": shared.parent, "agent": "a"}
+        body |= {"memory_key": memory_key, field: asked}
+        return _post_as(control_plane_url, shared.org, user, "memory.get", body)
+
+    key, nonce, asked = _shared_memory_canary(shared, ch_client, "direct")
+    granted = read("direct", key, "known_as_of", asked)
+    assert granted.status_code == 200 and nonce in granted.text, granted.text
+    key, nonce, asked = _shared_memory_canary(shared, ch_client, "revoked")
+    _same_as_a_key_never_written(lambda k, field: read("revoked", k, field, asked), key, nonce)
+
+
+def test_past_time_get_revoked_token(control_plane_url, shared, ch_client, mint_test_token) -> None:
+    """A token revoked after it read a key at another time reads nothing with the
+    same request: the answer is that of a key that never existed."""
+    from tests import end_user_issuer
+
+    user = f"past{uuid.uuid4().hex[:8]}"
+    key, nonce, asked = _shared_memory_canary(shared, ch_client, user)
+    grant = {"namespace": shared.parent, "subject": f"user:{user}", "role": "viewer"}
+    shared.ok("owner", "grants.create", grant)
+    token = end_user_issuer.mint(shared.org, user)
+
+    def read(memory_key: str, field: str) -> httpx.Response:
+        body = {"org": shared.org, "namespace": shared.parent, "agent": "a"}
+        body |= {"memory_key": memory_key, field: asked}
+        return _post(control_plane_url, token, "memory.get", body)
+
+    held = read(key, "known_as_of")
+    assert held.status_code == 200 and nonce in held.text, held.text
+    admin = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
+    subject = f"{shared.org}/user:{user}"
+    revoked = httpx.post(
+        f"{control_plane_url}/v1/admin/revoke_subject",
+        json={"org": shared.org, "subject": subject, "reason": "past-time leakage test"},
+        headers={"Authorization": f"Bearer {admin}"},
+        timeout=30.0,
+    )
+    assert revoked.status_code == 200, revoked.text
+    wait_until(
+        lambda: read(key, "known_as_of").status_code == 401,
+        max_wait=30,
+        description="the revoked token to be refused",
+    )
+    _same_as_a_key_never_written(read, key, nonce)
 
 
 def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_token) -> None:

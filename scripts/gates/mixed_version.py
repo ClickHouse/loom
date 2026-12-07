@@ -8,6 +8,8 @@ Then it writes from each build and reads from the other, and checks:
 
 - memories, runs and conflict verdicts one build wrote read back whole on the
   other, and survive the other build's version writes;
+- a read at another time answers with a coverage block on N, and on a base build
+  that has no such field serves today's row and names the field in `ignored_args`;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -18,6 +20,10 @@ Then it writes from each build and reads from the other, and checks:
   answered with that document as one unscored hit by a build that knows the
   field and named in `ignored_args` by one that does not, and neither refuses
   the request;
+- the second page of that search, read with the `next_cursor` of a build that
+  knows `cursor`, holds the older of two documents and not the newer from a
+  build that knows the field, and is named in `ignored_args` by one that does
+  not;
 - a row link of a pair of entities that N-1 inserts, and then deletes by
   making its row `high` over one of them, enters and leaves the `by_fact`
   projection N's migration put on `loom.entity_edge_rows`;
@@ -59,6 +65,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -380,12 +387,14 @@ class Scenario:
         self.all_ready()
         ids = self.memories_read_across()
         self.absence_precondition_across()
+        self.past_time_get_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
         self.unknown_column_survives(ids)
         self.live_selection_across()
         self.search_by_date_across()
+        self.search_cursor_across()
         self.links_by_fact_maintained()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -412,6 +421,31 @@ class Scenario:
             got = self.get(label, f"facts/{other}")
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
+
+    def past_time_get_across(self) -> None:
+        """A read at another time on each build. N answers from the key's history with a
+        verdict and a `coverage` block. A base build that has no `known_as_of` serves
+        today's row, names the field in `ignored_args` and returns no `coverage`, which
+        is how a caller tells that the time asked was not answered."""
+        asked = datetime.now(UTC) - timedelta(seconds=1)
+        body = {**self.ident, "memory_key": "facts/N", "known_as_of": asked.isoformat()}
+        new = self.call("N", "memory.get", body)
+        self.check(
+            isinstance(new.get("coverage"), dict) and bool(new.get("verdict")),
+            "N answers a read at another time with a verdict and a coverage block",
+        )
+        old = self.call("N-1", "memory.get", body)
+        if "coverage" in old:
+            self.check(bool(old.get("verdict")), "N-1 answers a read at another time as N does")
+            return
+        self.check(
+            "known_as_of" in (old.get("ignored_args") or []),
+            "N-1 names the time field it did not apply in ignored_args",
+        )
+        self.check(
+            old.get("value") == "by N" and "verdict" not in old,
+            "N-1 serves today's row for a read at another time, with no coverage",
+        )
 
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field
@@ -471,6 +505,48 @@ class Scenario:
             self.check(
                 ordered or ignored,
                 f"{label} orders a search by date or names order in ignored_args",
+            )
+
+    def search_cursor_across(self) -> None:
+        """The second page of a lexical `knowledge.search` with `order: "recent"` over
+        two documents N wrote, read with the `next_cursor` N answers for a page of one:
+        a build that knows `cursor` answers the older document and not the newer, a
+        build that does not names `cursor` in `ignored_args`, where the caller stops.
+        Neither refuses, and neither answers the first page again in silence."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        newer, older = "gate://cursor-newer", "gate://cursor-older"
+        search = {
+            **scope,
+            "query": "lighthouse",
+            "search_mode": "lexical",
+            "order": "recent",
+            "namespace_scope": "this",
+            "top_k": 1,
+        }
+        cursor = None
+        try:
+            for uri, at in ((newer, "2024-03-20T09:00:00Z"), (older, "2024-03-10T09:00:00Z")):
+                text = f"The lighthouse keeper logs the tide for {uri}."
+                document = {"source_uri": uri, "content": text, "source_modified_at": at}
+                self.call("N", "knowledge.add", {**scope, **document})
+            cursor = self.call("N", "knowledge.search", search).get("next_cursor")
+        except AssertionError as e:
+            print(f"  {e}")
+        self.check(bool(cursor), "N answers a next_cursor for a page of one of two documents")
+        if not cursor:
+            return
+        for label in self.builds:
+            try:
+                out = self.call(label, "knowledge.search", {**search, "cursor": cursor})
+            except AssertionError as e:
+                print(f"  {e}")
+                out = {}
+            served = [hit.get("source_uri") for hit in out.get("results") or []]
+            continued = served == [older]
+            ignored = "cursor" in (out.get("ignored_args") or [])
+            self.check(
+                continued or ignored,
+                f"{label} continues a search after its cursor or names cursor in ignored_args",
             )
 
     def links_by_fact_maintained(self) -> None:

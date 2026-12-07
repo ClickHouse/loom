@@ -1465,8 +1465,9 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The order statement of a knowledge.search ordered by date, bare and narrowed by
-    every tag, by the time Loom wrote the chunk and by the document's date."""
-    from server.knowledge.app.search import HybridSearchQuery, lexical_search
+    every tag, by the time Loom wrote the chunk and by the document's date; on a later
+    page, after its cursor's position, with the read of the documents answered before."""
+    from server.knowledge.app.search import HybridSearchQuery, answered_before, recent_page
 
     at = _DT.replace(tzinfo=None)
     f = c["filtered"]
@@ -1482,8 +1483,11 @@ async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         dated=DateRange(at, at) if f else None,
         tokens=["refund"],
         recent=True,
+        after=(at, NS, "policies/refunds.md", 2) if c["paged"] else None,
     )
-    await lexical_search(query, ch=ch)
+    await recent_page(query, ch=ch)
+    if c["paged"]:
+        await answered_before(query, [(NS, "policies/returns.md")], ch=ch)
 
 
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1585,7 +1589,7 @@ def cases() -> list[Case]:
             "knowledge_search.recent_leg",
             "server.knowledge.store.source_candidates",
             _recent_search_leg,
-            {"filtered": (False, True)},
+            {"filtered": (False, True), "paged": (False, True)},
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
