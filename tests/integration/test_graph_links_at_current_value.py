@@ -505,7 +505,8 @@ async def test_every_value_changing_op_links_the_relations_its_new_value_states(
     ch, org, op, monkeypatch
 ) -> None:
     # Fails when an op gives a row a value that holds a relation the row does not link
-    # at that value: each case leaves the row holding one it did not name again.
+    # at that value: each case but proposal acceptance leaves the row holding one it did
+    # not name again; an accepted proposal holds none and has no link.
     if op == "memory.restore":
         memory_id, winner = await _retired_holding_a_carried_fact(ch, org, monkeypatch)
         assert (await _restored(org, "s1", winner)).restored

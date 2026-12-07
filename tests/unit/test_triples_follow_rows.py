@@ -504,6 +504,15 @@ def test_a_triple_another_pairs_winner_keeps_is_linked_to_that_winner() -> None:
     plan = tfr.plan_follow(_open(near), [closing, keeping])
     assert plan.closes == [] and near in plan.kept
     assert plan.links == [tfr.RowLink("w2", "h2", "v", near, True)]
+    # Planned apart, as a follow of more pairs than one read takes: the first plan
+    # closes it, the second keeps it, and the merge links it to the second's winner.
+    first, second = tfr.plan_follow(_open(near), [closing]), tfr.plan_follow(_open(near), [keeping])
+    assert first.closes == [near] and second.closes == [] and second.links == []
+    merged = tfr.merge_plans([first, second])
+    assert merged.closes == [] and near in merged.kept
+    assert merged.links == [tfr.RowLink("w2", "h2", "v", near, True)]
+    # A triple no plan would close gains no link from the merge.
+    assert tfr.merge_plans([second, second]).links == []
 
 
 def test_the_plan_links_nothing_the_winner_stated_or_that_no_live_row_holds() -> None:

@@ -331,6 +331,9 @@ class FollowPlan:
     ends: dict[Triple, datetime | None] = field(default_factory=dict)
     # The row links written with the plan: a winner's to each triple it keeps.
     links: list[RowLink] = field(default_factory=list)
+    # A winner's link to each open triple it attests that `links` leaves out: no pair of
+    # this plan would close the triple. A merge writes it when another plan would.
+    attested: list[RowLink] = field(default_factory=list)
 
 
 def _later(a: Any, b: Any) -> Any:
@@ -622,6 +625,19 @@ def _kept_link(pair: RowSupersession, triple: Triple) -> list[RowLink]:
     return [RowLink(pair.winner_id, pair.winner_sha256, pair.winner_user_id, triple, True)]
 
 
+def _attested_links(
+    open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
+) -> list[RowLink]:
+    """Each winner's link (`_kept_link`) to each open triple it attests, facet edges
+    aside: the link owed once any pair of the follow would close the triple."""
+    links: list[RowLink] = []
+    for t in open_triples:
+        triple = (str(t.get("subject", "")), str(t.get("relation", "")), str(t.get("object", "")))
+        if all(triple) and t.get("provenance") != FACET:
+            links += [k for p in pairs if _winner_attests(p, triple) for k in _kept_link(p, triple)]
+    return links
+
+
 def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]) -> FollowPlan:
     """Which open triples each superseded row attests and its successor does
     not, and which successor triples the substituted span yields.
@@ -636,7 +652,8 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
     predecessor's. A successor already open is
     listed too, for the winner's links to it; the writer does not write it again.
     A triple the loser attests or links and a winner keeps, its own pair's or another's,
-    is linked to that winner (`links`). No retirement closes a facet edge."""
+    is linked to that winner (`links`); `attested` holds the same link for the pairs of
+    a plan merged with this one. No retirement closes a facet edge."""
     have_open = {
         (str(t.get("subject", "")), str(t.get("relation", "")), str(t.get("object", "")))
         for t in open_triples
@@ -704,9 +721,8 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
                 )
             )
     # One pair would close it and another pair's winner attests it: that winner's.
-    for close in closes:
-        if close in kept:
-            links += [k for p in pairs if _winner_attests(p, close) for k in _kept_link(p, close)]
+    attested = _attested_links(open_triples, pairs)
+    links += [link for link in attested if link.triple in seen_close]
     closes = [t for t in closes if t not in kept]
     closed_at = {t: at for t, at in closed_at.items() if t not in kept}
     ends = _linked_ends(pairs, kept, links)
@@ -717,6 +733,7 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
         kept=kept,
         ends=ends,
         links=sorted(set(links)),
+        attested=sorted(set(attested) - set(links)),
     )
 
 
@@ -741,8 +758,12 @@ def merge_plans(plans: list[FollowPlan], kept: frozenset[Triple] = frozenset()) 
     """One plan for several: a triple any of them keeps, `kept` names (a live row
     outside the follow still states it), or writes as a live row's successor, is
     not closed; one several close ends at the latest date; and each successor and
-    each link is listed once."""
+    each link is listed once. A triple one plan would close and another's winner
+    attests is linked to that winner, as within one plan."""
     all_kept = set(kept) | {t for p in plans for t in p.kept}
+    would_close = {t for p in plans for t in p.closes}
+    links = {link for p in plans for link in p.links}
+    links |= {link for p in plans for link in p.attested if link.triple in would_close}
     never_closed = all_kept | {s.triple for p in plans for s in p.inserts}
     closes: list[Triple] = []
     closed_at: dict[Triple, Any] = {}
@@ -770,7 +791,8 @@ def merge_plans(plans: list[FollowPlan], kept: frozenset[Triple] = frozenset()) 
         closed_at=closed_at,
         kept=all_kept,
         ends=ends,
-        links=sorted({link for p in plans for link in p.links}),
+        links=sorted(links),
+        attested=sorted({link for p in plans for link in p.attested} - links),
     )
 
 
