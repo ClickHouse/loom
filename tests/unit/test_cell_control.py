@@ -13,20 +13,13 @@ from server.cli import cell_control
 from tests.unit.test_cell_attach import FakeConn
 
 
-@pytest.mark.asyncio
-async def test_uncertain_commit_closes_before_cancelling_work(monkeypatch):
-    from server.core import pg
-    from tests.unit.clock_fake import ManualClock
-
-    clock = ManualClock()
-    monkeypatch.setattr(cell_control, "time", clock)
-    monkeypatch.setattr(pg, "time", clock)
-
+@pytest.mark.asyncio(loop_scope="function")
+async def test_uncertain_commit_closes_before_cancelling_work(monkeypatch, pg_clock):
     class Stalled(FakeConn):
         async def execute(self, sql: str, *args: Any) -> str:
             answer = await super().execute(sql, *args)
             if sql == "COMMIT":
-                clock.advance(0.03)
+                pg_clock.advance(0.03)
                 try:
                     await asyncio.Future()
                 finally:

@@ -308,7 +308,9 @@ def settings_override() -> Iterator[Callable[..., None]]:
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def pg_clock(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ManualClock]:
+async def pg_clock(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[ManualClock]:
     """Postgres cleanup deadlines and the test's loop on one manual clock that moves only
     while every task waits, so a paused process cannot spend a deadline before the close or
     drain it bounds has started. `pg`, `pg_migrate`, `cell_control` and `provider_barrier`
@@ -317,10 +319,15 @@ async def pg_clock(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ManualClock
     It drives the test's own loop, so a test that uses it runs on a function loop
     (`pytest.mark.asyncio(loop_scope="function")`): on the session loop those clocks would
     never move. A task the test leaves on that loop is cancelled and fails the test."""
+    marker = request.node.get_closest_marker("asyncio")
+    if marker is None or marker.kwargs.get("loop_scope") != "function":
+        pytest.fail("pg_clock needs pytest.mark.asyncio(loop_scope='function')")
     from server.cli import cell_control
     from server.core import pg
     from server.core.schema import pg_migrate
     from server.insights.app import provider_barrier
+
+    # Not imported at module level: the import-binding guard's tests import it first.
     from tests.unit.clock_fake import ManualClock, idle_time
 
     clock = ManualClock()

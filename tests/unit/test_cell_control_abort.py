@@ -159,15 +159,13 @@ async def test_self_cancelled_close_is_terminal_even_when_abort_fails(monkeypatc
         calls.append("close")
         raise first
 
-    owner = cell_control.Owner(exit_s=60)
+    # On the wall clock for the reason the outer-signal test gives.
+    owner = cell_control.Owner(exit_s=10)
     owner.conn = Connection()
     monkeypatch.setattr(cell_control.pg, "close_owned", close)
     started = time.monotonic()
     result = await outcome(owner.close)
     assert result is first
-    # Half the 60 s allowance leaves room for any process pause, and a close that waits the
-    # allowance out still fails. A close that spins would hang on a manual clock, so this one
-    # stays on the wall clock.
     assert time.monotonic() - started < owner.exit_s / 2
     assert calls == ["close", "abort"]
 

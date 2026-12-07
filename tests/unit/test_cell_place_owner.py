@@ -275,7 +275,7 @@ async def test_repeated_signals_cannot_extend_an_expired_public_close(monkeypatc
         if len(waits) == 1:
             pg_clock.advance(0.01)
         else:
-            pg_clock.t = 0.04
+            pg_clock.advance(0.03)
         asyncio.current_task().cancel("first signal" if len(waits) == 1 else "second signal")
         await asyncio.sleep(0)
         raise AssertionError("cancellation must reach the public close")
