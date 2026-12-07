@@ -754,6 +754,7 @@ async def test_a_failed_rebuild_of_an_unplaced_drifted_brief_is_marked_at_its_ve
     out, notes = await _read()
     assert out.source == "precomputed" and notes == [] and repo.inserted == []
 
+    assert h._outdated(unplaced, is_open=False) and not h._outdated(unplaced, is_open=True)
     repo.stored = stale = {**row, "payload": json.dumps(unplaced)}
     built = _diff_fails(monkeypatch)
     out, notes = await _read()

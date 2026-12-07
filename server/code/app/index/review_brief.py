@@ -66,7 +66,7 @@ import re
 from bisect import bisect_left
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from itertools import accumulate, islice
+from itertools import accumulate
 from typing import Any, Literal, get_args
 
 from server.code.domain.anchor import bare_name, mentions
@@ -513,8 +513,8 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
 
 
 class _Since:
-    """A file's `-U0` hunks since the diff's old side, indexed so each line placed costs
-    a binary search, not a walk of every hunk."""
+    """A file's `-U0` hunks since the diff's old side, indexed so placing a line finds
+    the hunks around it by binary search instead of walking the hunks above it."""
 
     def __init__(self, hunks: list[Hunk]) -> None:
         self.hunks = hunks  # git lists them in order, none overlapping
@@ -536,7 +536,8 @@ def _moved(since: _Since, start: int, count: int) -> int | None:
     end = start + count - 1 if count else start + 1
     # only the last hunk starting above `start` can reach into it
     first = max(bisect_left(since.starts, start) - 1, 0)
-    for h in islice(since.hunks, first, None):
+    for i in range(first, len(since.hunks)):
+        h = since.hunks[i]
         if h.old_start > end:
             break
         if h.old_len == 0:

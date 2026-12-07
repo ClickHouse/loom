@@ -2602,8 +2602,10 @@ async def test_a_file_that_changed_after_the_prs_old_side_is_drifted(
 
 
 async def _gone_since(git_dir: str, shas: list[str], paths: set[str]) -> dict[str, Any]:
-    """The mirror's read of the files the head holds, when it no longer holds them."""
-    return {sha: {} for sha in shas}
+    """The mirror's read of the files at the merge commit and the head (`shas`, in that
+    order), when the head no longer holds them."""
+    merge, *later = shas
+    return {merge: {p: "a" * 40 for p in paths}, **{sha: {} for sha in later}}
 
 
 async def _held_since(git_dir: str, shas: list[str], paths: set[str]) -> dict[str, Any]:
