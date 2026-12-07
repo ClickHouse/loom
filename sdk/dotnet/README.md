@@ -36,7 +36,7 @@ Each method takes an optional dictionary of the op's other input fields (`tags`,
 `loom.WithRun(runId)` returns a client that sends the `X-Loom-Run-Id` header on every call it
 makes, so Loom lists what the run read. The header adds nothing to a call's body and filters no
 read. The returned client shares the original's `HttpClient` and settings and does not own the
-`HttpClient`: disposing it closes nothing, and it sends until the original is disposed. The
+`HttpClient`: disposing it closes nothing, and it sends until that `HttpClient` is disposed. The
 original stays unlabelled.
 
 The client has no run methods: the application opens the run with `POST /v1/run.begin`, which

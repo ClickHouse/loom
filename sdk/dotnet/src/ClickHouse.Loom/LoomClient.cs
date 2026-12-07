@@ -88,8 +88,8 @@ public sealed class LoomClient : IDisposable
     /// <remarks>
     /// The label adds nothing to a call's body, so a read is not filtered by it. The returned client
     /// shares this client's <see cref="HttpClient"/> and settings and does not own the
-    /// <see cref="HttpClient"/>: disposing it closes nothing, and it sends until the client it was
-    /// made from is disposed. This client stays unlabelled.
+    /// <see cref="HttpClient"/>: disposing it closes nothing, and it sends until that
+    /// <see cref="HttpClient"/> is disposed. This client stays unlabelled.
     /// </remarks>
     /// <param name="runId">
     /// The run, trimmed with <see cref="string.Trim()"/>. An id that is then empty, or that holds a

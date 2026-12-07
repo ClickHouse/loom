@@ -87,6 +87,12 @@ def _field(pair: str) -> tuple[str, Any]:
         raise argparse.ArgumentTypeError(f"{key[:-1]}: not JSON: {raw!r}") from e
 
 
+def _run_id(value: str) -> str:
+    if not run_header(value):
+        raise argparse.ArgumentTypeError("a run id is printable ASCII and not blank")
+    return value
+
+
 def _body(args: argparse.Namespace) -> dict[str, Any] | None:
     data = args.data
     if data == "-":
@@ -479,7 +485,9 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
             p.add_argument("--namespace", help="namespace for an op (default: the token's first)")
             p.add_argument("--method", choices=("GET", "POST"), help="for a /path")
             p.add_argument(
-                "--run-id", help="label an op call with this run (the X-Loom-Run-Id header)"
+                "--run-id",
+                type=_run_id,
+                help="label an op call with this run (the X-Loom-Run-Id header)",
             )
             p.add_argument("--list", action="store_true", help="list every op and its role")
     _token_parser(sub)
@@ -506,11 +514,8 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
             parser.error("--wait applies only with --org")
         if not math.isfinite(args.wait) or args.wait < 0:
             parser.error("--wait is a number of seconds, 0 or more")
-    if args.cmd == "call" and args.run_id is not None:
-        if (args.target or "").startswith("/"):
-            parser.error("--run-id labels an op call, not a /path")
-        if not run_header(args.run_id):
-            parser.error("--run-id: a run id is printable ASCII and not blank")
+    if args.cmd == "call" and args.run_id is not None and (args.target or "").startswith("/"):
+        parser.error("--run-id labels an op call, not a /path")
     if args.cmd == "call":
         try:
             args.body = _body(args)
