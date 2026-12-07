@@ -536,7 +536,16 @@ the same source during a restore can leave both versions' chunks searchable unti
 next write of that source; one that started before the restore stores its row under a
 lower version, so the restored row hides it: write it again. Under that authority a
 delete's row hides a text write that started before the delete, and a write that finds
-that newer row once its own row is in retires its own chunks: write it again. Under the
+that newer row once its own row is in retires its own chunks: write it again. The delete
+covers the other order: once its row is in, it reads the source's live chunks up to its
+tombstone with sequential consistency, and retires any it finds as a delete of an already
+deleted source does, under the source's claim and stamped at the delete. Those are the
+chunks of a write that stored them after the delete's first retirement and read the
+source before the delete's row. A write whose chunks land after that second look reads
+the source after the delete's row, so one of the two checks retires them. A restore of
+the delete brings back the deleted revision's chunks and not that write's, which record
+a later revision. A second look that fails (its read, the claim or the retirement)
+answers 503 with the delete's row in, and repeating the delete retires them. Under the
 Postgres authority, whichever of the two commits second answers 409 and retires its own
 chunks. When a restore takes itself back after a later write's row won, it leaves that
 row as it is and retires only its own chunks. A delete of an already deleted source

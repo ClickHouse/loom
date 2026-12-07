@@ -224,7 +224,7 @@ markers = [
   "registry_rows: a unit test that runs the gate's repository registry read (off by default in unit)",
   "deleted_value_check: a unit test that runs a write's read of the refusal policy for the values it is about to write (off by default in unit)",
   "code_lead: a unit test that runs the lead block of code.symbol and code.grep (off by default in unit)",
-  "overtaken_check: a unit test that runs a document write's check for a delete that overtook it (off by default in unit)",
+  "overtaken_check: a unit test that runs a document write's check for a delete that overtook it, and a delete's second look for that write's chunks (both off by default in unit)",
 ]
 
 [tool.mypy]
