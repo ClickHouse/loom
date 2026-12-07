@@ -79,6 +79,8 @@ def test_a_run_of_decorators_names_the_definition_it_decorates() -> None:
     # old line 9 ends `f`, line 10 is `def g():`; the decorator added between is `g`'s
     diff = "--- a/m.py\n+++ b/m.py\n@@ -9,0 +10 @@\n+@cache\n@@ -20,0 +22 @@\n+    x = 1\n"
     assert changed_line_names(diff) == ["m.py:10", "m.py:20"]
+    top = "--- a/m.py\n+++ b/m.py\n@@ -0,0 +1 @@\n+@cache\n"
+    assert changed_line_names(top) == ["m.py:1"]
 
 
 def test_a_file_the_diff_adds_names_no_line() -> None:
