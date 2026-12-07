@@ -41,11 +41,12 @@ from server.identity.api.models_grants import (
     GrantsInviteInput,
     GrantsListInvitesInput,
 )
-from server.identity.app import invite_mail
 from server.identity.app import invites as mod
+from server.identity.app import mail
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
 from server.identity.store import invites as invites_repo
+from server.observability.budget_shape import current_budget_shape
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.schema_ddl import column_names
@@ -217,10 +218,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod, "is_revoked", lambda subject, **_: subject in w.revoked)
     monkeypatch.setattr(mod.grants_repo, "find_active_grant", find_active_grant)
     monkeypatch.setattr(mod, "invite_change", claimed)
-    monkeypatch.setattr(mod.invite_mail, "send_invite", send)
-    monkeypatch.setattr(mod.invite_mail, "send_notice", notice)
+    monkeypatch.setattr(mod.mail, "send_invite", send)
+    monkeypatch.setattr(mod.mail, "send_notice", notice)
     monkeypatch.setattr(mod.namespaces_repo, "holds_login_email", holds_login_email)
-    monkeypatch.setattr(mod.invite_mail, "can_send", lambda: w.can_send)
+    monkeypatch.setattr(mod.mail, "can_send", lambda: w.can_send)
 
     async def may_mail(*a: Any) -> bool:
         if w.mail_error is not None:
@@ -566,7 +567,7 @@ def test_mail_is_sent_only_with_a_link_to_put_in_it(
     monkeypatch.setattr(settings, "smtp_url", "smtp://relay.example:25")
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     monkeypatch.setattr(settings, "public_base_url", base)
-    assert invite_mail.can_send() is sends
+    assert mail.can_send() is sends
 
 
 @pytest.mark.asyncio
@@ -1244,27 +1245,27 @@ async def test_an_org_wildcard_or_other_org_token_is_refused_at_accept(
 @pytest.mark.asyncio
 async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[Any] = []
-    monkeypatch.setattr(invite_mail, "_send", sent.append)
+    monkeypatch.setattr(mail, "_send", sent.append)
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
-    assert await invite_mail.send_invite("m@example.com", **{**args, "url": "https://x/l#s"})
+    assert await mail.send_invite("m@example.com", **{**args, "url": "https://x/l#s"})
     assert "https://x/l#s" in sent[0].get_content()
     assert sent[0]["Date"] and sent[0]["Message-ID"].endswith("@example.com>")
     # An internationalised domain goes out in IDNA's ASCII form, for a relay without SMTPUTF8.
-    assert await invite_mail.send_invite("info@bücher.example", **args)
+    assert await mail.send_invite("info@bücher.example", **args)
     assert sent[1]["To"] == "info@xn--bcher-kva.example"
     # A header with a line break is refused by the email library: reported as not sent.
-    assert await invite_mail.send_invite("m@example.com\nBcc: x@y.z", **args) is False
+    assert await mail.send_invite("m@example.com\nBcc: x@y.z", **args) is False
 
 
 @pytest.mark.asyncio
 async def test_the_notice_says_where_the_role_is(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[Any] = []
-    monkeypatch.setattr(invite_mail, "_send", sent.append)
+    monkeypatch.setattr(mail, "_send", sent.append)
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     url = "https://x/library?collection=col-q3"
     args = {"namespace": "col-q3", "role": "viewer", "url": url}
-    assert await invite_mail.send_notice("m@bücher.example", inviter="ann", **args)
+    assert await mail.send_notice("m@bücher.example", inviter="ann", **args)
     msg = sent[0]
     assert (msg["To"], msg["Subject"]) == (
         "m@xn--bcher-kva.example",
@@ -1275,11 +1276,357 @@ async def test_the_notice_says_where_the_role_is(monkeypatch: pytest.MonkeyPatch
     )
     assert msg["Date"] and msg["Message-ID"].endswith("@example.com>")
     # No person to name, and a namespace registered under a sentence, which it does not print.
-    assert await invite_mail.send_notice(
+    assert await mail.send_notice(
         "m@example.com", **{**args, "inviter": "", "namespace": "Q3 plan"}
     )
     assert sent[1]["Subject"] == "You were added to a namespace on Loom"
     assert "You were added to a Loom namespace, with the role viewer." in sent[1].get_content()
+
+
+@pytest.mark.asyncio
+async def test_a_join_request_says_who_asks_and_where(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[Any] = []
+    monkeypatch.setattr(mail, "_send", sent.append)
+    monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
+    url = "https://x/memories?namespace=team"
+    args = {"namespace": "team", "role": "writer", "url": url}
+    assert await mail.send_request("ann@example.com", requester="pat", **args)
+    assert (sent[0]["To"], sent[0]["Subject"]) == (
+        "ann@example.com",
+        "pat asks for access to team on Loom",
+    )
+    assert sent[0].get_content() == (
+        "pat asks for access to the Loom namespace team, with the role writer.\n\n"
+        f"You can approve or decline it in Loom:\n{url}\n"
+    )
+    assert await mail.send_request("ann@example.com", requester="", **args)
+    assert sent[1]["Subject"] == "Someone asks for access to team on Loom"
+
+
+@pytest.fixture
+def admins(world: World, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The requests `tell_admins` sends; each admin but `ci-bot` has an account email."""
+    sent: list[dict[str, Any]] = []
+
+    async def request(to: str, **kw: Any) -> bool:
+        sent.append({"to": to, **kw})
+        return True
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        world.login_reads.extend(subjects)
+        return [f"{s}@example.com" for s in subjects if s != "ci-bot"]
+
+    monkeypatch.setattr(mod.mail, "send_request", request)
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
+    signed_in("pat")
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_a_join_request_emails_each_admin_with_an_account_email(
+    world: World, admins: list[dict[str, Any]]
+) -> None:
+    """Counted against the requester, and linked to the page that shows the namespace."""
+    await mod.tell_admins(
+        "o", "api", kind="code", requester="pat", role="viewer", admins=["ann", "ci-bot", "bea"]
+    )
+    assert sorted(admins, key=lambda m: m["to"]) == [
+        {
+            "to": f"{a}@example.com",
+            "requester": "pat",
+            "namespace": "api",
+            "role": "reader",  # as a repository names its viewer
+            "url": "https://loom.example/repositories?repo=api",
+        }
+        for a in ("ann", "bea")
+    ]
+    assert sorted(world.mail_asked) == [
+        ("o", "pat", "ann@example.com"),
+        ("o", "pat", "bea@example.com"),
+    ]
+    # The join waited on the mail limits and the mail server, so it is held to that budget.
+    assert current_budget_shape() == "mail"
+
+
+@pytest.mark.asyncio
+async def test_the_mail_limits_are_asked_one_address_at_a_time(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each limit counts one address's attempt before the next is asked, so the room left
+    under a limit goes to the first addresses: attempts made side by side near a limit
+    can all be refused at its recount, and still count."""
+    asking: list[str] = []
+    most = 0
+
+    async def may_mail(org: str, maker: str, to: str) -> bool:
+        nonlocal most
+        asking.append(to)
+        most = max(most, len(asking))
+        await asyncio.sleep(0)
+        asking.remove(to)
+        return True
+
+    monkeypatch.setattr(mod, "_may_mail", may_mail)
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann", "bea", "cy"]
+    )
+    assert most == 1 and len(admins) == 3
+
+
+@pytest.mark.asyncio
+async def test_the_admitted_emails_are_sent_side_by_side(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The join waits for the slowest send, not for each in turn: every admitted email is
+    in flight before the first one ends."""
+    sending: list[str] = []
+    most = 0
+
+    async def may_mail(org: str, maker: str, to: str) -> bool:
+        return True
+
+    async def request(to: str, **_: Any) -> bool:
+        nonlocal most
+        sending.append(to)
+        most = max(most, len(sending))
+        await asyncio.sleep(0)
+        sending.remove(to)
+        return True
+
+    monkeypatch.setattr(mod, "_may_mail", may_mail)
+    monkeypatch.setattr(mod.mail, "send_request", request)
+    await mod.tell_admins(
+        "o",
+        "team",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["ann", "bea", "cy", "dee"],
+    )
+    assert most == 4
+
+
+@pytest.mark.asyncio
+async def test_a_limit_that_cannot_be_read_refuses_only_its_address(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def may_mail(org: str, maker: str, to: str) -> bool:
+        if to.startswith("bea@"):
+            raise BackendUnavailableError("down")
+        return True
+
+    monkeypatch.setattr(mod, "_may_mail", may_mail)
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann", "bea", "cy"]
+    )
+    assert [m["to"] for m in admins] == ["ann@example.com", "cy@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_mailbox_two_admins_share_gets_one_email(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two spellings the mail limits fold together reach one inbox."""
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        return ["ann.lee@corp.example", "annlee+loom@corp.example", "bea@corp.example"]
+
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann", "ann-2", "bea"]
+    )
+    assert len(admins) == 2 and admins[-1]["to"] == "bea@corp.example"
+
+
+@pytest.mark.asyncio
+async def test_an_address_idna_refuses_leaves_the_others_told(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An SSO account's stored email is checked for an `@` only, so its domain may be one
+    the mail limits cannot fold: that admin is skipped, and the join does not fail."""
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        return ["ann@corp_lab.example", "bea@corp.example"]
+
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann", "bea"]
+    )
+    assert [m["to"] for m in admins] == ["bea@corp.example"]
+
+
+@pytest.mark.asyncio
+async def test_a_join_request_whose_admin_addresses_idna_refuses_reads_no_limit(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No limit is read for an address the limits cannot fold, so the request keeps the
+    base budget."""
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        return ["ann@corp_lab.example"]
+
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"]
+    )
+    assert admins == [] and world.mail_asked == []
+    assert current_budget_shape() == ""
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_tokens_request_counts_against_its_creator(
+    world: World, admins: list[dict[str, Any]]
+) -> None:
+    """And names nobody: the request is the service account's."""
+    signed_in("sa:pat-7f3a2b", service=True, creator="pat")
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="sa:pat-7f3a2b", role="viewer", admins=["ann"]
+    )
+    assert world.mail_asked == [("o", "pat", "ann@example.com")]
+    assert [(m["requester"], m["role"]) for m in admins] == [("", "viewer")]
+
+
+@pytest.mark.asyncio
+async def test_a_join_request_emails_no_admin_past_a_limit_or_with_no_mail(
+    world: World, admins: list[dict[str, Any]]
+) -> None:
+    # A server that sends no mail reads no admin's email, nor counts a limit.
+    world.can_send = False
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"]
+    )
+    assert world.login_reads == [] and world.mail_asked == []
+    assert current_budget_shape() == ""  # no mail work done
+    # Admins with no account email (an agent's) leave nothing to ask: the base budget.
+    world.can_send = True
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ci-bot"]
+    )
+    assert world.login_reads == ["ci-bot"] and world.mail_asked == []
+    assert current_budget_shape() == ""
+    world.may_mail = False
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"]
+    )
+    assert admins == [] and world.mail_asked == [("o", "pat", "ann@example.com")]
+    assert current_budget_shape() == "mail"  # the limits were read
+
+
+@pytest.mark.asyncio
+async def test_a_join_request_asks_at_most_one_mailbox_per_mail_thread(
+    world: World, admins: list[dict[str, Any]]
+) -> None:
+    """The first in address order: no send queues behind another of the request, and one
+    request spends a bounded share of the org's hourly mail."""
+    await mod.tell_admins(
+        "o",
+        "team",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["a1", "a2", "a3", "a4", "a5"],
+    )
+    asked = [to for (_, _, to) in world.mail_asked]
+    assert asked == ["a1@example.com", "a2@example.com", "a3@example.com", "a4@example.com"]
+    assert len(admins) == mod.mail.THREADS == 4
+
+
+@pytest.mark.asyncio
+async def test_a_mailbox_past_its_limit_still_counts_toward_the_four(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One refused is not replaced by the next, so a sender past its limit reads at most
+    four limits, and another spelling of a refused mailbox is not asked again."""
+    asked: list[str] = []
+
+    async def may_mail(org: str, maker: str, to: str) -> bool:
+        asked.append(to)
+        return mod._mailbox(to) != "a2@example.com"
+
+    monkeypatch.setattr(mod, "_may_mail", may_mail)
+    await mod.tell_admins(
+        "o",
+        "team",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["a1", "a2", "a3", "a4", "a5"],
+    )
+    assert asked == ["a1@example.com", "a2@example.com", "a3@example.com", "a4@example.com"]
+    assert [m["to"] for m in admins] == ["a1@example.com", "a3@example.com", "a4@example.com"]
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        return ["a.2@example.com", "a2+loom@example.com", "bea@example.com"]
+
+    asked.clear()
+    admins.clear()
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["a2", "a2-notes", "bea"]
+    )
+    assert asked == ["a.2@example.com", "bea@example.com"]
+    assert [m["to"] for m in admins] == ["bea@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_join_request_with_no_token_emails_no_admin(
+    world: World, admins: list[dict[str, Any]]
+) -> None:
+    """As auth off serves one: nobody to count the mail limits against, and a requester
+    named only by the request."""
+    set_current_auth(None)
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"]
+    )
+    assert admins == [] and world.login_reads == [] and world.mail_asked == []
+
+
+@pytest.mark.asyncio
+async def test_an_admin_whose_email_fails_leaves_the_others_told(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mail server refuses one admin's email: reported not sent, the others go out."""
+    sent: list[str] = []
+
+    def send(msg: Any) -> None:
+        if msg["To"].startswith("ann@"):
+            raise OSError("relay closed")
+        sent.append(msg["To"])
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        return [f"{s}@example.com" for s in subjects]
+
+    monkeypatch.setattr(mail, "_send", send)
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
+    signed_in("pat")
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann", "bea"]
+    )
+    assert sent == ["bea@example.com"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_fails", [False, True])
+async def test_a_join_request_stands_when_its_email_cannot_be_sent(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, read_fails: bool
+) -> None:
+    """A mail limit, or the admins' emails, that cannot be read: logged, never raised, since
+    the request is on file."""
+
+    async def down(*_: Any, **__: Any) -> list[str]:
+        raise BackendUnavailableError("down")
+
+    if read_fails:
+        monkeypatch.setattr(mod.namespaces_repo, "login_emails", down)
+    else:
+        world.mail_error = BackendUnavailableError("down")
+    await mod.tell_admins(
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"]
+    )
+    assert admins == []
 
 
 @pytest.mark.asyncio
@@ -1303,7 +1650,7 @@ async def test_the_mail_names_a_person_who_invited_and_no_service_account(
     signed_in(subject, service=service, creator=creator, impersonated_by=via)
     await invite("robin@example.com")
     assert world.mail[0]["inviter"] == named
-    msg = invite_mail._message(
+    msg = mail._message(
         "m@example.com", inviter=named, namespace="ns", role="writer", url="u", expires_at=0
     )
     lead = f"{named} invited you" if named else "You are invited"
@@ -1318,12 +1665,12 @@ async def test_a_send_past_the_timeout_is_reported_not_sent(
     """The bound is the whole send's: the invite answers only after it. A send that is
     never bounded hangs here rather than passing."""
     held = threading.Event()
-    monkeypatch.setattr(invite_mail, "_send", lambda msg: held.wait())
+    monkeypatch.setattr(mail, "_send", lambda msg: held.wait())
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     monkeypatch.setattr(settings, "smtp_timeout_seconds", 0.05)
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
     try:
-        assert await invite_mail.send_invite("m@example.com", **args) is False
+        assert await mail.send_invite("m@example.com", **args) is False
     finally:
         held.set()
 
@@ -1342,11 +1689,11 @@ def test_the_email_names_a_namespace_only_as_the_server_names_one(
     sent as the operator's address, prints no such text."""
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     args = {"inviter": "ann", "role": "writer", "url": "u", "expires_at": 0}
-    msg = invite_mail._message("m@example.com", namespace=namespace, **args)
+    msg = mail._message("m@example.com", namespace=namespace, **args)
     assert namespace not in msg.as_string()
     assert msg["Subject"] == "ann invited you to a namespace on Loom"
     assert msg.get_content().startswith("ann invited you to a Loom namespace, with the role")
-    named = invite_mail._message("m@example.com", namespace="team-alpha", **args)
+    named = mail._message("m@example.com", namespace="team-alpha", **args)
     assert named["Subject"] == "ann invited you to team-alpha on Loom"
 
 
@@ -1355,13 +1702,11 @@ async def test_a_send_runs_on_the_mails_own_threads(monkeypatch: pytest.MonkeyPa
     """A stalled relay keeps a send's thread past the timeout: not one of the threads every
     other `asyncio.to_thread` caller shares."""
     ran_on: list[str] = []
-    monkeypatch.setattr(
-        invite_mail, "_send", lambda msg: ran_on.append(threading.current_thread().name)
-    )
+    monkeypatch.setattr(mail, "_send", lambda msg: ran_on.append(threading.current_thread().name))
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
-    assert await invite_mail.send_invite("m@example.com", **args) is True
-    assert [n.startswith("loom-invite-mail") for n in ran_on] == [True]
+    assert await mail.send_invite("m@example.com", **args) is True
+    assert [n.startswith("loom-mail") for n in ran_on] == [True]
 
 
 def test_a_mail_server_url_a_send_cannot_connect_to_is_refused_at_load() -> None:
@@ -1461,16 +1806,16 @@ def test_smtp_is_reached_within_the_timeout_and_sends_only_over_tls(
     monkeypatch.setattr(smtplib, "SMTP", _SMTP)
     monkeypatch.setattr(smtplib, "SMTP_SSL", _SMTP)
     monkeypatch.setattr(settings, "smtp_timeout_seconds", 3.0)
-    msg = invite_mail._message(
+    msg = mail._message(
         "m@example.com", inviter="ann", namespace="ns", role="writer", url="u", expires_at=0
     )
 
     monkeypatch.setattr(settings, "smtp_url", "smtps://loom%40example.com:p%40ss@mail.example.com")
-    invite_mail._send(msg)
+    mail._send(msg)
     assert _SMTP.last.calls == [("login", "loom@example.com", "p@ss"), "send"]
 
     monkeypatch.setattr(settings, "smtp_url", "smtp://loom:pw@mail.example.com")
-    invite_mail._send(msg)
+    mail._send(msg)
     assert _SMTP.last.calls == ["ehlo", "starttls", "ehlo", ("login", "loom", "pw"), "send"]
     assert _SMTP.opened == [("mail.example.com", 465, 3.0), ("mail.example.com", 587, 3.0)]
 
@@ -1479,7 +1824,7 @@ def test_smtp_is_reached_within_the_timeout_and_sends_only_over_tls(
     for url in ("smtp://loom:pw@mail.example.com", "smtp://mail.example.com"):
         monkeypatch.setattr(settings, "smtp_url", url)
         with pytest.raises(smtplib.SMTPNotSupportedError):
-            invite_mail._send(msg)
+            mail._send(msg)
         assert _SMTP.last.calls == ["ehlo"]
 
 

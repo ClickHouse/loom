@@ -182,7 +182,7 @@ namespace_join = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=True,
-    # Handler enforces visibility=public + writes the grants row.
+    # The handler applies the namespace's join rule and writes the grants row.
     skip_namespace_authz=True,
 )
 
