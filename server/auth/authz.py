@@ -793,24 +793,18 @@ def _scoped_refusal(
         )
     # A grant never lifts a scoped token above its own role, and nor does a join, so the
     # refusal offers neither. A token whose write claim leaves the namespace out still reads
-    # there, and that claim refuses it whatever a grant there allows.
+    # there: the refusal names that claim, and a grant there below the role is named once a
+    # token that may write there is refused (the capped text above).
     if own is not None:
-        held_there = own.name
-    elif _scoped_role(auth, Role.VIEWER, org, namespace, cap=None) is not None:
-        held_there = "no write"
+        held_there, claim = own.name, ""
+    elif auth.effective_role(org, namespace) is not None:
+        held_there, claim = "no write", " and in its write claim"
     else:
-        held_there = "no access"
-    live = rank_role(cap) if cap is not None else None
-    grant_too = (
-        f" The grant held there must allow {required_role.name} too."
-        if cap is not None and (live is None or live.value < required_role.value)
-        else ""
-    )
+        held_there, claim = "no access", ""
     return PermissionError(
         f"scoped token: {required_role.name} required on {org}/{namespace}; "
-        f"token grants {held_there} there. To hold it: a token "
-        f"minted with {required_role.name} on that namespace; a grant does not raise a "
-        f"scoped token.{grant_too}"
+        f"token grants {held_there} there. To hold it: a token minted with "
+        f"{required_role.name} on that namespace{claim}; a grant does not raise a scoped token."
     )
 
 

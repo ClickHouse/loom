@@ -14,10 +14,13 @@ any use)."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 import server.auth.authz as authz
 from server.auth.jwt import AuthInfo
+from server.code.app import member_writes
 from server.operations.base import Role, grant_rank
 
 ORG = "clickhouse"
@@ -25,6 +28,12 @@ CODE_NS = "code-clickhouse"
 MEMORY_NS = "team-notes"
 JOIN = "This is a repository namespace: join it from the dashboard's Repositories page, or call code.repos"
 SCOPED_HOW = "To hold it: a token minted with {role} on that namespace; a grant does not raise a scoped token."
+NO_WRITE_HOW = (
+    "To hold it: a token minted with {role} on that namespace and in its write claim; a grant "
+    "does not raise a scoped token."
+)
+# A member's own write on a repository (`member_writes.CODE_MEMBER_WRITE_OPS`).
+MEMBER_SET = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
 
 
 def _scoped(
@@ -126,10 +135,6 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
     holds a grant, through the transports' gate. Capped at a grant that is gone, it holds
     no access there whatever role it was minted with, and so would a token minted anew:
     only a token whose subject never held a grant there is told to mint one."""
-    from types import SimpleNamespace
-
-    from server.code.app import member_writes
-
     joined = False
 
     async def _cap(*_a: object) -> int | None:
@@ -140,55 +145,54 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
 
     monkeypatch.setattr(authz, "claim_cap", _cap)
     monkeypatch.setattr(authz, "_lookup_grant", _grant)
-    op = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
     with pytest.raises(PermissionError) as ei:
-        await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
+        await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
         f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants {said}{authz._JOIN_HINT}"
     )
 
     joined = True
-    await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
+    await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert member_writes.admitted_as_code_member()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("auth", "held"),
+    ("auth", "cap", "said"),
     [
-        pytest.param(_scoped(), "no access", id="unnamed"),
+        pytest.param(_scoped(), None, f"no access there. {SCOPED_HOW}", id="unnamed"),
         pytest.param(
-            AuthInfo(
-                subject="sa:clickgap",
-                org=ORG,
-                namespaces=(CODE_NS,),
-                roles=(),
-                is_service_account=True,
-                ns_roles=((CODE_NS, "writer"),),
-                write_namespaces=("clickgap-public",),
-            ),
-            "no write",
+            _scoped(CODE_NS, "writer", write=("clickgap-public",)),
+            None,
+            f"no write there. {NO_WRITE_HOW}",
             id="no-write-claim",
+        ),
+        pytest.param(
+            _scoped(CODE_NS, "writer", write=("clickgap-public",)),
+            0,
+            f"no write there. {NO_WRITE_HOW}",
+            id="no-write-claim-grant-gone",
         ),
     ],
 )
 async def test_a_scoped_token_that_may_not_write_a_repository_is_not_told_to_join(
-    plane, auth: AuthInfo, held: str
+    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, cap: int | None, said: str
 ) -> None:
     """The member-write join goes only to a token whose own write claim reaches the
     repository: a scoped token that names no repository, or whose write claim leaves this
-    one out, is refused a member's write there with the scoped text, and one that reads
-    there is told it may not write there."""
-    from types import SimpleNamespace
+    one out (with no grant row there, or one that is gone), is refused a member's write
+    there with the scoped text, and one that reads there is told its write claim leaves
+    the repository out."""
 
-    from server.code.app import member_writes
+    async def _cap(*_a: object) -> int | None:
+        return cap
 
-    op = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
+    monkeypatch.setattr(authz, "claim_cap", _cap)
     with pytest.raises(PermissionError) as ei:
-        await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
+        await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants {held} there. "
-        f"{SCOPED_HOW.format(role='WRITER')}"
+        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants "
+        f"{said.format(role='WRITER')}"
     )
 
 
@@ -198,9 +202,6 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
 ) -> None:
     """Through the transports' gate, a delegated token's memory.set on a repository whose
     creator holds no grant there is told that its creator can join, as for any op."""
-    from types import SimpleNamespace
-
-    from server.code.app import member_writes
 
     async def _none(*_a: object, **_k: object) -> None:
         return None
@@ -216,9 +217,8 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
         is_service_account=True,
         creator="ann",
     )
-    op = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
     with pytest.raises(PermissionError) as ei:
-        await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
+        await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
         f"principal 'sa:bot' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
         "the account that created this token can join it from the dashboard's "
@@ -230,13 +230,8 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
 async def test_a_scoped_token_s_member_write_on_a_memory_namespace_names_no_join(plane) -> None:
     """The member rule widens only a repository: on a memory namespace the refusal keeps
     the scoped text, with no join."""
-    from types import SimpleNamespace
-
-    from server.code.app import member_writes
-
-    op = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
     with pytest.raises(PermissionError) as ei:
-        await member_writes.authorize_op(_scoped(), op, org=ORG, namespace=MEMORY_NS)
+        await member_writes.authorize_op(_scoped(), MEMBER_SET, org=ORG, namespace=MEMORY_NS)
     assert str(ei.value) == (
         f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no access there. "
         f"{SCOPED_HOW.format(role='WRITER')}"
@@ -321,14 +316,14 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
             _scoped(MEMORY_NS, "writer", write=("other",)),
             "admin",
             f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no write there. "
-            f"{SCOPED_HOW.format(role='WRITER')}",
+            f"{NO_WRITE_HOW.format(role='WRITER')}",
             id="no_write_claim_with_a_grant",
         ),
         pytest.param(
             _scoped(MEMORY_NS, "writer", write=("other",)),
             "viewer",
             f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no write there. "
-            f"{SCOPED_HOW.format(role='WRITER')} The grant held there must allow WRITER too.",
+            f"{NO_WRITE_HOW.format(role='WRITER')}",
             id="no_write_claim_with_a_lower_grant",
         ),
     ],
@@ -340,8 +335,9 @@ async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
     again. A grant never lifts a scoped token above its own role, so offering one there
     would send the caller to ask for a change that admits nothing: where the subject
     holds a grant, the scoped refusal names both limits, as either may be the lower. A
-    token whose write claim leaves the namespace out is refused by that claim, whatever the
-    grant allows, and told the grant must allow the role too where it does not."""
+    token whose write claim leaves the namespace out is told that claim refuses it, beside
+    any grant: a grant below the role is named once a token that may write there is
+    refused."""
 
     async def _cap(auth: AuthInfo, org: str, namespace: str) -> int | None:
         return None if grant is None else grant_rank(grant)
