@@ -6,7 +6,7 @@ introduced while the store is *updated*, not while it is read. Loom measures ext
 Integrity / False Memory Rate, `bench/memory_integrity.py`)
 and answering (every ask bench); this measures the updating stage.
 
-This audit reads consecutive versions of the same identity key from
+This audit reads the versions of the same identity key from
 `loom.memory_versions` (which keeps every version) and has a judge
 label what the newer value did to the older one:
 
@@ -30,14 +30,17 @@ The audit pairs versions of one key. A value retired behind another key
 A stored row is one session's row of a key, and a change of its status (flagged,
 retired, returned to active) writes a version with the same text. A version
 with the text of the previous version of its own stored row is a *re-version*:
-nothing replaced anything. It is found against its own row, not its neighbour,
-because a row retired by a later session's write gets its retired version after
-that write. It is counted apart by its status move (`active>conflicted`, or
-`none` when the status did not change), is never sent to the judge, is neither
-side of another pair and is in neither rate. The rates are over the pairs of the
-other versions, in order: those between two stored rows, and a row's own
-versions when the text changed. `--sample` draws from those pairs; every
-re-version is counted.
+nothing replaced anything. A session that writes its own row again with the
+text it already holds, after another session wrote the key, is also a
+re-version (`superseded>active` when its row had been retired) and is not rated
+as a return to the earlier value. A re-version is found against its own row, not
+its neighbour, because a row retired by a later session's write gets its retired
+version after that write. It is counted apart by its status move
+(`active>conflicted`, or `none` when the status did not change), is never sent
+to the judge, is neither side of a rated pair and is in neither rate. The rates
+are over the pairs of the other versions, in order: those between two stored
+rows, and a row's own versions when the text changed. `--sample` draws from
+those pairs; every re-version is counted.
 
     OPENAI_API_KEY=... python bench/supersession_audit.py --org <org> \\
         --namespace <namespace> --days 7 --sample 200 --out /tmp/audit.json
@@ -166,7 +169,7 @@ def pair_versions(rows: list[dict[str, Any]]) -> list[VersionPair]:
     row (its session's row of the key), not with its neighbour: a row retired by
     a later session's write gets its retired version after that write. With the
     same text it is a re-version of that row (`VersionPair.reversion`) and is
-    neither side of another pair. The other versions are paired in order.
+    neither side of a rated pair. The other versions are paired in order.
     Identical values of two sessions' rows are kept: they are the `restates`
     the audit exists to count."""
     by_key: dict[tuple[str, ...], list[dict[str, Any]]] = {}
