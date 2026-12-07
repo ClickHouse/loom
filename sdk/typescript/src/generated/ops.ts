@@ -10216,6 +10216,9 @@ export interface OpCapability {
   mcp_tier: "core" | "code" | "extended" | "hidden";
   required_role: string;
   budget_p99_ms: number;
+  shape_budgets_p99_ms?: Record<string, number>;
+  held_budget_ms?: number;
+  held_shape_budgets_ms?: Record<string, number>;
   idempotent: boolean;
   audit: boolean;
   request_fields?: string[];

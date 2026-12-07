@@ -133,7 +133,18 @@ class OpCapability(BaseModel):
     mcp_tool: str
     mcp_tier: Literal["core", "code", "extended", "hidden"]
     required_role: str
+    # The p99 latency target the op is built to: the build's own, the same on every
+    # deployment
     budget_p99_ms: int
+    # Additive: the p99 target of each request shape the op prices apart; a request of no
+    # shape listed here is priced at `budget_p99_ms`
+    shape_budgets_p99_ms: dict[str, int] = Field(default_factory=dict)
+    # Additive: the budget this deployment holds the caller's requests to, after its
+    # per-consumer and per-op overrides and its `latency_budget_multiplier`, which is what
+    # a deadline the op reads spends: a client's timeout is derived from it
+    held_budget_ms: int = 0
+    # Additive: `held_budget_ms` for each of `shape_budgets_p99_ms`
+    held_shape_budgets_ms: dict[str, int] = Field(default_factory=dict)
     idempotent: bool
     audit: bool
     request_fields: list[str] = Field(default_factory=list)
@@ -146,7 +157,9 @@ class OpCapability(BaseModel):
 class OpsCapabilitiesOutput(BaseModel):
     """Every served operation with its required role, latency budget,
     request fields and MCP tier, and the build that serves them. A client
-    reads `request_fields[op]` once instead of probing a route with a 404."""
+    reads `request_fields[op]` once instead of probing a route with a 404, and
+    sets its timeout for an op from `held_budget_ms`, the budget the
+    deployment holds its requests to."""
 
     # The git commit the serving image was built from; empty in a source run.
     build_commit: str = ""

@@ -19,14 +19,14 @@ auth on, call the API with `curl`, an SDK or MCP.
 
 ### Operations and discovery
 
-| Method and path                                | Auth            | What it is                                                                                                                                                                                                        |
-| ---------------------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                       |
-| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                     |
-| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                        |
-| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                        |
-| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`. |
-| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles`, `is_service_account`, `kid`, `exp`, `iat`; `{"authenticated": false}` without one.                                                                   |
+| Method and path                                | Auth            | What it is                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                                                                                          |
+| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                                                                                        |
+| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                                                                                           |
+| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                                                                                           |
+| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `shape_budgets_p99_ms`, `held_budget_ms`, `held_shape_budgets_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`. |
+| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles`, `is_service_account`, `kid`, `exp`, `iat`; `{"authenticated": false}` without one.                                                                                                                                      |
 
 ### Health and keys
 
@@ -419,14 +419,15 @@ Read the catalogue once at start-up rather than probing routes and reading
 operation with its `name` and (`server/operations/capabilities.py`,
 `capability_snapshot`; `server/insights/api/models_ops.py`, `OpCapability`):
 
-| Field                               | Meaning                                                                                                     |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `path`, `mcp_tool`                  | the HTTP path and the MCP tool name                                                                         |
-| `required_role`                     | minimum role, `VIEWER` to `PLATFORM_ADMIN`                                                                  |
-| `budget_p99_ms`                     | the declared latency budget; per-shape budgets are on `GET /v1/operations` (`shape_budgets_p99_ms`)         |
-| `idempotent`, `audit`               | safe to retry with an `Idempotency-Key`; whether success writes an audit row                                |
-| `request_fields`, `response_fields` | the input and output fields, sorted                                                                         |
-| `mcp_tier`, `toolsets`              | `core`, `code`, `extended` or `hidden` on the MCP surface, and the `?toolset=` listings that include the op |
+| Field                                     | Meaning                                                                                                                                                                                             |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `path`, `mcp_tool`                        | the HTTP path and the MCP tool name                                                                                                                                                                 |
+| `required_role`                           | minimum role, `VIEWER` to `PLATFORM_ADMIN`                                                                                                                                                          |
+| `budget_p99_ms`, `shape_budgets_p99_ms`   | the build's declared p99 target, overall and per request shape                                                                                                                                      |
+| `held_budget_ms`, `held_shape_budgets_ms` | the budget this deployment holds the caller's requests to: the declared one after its per-consumer and per-op overrides and `LOOM_LATENCY_BUDGET_MULTIPLIER`; a client's timeout is derived from it |
+| `idempotent`, `audit`                     | safe to retry with an `Idempotency-Key`; whether success writes an audit row                                                                                                                        |
+| `request_fields`, `response_fields`       | the input and output fields, sorted                                                                                                                                                                 |
+| `mcp_tier`, `toolsets`                    | `core`, `code`, `extended` or `hidden` on the MCP surface, and the `?toolset=` listings that include the op                                                                                         |
 
 Both SDKs wrap this: `probe(...)` compares your needs with the catalogue and
 names what is missing, and `capabilities()` pairs it with what the token may

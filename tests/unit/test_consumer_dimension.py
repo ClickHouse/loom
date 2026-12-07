@@ -313,6 +313,44 @@ def test_effective_budget_ms_applies_the_deployment_multiplier_after_the_consume
 
 
 @pytest.mark.asyncio
+async def test_capabilities_publish_the_budget_the_callers_requests_are_held_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ops.capabilities` names each op's own p99 target and its shapes', and beside them
+    what this deployment holds the caller's requests to: its consumer's override, then
+    the multiplier. A client derives its timeout from the held budget."""
+    from server.core import runtime_overrides as ro
+    from server.insights.api.models_ops import OpsCapabilitiesInput
+    from server.insights.app.ops import handle_ops_capabilities
+    from server.observability import budgets
+
+    class _CH:
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            return {"v": time.time_ns()}
+
+        async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None):
+            pass
+
+    b = BudgetOverrides()
+    monkeypatch.setattr(budgets, "_overrides", b)
+    monkeypatch.setattr(ro, "_default_client", _CH)
+    monkeypatch.setattr(settings, "latency_budget_overrides_by_consumer", "")
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 20.0)
+    b.set_for_consumer("bench", "*", "2x")
+
+    async def op(consumer: str) -> Any:
+        out = await handle_ops_capabilities(OpsCapabilitiesInput(consumer=consumer))
+        return next(o for o in out.ops if o.name == "code.edit_context")
+
+    plain, bench = await op("plugin"), await op("bench")
+    assert plain.budget_p99_ms == bench.budget_p99_ms == 1000
+    assert plain.shape_budgets_p99_ms == {"named_batch": 1600}
+    assert plain.held_budget_ms == 20000 and bench.held_budget_ms == 40000
+    assert plain.held_shape_budgets_ms == {"named_batch": 32000}
+    assert bench.held_shape_budgets_ms == {"named_batch": 64000}
+
+
+@pytest.mark.asyncio
 async def test_budget_violation_row_carries_the_consumer(monkeypatch: pytest.MonkeyPatch) -> None:
     # The violation is a `budget_violation` event on loom.events;
     # the consumer rides the event's payload (the identity columns are typed).
