@@ -114,7 +114,7 @@ def records_of_versions(
             and not (states_redacted and is_content_hash(live_hash) and live_hash not in stated)
         ):
             continue  # the live head's record
-        written_with = (states_redacted or not stated & kept) and any(
+        written_with = not stated & kept and any(
             low <= r.first_version and (high is None or r.first_version < high)
             for low, high in spans
         )
