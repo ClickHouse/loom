@@ -15,7 +15,7 @@ A read of the past writes nothing: no touch, no recall count, no usage event.
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -493,7 +493,7 @@ async def _content(
     ids = {k: (agent, user_id, session_id, k) for k in memory_keys}
     record_ns = instants.record_ns
 
-    async def versions_of(held: Sequence[KeyId]) -> dict[KeyId, list[MemoryRow]]:
+    async def versions_of(held: Iterable[KeyId]) -> dict[KeyId, list[MemoryRow]]:
         return await store.versions_at(org, namespace, list(held), record_ns, scope=scope)
 
     if agent == "*":

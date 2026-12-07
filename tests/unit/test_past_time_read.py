@@ -410,12 +410,13 @@ async def test_bounds_and_heads_are_one_statement() -> None:
     blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0}
     rows = [
         {**key_cols, "head": 0, "newest": 7, **blank, "next_above": 9, "first_write": created,
-         "newest_state": ("abc", "active"), "tombstoned_at": None, "expires_at": None},
+         "newest_state": ("abc", "active"), "head_tombstoned_at": None,
+         "head_expires_at": None},
         {**key_cols, "head": 1, "newest": 9, **blank, "first_write": created,
-         "newest_state": ("", ""), "tombstoned_at": NOW, "expires_at": None},
+         "newest_state": ("", ""), "head_tombstoned_at": NOW, "head_expires_at": None},
         {**key_cols, "memory_key": "lagging", "head": 1, "newest": 4, **blank,
-         "first_write": created, "newest_state": ("", ""), "tombstoned_at": None,
-         "expires_at": NOW},
+         "first_write": created, "newest_state": ("", ""), "head_tombstoned_at": None,
+         "head_expires_at": NOW},
     ]  # fmt: skip
     sent: list[str] = []
 
@@ -430,6 +431,9 @@ async def test_bounds_and_heads_are_one_statement() -> None:
     )  # fmt: skip
     assert len(sent) == 1
     assert "FROM loom.memory_versions" in sent[0] and "FROM loom.memory FINAL" in sent[0]
+    # A select alias shadows the column of its name: one named `tombstoned_at` would
+    # make the history leg's `maxIf(version, tombstoned_at IS NOT NULL)` count nothing.
+    assert "AS tombstoned_at" not in sent[0] and "AS expires_at" not in sent[0]
     assert bounds == {KEY: _bounds(7, next_above=9, first_write=created)}
     assert heads == {
         KEY: Head(9, NOW, None, created),

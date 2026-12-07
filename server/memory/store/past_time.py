@@ -59,7 +59,8 @@ _VERSIONS_SQL = (
 # One row per key over its whole range, with no value column. `first_write` is the
 # first write of the key's earliest retained life: a key deleted and written again
 # carries a later `created_at` on its later versions. The two NULL columns are the
-# head leg's.
+# head leg's, under names of their own: a select alias shadows the column of its name,
+# and `tombstoned_at` here would make `last_delete` count nothing.
 _BOUNDS_SQL = """
         SELECT 0 AS head, agent, user_id, session_id, memory_key,
                max(version) AS newest,
@@ -70,7 +71,7 @@ _BOUNDS_SQL = """
                    AS anonymized_through,
                min(created_at) AS first_write,
                argMax((toStringCutToZero(content_sha256), status), version) AS newest_state,
-               NULL AS tombstoned_at, NULL AS expires_at
+               NULL AS head_tombstoned_at, NULL AS head_expires_at
         FROM loom.memory_versions
         WHERE org = {org:String} AND namespace = {ns:String}
           AND (agent, user_id, session_id, memory_key)
@@ -174,8 +175,8 @@ def _key_bounds(r: Any) -> KeyBounds:
 def _head(r: Any) -> Head:
     return Head(
         version=int(r["newest"]),
-        tombstoned_at=r["tombstoned_at"],
-        expires_at=r["expires_at"],
+        tombstoned_at=r["head_tombstoned_at"],
+        expires_at=r["head_expires_at"],
         created_at=r["first_write"],
     )
 
