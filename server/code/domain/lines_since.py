@@ -76,10 +76,10 @@ class HunkIndex:
         """Where old line `start` of a diff hunk of `count` old lines is in the later file;
         None when a hunk of the index changed one of those lines or inserted lines between
         two of them. A hunk of no old lines inserts between line `start` and the next one,
-        so both of those are its lines; a hunk starting at line 1 may insert above it, so an
-        insertion at the top of the file is between its lines too."""
+        so both of those are its lines; a hunk with old lines starting at line 1 may insert
+        above it, so an insertion at the top of the file is between its lines too."""
         end = start + count - 1 if count else start + 1
-        low = 0 if start == 1 else start
+        low = 0 if start == 1 and count else start
         # only the last hunk starting above `start` can reach into it
         first = max(bisect_left(self.starts, start) - 1, 0)
         for i in range(first, len(self.hunks)):

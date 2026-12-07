@@ -43,6 +43,7 @@ def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:
     assert moved([Hunk(10, 0, 11, 1)], 10, 0) is None
     assert moved([Hunk(12, 1, 12, 1)], 10, 0) == 10
     assert moved([Hunk(0, 0, 1, 5)], 1, 3) is None
+    assert moved([Hunk(0, 0, 1, 5)], 1, 0) == 6
     # a hunk starting above the hunk reaches into it; ones above that only move it
     assert moved([Hunk(2, 3, 2, 0), Hunk(9, 2, 6, 2)], 10, 3) is None
     assert moved([Hunk(2, 3, 2, 0), Hunk(5, 0, 3, 4), Hunk(20, 1, 21, 1)], 10, 3) == 11

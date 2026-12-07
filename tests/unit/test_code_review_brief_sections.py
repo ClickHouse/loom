@@ -2779,6 +2779,7 @@ async def test_the_lines_since_the_merge_are_read_for_at_most_fifty_source_files
 
     paths = tuple(f"src/f{i:02}.cpp" for i in range(51))
     read: list[str] = []
+    fails = ""
 
     async def headers(git_dir: str, a: str, path: str, *rest: Any, **kw: Any) -> Any:
         read.append(path)
@@ -2788,7 +2789,6 @@ async def test_the_lines_since_the_merge_are_read_for_at_most_fifty_source_files
 
     monkeypatch.setattr(gitrepo, "file_hunk_headers", headers)
     monkeypatch.setattr(gitrepo, "blob_ids_at", _held_since)
-    fails = ""
     since, failed = await review_brief_build._hunks_since("/m", "m" * 40, "h" * 40, paths)
     assert sorted(since) == sorted(read) == list(paths[:50]) and failed == ""
     fails = paths[3]
