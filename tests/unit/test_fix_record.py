@@ -282,11 +282,13 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
         ),
         # A command with a run on each side of the stash has no verdict, and takes the
         # pass before it away.
-        [
-            _edit(),
-            _run(_PASS),
-            _run(_PASS, "git stash -q; pytest -q a.py | tail -1; git stash pop -q; pytest -q a.py"),
-        ],
+        *(
+            [_edit(), _run(_PASS), _run(_PASS, sides)]
+            for sides in (
+                "git stash -q; pytest -q a.py | tail -1; git stash pop -q; pytest -q a.py",
+                "pytest -q a.py | tail -1; git stash -q; pytest -q a.py",
+            )
+        ),
         # The command goes on after a run that failed and runs the tests again: the end
         # of its output is the verdict of the last run alone.
         *(
@@ -1437,6 +1439,8 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
         # a loop or a condition word before a command that is no wait is no wait either
         "for t in core solvers; do bin/test $t; done",
         "if [ -f run.sh ]; then ./run.sh; fi",
+        "if [ -f a.log ]; then cat a.log; else ./run.sh; fi",
+        "timeout 600 bin/test core",
         "pytest -q tests | tail -2; git stash -q",
         "git stash && git pull --rebase && git stash pop && pytest -q tests",
         # the word after an option of `git` is its command, and this one stashes nothing
