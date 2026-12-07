@@ -25,11 +25,13 @@ let held: InviteLink | null = null;
 
 /** The namespace an invitation link in the address names, leaving the link there: the
  *  name when it has a namespace's shape (the link is anyone's to make up), "" when it has
- *  not, null with no link. */
+ *  not, null with no link whole enough for `takeInviteLink` to take. */
 export function invitedNamespace(): string | null {
   const { hash } = window.location;
   if (!hash.startsWith("#invite=")) return null;
-  const namespace = new URLSearchParams(hash.slice(1)).get("namespace") ?? "";
+  const p = new URLSearchParams(hash.slice(1));
+  const namespace = p.get("namespace");
+  if (!p.get("invite") || !p.get("org") || !namespace) return null;
   return NAMESPACE_NAME.test(namespace) ? namespace : "";
 }
 

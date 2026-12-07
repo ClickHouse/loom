@@ -269,15 +269,15 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
     }
   };
 
-  // Opened from an invitation link, which waits in the address until the person is in.
-  const invited = invitedNamespace();
-  const to = invited ? `your invitation to ${invited}` : "your invitation";
+  // Opened from an invitation link, which waits in the address until the person is in. Only
+  // the sign-in tab promises it: a new account lands in the sign-up org, maybe not the link's.
+  const invited = mode === "signin" ? invitedNamespace() : null;
   return (
     <GateShell
       title={mode === "signin" ? "Sign in to Loom" : "Create a Loom account"}
       description={
         invited !== null
-          ? `${mode === "signin" ? "Sign in" : "Create an account"} to accept ${to}.`
+          ? `Sign in to accept your invitation${invited ? ` to ${invited}` : ""}.`
           : mode === "signin"
             ? "Open your agent memory workspace."
             : "Create a private namespace for your agents."

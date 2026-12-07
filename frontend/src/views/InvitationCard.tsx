@@ -12,6 +12,7 @@ import {
   takeInviteLink,
 } from "../lib/inviteLink";
 import { humanizeError } from "../lib/errorWords";
+import { sentenceCase } from "../lib/format";
 import { ApiError } from "../lib/errors";
 import { isCollectionName, isReferenceKind, NAMESPACE_NAME, repoRoleWord } from "../lib/namespace";
 import { invalidateShared } from "../lib/sharedReads";
@@ -30,12 +31,6 @@ function person(): Keeper {
 function stashed(): InviteLink | null {
   // An address opened signed in, or after a password sign-in, still carries it.
   return takeInviteLink(person()) ?? keptInviteLink(person());
-}
-
-/** The server's words as a sentence: capitalised, with a full stop. */
-function sentence(words: string): string {
-  const t = words.trim();
-  return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}`;
 }
 
 /** The invitation link this tab opened, for the signed-in person to accept. */
@@ -123,7 +118,8 @@ export function InvitationCard() {
       }
       // The server's words say why this link is refused; a generic "not found" lead-in before
       // them would say it may have been deleted.
-      const text = refusal?.serverMessage ? sentence(refusal.serverMessage) : humanizeError(e);
+      const said = refusal?.serverMessage.trim();
+      const text = said ? `${sentenceCase(said)}${/[.!?]$/.test(said) ? "" : "."}` : humanizeError(e);
       setError({ secret: current.secret, text });
     } finally {
       // The card stays mounted after an accept, and the next pasted link reuses it.

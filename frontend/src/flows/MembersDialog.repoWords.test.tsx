@@ -62,6 +62,7 @@ describe("MembersDialog on a repository", () => {
     const [asking, member] = screen.getAllByText("dan").map((e) => e.closest("li") as HTMLElement);
     expect(within(asking).getByLabelText("Maintainer")).toBeInTheDocument();
     expect(within(member).getByLabelText("Reader")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toHaveTextContent("Readers (2)");
     await user.click(screen.getByLabelText("Role for bob"));
     // Click UI's Select items carry no option role; the item is its label.
     await user.click(await screen.findByText("Maintainer"));
