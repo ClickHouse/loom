@@ -9325,6 +9325,7 @@ type MemoryRedactOutput struct {
 	RedactedAt           Optional[string]   `json:"redacted_at,omitempty"`
 	CacheRowsDeleted     *int64             `json:"cache_rows_deleted,omitempty"`
 	PrecedentRowsDeleted *int64             `json:"precedent_rows_deleted,omitempty"`
+	RecordsDeleted       *int64             `json:"records_deleted,omitempty"`
 }
 
 // MemoryReindexInput is the request to memory.reindex.
@@ -10163,6 +10164,7 @@ type MemoryUpdateByIDInput struct {
 	IfMatchSHA256 *string            `json:"if_match_sha256,omitempty"`
 	CharLimit     Optional[int64]    `json:"char_limit,omitempty"`
 	Revive        *bool              `json:"revive,omitempty"`
+	Entities      Optional[[]string] `json:"entities,omitempty"`
 	Relations     *[][3]string       `json:"relations,omitempty"`
 }
 
@@ -10207,6 +10209,7 @@ type MemoryUpdateInput struct {
 	IfMatchSHA256 *string            `json:"if_match_sha256,omitempty"`
 	CharLimit     Optional[int64]    `json:"char_limit,omitempty"`
 	Revive        *bool              `json:"revive,omitempty"`
+	Entities      Optional[[]string] `json:"entities,omitempty"`
 	Relations     *[][3]string       `json:"relations,omitempty"`
 }
 
