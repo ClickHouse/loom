@@ -75,9 +75,7 @@ class _FailureStreaks:
 _WAITS_LEAD_S = 1.0
 
 
-def _log_waits(
-    name: str, ctx: pass_context.PassContext, supervisor_task: asyncio.Task[Any] | None
-) -> None:
+def _log_waits(ctx: pass_context.PassContext, supervisor_task: asyncio.Task[Any] | None) -> None:
     """Log where the tasks still running for the pass `ctx` wait, one line per distinct
     await chain, at WARNING: the pass may still finish in time, and the deadline's own
     line is the ERROR. A private pass logs nothing: its work stays out of shared
@@ -86,9 +84,9 @@ def _log_waits(
         return
     lines, more = pass_waits(ctx, supervisor_task)
     for line in lines:
-        log.warning("%s: pass near its deadline waits in %s", name, line)
+        log.warning("%s: pass near its deadline waits in %s", ctx.worker, line)
     if more:
-        log.warning("%s: pass near its deadline waits in %d more chains", name, more)
+        log.warning("%s: pass near its deadline waits in %d more chains", ctx.worker, more)
 
 
 async def _bounded_pass(spec: WorkerSpec, ctx: pass_context.PassContext, deadline: float) -> None:
@@ -97,7 +95,7 @@ async def _bounded_pass(spec: WorkerSpec, ctx: pass_context.PassContext, deadlin
     waits = None
     if deadline > _WAITS_LEAD_S:
         waits = asyncio.get_running_loop().call_later(
-            deadline - _WAITS_LEAD_S, _log_waits, spec.name, ctx, asyncio.current_task()
+            deadline - _WAITS_LEAD_S, _log_waits, ctx, asyncio.current_task()
         )
     try:
         async with asyncio.timeout(deadline):
