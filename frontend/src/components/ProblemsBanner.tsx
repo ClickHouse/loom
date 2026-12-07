@@ -51,8 +51,8 @@ function visibleProblems(all: HealthProblem[]): HealthProblem[] {
 /**
  * ProblemsBanner — the `problems` list `/v1/health` carries, rendered on every view: one
  * line per warn/error problem, each with the fix sentence the server attached (an env var
- * or a command). The list folds under the headline, which opens it, unless the deployment is
- * degraded, so a warning marks every page without filling its top.
+ * or a command). The list folds under the headline, which opens it; a degraded deployment's
+ * list starts open, so a warning marks every page without filling its top.
  * Dismissible for the browser session.
  */
 export function ProblemsBanner() {

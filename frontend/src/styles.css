@@ -1834,6 +1834,7 @@ textarea[aria-invalid="true"]:focus-visible {
     border: 1px dashed var(--click-fileUpload-color-stroke-default);
     border-radius: var(--click-fileUpload-md-radii-all);
     background-color: var(--click-fileUpload-color-background-default);
+    transition: var(--click-fileUpload-transitions-all);
   }
   .drop-zone > * + * {
     margin-block-start: var(--click-fileUpload-md-space-gap);

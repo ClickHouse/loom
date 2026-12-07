@@ -93,11 +93,17 @@ export default defineConfig({
         // into one that loads with it.
         experimentalMinChunkSize: 1000,
         // The chunk that holds the error wording is named after it, whatever small chunk Rollup
-        // merged it with: lib/staleChunk.ts finds it by that name (WORDING_CHUNK).
-        chunkFileNames: (chunk) =>
-          chunk.moduleIds.some((id) => id.endsWith("/src/lib/errorWords.ts"))
-            ? "assets/errorWords-[hash].js"
-            : "assets/[name]-[hash].js",
+        // merged it with: lib/staleChunk.ts finds it by that name (WORDING_CHUNK). The build fails
+        // if that chunk is another module's entry, such as a lazy view's: a stale tab missing it
+        // would then skip the reload.
+        chunkFileNames: (chunk) => {
+          const wording = "/src/lib/errorWords.ts";
+          if (!chunk.moduleIds.some((id) => id.endsWith(wording))) return "assets/[name]-[hash].js";
+          if (chunk.facadeModuleId && !chunk.facadeModuleId.endsWith(wording)) {
+            throw new Error(`errorWords.ts is in the chunk of ${chunk.facadeModuleId}`);
+          }
+          return "assets/errorWords-[hash].js";
+        },
         // Long-lived vendor chunks, so an app change does not re-download them. A function, not
         // a package list: a listed package brings its whole entry, and Click UI's entry
         // re-exports every component and its CSS. Only the modules the app imports go in, and

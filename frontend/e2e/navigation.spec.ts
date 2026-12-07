@@ -46,7 +46,8 @@ test("the rail's brand is Click UI's ClickHouse logo, which the build keeps", as
   await open(page, "/memories");
   const logo = page.locator(".workspace-rail-brand svg[aria-label='clickhouse']");
   await expect(logo).toBeVisible();
-  expect(await logo.evaluate((el) => el.querySelectorAll("rect").length)).toBe(5);
+  const fills = await logo.evaluate((el) => [...el.querySelectorAll("rect")].map((r) => r.getAttribute("fill")));
+  expect(fills).toEqual(Array(5).fill("white"));
 });
 
 test("Settings titles the document after its open tab", async ({ page }) => {
