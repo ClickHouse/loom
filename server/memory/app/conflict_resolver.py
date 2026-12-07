@@ -360,8 +360,10 @@ async def _flag(org: str, row: Any, peer: Any) -> bool:
         and str(peer.memory_id) in row.conflict_with
         and str(row.memory_id) in peer.conflict_with
     ):
-        # Already on the review queue together. The peer keeps its own mark.
-        return False
+        # The normal write created the pair before the judge ran. It still needs the
+        # hash-bound resolver audit so bulk acceptance can consume this suggestion.
+        await queue.stamp_judged(_queue_key(org, peer), keep_owed=True)
+        return True
     landed = await mark_peers_conflicted(
         org=org,
         new_memory_id=str(row.memory_id),

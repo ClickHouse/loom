@@ -849,6 +849,7 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
       const sameVisit = visit.current === myVisit && queueNow.current === myQueue;
       if (sameVisit) {
         setBacklog(null);
+        setReason("");
       }
       toast("Resolved", "ok");
       // The decided row and the peers the resolve wrote (affected_memory_ids: tombstoned or
@@ -955,9 +956,9 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
               </li>
             ))}
           </ul>
-          {bulkOutcome}
         </Panel>
       )}
+      {bulkOutcome}
       <Panel>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
           <Side

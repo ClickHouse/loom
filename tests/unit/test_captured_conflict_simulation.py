@@ -9,6 +9,7 @@ def test_seven_day_simulation_is_reproducible_and_checks_policy_invariants() -> 
 
     assert first == second
     assert first["days"] == 7
+    assert first["assumptions"]["namespace_conflict_policy"] == "manual_review"
     assert all(first["checks"].values())
     defaults = first["default_policy"]
     opted_in = first["opt_in_capture_policy"]

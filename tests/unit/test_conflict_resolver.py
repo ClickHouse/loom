@@ -1319,8 +1319,11 @@ async def test_a_flag_already_raised_is_not_written_again(monkeypatch) -> None:
     monkeypatch.setattr(queue, "stamp_judged", stamp)
     a = _mem("m1", status="conflicted", conflict_with=["m2"])
     b = _mem("m2", org="o", status="conflicted", conflict_with=["m1"], session_id="s3")
-    assert await resolver._flag("o", a, b) is False and called == []
-    assert stamped == [], "confirmed, not written: the peer keeps its own mark"
+    assert await resolver._flag("o", a, b) is True and called == []
+    assert stamped == [resolver._queue_key("o", b)]
+    assert stamp_kw == [{"keep_owed": True}]
+    stamped.clear()
+    stamp_kw.clear()
     peer = _mem("m2", org="o", session_id="s2", content_sha256="sha-m2", version=7)
     assert await resolver._flag("o", _mem("m1"), peer) is True
     assert called[0]["expected_sha256"] == "sha-new", "only the judged write is flagged"

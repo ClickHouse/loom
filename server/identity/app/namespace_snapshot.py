@@ -11,6 +11,7 @@ from server.auth.grant_claims import account_change
 from server.core import grant_cache
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.errors import ValidationError
 from server.core.grant_sql import LIVE_GRANT
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.api.models import (
@@ -293,18 +294,26 @@ async def handle_namespace_restore(
         version_base = _time.time_ns()
         rows, erased = await _restore_payload(input, version_base)
         now = naive_utc_now_seconds()
+        restores_captured_rows = any(row.get("capture_origin") for row in rows)
 
         # Only CREATE the namespace row when absent — an RMT insert over an
         # existing namespace would reset its config to defaults. Restoring
         # into an existing namespace touches only the rows below, except a
         # soft-deleted one, which is reactivated with every other column
         # carried forward. Reuses the probe above.
-        if target_existing is not None and not bool(target_existing.get("active", False)):
-            with identity_write():
-                await ch.insert(
-                    "loom.namespaces", [{**target_existing, "active": True, "updated_at": now}]
-                )
-            await grant_cache.changed(input.org)  # the claim cap reads account ties from this table
+        if target_existing is not None:
+            namespace_update: dict[str, Any] = {}
+            if not bool(target_existing.get("active", False)):
+                namespace_update["active"] = True
+            if restores_captured_rows and target_existing.get("default_conflict_policy") != "manual_review":
+                raise ValidationError("Restoring captured rows requires default_conflict_policy=manual_review")
+            if namespace_update:
+                with identity_write():
+                    await ch.insert(
+                        "loom.namespaces",
+                        [{**target_existing, **namespace_update, "updated_at": now}],
+                    )
+                await grant_cache.changed(input.org)  # the claim cap reads account ties from this table
         elif target_existing is None:
             with identity_write():
                 await ch.insert(
@@ -323,16 +332,21 @@ async def handle_namespace_restore(
                             "retention_days": 0,
                             "warm_days": 0,
                             "visibility": "private",
+                            **({"default_conflict_policy": "manual_review"} if restores_captured_rows else {}),
                             "created_at": now,
                             "updated_at": now,
                         }
                     ],
                 )
+        # A policy edit can proceed once the captured rows are visible to its guard.
+        if restores_captured_rows:
+            pending = await memory_snapshot.insert_version_rows(rows, ch=ch)
     await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
 
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
-    pending = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else False
+    if not restores_captured_rows:
+        pending = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else False
 
     # Per-type configs.
     if payload.types:

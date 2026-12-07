@@ -147,7 +147,7 @@ def _scenario(
                     cr.PeerVerdict(
                         "peer", c.verdict, c.confidence, c.same_entity, c.same_attribute, ""
                     ),
-                    policy="auto_reinforce",
+                    policy="manual_review",
                     retire_at=0.98,
                     clear_at=0.90,
                     flag_at=0.95,
@@ -166,7 +166,7 @@ def _scenario(
             )
             action = cr.action_for(
                 verdict,
-                policy="auto_reinforce",
+                policy="manual_review",
                 retire_at=0.98,
                 clear_at=0.90,
                 flag_at=0.95,
@@ -234,6 +234,7 @@ def run(seed: int = SEED, review_capacity_per_sitting: int = 2000) -> dict[str, 
         "days": DAYS,
         "assumptions": {
             "fixed_resolver_verdicts": True,
+            "namespace_conflict_policy": "manual_review",
             "external_llm_calls": 0,
             "batch_size": BATCH,
             "concurrency": CONCURRENCY,

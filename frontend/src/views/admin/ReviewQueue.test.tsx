@@ -1553,13 +1553,13 @@ describe("ReviewQueue", () => {
     expect(within(table).getByRole("button", { name: "k/one" })).toHaveAttribute("aria-current", "true");
   });
 
-  it("keeps the loaded queue position and decision reason after resolving a conflict", async () => {
+  it("clears a decision reason after resolving, before the next conflict", async () => {
     vi.mocked(listConflicts).mockImplementation(async (_id, opts) =>
       opts?.before_version
         ? { rows: [conflict("k/three")], next_before_version: null }
         : { rows: [conflict("k/one"), conflict("k/two")], next_before_version: 7 },
     );
-    vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: true, affected_memory_ids: [] });
+    vi.mocked(resolveConflict).mockResolvedValue({ resolved: true, affected_memory_ids: [] });
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
@@ -1572,9 +1572,10 @@ describe("ReviewQueue", () => {
     await user.click(screen.getByRole("button", { name: /Keep A/ }));
     await waitFor(() => expect(within(table).queryByRole("button", { name: "k/two" })).toBeNull(), WAIT);
     expect(within(table).getByRole("button", { name: "k/one" })).toHaveAttribute("aria-current", "true");
-    expect(screen.getByRole("textbox", { name: "Reason for the decision" })).toHaveValue(
-      "same entity, current value is correct",
-    );
+    expect(screen.getByRole("textbox", { name: "Reason for the decision" })).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: /Keep A/ }));
+    await waitFor(() => expect(resolveConflict).toHaveBeenCalledTimes(2), WAIT);
+    expect(vi.mocked(resolveConflict).mock.calls[1][3]).toEqual({});
     expect(listConflicts).toHaveBeenCalledTimes(2);
   });
 

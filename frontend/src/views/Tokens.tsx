@@ -733,6 +733,10 @@ function TokenForm({
   };
 
   const onCreate = async () => {
+    if (captureOrigin && reach !== "listed") {
+      toast("Capture credentials need one named namespace", "error");
+      return;
+    }
     const ttl = parseTtl(ttlDays);
     if (ttl === "invalid") {
       toast("Expiry must be 1-3650 days, 0 for never, or blank for 90", "error");
@@ -804,7 +808,14 @@ function TokenForm({
         )}
       </div>
 
-      <ChoiceGroup<Reach> label="Can read" value={reach} onChange={setReach} options={REACH_OPTIONS} />
+      <ChoiceGroup<Reach>
+        label="Can read"
+        value={reach}
+        onChange={(value) => {
+          if (!captureOrigin || value === "listed") setReach(value);
+        }}
+        options={captureOrigin ? REACH_OPTIONS.filter((option) => option.value === "listed") : REACH_OPTIONS}
+      />
 
       <ChoiceGroup<CaptureOrigin>
         label="Credential type"
