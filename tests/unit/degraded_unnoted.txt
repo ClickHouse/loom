@@ -116,7 +116,6 @@ server/code/app/spans.py::code_span::1                                          
 server/code/app/spans.py::current_otel_ids::1                                          telemetry
 server/code/app/spans.py::set_code_span_attributes::1                                  telemetry
 server/code/app/spans.py::span_attrs::1                                                telemetry
-server/code/app/symbol/symbol.py::_read_edit_targets::1                                answer  # the failed read is held and raised once the example-read group exits, unwrapped; nothing is served
 server/code/app/unit_risk.py::read_rows::1                                             cache_fallback
 server/code/app/watches.py::notify_once::1                                             logged_only_nonanswer
 server/knowledge/app/connected_accounts.py::_revoke::timeout::1                        write  # the provider revoke after local inactivation; the disconnect is already durable
