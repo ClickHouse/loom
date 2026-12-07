@@ -178,6 +178,15 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     assert not out.names_not_read
 
 
+def test_a_source_file_whose_last_ingest_failed_is_read_by_its_path() -> None:
+    # a file over the size cap keeps its older definitions and records no language
+    out = run_edit_context(
+        EditRepo([GET_IN_X], errored=("web/big.ts", "docs/big.md")),
+        diff=_changed("web/big.ts") + _changed("docs/big.md"),
+    )
+    assert [t.name for t in out.edit_targets] == ["web/big.ts:3"]
+
+
 def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) -> None:
     entry = repo_config(path_prefixes=("src/",), exclude=("src/gen/**",))
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: entry)

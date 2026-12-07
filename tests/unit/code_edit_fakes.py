@@ -44,12 +44,19 @@ GET_IN_X = edit_row("get-x", "pkg.a.x::Reader::get", "pkg/a/x.py")
 
 class EditRepo:
     """The code repository reads `code.edit_context` makes, answered from `rows` and the
-    file languages `langs` names; it records the names looked up, the bodies read and
-    the files whose definitions were read."""
+    file languages `langs` names, and the files `errored` names, whose last ingest failed
+    and recorded no language; it records the names looked up, the bodies read and the
+    files whose definitions were read."""
 
-    def __init__(self, rows: list[dict[str, Any]], langs: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        langs: dict[str, str] | None = None,
+        errored: tuple[str, ...] = (),
+    ) -> None:
         self.rows = rows
         self.langs = langs or {}  # a file's recorded language where its path does not say it
+        self.errored = errored
         self.lookups: list[str] = []
         self.bodies: list[str] = []
         self.file_reads: list[str] = []
@@ -73,7 +80,10 @@ class EditRepo:
         from server.code.app.index.ingest_parse import detect_lang
 
         held = {r["path"] for r in self.rows} | set(self.langs)
-        return {p: {"lang": self.langs.get(p) or detect_lang(p, b"")} for p in paths if p in held}
+        out = {p: {"lang": self.langs.get(p) or detect_lang(p, b"")} for p in paths if p in held}
+        for p in set(paths) & set(self.errored):
+            out[p] = {"lang": "", "index_error": "skipped: over the size cap"}
+        return out
 
     async def paths_by_suffix(
         self, org: str, ns: str, suffixes: list[str], **_kw: Any

@@ -208,12 +208,11 @@ _CONTEXT_END_RE = re.compile("[\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 
 def _parse_unified_diff_full(
-    diff: str, old_paths: dict[str, str] | None = None
+    diff: str,
 ) -> tuple[dict[str, list[tuple[int, int]]], dict[str, set[str]], dict[str, list[Hunk]]]:
     """(ranges, header_names, changes): per path, the NEW-side line ranges, the function
     names git put in the hunk headers (`@@ … @@ <context>`), and each hunk's OLD-side
-    changed lines. `old_paths`, when given, gets each file's old path (its `--- ` header,
-    `/dev/null` for an added or a copied file) under the new one. A hunk sent without its
+    changed lines. A hunk sent without its
     lines (the coding-agent hooks send headers only, from a zero-context diff) changes what
     its header's old range says: `-12,3` replaces lines 12 to 14, `-12,0` inserts after line
     12. With context lines in a headers-only diff the range includes them."""
@@ -225,23 +224,15 @@ def _parse_unified_diff_full(
     # ends the last line opens no line of its own.
     lines = [x.removesuffix("\r") for x in diff.removesuffix("\n").split("\n")]
     path = ""
-    copied = False  # the file's header says `copy from`: its `--- ` path is the copy's source
     i = 0
     while i < len(lines):
         line = lines[i]
         i += 1
-        if line.startswith("diff --git "):
-            copied = False
-        elif line.startswith("copy from "):
-            copied = True
         if line.startswith("+++ "):
             p = line[4:].strip()
             if p.startswith("b/"):
                 p = p[2:]
             path = "" if p == "/dev/null" else p
-            before = lines[i - 2] if i >= 2 else ""
-            if path and old_paths is not None and before.startswith("--- "):
-                old_paths[path] = "/dev/null" if copied else before[4:].strip().removeprefix("a/")
             if path:
                 ranges.setdefault(path, [])
                 names.setdefault(path, set())
@@ -276,8 +267,8 @@ def changed_line_names(diff: str) -> list[str]:
     spell as a location (`Makefile`)."""
     from server.code.app.symbol.resolve import _parse_location
 
-    old_paths: dict[str, str] = {}
-    _, _, changes = _parse_unified_diff_full(diff, old_paths)
+    _, _, changes = _parse_unified_diff_full(diff)
+    old_paths = _old_paths(diff)
     names: dict[str, None] = {}
     for new_path, hunks in changes.items():
         path = old_paths.get(new_path, new_path)
@@ -292,6 +283,26 @@ def changed_line_names(diff: str) -> list[str]:
             for line in sorted(lines):
                 names.setdefault(f"{path}:{line}")
     return list(names)
+
+
+def _old_paths(diff: str) -> dict[str, str]:
+    """Each file's old path under its new one, from a `--- ` header followed by its `+++ `
+    header: `/dev/null` for an added file, and for a copy (`copy from`), whose `--- ` path
+    is the unchanged file it was copied from."""
+    out: dict[str, str] = {}
+    copied = False
+    before = ""
+    for line in diff.split("\n"):
+        line = line.removesuffix("\r")
+        if line.startswith("diff --git "):
+            copied = False
+        elif line.startswith("copy from "):
+            copied = True
+        elif line.startswith("+++ ") and before.startswith("--- "):
+            new = line[4:].strip().removeprefix("b/")
+            out.setdefault(new, "/dev/null" if copied else before[4:].strip().removeprefix("a/"))
+        before = line
+    return out
 
 
 def new_side_paths(changes: dict[str, list[Hunk]]) -> list[str]:

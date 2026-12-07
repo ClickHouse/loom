@@ -837,9 +837,11 @@ async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> 
     prefixes = tuple(cfg.path_prefixes) if cfg is not None else ()
 
     def source(path: str) -> bool:
-        if path in rows:
+        # a row whose last ingest failed (a file over the size cap) records no language
+        # the file's definitions were read in: the path decides, as for a file not held
+        if path in rows and not rows[path].get("index_error"):
             return is_lane(path, rows[path]["lang"])
-        in_scope = takes_path(prefixes, deny, path, declared=True)
+        in_scope = path in rows or takes_path(prefixes, deny, path, declared=True)
         return in_scope and is_lane(path, detect_lang(path, b""))
 
     kept = {path for path in set(paths.values()) if source(path)}

@@ -265,10 +265,10 @@ old side is the revision the index holds, as for a working tree's diff, or
 `names`, eight per call, with the same `at_commit`; `names_not_listed` counts any past
 those. A file the diff adds, copies or deletes names no line, and neither does a file
 the index reads no definitions from, such as docs or plain config (by the language the
-index recorded for the file, or by its path alone for a file it does not hold), or a
-path that a `path:line` name cannot spell, such as `Makefile`, so the eight go to
-source files. `diff` with `name`, `names` or `clues` is refused, and so is a diff that
-names no line.
+index recorded for the file, or by its path alone for a file it does not hold or whose
+last ingest failed), or a path that a `path:line` name cannot spell, such as
+`Makefile`, so the eight go to source files. `diff` with `name`, `names` or `clues` is
+refused, and so is a diff that names no line.
 
 A batch of `names` can place a bare name that several files define. The files
 that place it hold the definitions of the batch's other names that spell a path
