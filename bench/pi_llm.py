@@ -25,8 +25,9 @@ The two questions of a time share one sentence and differ only in the subject:
   "What is the current module of <subject>? Give the current module only."
   "What was the module of <subject> on <day>? Give the module assigned on <day> only."
 `memory.ask` follows a bridge entity only for a question with two link words
-after its wh-word. A two-fact subject holds both ("of", "by") and a one-fact
-subject one, so it reads the two-fact questions, and no other, as a chain.
+after its wh-word. The question a pair shares holds one ("of"), the two-fact
+subject adds the second ("by") and the instruction after it holds none, so it
+reads the two-fact questions, and no other, as a chain.
 
 Metrics per PI depth n and kind:
   accuracy       answer contains the gold value
@@ -51,8 +52,8 @@ delta, when a planned question has no row or an arm's broken share is above
 not the comparison's: it prints as each depth finishes, whatever the verdict,
 over the questions that were answered (`errs` counts the rest). `--out` writes
 JSONL: a header (flags, the server's instrument, the gate's record under
-`--gate`, and each depth and kind's `hop_share` with the phrasing the ask path
-reads as a chain), then one line per namespace and question with every
+`--gate`, and each depth and kind's `hop_share_pct` with the phrasing the ask
+path reads as a chain), then one line per namespace and question with every
 repeat's answer and label and the reply fields that show the second hop and
 the supersession filter ran. `--audit-out` runs `supersession_audit.audit` over the
 run's namespaces before they are erased; it needs `OPENAI_API_KEY` for the
@@ -254,13 +255,9 @@ def bridge_text(entity: str, owner: str, base_day: int = 1) -> tuple[str, str]:
 
 KINDS = ("current", "current_2hop", "asof", "asof_2hop")
 
-# One sentence frame per time, so the two questions of a gate pair differ only
-# in `{subject}`: the entity, or "the project owned by team <owner>".
-# `memory.ask` follows a bridge entity only for a question with two link words
-# after its wh-word (`question_shapes.is_chain_question`). The two-fact subject
-# brings both ("of", "by") and the one-fact subject one ("of"); the instruction
-# sentence holds none, so it decides the hop of neither. "current" is the cue
-# that orders the window newest first.
+# A pair's questions differ only in `{subject}`. The frame holds one link word
+# ("of"), so only the two-fact subject's "by" makes a chain
+# (`question_shapes.is_chain_question`); "current" keeps the newest-first cue.
 _ASKED_TODAY = "What is the current module of {subject}? Give the current module only."
 _ASKED_AS_OF = "What was the module of {subject} on {day}? Give the module assigned on {day} only."
 # What a run's header says of the shares of asks that followed a bridge entity.
@@ -763,8 +760,15 @@ def _finish(
             "gate": gate.as_dict() if gate else None,
             "entity_followed": {
                 "note": HOP_NOTE,
+                # The key names the unit: the gate's shares beside it are 0-1.
                 "shares": [
-                    {k: r[k] for k in ("depth", "kind", "asks", "hop_share")} for r in table
+                    {
+                        "depth": r["depth"],
+                        "kind": r["kind"],
+                        "asks": r["asks"],
+                        "hop_share_pct": r["hop_share"],
+                    }
+                    for r in table
                 ],
             },
         }

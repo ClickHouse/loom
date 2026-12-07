@@ -420,8 +420,8 @@ async def test_the_table_reports_the_hop_share_per_kind(
     assert header["entity_followed"] == {
         "note": pi_llm.HOP_NOTE,
         "shares": [
-            {"depth": 1, "kind": "current", "asks": 20, "hop_share": 0.0},
-            {"depth": 1, "kind": "current_2hop", "asks": 20, "hop_share": 75.0},
+            {"depth": 1, "kind": "current", "asks": 20, "hop_share_pct": 0.0},
+            {"depth": 1, "kind": "current_2hop", "asks": 20, "hop_share_pct": 75.0},
         ],
     }
 

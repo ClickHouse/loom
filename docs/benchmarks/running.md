@@ -296,13 +296,13 @@ make bench-revision              # 100 episodes at depths 1, 2, 5 and 10, three 
 | `ORG`      | `dev`                          | the org the bench namespaces are minted in                 |
 | `OUT`      | `/tmp/loom_revision_<unix ts>` | the directory the artifacts land in                        |
 
-| Leg                                                                                                     | Needs                                                                                                                | Writes                                                                                                                            |
-| ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `python -m bench.models_used`                                                                           | the server's `.env` at the repository root                                                                           | `models.json`: every model the server runs with                                                                                   |
-| `pi_llm.py` with the four `--kinds`, `--gate` and `--gate-min-delta -4`                                 | `LOOM_BASE_URL`, an org-admin `LOOM_API_KEY` (the erasure), and the server's embedder, extraction LLM and ask models | `pi_llm.jsonl`: a header (flags, instrument, gate), then one line per namespace and question with every repeat's answer and label |
-| `supersession_audit.audit`, which `pi_llm.py --audit-out` calls on its namespaces before it erases them | the server's `.env` (it reads ClickHouse) and `OPENAI_API_KEY` for its judge                                         | `supersession_audit.json`                                                                                                         |
-| `fama_forgetting.py --episodes`                                                                         | `LOOM_BASE_URL` and `LOOM_API_KEY`; no LLM                                                                           | `fama_forgetting.csv`                                                                                                             |
-| `forget_switch_eval.py --corpus-episodes`                                                               | the server's `.env`: the extraction LLM and a ClickHouse connection                                                  | `forget_switch_eval.json`                                                                                                         |
+| Leg                                                                                                     | Needs                                                                                                                | Writes                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `python -m bench.models_used`                                                                           | the server's `.env` at the repository root                                                                           | `models.json`: every model the server runs with                                                                                                                 |
+| `pi_llm.py` with the four `--kinds`, `--gate` and `--gate-min-delta -4`                                 | `LOOM_BASE_URL`, an org-admin `LOOM_API_KEY` (the erasure), and the server's embedder, extraction LLM and ask models | `pi_llm.jsonl`: a header (flags, instrument, gate, the `entity_followed` shares), then one line per namespace and question with every repeat's answer and label |
+| `supersession_audit.audit`, which `pi_llm.py --audit-out` calls on its namespaces before it erases them | the server's `.env` (it reads ClickHouse) and `OPENAI_API_KEY` for its judge                                         | `supersession_audit.json`                                                                                                                                       |
+| `fama_forgetting.py --episodes`                                                                         | `LOOM_BASE_URL` and `LOOM_API_KEY`; no LLM                                                                           | `fama_forgetting.csv`                                                                                                                                           |
+| `forget_switch_eval.py --corpus-episodes`                                                               | the server's `.env`: the extraction LLM and a ClickHouse connection                                                  | `forget_switch_eval.json`                                                                                                                                       |
 
 At the defaults `pi_llm.py` writes 400 namespaces with 2,200 `memory.set_from_messages`
 calls and sends 4,200 `memory.ask` calls; `forget_switch_eval.py` makes 435 extraction
@@ -394,16 +394,16 @@ ran.
 A non-empty `entity_followed` means the ask followed a bridge entity into one more
 retrieval. `memory.ask` does that only for a question it reads as a chain: a wh-word
 followed by at least two of the link words `of`, `for`, `by`, `from`, `whose`, `whom`,
-`where`, `which`, `that` and `with`. A two-fact question holds two in its subject (`of`
-and `by`) and a one-fact question one, and the instruction sentence holds none. An empty
+`where`, `which`, `that` and `with`. The question a pair shares holds one (`of`), the
+two-fact subject adds the second (`by`) and the instruction after it holds none. An empty
 `entity_followed` on a two-fact question means the hop did not run: a correct answer
 there does not show that the hop works. The harness sends no field that forces the hop,
 so the wording decides, as for any caller. The ask path does not read every two-fact
 phrasing as a chain: "What module is the project owned by team X currently assigned to?"
 has one link word and gets no second hop.
 
-The table adds three columns per depth and kind, counted over answered asks, so a
-question's repeats count apart:
+The table `pi_llm.py` prints per depth and kind reports the second hop in three columns,
+counted over answered asks, so a question's repeats count apart:
 
 | Column       | Reads                                                        |
 | ------------ | ------------------------------------------------------------ |
@@ -413,9 +413,10 @@ question's repeats count apart:
 
 `acc_hop` and `acc_no_hop` print `-` when every ask of the kind is on one side, as in a
 run of one-fact kinds, whose `hop_share` is 0. The header of `pi_llm.jsonl` records each
-depth and kind's `asks` and `hop_share` under `entity_followed`, beside a `note` that
-names the phrasing the ask path reads. The scripted readers of `--dry` name no
-`entity_followed`, so every `hop_share` of a dry run is 0.
+depth and kind's `asks` and its share as `hop_share_pct`, in percent, under
+`entity_followed`, beside a `note` that names the phrasing the ask path reads. The
+scripted readers of `--dry` name no `entity_followed`, so every `hop_share` of a dry run
+is 0.
 
 The audit pairs versions of one key, across sessions: a value retired behind another key
 is not a pair. A stored row is one session's row of a key, and a change of its status
