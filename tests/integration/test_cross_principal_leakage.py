@@ -3848,9 +3848,11 @@ def test_past_time_list_revoked_token(
     shared.ok("owner", "grants.create", grant)
     token = end_user_issuer.mint(shared.org, user)
 
-    def listed(time: dict[str, str]) -> httpx.Response:
+    def listed(time: dict[str, str], on: httpx.Client | None = None) -> httpx.Response:
         body = _shared_list_body(shared) | time
-        return _post(control_plane_url, token, "memory.list", body)
+        if on is None:
+            return _post(control_plane_url, token, "memory.list", body)
+        return on.post("/v1/memory.list", json=body, headers={"Authorization": f"Bearer {token}"})
 
     held = listed({"known_as_of": asked})
     assert held.status_code == 200 and nonce in held.text, held.text
@@ -3866,12 +3868,16 @@ def test_past_time_list_revoked_token(
         timeout=30.0,
     )
     assert revoked.status_code == 200, revoked.text
-    wait_until(
-        lambda: listed({"known_as_of": asked}).status_code == 401,
-        max_wait=30,
-        description="the revoked token to be refused",
-    )
-    _lists_as_today(listed, asked, lambda text: nonce in text)
+    # Each server process holds its own copy of the revocation list and adopts a
+    # revocation at its own refresh. One connection is served by one process, so the
+    # lists after the wait reach the process the wait saw refuse the token.
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as connection:
+        wait_until(
+            lambda: listed({"known_as_of": asked}, connection).status_code == 401,
+            max_wait=30,
+            description="the revoked token to be refused",
+        )
+        _lists_as_today(lambda time: listed(time, connection), asked, lambda text: nonce in text)
 
 
 def test_past_time_get_revoked_token(control_plane_url, shared, ch_client, mint_test_token) -> None:
