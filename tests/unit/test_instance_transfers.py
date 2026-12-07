@@ -114,14 +114,6 @@ class _Store:
     async def held_parts(self, transfer_id: str) -> list[int]:
         return sorted(seq for t, seq in self.parts if t == transfer_id)
 
-    @asynccontextmanager
-    async def bundle_bytes(self, transfer_id: str) -> AsyncIterator[AsyncIterator[bytes]]:
-        async def raw() -> AsyncIterator[bytes]:
-            for seq in await self.held_parts(transfer_id):
-                yield self.parts[(transfer_id, seq)]
-
-        yield raw()
-
     async def index_orgs(self, transfer_id: str, orgs: list[str], expires_at: Any) -> None:
         self.orgs |= {(o, transfer_id) for o in orgs}
 
@@ -181,7 +173,6 @@ def ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Store]:
         "put_part",
         "part",
         "held_parts",
-        "bundle_bytes",
         "index_orgs",
         "drop_parts",
         "drop_older_versions",
@@ -1436,15 +1427,19 @@ async def test_a_work_dir_the_sweep_cannot_list_is_logged_and_stops_nothing_else
     assert "cannot clear their work dir" in caplog.text
 
 
-async def test_a_delete_drops_the_bundle_but_waits_out_a_run(
+async def test_a_delete_drops_the_bundle_and_ends_a_run_cut_off(
     ledger: _Store, tmp_path: Path
 ) -> None:
+    """A run renews the worker's claim while it runs: a `running` row read under the claim
+    is a run cut off (its process died), deleted as a queued one is, and no pass runs it
+    again; while a run holds the claim the delete is refused."""
     tid = await _upload(_tar(tmp_path, ["a"]), 4096)
     await _pass()
-    ledger.rows[tid]["status"] = "running"
+    ledger.held.add(h.lease_name(tid))
     with pytest.raises(PreconditionFailedError, match="is running"):
         await h.handle_delete(TransferDeleteInput(transfer_id=tid))
-    ledger.rows[tid]["status"] = "ready"
+    ledger.held.clear()
+    ledger.rows[tid]["status"] = "running"  # its run's process died
     before = dict(ledger.rows[tid])  # a read made before the delete
     gone = await h.handle_delete(TransferDeleteInput(transfer_id=tid))
     assert gone.status == "deleted" and ledger.parts == {} and gone.result == {}
@@ -1608,36 +1603,58 @@ def test_every_op_that_queues_drops_or_serves_a_bundle_is_audited() -> None:
     assert put.audit_subject(later, {"id": "t2"}) == {"transfer_id": "t2", "seq": 4}
 
 
-async def test_a_stored_bundle_is_read_back_with_no_time_limit(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_stored_bundle_is_read_one_part_a_statement(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """An upload's check and an import stream the whole bundle, for longer than a read's
-    deadline when it is many GB: the statement reaches the driver with no time limit,
-    where another streamed read takes the read deadline."""
-    import server.core.ch as ch_mod
+    """`FINAL` over a whole bundle merges every data part its inserts made, a block of each
+    held at once: an upload's check reads its parts one a statement, in order, so a read
+    holds one part however large the bundle."""
+    read: list[int] = []
+    real = ledger.part
 
-    sent: list[dict[str, Any]] = []
+    async def part(transfer_id: str, seq: int) -> bytes:
+        read.append(seq)
+        return await real(transfer_id, seq)
 
-    class _Stream:
-        async def __aenter__(self) -> _Stream:
-            return self
+    monkeypatch.setattr(store, "part", part)
+    tid = await _upload(_tar(tmp_path, ["a"]), 4096)
+    assert await _pass() == 1
+    parts = ledger.rows[tid]["parts"]
+    assert ledger.rows[tid]["status"] == "ready" and parts > 1 and read == list(range(parts))
 
-        async def __aexit__(self, *_: Any) -> None:
-            return None
 
-    class _Driver:
-        async def raw_stream(self, sql: str, settings: Any = None, **_: Any) -> _Stream:
-            sent.append(settings)
-            return _Stream()
+async def test_every_process_clears_a_dead_runs_scratch_without_running_a_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only the workers leader runs passes: every process's boot loop clears the scratch a
+    dead run left, so a process restarted after a crash that never leads again keeps no
+    bundle copy, and it leaves a live run's."""
+    import fcntl
 
-    monkeypatch.setattr(settings, "ch_timeout_read_s", 30)
-    client = ch_mod.CHClient()
-    client._client = _Driver()
-    async with store.bundle_bytes("t1", ch=client):
-        pass
-    async with client.raw_stream("SELECT data FROM t FORMAT RawBLOB"):
-        pass
-    assert [s["max_execution_time"] for s in sent] == [0, 30]
+    from server import boot
+
+    work = tmp_path / "work"
+    monkeypatch.setattr(settings, "instance_transfer_work_dir", str(work))
+    for name in ("dead", "live"):
+        (work / f"loom-transfer-{name}").mkdir(parents=True)
+        (work / f"loom-transfer-{name}" / ".held").touch()
+    live = os.open(work / "loom-transfer-live" / ".held", os.O_RDONLY)  # another process's run
+    fcntl.flock(live, fcntl.LOCK_EX)
+    swept, real = asyncio.Event(), instance_jobs.clear_scratch
+
+    async def clear_scratch() -> None:
+        await real()
+        swept.set()
+
+    monkeypatch.setattr(instance_jobs, "clear_scratch", clear_scratch)
+    task = boot.start_transfer_scratch_sweep()
+    try:
+        async with asyncio.timeout(5):
+            await swept.wait()
+    finally:
+        task.cancel()
+        os.close(live)
+    assert [p.name for p in work.iterdir()] == ["loom-transfer-live"]
 
 
 class _Agent:

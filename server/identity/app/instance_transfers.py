@@ -216,16 +216,16 @@ async def handle_delete(inp: TransferDeleteInput) -> Transfer:
     running = PreconditionFailedError(
         f"transfer {inp.transfer_id} is running: delete it once it ends"
     )
-    # Under the worker's claim: no run starts between the read and the write, so a queued
-    # import deleted is never applied.
+    # Under the worker's claim, which a run takes before it writes `running` and renews
+    # while it runs: no run starts between the read and the write, so a queued import
+    # deleted is never applied, and a `running` row read here is a run cut off (its
+    # process died), deleted as a queued one is, so no pass runs it again.
     async with leases.holding(lease_name(inp.transfer_id), ttl_s=120.0, wait_s=2.0) as held:
         if not held:
             raise running
         row = await store.get(inp.transfer_id)
         if row is None:
             raise NotFoundError(f"no transfer {inp.transfer_id!r}")
-        if row["status"] == "running":
-            raise running  # a run cut off, which the worker runs again
         if row["status"] != "deleted":  # deleted already: a retry finishes the drops
             # Deleted first: a part stored after the drop finds it and drops itself.
             row = store.next_row(row, status="deleted", map_yaml="", result="", error="")

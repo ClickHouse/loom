@@ -7,8 +7,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -206,22 +205,6 @@ async def held_parts(transfer_id: str, *, ch: _CHClient | None = None) -> list[i
             params={"id": transfer_id},
         )
     return [int(r["seq"]) for r in rows]
-
-
-@asynccontextmanager
-async def bundle_bytes(transfer_id: str, *, ch: Any = None) -> AsyncIterator[AsyncIterator[bytes]]:
-    """The stored bundle's bytes, its parts in order, as one stream, read with no time
-    limit: a bundle of many GB streams for longer than a read's deadline."""
-    ch = ch or _default_client()
-    with own_write_reads():
-        stream = ch.raw_stream(
-            f"SELECT data FROM {PARTS} FINAL WHERE transfer_id = {{id:String}} ORDER BY seq "
-            "FORMAT RawBLOB",
-            {"id": transfer_id},
-            settings={"max_execution_time": 0},
-        )
-        async with stream as raw:
-            yield raw
 
 
 async def index_orgs(

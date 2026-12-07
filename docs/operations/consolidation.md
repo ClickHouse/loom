@@ -156,7 +156,9 @@ back does not.
 `instance.transfer.list` leaves out each transfer's map and result, which
 `instance.transfer.get` has. `instance.transfer.delete` drops the stored bundle, the map,
 the result and every earlier version of the transfer's row, and neither op shows the
-transfer again; it is refused while the transfer runs. No answer of these ops is kept in
+transfer again; it is refused while a run holds the transfer, and a run cut off (its
+process died) is deleted as a queued transfer is, keeping what an import wrote before
+it. No answer of these ops is kept in
 the replay cache. An erasure of any scope in an org deletes, in the same way, every
 transfer whose bundle, map or plan names the org, and the stored bundle of each such
 import that began to apply; a queued transfer ends unrun and leaves the list, a run under

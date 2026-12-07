@@ -2,8 +2,9 @@
 
 The `instance_transfers` worker takes each transfer `server.identity.app.instance_transfers`
 queues and runs it with the engine the `loom instance` commands run, under its own lease,
-as the admin who asked for it. An export's bundle, and an upload's once checked, is stored
-as a tar in `loom.instance_transfer_parts`."""
+as the admin who asked for it. An export's bundle is stored as a tar in
+`loom.instance_transfer_parts`, where `instance.bundle.put_part` stores an upload's parts as
+they arrive; the worker checks an upload once its last part lands."""
 
 from __future__ import annotations
 
@@ -75,10 +76,7 @@ async def run_pass() -> int:
     how many ran (0 or 1)."""
     from server.core import leases
 
-    try:
-        await in_thread(_sweep)
-    except OSError:  # the leftovers below still go, and a run records why it cannot start
-        log.exception("instance transfers cannot clear their work dir")
+    await clear_scratch()
     # A run cut off (a crash, the pass's deadline) after a delete or an erasure ended its
     # transfer leaves what it stored since: nothing else reaches it.
     for left in await store.leftovers(_SCAN):
@@ -202,6 +200,16 @@ def _scratch() -> tuple[Path, int]:
     return tmp, held
 
 
+async def clear_scratch() -> None:
+    """Remove the scratch no run holds (`_sweep`), at each pass and in every process (its
+    boot loop): only the workers leader runs passes, and a process restarted after a crash
+    that never leads again would keep a dead run's bundle copy past an erasure."""
+    try:
+        await in_thread(_sweep)
+    except OSError:  # a pass's leftovers still go, and a run records why it cannot start
+        log.exception("instance transfers cannot clear their work dir")
+
+
 def _sweep() -> None:
     """Remove the scratch no run holds (a run whose process died), whichever process's it
     was: a run's bundle copy outlives a container restart in either directory. One with no
@@ -251,11 +259,13 @@ async def _fetch(row: dict[str, Any], tmp: Path) -> tuple[Bundle, str]:
     """The stored bundle, unpacked into `tmp`, and its tar's SHA-256; refused when the row
     names another. Opening the bundle checks each of its files against its manifest."""
     tar, digest = tmp / "bundle.tar", hashlib.sha256()
-    async with store.bundle_bytes(row["id"]) as raw:
-        with tar.open("wb") as fh:
-            async for chunk in raw:
-                fh.write(chunk)
-                digest.update(chunk)
+    with tar.open("wb") as fh:
+        # One part a read: `FINAL` over the whole bundle merges every data part its inserts
+        # made, a block of each held at once, so its memory grows with the bundle.
+        for seq in range(row["parts"]):
+            chunk = await store.part(row["id"], seq)
+            fh.write(chunk)
+            digest.update(chunk)
     if row["sha256"] and digest.hexdigest() != row["sha256"]:
         raise TransferRefused(
             f"the bundle of transfer {row['id']} is not the bytes its sha256 names: "
