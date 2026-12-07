@@ -837,6 +837,44 @@ describe("acting on an opened report", () => {
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
+  // Fails when the failure of an older read stays on screen after the read an act made answered.
+  it("draws the read after an act over an older read's failure", async () => {
+    const dialog = await open({ version: 7 });
+    const older = pendingRead();
+    vi.mocked(getReport).mockImplementationOnce(() => older.promise);
+    act(() => useStore.getState().bumpMemoriesVersion());
+    await waitFor(() => expect(getReport).toHaveBeenCalledTimes(2));
+    const write = pending();
+    vi.mocked(updateReport).mockImplementationOnce(() => write.promise);
+    await userEvent.click(button(dialog, "Take"));
+
+    await act(async () => older.refuse(refused(503, "OVERLOADED", "busy; retry")));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Couldn't load this report");
+    held["rep-1"] = { ...held["rep-1"], state: "taken", version: 8, assignee: "o@example.com" };
+    await act(async () => write.settle({ report_id: "rep-1", state: "taken", version: 8 }));
+    await waitFor(() => expect(offered(dialog)).toContain("Release"));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  // Fails when the answer to a write on a report the dialog has left stops the read of the
+  // report opened in its place, which then never draws.
+  it("reads the report opened meanwhile when the write on the one before answers first", async () => {
+    held["rep-1"] = report("rep-1", { related: ["rep-2"] });
+    const dialog = await openInTab();
+    const write = pending();
+    vi.mocked(updateReport).mockImplementationOnce(() => write.promise);
+    await userEvent.click(button(dialog, "Take"));
+    const next = pendingRead();
+    vi.mocked(getReport).mockImplementationOnce(() => next.promise);
+    await userEvent.click(button(dialog, "rep-2"));
+    await waitFor(() => expect(query("report")).toBe("rep-2"));
+
+    await act(async () => write.settle({ report_id: "rep-1", state: "taken", version: 5 }));
+    await waitFor(() => expect(listReports).toHaveBeenCalledTimes(2));
+    await act(async () => next.settle({ found: true, report: { ...held["rep-2"] } }));
+    expect(await screen.findByText("The same, on another page.")).toBeVisible();
+  });
+
   // Fails when a form typed for one report shows, with its text, on the report opened in its place.
   it("starts with no form on another report", async () => {
     held["rep-1"] = report("rep-1", { related: ["rep-2"] });

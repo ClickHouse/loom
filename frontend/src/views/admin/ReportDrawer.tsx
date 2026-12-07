@@ -100,7 +100,11 @@ export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMiss
     const drawn = () => current.current === place && newest.current === mine;
     try {
       const answer = await load(reportId);
-      if (drawn()) setRead(answer);
+      if (drawn()) {
+        // The failure on screen, if any, is an older read's.
+        setError(null);
+        setRead(answer);
+      }
     } catch (e) {
       if (drawn()) setError(e);
     }
