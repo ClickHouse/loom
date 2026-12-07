@@ -670,6 +670,7 @@ describe("a link's namespace", () => {
   it.each([
     ["opens it when namespace.get finds it", { found: true, active: true, kind: "memory" }, "group-b-shared"],
     ["passes over it when namespace.get does not", { found: false }, NS],
+    ["passes over it when namespace.get fails", 500, NS],
   ])("on the bare root, a platform admin's saved pick no claim or grant reaches: %s", async (_why, answer, landed) => {
     localStorage.setItem("loom_namespace_v1", "group-b-shared");
     serve(MINE, ["PLATFORM_ADMIN"], { "group-b-shared": answer });

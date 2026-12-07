@@ -502,14 +502,14 @@ export default function App() {
         // the saved pick (one made from such a row) the page falls back to when there is no
         // link or the link stays denied.
         if (known && hasPlatformAdminClaim(w)) {
-          const reach = async (ns: string) => {
+          const reachRow = async (ns: string) => {
             const row = await platformReachRow(effectiveOrg, ns);
             if (row) useStore.getState().addReachedNamespace(row);
             return row !== null;
           };
           if (linked !== null && !readable) {
             // fail-quiet: the server answers each read of the link
-            readable = await reach(linked).catch(() => true);
+            readable = await reachRow(linked).catch(() => true);
           }
           if (
             !readable &&
@@ -518,7 +518,7 @@ export default function App() {
             !isCollectionName(saved) &&
             !canReadNamespace(saved, claims, known)
           ) {
-            await reach(saved).catch(() => false); // a saved pick without a row is passed over
+            await reachRow(saved).catch(() => undefined); // a saved pick without a row is passed over
           }
           mine = useStore.getState().myNamespaces ?? mine;
         }
