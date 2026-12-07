@@ -108,8 +108,7 @@ async def _searches(
 
 
 def _proofs(ch_client: Any, since_us: int) -> tuple[int, float]:
-    """The proofs the server ran since `since` (one barrier write each) and the seconds
-    ClickHouse spent on every statement of them."""
+    """Count barrier writes and sum statement time since sampling began."""
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     row = ch_client.query(
         "SELECT countIf(query_kind = 'Insert') AS proofs, "
