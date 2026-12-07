@@ -16,9 +16,9 @@ from server.code.api.models_common import _CodeIdentity, _drop_unset_resolved_by
 
 
 class CodeTestGateInput(_CodeIdentity):
-    """The pre-PR question in one call: for THIS change, which tests must run, and which
-    touched definitions no test is shown to run. Diff-shaped like code.impact (files and/or
-    a unified diff); the answer is the tests, two lists of touched definitions and one
+    """The pre-PR question in one call: for THIS change, which tests must run, and which touched
+    definitions no test is shown to run. Diff-shaped like code.impact (files and/or a
+    unified diff); the answer is the tests, two lists of touched definitions and one
     boolean, `obligations`, that a Stop hook or CI step can gate on. Tests come back in
     EVIDENCE order — a changed test file, then tests a coverage run measured executing a
     touched definition, then the test file named after an edited Python module, then tests a
@@ -27,10 +27,10 @@ class CodeTestGateInput(_CodeIdentity):
     call other definitions of the edited files — each row saying why it is there and how to
     run it (or `run_unknown` when the harness is not derivable from the path; never a
     guessed command). At most four leads (a call-chain row whose test uses a touched
-    definition only through another definition or from a teardown, a test-map row, a
-    neighbour) are named beside the other rows, with a lower bound on the rest in
-    `tests_unnamed`. Each row says `must_run`: the rows tied to the change itself come
-    first, and `must_run_total` counts them."""
+    definition only through another definition, a test-map row, a neighbour) are named
+    beside the other rows, with a lower bound on the rest in `tests_unnamed`. Each row says
+    `must_run`: the rows tied to the change itself come first, and `must_run_total` counts
+    them."""
 
     # Changed file paths; a test file here is itself a test to run. Unioned with the
     # diff's paths; files and/or `diff` must be given.
@@ -184,8 +184,8 @@ class CodeTestGateOutput(BaseModel):
     # `links_to`, `confidence` the specificity of the test-map row that says so; when a call
     # chain links the file too, `evidence` names the chain's test and the row carries its
     # `hop`, `callers` and `via`), `static_call` (a call chain links its tests to a touched
-    # definition: `hop` of its surest test (one that uses a touched definition itself and is
-    # no teardown, then one that uses it through a test helper, else the nearest), `callers`
+    # definition: `hop` of its surest test (one that uses a touched definition itself, then
+    # one that uses it through a test helper, else the nearest), `callers`
     # how many of its definitions the walk reaches, `links_to` naming up to ten of the
     # definitions, `via` `constructor` when the test calls the class of a touched
     # constructor or a subclass that inherits it, `enclosing` when it calls the function a
@@ -210,8 +210,7 @@ class CodeTestGateOutput(BaseModel):
     # the repository keeps its tests), which come first and are never cut as leads; false
     # for a `static_call` row whose test reaches the change only through another definition
     # (a test helper, a longer chain, a call of an enclosing function, which need not run
-    # the nested one, an override or a subclass, as a test double is) or a teardown (a
-    # destructor, `__del__`, a test framework's teardown hook: `is_teardown`), for the other
+    # the nested one, an override or a subclass, as a test double is), for the other
     # `stem_partner` rows, and for `test_map` and `file_neighbor` rows: those may not run
     # the changed code. With `at_commit` older than the head, a row the index derives whose
     # file differs between that commit and the head carries `changed_since_at: true`; a
@@ -250,8 +249,8 @@ class CodeTestGateOutput(BaseModel):
     # Rows of `tests` before `limit` that say `must_run: true`: the tests to run first.
     must_run_total: int = 0
     # At least this many test files are left out of `tests` as leads: a `static_call` row
-    # whose test uses a touched definition only through another definition or from a
-    # teardown, a `test_map` row or a `file_neighbor` row, as for a base class every test
+    # whose test uses a touched definition only through another definition, a `test_map` row
+    # or a `file_neighbor` row, as for a base class every test
     # reaches through its subclasses or a suite that runs every function of a directory; the
     # file named after an edited module is never one. At most four leads are named, the
     # strongest first, beside every row of another kind. Of `file_neighbor` rows the order

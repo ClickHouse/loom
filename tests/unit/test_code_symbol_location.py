@@ -694,7 +694,7 @@ def test_the_file_neighbours_are_read_by_every_compiler_id_of_the_file(monkeypat
             return []
 
     async def walk(*_a, **_kw):
-        return {}, False, {}
+        return {}, False
 
     async def coverage(*_a, **_kw):
         return {}, [], False

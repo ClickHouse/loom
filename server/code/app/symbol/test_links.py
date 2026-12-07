@@ -21,12 +21,10 @@ from server.code.domain.index.test_gate import (
     Gate,
     GateInputs,
     build_gate,
-    is_teardown,
     is_test_path,
 )
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
-from server.code.store.index.symbols import FUNCTION_KINDS
 from server.settings import settings
 
 # A Python class call ends at the class symbol: a test that builds the object runs these.
@@ -53,20 +51,15 @@ TEST_MAP_ROWS = 200
 @dataclass
 class Links:
     # reverse-edge reach: {symbol_id: {qualified_name, path, hop, tier, confidence, roots,
-    # [via], [call_hop, call_via], [direct], [callees], [teardown], [caller]}}, where roots
-    # is the touched symbol ids the node reaches and via is `constructor`, `enclosing` or
-    # `fixture`. A node that a chain of calls alone links to a touched definition carries
-    # the length of the shortest one (`call_hop`) and what it ends at (`call_via`, one of
-    # `CHAIN_ENDS`). A node with an edge of `_USE_EDGE_KINDS` to a touched definition, or to
-    # the class of a touched constructor, says `direct`: it uses the change itself. A call
-    # of the function a touched nested function is defined in is not one: it need not run
-    # the nested one. `callees` lists the other reached nodes a node calls or takes as a
-    # fixture, so a reader can tell a test helper from a test (`test_gate.use_nodes`). A
-    # test node named as a teardown (`test_gate.is_teardown`) says `teardown` when a
-    # parser-tier teardown holds every one of its direct uses, else names in `caller` the
-    # first definition that holds one and is no teardown, and says neither when the uses no
-    # teardown holds fall in no parser row that starts on the node's own line
-    # (`_teardowns`).
+    # [via], [call_hop, call_via], [direct], [callees]}}, where roots is the touched symbol
+    # ids the node reaches and via is `constructor`, `enclosing` or `fixture`. A node that a
+    # chain of calls alone links to a touched definition carries the length of the shortest
+    # one (`call_hop`) and what it ends at (`call_via`, one of `CHAIN_ENDS`). A node with an
+    # edge of `_USE_EDGE_KINDS` to a touched definition, or to the class of a touched
+    # constructor, says `direct`: it uses the change itself. A call of the function a
+    # touched nested function is defined in is not one: it need not run the nested one.
+    # `callees` lists the other reached nodes a node calls or takes as a fixture, so a
+    # reader can tell a test helper from a test (`test_gate.use_nodes`).
     impacted: dict[str, dict[str, Any]] = field(default_factory=dict)
     # True when a hop's read hit its row limit, or the coverage rows read were cut
     capped: bool = False
@@ -173,12 +166,11 @@ async def _walk(
     *,
     depth: int,
     read_limit: int,
-) -> tuple[dict[str, dict[str, Any]], bool, dict[str, set[int]]]:
+) -> tuple[dict[str, dict[str, Any]], bool]:
     """Reverse edges from the seeds, depth <= 3. Every reached node remembers which touched
     symbols it reaches (`roots`), so a test is credited to the definitions it links to,
     and the chain of calls that links it to one when there is one (`_chain_step`).
-    Returns (impacted, capped, the lines of the direct uses of touched definitions by the
-    test nodes named as a teardown): capped when a hop's read hit `read_limit`."""
+    Returns (impacted, capped): capped when a hop's read hit `read_limit`."""
     roots_of = {sid: set(ids) for sid, ids in roots.items()}
     chains = {
         sid: (0, stands.get(sid) == "constructor", CHAIN_ENDS.index(stands.get(sid, "")))
@@ -187,7 +179,6 @@ async def _walk(
     impacted: dict[str, dict[str, Any]] = {}
     frontier = list(roots)
     capped = False
-    teardown_lines: dict[str, set[int]] = {}
     for hop in range(max(1, min(depth, 3))):
         if not frontier:
             break
@@ -220,106 +211,20 @@ async def _walk(
                 elif to in stands:
                     impacted[sid]["via"] = stands[to]
                 nxt.append(sid)
-            node = impacted[sid]
-            direct = hop == 0 and kind in _USE_EDGE_KINDS and stands.get(to) != "enclosing"
-            if direct:
-                node["direct"] = True
-                if node.get("via") == "enclosing":
-                    del node["via"]  # it uses a touched definition itself too
-            # a teardown is decided by the direct uses alone, as `must_run` is
-            if (
-                direct
-                and is_test_path(node["path"])
-                and is_teardown(node["qualified_name"], node["path"])
-            ):
-                teardown_lines.setdefault(sid, set()).add(int(r.get("line") or 0))
+            if hop == 0 and kind in _USE_EDGE_KINDS and stands.get(to) != "enclosing":
+                impacted[sid]["direct"] = True
+                if impacted[sid].get("via") == "enclosing":
+                    del impacted[sid]["via"]  # it uses a touched definition itself too
             if kind in _CALL_EDGE_KINDS and to in impacted and to != sid:
-                callees = node.setdefault("callees", [])
+                callees = impacted[sid].setdefault("callees", [])
                 if to not in callees:
                     callees.append(to)
-            _chain_step(chains, node, sid, to, kind, hop)
+            _chain_step(chains, impacted[sid], sid, to, kind, hop)
             merged = roots_of.setdefault(sid, set())
             merged |= roots_of.get(to) or set()
-            node["roots"] = sorted(merged)
+            impacted[sid]["roots"] = sorted(merged)
         frontier = nxt
-    return impacted, capped, teardown_lines
-
-
-async def _teardowns(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
-    impacted: dict[str, dict[str, Any]],
-    lines: dict[str, set[int]],
-) -> None:
-    """Mark the test nodes named as a teardown (`is_teardown`) whose direct uses of touched
-    definitions (`lines`, the uses that make a test `must_run`) a teardown holds. The
-    compiler tier gives a call to the nearest definition before its line, so a C++ test
-    macro that declares a class, its destructor and its test body on one line has the body's
-    calls given to the destructor. The parser tier knows where each body ends: a node says
-    `teardown` only when a parser-tier teardown (`_tears_down`) holds every one of its uses,
-    the innermost test or teardown that holds a use deciding (`_owner_for_test`: a function
-    nested in a parser `test` definition, a C++ test macro's body, or in a teardown is that
-    one's). A use the parser tier holds in a definition that is no teardown is that
-    definition's, which the node names in `caller`. The parse can be of another revision
-    than the compiler tier's, where an edit moved the lines, so a parser row decides a use
-    only when it starts on the line the node's own row starts on; a use no such row holds
-    (a file the parser tier lacks or parsed after an edit above the use, a read the store
-    cut, a file past the first 200) keeps the compiler tier's attribution, and the node
-    stays a test."""
-    if not lines:
-        return
-    paths = sorted({str(impacted[sid]["path"]) for sid in lines})
-    kinds = (*FUNCTION_KINDS, "test")
-    rows, own = await asyncio.gather(
-        repo.functions_for_paths(org, ns, paths, kinds=kinds, source_only=True, per_statement=200),
-        repo.symbols_by_ids(org, ns, list(lines)),
-    )
-    by_path: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        by_path.setdefault(str(row["path"]), []).append(row)
-    # the start of the row `symbols_by_ids` keeps for the node across the two tiers
-    starts = {str(r["symbol_id"]): int(r["start_line"] or 0) for r in own}
-    for sid, at in lines.items():
-        node = impacted[sid]
-        held = []
-        for line in sorted(at):
-            owner = _owner_for_test(by_path.get(str(node["path"]), []), line)
-            # a parser row starting off the node's own line may be of a revision an edit
-            # moved: it decides nothing
-            anchored = owner is not None and int(owner["start_line"] or 0) == starts.get(sid)
-            held.append(owner if anchored else None)
-        if all(h is not None and _tears_down(h) for h in held):
-            node["teardown"] = True
-            continue
-        caller = next((h for h in held if h and not _tears_down(h)), None)
-        if caller is not None:
-            node["caller"] = str(caller["qualified_name"])
-
-
-def _tears_down(row: dict[str, Any]) -> bool:
-    """Whether a parser-tier definition is a teardown: a test (`TEST(Pool, TearDown)`) is
-    none whatever its name."""
-    return str(row.get("kind")) != "test" and is_teardown(
-        str(row["qualified_name"]), str(row["path"])
-    )
-
-
-def _owner_for_test(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
-    """The row of `rows` that holds `line` for a test: the innermost test or teardown that
-    holds it (a nested function inside a test body or a teardown is that one's), else the
-    innermost row that does; None when none does."""
-    holding = sorted(
-        (r for r in rows if int(r["start_line"] or 0) <= line <= int(r["end_line"] or 0)),
-        key=lambda r: (
-            int(r["end_line"] or 0) - int(r["start_line"] or 0),
-            -int(r["start_line"] or 0),
-        ),
-    )
-    return next(
-        (r for r in holding if str(r.get("kind")) == "test" or _tears_down(r)),
-        holding[0] if holding else None,
-    )
+    return impacted, capped
 
 
 async def _coverage(
@@ -396,16 +301,10 @@ async def link_tests(
     roots, stands = _seed_roots(touched, symbol_rows)
     walk = _walk(repo, org, ns, roots, stands, depth=depth, read_limit=read_limit)
     if walk_only:
-        impacted, capped, _ = await walk
+        impacted, capped = await walk
         return Links(impacted=impacted, capped=capped)
-
-    async def walked() -> tuple[dict[str, dict[str, Any]], bool]:
-        impacted, capped, lines = await walk
-        await _teardowns(repo, org, ns, impacted, lines)
-        return impacted, capped
-
     (impacted, capped), near, (measured, coverage, cut), named = await asyncio.gather(
-        walked(),
+        walk,
         repo.test_files_calling(
             org, ns, _other_definitions(others or symbol_rows, roots), limit=neighbors
         ),

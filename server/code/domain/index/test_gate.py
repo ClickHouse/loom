@@ -21,27 +21,24 @@ module says so in `named_for` whatever its kind.
 
 A call-chain row whose file holds no test that uses a touched definition itself (a test that
 uses one only through a helper, a chain of two or more calls, a call of the function a
-touched nested function is defined in, an override or a subclass, a teardown), a test-map
-row and a neighbour are leads, not links: a base class every test reaches through its
-subclasses, a test double, a suite that calls every function of a directory, a file half the
-suite calls into. The file named after an edited module is never one. A test file
-(`is_test_path`: a test directory or a test-named file) is read as a test, except a
-definition other tests call or take as a fixture: such a helper (a `conftest.py` fixture, a
-builder) is support, and a file whose only use of the change is a helper is a lead
-(`use_nodes`). No path tells a helper from a test, so a helper whose callers the walk does
-not read (at its last hop, or past a hop's row limit) reads as a test, and a test another
-test calls as a helper. A teardown (`is_teardown`: a destructor, a test framework's teardown
-hook) is cleanup: its use of the change is one no test's assertions read (a setup's use
-builds what the tests check) and points at no one test to run first. A row that is neither a
-lead nor a stem partner, or that is the named file, says `must_run`: those rows come first
-and are the tests to run first. At most `SHORT_LIST` leads are named, the strongest first,
-beside every row of another kind, and `tests_unnamed` counts the rest. Test-map rows are
-ranked by what ties the test to the edited file (`_map_class`): a co-change, then a name,
-then a coverage run alone, so a suite every function's file maps to falls behind the tests
-that name the file. The cut never falls between neighbours the order cannot tell apart:
-seven files that each call one definition of the file name none. A chain links a test to a
-touched definition, so chains of one strength are cut by path: a change a chain links a test
-to always names one.
+touched nested function is defined in, an override or a subclass), a test-map row and a
+neighbour are leads, not links: a base class every test reaches through its subclasses, a
+test double, a suite that calls every function of a directory, a file half the suite calls
+into. The file named after an edited module is never one. A test file (`is_test_path`: a
+test directory or a test-named file) is read as a test, except a definition other tests call
+or take as a fixture: such a helper (a `conftest.py` fixture, a builder) is support, and a
+file whose only use of the change is a helper is a lead (`use_nodes`). No path tells a
+helper from a test, so a helper whose callers the walk does not read (at its last hop, or
+past a hop's row limit) reads as a test, and a test another test calls as a helper. A row
+that is neither a lead nor a stem partner, or that is the named file, says `must_run`: those
+rows come first and are the tests to run first. At most `SHORT_LIST` leads are named, the
+strongest first, beside every row of another kind, and `tests_unnamed` counts the rest.
+Test-map rows are ranked by what ties the test to the edited file (`_map_class`): a
+co-change, then a name, then a coverage run alone, so a suite every function's file maps to
+falls behind the tests that name the file. The cut never falls between neighbours the order
+cannot tell apart: seven files that each call one definition of the file name none. A chain
+links a test to a touched definition, so chains of one strength are cut by path: a change a
+chain links a test to always names one.
 
 A static graph cannot prove that no test runs a definition: tests reach code through
 fixtures, string dispatch and public entry points the graph holds no edge for. So only a
@@ -113,35 +110,6 @@ def is_test_named(path: str) -> bool:
     """A file whose own name marks it a test (test_x.py, x_test.go, XTest.java,
     gtest_x.cpp), as against a fixture that is a test path only by its directory."""
     return bool(_TEST_FILE_RE.search((path or "").strip().lstrip("./")))
-
-
-# the whole name: `TearDownReleasesConnections` is a test of a teardown, not one
-_TEARDOWN_RE = re.compile(
-    r"~.+|__del__"
-    r"|(async|onetime)?tear_?down(class|module|test|testsuite|testcase|suite|subtest|afterclass)?"
-    r"|teardown_(method|function|class|module|file|suite)|aftertest",
-    re.IGNORECASE,
-)
-# a JavaScript test runner's hooks, as the extractor names them, in a JavaScript or
-# TypeScript file and in their own case: elsewhere `after` is a helper's name
-_JS_TEARDOWN_RE = re.compile(r"after|afterEach|afterAll")
-_JS_EXTS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
-
-
-def is_teardown(qualified_name: str, path: str) -> bool:
-    """Whether a definition tears an object or a test down, by its whole name: a C++
-    destructor (`~Name`), Python's `__del__`, and the teardown hooks of the test frameworks
-    the extractors index, case aside: `teardown` or `tear_down`, prefixed `async` or
-    `oneTime` or not, and suffixed `Class`, `Module`, `Test`, `TestSuite`, `TestCase`,
-    `Suite`, `SubTest` or `AfterClass` or not (unittest, JUnit 3, GoogleTest, testify,
-    shunit2), `teardown_` and `method`, `function`, `class`, `module`, `file` or `suite`
-    (pytest, bats) or testify's `AfterTest`; and, in a JavaScript or TypeScript `path` and
-    in their own case, a test runner's `after`, `afterEach` and `afterAll`. A teardown known
-    by an annotation or a trait alone (JUnit's `@AfterEach`, Rust's `Drop`) has no name to
-    match."""
-    name = re.split(r"::|\.", qualified_name or "")[-1]
-    js = (path or "").lower().endswith(_JS_EXTS)
-    return bool(_TEARDOWN_RE.fullmatch(name) or (js and _JS_TEARDOWN_RE.fullmatch(name)))
 
 
 def _stem(path: str) -> str:
@@ -237,8 +205,8 @@ class GateInputs:
     # definitions the change touches: {symbol_id, qualified_name, path, start_line}
     touched: list[dict[str, Any]]
     # reverse-edge reach: {symbol_id: {qualified_name, path, hop, roots, [via], [call_hop,
-    # call_via], [direct], [callees], [teardown], [caller]}} where roots is the touched
-    # symbol_ids this node reaches (`test_links.Links.impacted`)
+    # call_via], [direct], [callees]}} where roots is the touched symbol_ids this node
+    # reaches (`test_links.Links.impacted`)
     impacted: dict[str, dict[str, Any]]
     # code_test_map rows for the change's source paths
     test_map: list[dict[str, Any]]
@@ -396,7 +364,7 @@ def static_test_files(
     impacted: dict[str, dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """(per test file a call chain reaches the change from: its surest test node, whether
-    that node uses the change itself (`must`: `direct`, at one hop, and no teardown) and
+    that node uses the change itself (`must`: `direct`, at one hop) and
     whether it uses it only through a helper (`helped`, `use_nodes`), the touched symbol ids
     its tests link to and how many of its definitions the walk reaches; the touched symbol
     ids any test links to)."""
@@ -405,7 +373,7 @@ def static_test_files(
     uses = use_nodes(impacted)
 
     def must(s: str, v: dict[str, Any]) -> bool:
-        return s in uses and bool(v.get("direct")) and not v.get("teardown")
+        return s in uses and bool(v.get("direct"))
 
     def helped(s: str, v: dict[str, Any]) -> bool:
         return s in uses and not v.get("direct")
@@ -496,9 +464,6 @@ def _chain(f: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """(the test a call chain names in a `static_test_files` file and how far it is, the
     row's fields)."""
     v, hop = f["node"], int(f["node"].get("hop") or 0)
-    # the definition the parser tier holds the call in, when the compiler tier gave the call
-    # to another definition on its line (`test_links._teardowns`)
-    name = str(v.get("caller") or v.get("qualified_name") or "")
     # a chain of calls names its own end, which a later edge can make surer than the first
     # edge's; a test that uses the change itself reaches no enclosing function
     end = str((v.get("call_via") if "call_hop" in v else v.get("via")) or "")
@@ -506,7 +471,7 @@ def _chain(f: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         end = ""
     via = {"via": end} if end else {}
     return (
-        f"{name} reaches the change in {hop} hop(s)",
+        f"{v.get('qualified_name', '')} reaches the change in {hop} hop(s)",
         {"hop": hop, "callers": int(f["callers"]), **via},
     )
 
@@ -540,9 +505,7 @@ def _test_rows(
     static, linked = static_test_files(inp.impacted)
     chains = {f["path"]: f for f in static}
     must = {str(f["path"]) for f in static if f["must"]}  # their rows are no leads
-    # a lead whose test uses the change through a helper comes before a longer chain or a
-    # teardown the parser tier confirms at one hop; a teardown that reaches the change
-    # through a helper is never confirmed, and ranks with the helper users
+    # a lead whose test uses the change through a helper comes before a longer chain
     helped = {str(f["path"]) for f in static if f["helped"]}
 
     # 2. tests a coverage run measured executing a touched definition. A file a call chain

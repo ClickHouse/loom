@@ -722,8 +722,8 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
   its `hop`, `callers` and `via`.
 - `static_call`: a call chain links one of the file's tests to a touched definition
   (`links_to`), with the `hop` of the file's surest test and how many of its definitions the
-  walk reaches (`callers`). The surest test is one that uses a touched definition itself and
-  is no teardown, then one that uses it through a test helper, then the nearest.
+  walk reaches (`callers`). The surest test is one that uses a touched definition itself,
+  then one that uses it through a test helper, then the nearest.
 - `stem_partner`: the file is named after an edited file: the `named_for` file of a
   Python module, or a test-map row whose name holds the stem of an edited file. It says
   nothing about a touched definition.
@@ -759,22 +759,22 @@ no call chain; it is a `stem_partner` row unless a call chain links the file too
 several files that carry the name, the one that shares more directories with the module
 is the named one. A tie names none, and a package's `__init__.py` has none.
 
-A `static_call` row whose test uses a touched definition only through another definition or
-from a teardown, a `test_map` row and a `file_neighbor` row are leads: a base class that
-every test reaches through its subclasses, a suite that runs every function of a directory,
-or a file many tests call into, links to dozens of test files. `tests` names at most four
-leads, the strongest first, beside every row of another kind, and `tests_unnamed` counts the
-leads left out. The file named after an edited module is never a lead, however the index
-reaches it. A `test_map` row of a file changed with the edited file in merged PRs ranks
-among the `static_call` rows: a lead, after the rows that say `must_run: true`, the leads
-whose test uses the change through a test helper and the one-hop leads, and ahead of a lead
-chain of two or more calls. The cut does not fall between `file_neighbor` rows the order
-cannot tell apart: when the fifth lead is as strong as the fourth, every neighbour of that
-strength is left out, so seven files that each call one definition of the edited file name
-none. `static_call` and `test_map` rows of one strength are cut by path: a change a call
-chain links to tests always names one. `tests_unnamed` is a lower bound: the index reads at
-most 200 test-map rows and 200 neighbour files, and counts no neighbour beside four or more
-other rows. It is 0 when four or fewer rows are leads.
+A `static_call` row whose test uses a touched definition only through another definition, a
+`test_map` row and a `file_neighbor` row are leads: a base class that every test reaches
+through its subclasses, a suite that runs every function of a directory, or a file many
+tests call into, links to dozens of test files. `tests` names at most four leads, the
+strongest first, beside every row of another kind, and `tests_unnamed` counts the leads left
+out. The file named after an edited module is never a lead, however the index reaches it. A
+`test_map` row of a file changed with the edited file in merged PRs ranks among the
+`static_call` rows: a lead, after the rows that say `must_run: true`, the leads whose test
+uses the change through a test helper and the one-hop leads, and ahead of a lead chain of
+two or more calls. The cut does not fall between `file_neighbor` rows the order cannot tell
+apart: when the fifth lead is as strong as the fourth, every neighbour of that strength is
+left out, so seven files that each call one definition of the edited file name none.
+`static_call` and `test_map` rows of one strength are cut by path: a change a call chain
+links to tests always names one. `tests_unnamed` is a lower bound: the index reads at most
+200 test-map rows and 200 neighbour files, and counts no neighbour beside four or more other
+rows. It is 0 when four or fewer rows are leads.
 
 Each row says `must_run`, and `must_run_total` counts the rows that say `true` before
 `limit`. A `changed_test` or `coverage` row, a `static_call` row whose test uses a touched
@@ -786,36 +786,10 @@ drops one. The named file says `true` because the repository keeps the module's 
 not because its name says anything about a touched definition. A `static_call` row whose
 test reaches the change only through another definition says `false`: a test helper, a chain
 of two or more calls, a call of the function a touched nested function is defined in (which
-need not run the nested one), or an override or a subclass, as a test double is. So does one
-whose only use of the change is a teardown, matched by its whole name: a C++ destructor
-(`~Name`), Python's `__del__`, or a teardown hook of a test framework the index reads, case
-aside: `teardown` or `tear_down`, with or without an `async` or `oneTime` prefix and a
-`Class`, `Module`, `Test`, `TestSuite`, `TestCase`, `Suite`, `SubTest` or `AfterClass`
-suffix (unittest, JUnit 3, GoogleTest, testify, shunit2), `teardown_` and `method`,
-`function`, `class`, `module`, `file` or `suite` (pytest, bats) or testify's `AfterTest`;
-and, in their own case, a JavaScript test runner's `after`, `afterEach` or `afterAll`. A
-teardown known by an annotation or a trait alone (JUnit's `@AfterEach`, Rust's `Drop`) has
-no name to match, and its test stays `must_run`. A teardown is cleanup: its use of the
-change is one no test's assertions read (a setup's use builds what the tests check) and
-points at no one test to run first. The other `stem_partner` rows, and the `test_map` and
-`file_neighbor` rows, say `false` too. Those rows may not run the changed code, and a caller
-with a budget can leave them out. A coverage run or a changed test file makes a row `true`
-whatever the call chains say.
-
-The compiler tier gives a C++ call to the nearest definition before its line, so a test
-macro that declares a class, its destructor and its test body on one line, as GoogleTest's
-`TEST` does, has the body's calls given to the destructor. For a test named as a teardown,
-the gate reads where the parser tier holds each of its direct uses of a touched definition
-(a call, a fixture use, a read or a write). The test is a teardown only when a parser-tier
-teardown holds every such use, the innermost test or teardown holding a use deciding (a
-function nested in a teardown or in a parser `test` definition, as a C++ test macro's body
-is, is that one's). A use inside a definition that is no teardown (the test body) is that
-definition's, and the row's `evidence` names it; a use no parser-tier row holds keeps the
-compiler tier's attribution, and the test stays a test. The parser tier can hold the file
-at a later revision than the compiler tier, where an edit moved the lines, so a parser-tier
-definition decides a use only when it starts on the line the test's own row starts on (a
-test macro's line holds its destructor); a use no such definition holds keeps the compiler
-tier's attribution too.
+need not run the nested one), or an override or a subclass, as a test double is. The other
+`stem_partner` rows, and the `test_map` and `file_neighbor` rows, say `false` too. Those
+rows may not run the changed code, and a caller with a budget can leave them out. A coverage
+run or a changed test file makes a row `true` whatever the call chains say.
 
 A review brief names the first five `must_run` tests of this list, one per test, in its
 `tests` section's `run_first` row, and counts the `must_run` and the other test files it
@@ -836,10 +810,6 @@ they look like:
   the hop's row limit, which the `truncated` cause says.
 - A test that another test calls reads as a helper, and its file's `static_call` row says
   `false` unless another of its tests uses the change itself.
-- A teardown that reaches the change only through a helper reads as a test that uses it
-  through one, and its row comes first among the leads: the gate checks a teardown against
-  the parser tier at one hop only, where a test macro's body calls can be given to its
-  destructor.
 
 The touched definitions land in two lists with different meanings:
 
