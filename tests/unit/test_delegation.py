@@ -870,6 +870,8 @@ async def test_a_flat_child_writes_only_inside_its_own_namespaces(world) -> None
     parent = _login(namespaces=("a", "b"), write_namespaces=("a", "b"))
     child = await _child(parent, {"a": None})
     assert child.namespaces == ("a",) and child.write_namespaces == ("a", "b")
+    # A token it mints is held there too: a per-namespace writer on b is refused.
+    assert "b" in await _refused(child, {"b": "writer"}, scoped=True)
     assert await _reaches(child, "a", Role.WRITER)
     assert not await _reaches(child, "b", Role.WRITER)
 
@@ -888,6 +890,13 @@ async def test_a_scoped_child_cannot_write_outside_the_parents_write_claim(world
     assert child.ns_roles == (("a", "writer"), ("b", "viewer")), child.ns_roles
     assert child.write_namespaces == ("a",)
     assert await _reaches(child, "b") and not await _reaches(child, "b", Role.WRITER)
+    # From a sign-in token the child takes the person's grant on b; the write claim it
+    # inherits still refuses it writing there.
+    signed_in = await _child(
+        _login(namespaces=("a", "b"), write_namespaces=("a",)), {"b": "writer"}, scoped=True
+    )
+    assert signed_in.ns_roles == (("b", "writer"),) and signed_in.write_namespaces == ("a",)
+    assert await _reaches(signed_in, "b") and not await _reaches(signed_in, "b", Role.WRITER)
     minted = _login(
         roles=(),
         ns_roles=(("a", "writer"), ("b", "writer")),

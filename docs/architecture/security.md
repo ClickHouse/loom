@@ -517,10 +517,11 @@ admin on every namespace of the source, since each changes what all of them read
 it lists the tables, columns and row counts the source's one credential reads, which an
 admin of any of its namespaces already relies on, and returns no record. They decide a
 restricted namespace of the source by these rules but one: the token need not name the
-namespace, since the registrant's token is minted before the namespace exists. A read
-claim that leaves the namespace out therefore admits, while a write claim (`ns_write`)
-that leaves it out refuses, and a trusted caller acting for a person
-(`X-Loom-On-Behalf-Of`) keeps the naming rule, since it carries its own claims. A
+namespace, since the registrant's token is minted before the namespace exists. So a
+primary token and a delegated `*` claim admit there, while a scoped token's role map and
+a delegated token's namespace list must still hold the namespace (`ceiling_role`), a
+write claim (`ns_write`) that leaves it out refuses, and a trusted caller acting for a
+person (`X-Loom-On-Behalf-Of`) keeps the naming rule, since it carries its own claims. A
 namespace the source registered as restricted counts as one until its directory row is
 written; the row then decides, as it does for every read. The token's own role there
 still caps the grant, so a dashboard session of anyone but a platform admin (a `writer`

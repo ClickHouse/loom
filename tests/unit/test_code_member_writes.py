@@ -202,6 +202,15 @@ def _token(**claims: Any) -> AuthInfo:
             ),
             id="primary-write-claim-leaves-it-out",
         ),
+        pytest.param(
+            _token(
+                namespaces=("*",),
+                roles=(Role.WRITER,),
+                write_namespaces=("team-notes",),
+                creator="bob",
+            ),
+            id="delegated-star-write-claim-leaves-it-out",
+        ),
     ],
 )
 async def test_a_member_writes_only_where_the_tokens_claim_reaches(auth: AuthInfo) -> None:
@@ -224,6 +233,10 @@ async def test_a_member_writes_only_where_the_tokens_claim_reaches(auth: AuthInf
         pytest.param(
             _token(namespaces=("code-clickhouse",), roles=(Role.WRITER,), creator="bob"),
             id="delegated-claim-covers-it",
+        ),
+        pytest.param(
+            _token(namespaces=("*",), roles=(Role.WRITER,), creator="bob"),
+            id="delegated-star",
         ),
         pytest.param(
             _token(
