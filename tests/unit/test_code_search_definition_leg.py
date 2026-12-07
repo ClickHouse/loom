@@ -1331,10 +1331,13 @@ def _cpp(sources: dict[str, str]) -> _Defined:
         for path, text in sources.items()
         for symbol in parse_cpp(path, text.encode()).symbols
     ]
-    return _Defined(
+    repo = _Defined(
         *((path, symbol.qualified_name) for path, symbol in symbols),
         kinds={symbol.qualified_name: symbol.kind for _, symbol in symbols},
     )
+    for row, (_, symbol) in zip(repo.rows, symbols, strict=True):
+        row["name"] = symbol.name
+    return repo
 
 
 def test_a_long_report_places_no_constructor_of_a_class_template() -> None:
@@ -1342,7 +1345,7 @@ def test_a_long_report_places_no_constructor_of_a_class_template() -> None:
     # its owner, and one of a partial specialisation a nested list
     repo = _cpp(
         {
-            "src/Quota.h": "namespace DB {\n"
+            "src/Quota.h": "#include <vector>\nnamespace DB {\n"
             "template <typename T> struct Quota { Quota(); int limit(); };\n"
             "template <typename T> Quota<T>::Quota() {}\n"
             "template <typename T> int Quota<T>::limit() { return 1; }\n"
@@ -1361,7 +1364,7 @@ def test_a_long_report_places_no_constructor_of_a_class_template() -> None:
     # a class nested in a specialisation has the argument list in its own qualified name
     nested = _cpp(
         {
-            "src/Outer.h": "template <> struct Outer<int> {\n"
+            "src/Outer.h": "template <typename T> struct Outer;\ntemplate <> struct Outer<int> {\n"
             "  struct Inner {\n    Inner() {}\n    int get() { return 1; }\n  };\n};\n"
         }
     )
@@ -1375,14 +1378,14 @@ def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> 
     repo = _cpp(
         {
             "src/Quota.h": "namespace DB { class Quota { public: Quota(int); int limit(); }; }\n",
-            "src/Quota.cpp": "using namespace DB;\n"
+            "src/Quota.cpp": '#include "Quota.h"\nusing namespace DB;\n'
             "Quota::Quota(int) {}\nint Quota::limit() { return 1; }\n",
         }
     )
     text = "A `Quota` is wrong in limit()."
     assert _framed_leg(repo, text, long_report=True)[0] == ["Quota::limit"]  # type: ignore[arg-type]
     assert sorted(_framed_leg(repo, text, long_report=False)[0]) == ["DB::Quota", "Quota::Quota"]  # type: ignore[arg-type]
-    # a function named as the class with no owner, or with another owner, keeps its place
+    # a function named as the class keeps its place with no owner or with another one
     others = _Defined(
         ("src/Quota.h", "DB::Quota"),
         ("src/make.cpp", "Quota"),
@@ -1393,7 +1396,7 @@ def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> 
         "Quota",
         "pkg.Quota::Quota",
     ]
-    # an enum in a namespace of its name has the constructor's spelling and is no function
+    # an enum in a namespace of its name is spelled as a constructor and is no function
     enum = _cpp(
         {
             "src/Quota.h": "namespace DB { struct Quota {}; }\nnamespace Quota { enum Quota { Hard }; }\n"
@@ -1403,7 +1406,7 @@ def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> 
 
 
 def test_a_long_report_places_no_java_record_and_no_constructor_of_it() -> None:
-    # the rows the Java parser writes for `record Point(int x, int y)` with a constructor
+    # the rows the Java parser writes for `record Point(int x, int y)` and a constructor
     repo = _Defined(
         ("app/Point.java", "app.Point::Point"),
         ("app/Point.java", "app.Point::Point.Point"),
@@ -1421,8 +1424,8 @@ def test_a_long_report_places_no_java_record_and_no_constructor_of_it() -> None:
 
 def test_a_long_report_places_no_struct_whose_chunk_is_a_function_chunk() -> None:
     class _Schema(_Defined):
-        # the rows of `message Quota`: the symbols of a proto, Thrift or GraphQL file are
-        # cut as function chunks, those of a FlatBuffers or Prisma file as skeletons
+        # the rows of `message Quota`: the symbols of a proto, Thrift or GraphQL file
+        # are cut as function chunks, those of a FlatBuffers or Prisma file as skeletons
         async def definition_chunks(self, org, ns, model, definitions, *, scope):
             rows = await super().definition_chunks(org, ns, model, definitions, scope=scope)
             return [{**row, "kind": "function"} for row in rows]

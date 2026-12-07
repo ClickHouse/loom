@@ -992,11 +992,12 @@ whether or not the prose is searched.
   spelling, a Python function named after its top-level module (`Quota` in `Quota.py`)
   among them, and loses its place where a type of the name is indexed. A function that
   shares its file and its qualified name with a struct, as C allows (`struct stat`,
-  `stat()`), loses its place with the struct. Three C++ constructors keep their place:
-  one written through a namespace alias, one written without an inner namespace only
-  (`DB::Quota::Quota` of `DB::Access::Quota`), and one of a specialisation whose primary
-  template has no body in the index, where the parser names the struct with its
-  argument list (`Hash<int>`) and the word `Hash` finds no type.
+  `stat()`), loses its place with the struct. A C++ constructor written any other way
+  keeps its place, among them one written through a namespace alias, one written
+  without an inner namespace only (`DB::Quota::Quota` of `DB::Access::Quota`), one
+  written from the global namespace (`::DB::Quota::Quota`), and one of a specialisation
+  whose primary template has no body in the index, where the parser names the struct
+  with its argument list (`Hash<int>`) and the word `Hash` finds no type.
 - **Still placed.** Any other function that has the name keeps its place, whether
   another file defines it or the same file does under another qualified name
   (`Factory::Quota`), and so does a symbol of any other kind that has a chunk of its

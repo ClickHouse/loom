@@ -287,8 +287,8 @@ the first 2,000 characters of its search text, secrets redacted, to the
 server, and each adds what comes back to the request; the code pointers'
 search also sends a prompt of more lines or characters with its lines, to
 20,000 characters. Three install options decide which run; a variable of
-the same meaning outranks its option, and a wiring with no
-install option (Codex, a hand-wired client) sets the variable.
+the same meaning outranks its option, and a wiring with no install option
+(Codex, a hand-wired client) sets the variable.
 
 | Option           | Variable              | Default | What it does                                                                                                                                                                                                                                                                                                                                |
 | ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
