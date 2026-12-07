@@ -66,13 +66,14 @@ the access token issued beside it, and the sign-in waits on that read. With
 Okta, whose ID tokens carry no `email_verified`, every sign-in makes it, and so
 does every refresh of a session whose `platform_admin` came from the group. The
 reply completes only what the ID token lacks, and counts only for the ID token's
-subject ([how the claims merge](../architecture/security.md#identity-modes)). A
-provider with no UserInfo endpoint, or one that refuses the read, leaves the ID
-token's claims as they are, and Loom logs why. A UserInfo endpoint that cannot
-be reached, answers 5xx or throttles the read with 429 counts as away: a sign-in
-that needs `email_verified` from it offers to start again, one that needs only
-`groups` signs in without the platform-admin role, and a refresh answers 503 and
-is retried.
+subject (how the claims merge: the OIDC and OAuth paragraph of [identity
+modes](../architecture/security.md#identity-modes)). A provider with no UserInfo
+endpoint, or one that refuses the read, leaves the ID token's claims as they
+are, and Loom logs why. A UserInfo endpoint that cannot be reached, answers 5xx
+or throttles the read with 429 counts as away: a sign-in that needs
+`email_verified` from it offers to start again, one that needs only `groups`
+signs in without the platform-admin role, and a refresh answers 503 and is
+retried.
 
 One group claim can be read: the `groups` entry `LOOM_OIDC_PLATFORM_ADMIN_GROUP`
 names ([platform admins](#platform-admins)). Loom maps no group to a
@@ -903,7 +904,7 @@ still goes to the issuer's `authorization_endpoint`, an endpoint the document
 names on another host is called as it is, a bot trust's keys are always fetched
 from the https address it names, and the document and every ID token must still
 name `LOOM_OIDC_ISSUER` as their issuer. None of these calls follows a redirect.
-A plain `http` base sends the client secret and each person's access token
+A plain `http` base sends the client secret and every person's codes and tokens
 unencrypted: use one only on a network you trust.
 
 ## ClickHouse Keeper

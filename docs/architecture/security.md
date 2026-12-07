@@ -250,13 +250,14 @@ Each op declares `required_role`.
   a handle promotes only an account that existed before it was listed. An OAuth refresh
   re-derives the role and never promotes.
   An OIDC sign-in whose verified ID token, completed from UserInfo where it lacks the claim
-  ([identity modes](#identity-modes)), lists `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its
-  `groups` claim gets the role too (`oidc.in_platform_admin_group`): whoever manages that
-  group at the provider decides who administers the platform. A refresh keeps a role so
-  conferred only while the ID token the provider issues with it verifies and, completed
-  from UserInfo as at sign-in, names the same verified email and still lists the group
-  (`_still_in_admin_group` in `server/auth/oauth.py`); that ID token is checked without a
-  nonce, since it answers Loom's own back-channel token request.
+  (the OIDC and OAuth paragraph of [identity modes](#identity-modes)), lists
+  `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its `groups` claim gets the role too
+  (`oidc.in_platform_admin_group`): whoever manages that group at the provider decides who
+  administers the platform. A refresh keeps a role so conferred only while the ID token the
+  provider issues with it verifies and, completed from UserInfo as at sign-in, names the
+  same verified email and still lists the group (`_still_in_admin_group` in
+  `server/auth/oauth.py`); that ID token is checked without a nonce, since it answers
+  Loom's own back-channel token request.
   While discovery, the provider's keys or its UserInfo endpoint cannot be reached the
   refresh answers 503 and puts its token back, so an outage ends no role; a key the cache
   lacks is fetched at once (`oidc.signing_key`), so a key rotation ends none either.
