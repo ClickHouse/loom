@@ -650,7 +650,8 @@ export type PastList =
   | {
       state: "answered";
       entries: MemoryListEntry[];
-      /** Of the last page read. */
+      /** Of the last page read that was not complete; of the last page read while every
+       *  page was. One incomplete page makes the rows on screen incomplete. */
       coverage: Coverage;
       /** The cursor of the next page; null after the last. */
       nextCursor: string | null;
@@ -663,13 +664,15 @@ export type PastList =
 /**
  * The Memories list at another time: the first page of the namespace's keys in key order,
  * and each next page by its cursor when `loadMore` asks. It is read once and never polled:
- * every page of one list reads the record time of the first.
+ * every page of one list reads the record time of the first. `retry` reads the first page
+ * again at the same times, after a read that failed.
  */
 export function usePastMemoryList(
   identity: Identity,
   time: { knownAsOf: string | null; asOf: string | null },
-): { list: PastList; loadMore: () => void } {
+): { list: PastList; loadMore: () => void; retry: () => void } {
   const [list, setList] = useState<PastList>({ state: "loading" });
+  const [attempt, setAttempt] = useState(0);
   // The parts, not the object: a parent rebuilds the identity on each render.
   const { org, namespace } = identity;
   const { knownAsOf, asOf } = time;
@@ -708,7 +711,7 @@ export function usePastMemoryList(
         if (live()) setList({ state: "failed", message: humanizeError(e, { read: true }) });
       }
     },
-    [org, namespace, knownAsOf, asOf],
+    [org, namespace, knownAsOf, asOf, attempt],
   );
 
   const loadMore = () => {
@@ -728,7 +731,8 @@ export function usePastMemoryList(
             ? {
                 ...was,
                 entries: [...was.entries, ...r.entries],
-                coverage,
+                // A complete page does not make an earlier incomplete one complete.
+                coverage: !was.coverage.complete && coverage.complete ? was.coverage : coverage,
                 nextCursor: r.next_cursor ?? null,
                 more: false,
               }
@@ -738,5 +742,5 @@ export function usePastMemoryList(
       .catch((e: unknown) => settle((was) => ({ ...was, more: false, moreError: humanizeError(e, { read: true }) })));
   };
 
-  return { list, loadMore };
+  return { list, loadMore, retry: () => setAttempt((n) => n + 1) };
 }

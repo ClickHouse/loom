@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useRef } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
@@ -9,11 +9,14 @@ import { PastTimeControl, type PastTime } from "../components/PastTimeControl";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { RowSkeleton } from "../components/Skeleton";
 import { Alert, ListRow, LoadingSkeleton, PageHeader } from "../components/ui";
+import { BusyButton } from "../components/ui/BusyButton";
+import { ListState } from "../components/ui/ListState";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { PageContainer } from "../layout/PageContainer";
 import { displayAgent, formatValue } from "../lib/format";
 import { namesWriter, rowIdOf } from "../lib/memoriesSearch";
 import { useIdentity, useStore } from "../lib/state";
+import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { usePastMemoryList } from "./memoryListReads";
 
 /** What happened to a key after the version listed. A key unchanged since has no badge. */
@@ -41,9 +44,23 @@ function noText(entry: MemoryListEntry): string | null {
 export function MemoriesAtTime({ time, onTime }: { time: PastTime; onTime: (next: PastTime) => void }) {
   const identity = useIdentity();
   const inspect = useStore((s) => s.inspect);
-  const { list, loadMore } = usePastMemoryList(identity, time);
+  const { list, loadMore, retry } = usePastMemoryList(identity, time);
   const reason = useId();
   const answered = list.state === "answered" ? list : null;
+  const timeBox = useRef<HTMLDivElement | null>(null);
+  const listBox = useRef<HTMLDivElement | null>(null);
+  // The last page removes Load more, which held the focus: the first row it added takes
+  // it, and the first time field when no page listed a row.
+  const markShown = useLastPageFocus({
+    loading: answered?.more ?? false,
+    more: Boolean(answered?.nextCursor),
+    rows: () =>
+      [...(listBox.current?.querySelectorAll<HTMLElement>("[data-row-key]") ?? [])].map((el) => [
+        el.dataset.rowKey ?? "",
+        el,
+      ]),
+    fallback: () => timeBox.current?.querySelector("input") ?? null,
+  });
   const open = (e: MemoryListEntry) =>
     inspect(
       e.memory_key,
@@ -59,7 +76,7 @@ export function MemoriesAtTime({ time, onTime }: { time: PastTime; onTime: (next
         </span>
       </PageHeader>
       <MemoryTabs active="memories" />
-      <div className="mb-3">
+      <div className="mb-3" ref={timeBox}>
         <PastTimeControl time={time} onChange={onTime} coverage={answered?.coverage ?? null} />
       </div>
       <ListToolbar
@@ -97,19 +114,26 @@ export function MemoriesAtTime({ time, onTime }: { time: PastTime; onTime: (next
           </div>
         </LoadingSkeleton>
       )}
-      {list.state === "failed" && <Alert role="alert" state="danger" size="small" text={list.message} />}
+      {list.state === "failed" && <ListState kind="error" things="memories" error={list.message} onRetry={retry} />}
       {answered && answered.entries.length === 0 && !answered.nextCursor && (
         <p className="text-sm text-text-muted">Nothing was held under this namespace at that time.</p>
       )}
       {answered && (
-        <div className="space-y-2" data-testid="memories-at-time">
+        <div className="space-y-2" data-testid="memories-at-time" ref={listBox}>
           {answered.entries.map((e) => {
             const since = e.since ? SINCE[e.since] : undefined;
             const why = noText(e);
+            const rowKey = rowIdOf(identity.namespace, e);
             return (
-              <ListRow key={rowIdOf(identity.namespace, e)}>
+              <ListRow key={rowKey}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="empty" htmlType="button" className="list-row-control" onClick={() => open(e)}>
+                  <Button
+                    type="empty"
+                    htmlType="button"
+                    className="list-row-control"
+                    data-row-key={rowKey}
+                    onClick={() => open(e)}
+                  >
                     {e.memory_key}
                   </Button>
                   {since && <Badge size="sm" state={since.state} text={since.text} />}
@@ -133,9 +157,17 @@ export function MemoriesAtTime({ time, onTime }: { time: PastTime; onTime: (next
       )}
       {answered?.nextCursor && (
         <div className="mt-4">
-          <Button type="secondary" htmlType="button" disabled={answered.more} onClick={loadMore}>
-            {answered.more ? "Loading" : "Load more"}
-          </Button>
+          <BusyButton
+            type="secondary"
+            htmlType="button"
+            busy={answered.more}
+            onClick={() => {
+              markShown(answered.entries.map((e) => rowIdOf(identity.namespace, e)));
+              loadMore();
+            }}
+          >
+            Load more
+          </BusyButton>
         </div>
       )}
     </PageContainer>

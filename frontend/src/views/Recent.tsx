@@ -98,7 +98,8 @@ function filterOf({ tags, agent }: SearchQuery): TagAgentFilter {
 /** Memories: the list. What the namespace's usage says, read as a whole (the audit, the
  *  mentor, the inventory), is the assistant's starters: the page's Insights button. */
 export function Recent() {
-  // A time in the address (`?known_as_of=`, `?as_of=`) shows the list as recorded then.
+  // A time in the address (`?known_as_of=`, `?as_of=`) shows the list as recorded then,
+  // whichever control wrote it: Show under a memory's History switches the list behind it.
   // The live list is not mounted beside it, so its 8-second refresh does not run.
   const [time, setTime] = usePastTime();
   if (timeChosen(time)) return <MemoriesAtTime time={time} onTime={setTime} />;

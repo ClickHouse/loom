@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Coverage, MemoryListEntry, MemoryListResponse } from "../api";
+import { usePastTime } from "../components/PastTimeControl";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { Recent } from "./Recent";
@@ -105,6 +106,52 @@ describe("Memories at another time", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
 
+  it("keeps an incomplete page's coverage when a later page is complete", async () => {
+    const pending: Coverage = {
+      ...COVERAGE,
+      complete: false,
+      gaps: [{ kind: "memory", reason: "pending", count: 1 }],
+      summary: "Record time 2030-01-01T09:00:00Z in team: incomplete.",
+    };
+    vi.mocked(listMemories)
+      .mockResolvedValueOnce(page([entry("a/one")], { truncated: true, next_cursor: "c-2", coverage: pending }))
+      .mockResolvedValueOnce(page([entry("b/two")]));
+    at("?known_as_of=2030-01-01T09:00:00Z");
+    render(<Recent />);
+    await screen.findByText("a/one");
+    expect(screen.getByText("incomplete")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText("b/two");
+    // The rows of the first page are still on screen, and so is what they may leave out.
+    expect(screen.getByText("incomplete")).toBeInTheDocument();
+    expect(screen.getByText(pending.summary)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1 gap" })).toBeInTheDocument();
+    expect(screen.queryByText("complete")).not.toBeInTheDocument();
+  });
+
+  it("keeps the focus on Load more through its read, then gives it to the last page's first row", async () => {
+    let land: (r: MemoryListResponse) => void = () => {};
+    vi.mocked(listMemories)
+      .mockResolvedValueOnce(page([entry("a/one")], { truncated: true, next_cursor: "c-2" }))
+      .mockReturnValueOnce(new Promise<MemoryListResponse>((resolve) => (land = resolve)));
+    at("?known_as_of=2030-01-01T09:00:00Z");
+    render(<Recent />);
+    await screen.findByText("a/one");
+    const more = screen.getByRole("button", { name: "Load more" });
+    more.focus();
+    fireEvent.click(more);
+    await waitFor(() => expect(more).toHaveAttribute("aria-busy", "true"));
+    // Busy, not disabled: a disabled button would drop the focus to the page.
+    expect(more).not.toBeDisabled();
+    expect(more).toHaveFocus();
+    fireEvent.click(more);
+    expect(listMemories).toHaveBeenCalledTimes(2);
+    land(page([entry("b/two"), entry("c/three")]));
+    await screen.findByText("c/three");
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "b/two" })).toHaveFocus();
+  });
+
   it("is read once: the 8-second refresh of the live list does not run", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(listMemories).mockResolvedValue(page([entry("a/one")]));
@@ -154,6 +201,50 @@ describe("Memories at another time", () => {
     render(<Recent />);
     expect(await screen.findByRole("alert")).toHaveTextContent(/carries no coverage/);
     expect(screen.queryByText("todays-row")).not.toBeInTheDocument();
+    // The message says to try again: Retry reads the same times once more.
+    expect(listMemories).toHaveBeenCalledTimes(1);
+    vi.mocked(listMemories).mockResolvedValue(page([entry("a/one")]));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("a/one");
+    expect(listMemories).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(listMemories).mock.calls[1]?.[2]).toMatchObject({ knownAsOf: "2030-01-01T09:00:00Z" });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("follows a time another reader of the address writes, as a memory's History does", async () => {
+    // The memory inspector reads the same two fields of the address and writes them
+    // with Show and Today, while the list behind it stays mounted.
+    function History() {
+      const [, setTime] = usePastTime();
+      return (
+        <>
+          <button type="button" onClick={() => setTime({ knownAsOf: "2030-01-01T09:00:00Z", asOf: null })}>
+            history show
+          </button>
+          <button type="button" onClick={() => setTime({ knownAsOf: null, asOf: null })}>
+            history today
+          </button>
+        </>
+      );
+    }
+    vi.mocked(listMemories).mockResolvedValue({ entries: [], truncated: false, total: 0, today: 0 });
+    at("");
+    render(
+      <>
+        <Recent />
+        <History />
+      </>,
+    );
+    await screen.findByRole("button", { name: "Another time" });
+    vi.mocked(listMemories).mockResolvedValue(page([entry("a/one")]));
+    fireEvent.click(screen.getByRole("button", { name: "history show" }));
+    await screen.findByText("a/one");
+    expect(screen.getByText(/Ordered by key/)).toBeInTheDocument();
+    expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({ knownAsOf: "2030-01-01T09:00:00Z" });
+    vi.mocked(listMemories).mockResolvedValue({ entries: [], truncated: false, total: 0, today: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "history today" }));
+    await screen.findByRole("button", { name: "Another time" });
+    expect(screen.queryByText(/Ordered by key/)).not.toBeInTheDocument();
   });
 
   it("Today goes back to the live list, and the live list offers another time", async () => {
