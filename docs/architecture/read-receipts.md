@@ -240,6 +240,7 @@ namespace that holds the item, so one read over several namespaces writes under 
 | `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                           |
 | `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                           |
 | `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's.                                                                                           |
+| `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                   |
 
 The reader comes from the request: `actor` and `token_id` from the token, `agent` as the
 served-reads log names it (`reader` in `server/memory/app/served_reads.py`). A read that
@@ -299,6 +300,32 @@ receipts a run is read by and never whose ([invariants](#invariants)).
 A reader string that UTF-8 cannot hold (a `run_id`, `agent`, `user_id` or `session_id`
 the caller named with a lone surrogate) is stored with `?` in place of the surrogate.
 
+### The consumer
+
+Every caller of a receipted op leaves a receipt, so an item's receipts hold the reads
+that served it to an agent and the looks of a person who opened it in the dashboard.
+`consumer` tells the two apart. It is the request's named consumer
+(`current_named_consumer` in `server/memory/app/recall_credit.py`), read in the request's
+own context before the row is queued:
+
+| Source                                                                     | Who vouches for it                                                                                                                                       |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The token's `consumer` claim (`loom mint-token --consumer`)                | The server: the claim is bound when the token is minted, and a request under that token cannot name another.                                             |
+| `loom-assistant`, on a call through the assistant toolset                  | The server: the transport sets it over what the model sent, unless the token's claim names another consumer.                                             |
+| The request's `consumer` field (stripped, at most 64 characters) otherwise | Nobody: it is the client's own word. The dashboard (`loom-ui`) and the command line's inspection commands (`loom-cli-inspect`) name themselves this way. |
+
+A name keeps its printable characters only. A request that names no consumer stores an
+empty string. The subject class the other
+ledgers fall back to (`user`, `service-account`, `anonymous`) is never stored, so "named
+none" is one value.
+
+The column is a label, not an identity. A client whose token carries no claim can name
+itself an inspecting consumer, and its reads then leave a
+[count of served reads](#reading-the-table); a token minted with a `consumer` claim
+cannot. The column decides no access and no erasure, and it holds a client's name and no
+content. It is stored beside the identity columns and replaces none of them; on the six
+ops above, the named consumer also stands in for an agent the input cannot name.
+
 **Lifetime.** A receipt is a trace, not memory. Rows expire 190 days after `ts`: six
 calendar months are at most 184 days, so every receipt is kept for at least six months.
 Whole monthly parts are dropped, so a row can outlive the 190 days by the rest of its
@@ -348,6 +375,29 @@ only the version branch for it (an empty `sha256` would match every receipt with
 hash). A redacted row keeps its version, so a receipt without a hash stamped after the
 redaction names the row with its text removed. The answer is a lower bound: a read that
 left no receipt is not in it.
+
+How many requests an item was served to, and to how many readers:
+
+```sql
+SELECT uniqExact(request_id) AS requests,
+       uniqExact(lowerUTF8(if(user_id = '-', actor, user_id))) AS readers
+FROM loom.read_receipts
+WHERE org = {org:String} AND namespace = {namespace:String}
+  AND kind = 'memory' AND item_key = {key:String}
+  AND ts >= {since:DateTime}
+  AND consumer NOT IN ('loom-ui', 'loom-assistant', 'loom-cli-inspect')
+```
+
+A count of served reads leaves out the three inspecting consumers: a person who opens an
+item looks at it and is not served it. A row with no consumer counts: its request named
+none, or a build without the column wrote it ([rolling upgrades](#rolling-upgrades)).
+The filter is as reliable as the name it reads ([the consumer](#the-consumer)). The
+server's own counts take both fragments from `server/memory/store/receipt_reads.py`:
+`READER`, who read as one value (the user the read ran as, else the token's subject, in
+lower case), and `SERVED`, which binds the inspecting consumers from their one list
+(`INSPECTOR_CONSUMERS` in `server/observability/consumer.py`). `run.reliance` does not
+filter on the consumer: it lists what was read under a run's label, whichever client
+read.
 
 What a run read:
 
@@ -739,6 +789,16 @@ gate holds the rollout for this: a run opened through an older replica is read b
 own id alone. A build without the published reads of a skill writes no receipt for a
 `skill.get` (rule 93).
 
+An older build writes its receipts without `consumer` (rule 120). The column's default
+fills the row, so it reads as naming no consumer, and a look the older build served
+counts as a served read until the receipt expires or is erased. The older build never
+reads the column, no gate holds the rollout, and a rollback leaves the column in place
+with nothing to undo. A process of this build that writes before the column's migration
+ran keeps its receipts: the insert leaves out a column the table did not have when the
+process first wrote to it, and those rows read as naming no consumer too. The process
+reads the table's columns once, so after the migration it still stores no consumer until
+it restarts or a failed insert makes it read them again.
+
 An older build's `run.reliance` reads the run's own id alone (rule 89). While both
 builds serve, the answer for a run that names a session's run holds the session's reads
 when this build serves the call and lacks them when an older replica does, and a
@@ -782,6 +842,8 @@ and the rows an older build wrote stay as they are.
   per-op item extractors, the sender)
 - `server/memory/domain/read_receipts.py` (`Item`, `Noted`, `revision_of`, `receipts`)
 - `server/memory/store/read_receipts.py`
+- `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
+  every count of served reads shares)
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
 - `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
   `server/tasks/domain/session_runs.py` (`session_run_of`): the run an MCP read is filed

@@ -201,7 +201,13 @@ def test_a_missing_key_file_refuses_the_profile_at_start_up(
         _application(settings)
     _secret_file(credentials / "client-docs", _CLIENT_SECRET.encode() + b"\n")
     routes = {route.path for route in _application(settings).routes}  # type: ignore[attr-defined]
-    assert routes == {"/v1/live", "/v1/check-access", "/v1/enroll"}
+    assert routes == {
+        "/v1/live",
+        "/v1/check-access",
+        "/v1/enroll",
+        "/v1/authorize/start",
+        "/v1/authorize/finish",
+    }
 
 
 def test_a_short_key_or_a_missing_client_secret_refuses_start_up_without_echo(
@@ -369,6 +375,8 @@ def test_a_redirect_address_is_https_or_loopback_http(
         ("scopes", ['quoted"scope']),
         ("scopes", ["back\\slash"]),
         ("scopes", ["s" * 256]),
+        # One character over what a token record's scope holds.
+        ("scopes", [*(str(n) * 255 for n in range(7)), "a" * 128, "b" * 128]),
         ("scopes", "documents.read"),
         ("scopes", None),
         ("client_secret_file", "docs"),
@@ -402,6 +410,10 @@ def test_the_bounds_of_a_block_field_are_accepted(authorized: dict[str, Any]) ->
     )
     parsed = _parse_settings(_raw(authorized)).profiles[0].authorization
     assert parsed is not None and len(parsed.scopes) == 32
+    # Joined by one space, as a token reply names them: 2,048 characters.
+    block["scopes"] = [*(str(n) * 255 for n in range(7)), "a" * 128, "b" * 127]
+    parsed = _parse_settings(_raw(authorized)).profiles[0].authorization
+    assert parsed is not None and len(" ".join(parsed.scopes)) == 2048
     block["scopes"] = []
     parsed = _parse_settings(_raw(authorized)).profiles[0].authorization
     assert parsed is not None and parsed.scopes == ()

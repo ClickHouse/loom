@@ -1,5 +1,5 @@
-"""A KV v2 secret mount over `httpx.MockTransport`: versions, check-and-set, the metadata
-delete, and a switch that fails the next request."""
+"""A KV v2 secret mount over `httpx.MockTransport`: versions, check-and-set over a live
+or a removed version, the metadata delete, and a switch that fails the next request."""
 
 from __future__ import annotations
 
@@ -49,6 +49,8 @@ class ScriptedMount:
     # Answer 200 for a deleted or destroyed version, with its metadata: what a worker
     # whose clock is ahead of the mount's reads under automatic version deletion.
     serves_removed: bool = False
+    # The body of the 404 for a path that holds no version, when it is not the mount's own.
+    not_found: bytes | None = None
     _failure: int | None = None
 
     @property
@@ -98,9 +100,13 @@ class ScriptedMount:
 
     def _read(self, path: str) -> httpx.Response:
         if not self.paths.get(path):
+            if self.not_found is not None:
+                return httpx.Response(404, stream=_Body(self.not_found))
             return _reply(404, {"errors": []})
         metadata = self._metadata(path)
         if self.stored(path) is None and not self.serves_removed:
+            # A removed version answers 404 with its metadata: the number a writer
+            # names to replace it.
             return _reply(404, {"data": {"data": None, "metadata": metadata}})
         data = json.loads(self.paths[path][-1].data)
         return _reply(200, {"data": {"data": data, "metadata": metadata}})

@@ -260,14 +260,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "hosts and reviewers read a correction through the API, the SDKs and the CLI; no "
             "dashboard page calls it until the Review queue shows corrections"
         ),
-        "knowledge.reports.evidence": (
-            "the reporter, an agent or client, adds evidence to its own report when a "
-            "maintainer asks for it"
-        ),
-        "knowledge.reports.update": (
-            "the Reports tab reads a report; a maintainer acts on one through the API, the "
-            "SDKs and the command line"
-        ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),
