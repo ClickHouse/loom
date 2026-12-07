@@ -1227,7 +1227,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_ORPHAN_VECTOR_RECONCILE_ENABLED` | `bool` | `True` |  | Re-emit, with a tombstone, vector rows still live after their loom.memory row was tombstoned or erased, so search stops offering them. Bounded per pass; loom.integrity.orphan_vectors should read 0 between passes. |
 | `LOOM_ORPHAN_VECTOR_RECONCILE_INTERVAL_SECONDS` | `int` | `600` |  | Seconds between orphan vector reconcile passes. |
 | `LOOM_ORPHAN_VECTOR_RECONCILE_MAX_KEYS_PER_PASS` | `int` | `500` |  | Orphaned keys one pass re-emits tombstones for (at least 1). |
-| `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` | `int` | `600` |  | Seconds before an unmatched embedding counts as orphaned, so a write whose two rows land apart is not taken for a deletion. |
+| `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` | `int` | `600` |  | Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves a younger memory with no embedding row alone (not a failed write). |
 
 ### Procedures
 
@@ -1865,8 +1865,8 @@ Embedding and LLM providers.
 | `LOOM_EMBEDDING_WORKER_ENABLED` | `bool` | `True` |  | Recovery worker: retries failed embeds and reconciles orphan scope='shared' rows (the write path embeds inline). |
 | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | `int` | `5` |  | Seconds between recovery worker passes while there is work. |
 | `LOOM_EMBEDDING_WORKER_IDLE_INTERVAL_SECONDS` | `int` | `30` |  | Sleep after an idle embedding recovery pass (nothing to embed); `embedding_worker_interval_seconds` resumes once a pass writes a row. |
-| `LOOM_EMBEDDING_WORKER_ORPHAN_FULL_SCAN_SECONDS` | `int` | `1800` |  | Seconds between orphan reconciliation's full memory × embedding anti-joins; other passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 = full join every pass. |
-| `LOOM_EMBEDDING_WORKER_ORPHAN_RECENT_SECONDS` | `int` | `900` |  | Age window, seconds, of the memories a non-full orphan pass checks. |
+| `LOOM_EMBEDDING_WORKER_ORPHAN_FULL_SCAN_SECONDS` | `int` | `1800` |  | Seconds between orphan reconciliation's full memory × embedding anti-joins; other passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 = full join every pass. The full join alone repairs when that window is at or below `orphan_vector_reconcile_grace_seconds`. |
+| `LOOM_EMBEDDING_WORKER_ORPHAN_RECENT_SECONDS` | `int` | `900` |  | Age window, seconds, of the memories a non-full orphan pass checks. A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window wider, or these passes find nothing and the full scan does the repair. |
 | `LOOM_LLM_RESPONSE_CACHE_TABLE` | `str` | `'loom.llm_response_cache'` |  | The table the LLM response cache reads and writes; an isolated server whose boot migrations are off points this at its own scratch mirror. |
 
 ## RateLimit

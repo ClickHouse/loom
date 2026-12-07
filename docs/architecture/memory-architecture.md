@@ -190,7 +190,9 @@ the call and writes nothing. Writers that store a memory without its vector
 `memory.cross_promote`, a copy rule's run, `namespace.restore`) write a stub in the same
 call: `embedding_dim = 0` and a zero vector. The orphan scan of `embedding_worker`
 queues a memory whose key holds no live embedding row, such as a write that stopped
-before its stub.
+before its stub, once the memory is older than `orphan_vector_reconcile_grace_seconds`:
+a younger one may be a write between its memory insert and its embedding insert, and a
+stub over that writer's vector would be filled without the write's conflict mark.
 Observation rows are `episodic` and
 are never embedded. `embedding_worker` fills a stub at the stub's version plus one, so a
 later real write still wins. A row that keeps failing accrues `embed_attempts` and is

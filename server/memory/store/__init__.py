@@ -218,6 +218,7 @@ from server.memory.store.sweeps import (
     find_expired_candidates,
     find_memories_to_reindex,
     find_memories_without_embedding_rows,
+    in_flight_cutoff,
     memory_mirror_rows_for_keys,
 )
 from server.memory.store.usage import record_usage_event
@@ -286,6 +287,7 @@ __all__ = [
     "find_unentitied_keys",
     "find_unentitied_memories",
     "get_by_id",
+    "in_flight_cutoff",
     "namespaces_of_id",
     "get_by_key",
     "get_canonical_row",

@@ -2918,12 +2918,12 @@
         "embedding_worker_orphan_full_scan_seconds": {
           "default": 1800,
           "type": "integer",
-          "description": "Seconds between orphan reconciliation's full memory × embedding anti-joins; other passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 = full join every pass."
+          "description": "Seconds between orphan reconciliation's full memory × embedding anti-joins; other passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 = full join every pass. The full join alone repairs when that window is at or below `orphan_vector_reconcile_grace_seconds`."
         },
         "embedding_worker_orphan_recent_seconds": {
           "default": 900,
           "type": "integer",
-          "description": "Age window, seconds, of the memories a non-full orphan pass checks."
+          "description": "Age window, seconds, of the memories a non-full orphan pass checks. A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window wider, or these passes find nothing and the full scan does the repair."
         },
         "entity_communities_enabled": {
           "default": false,
@@ -6264,7 +6264,7 @@
         "orphan_vector_reconcile_grace_seconds": {
           "default": 600,
           "type": "integer",
-          "description": "Seconds before an unmatched embedding counts as orphaned, so a write whose two rows land apart is not taken for a deletion."
+          "description": "Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves a younger memory with no embedding row alone (not a failed write)."
         },
         "orphan_vector_reconcile_interval_seconds": {
           "default": 600,

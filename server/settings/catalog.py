@@ -3190,8 +3190,11 @@ class MemorySettings(BaseModel):
     orphan_vector_reconcile_interval_seconds: int = 600
     # Orphaned keys one pass re-emits tombstones for (at least 1).
     orphan_vector_reconcile_max_keys_per_pass: int = Field(default=500, ge=1)
-    # Seconds before an unmatched embedding counts as orphaned, so a write whose
-    # two rows land apart is not taken for a deletion.
+    # Seconds a write's memory row and embedding row may land apart before a repair
+    # takes one without the other for broken. Two workers read it: the orphan vector
+    # reconcile leaves a younger unmatched embedding alone (not a deletion), and the
+    # embedding worker's orphan scan leaves a younger memory with no embedding row
+    # alone (not a failed write).
     orphan_vector_reconcile_grace_seconds: int = 600
 
     # ---- procedures ----
@@ -5650,9 +5653,12 @@ class ProviderSettings(ModelSettings):
     embedding_worker_idle_interval_seconds: int = 30
     # Seconds between orphan reconciliation's full memory × embedding anti-joins; other
     # passes check only memories of the last `embedding_worker_orphan_recent_seconds`.
-    # 0 = full join every pass.
+    # 0 = full join every pass. The full join alone repairs when that window is at or
+    # below `orphan_vector_reconcile_grace_seconds`.
     embedding_worker_orphan_full_scan_seconds: int = 1800
-    # Age window, seconds, of the memories a non-full orphan pass checks.
+    # Age window, seconds, of the memories a non-full orphan pass checks. A memory is an
+    # orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the
+    # window wider, or these passes find nothing and the full scan does the repair.
     embedding_worker_orphan_recent_seconds: int = 900
     # The table the LLM response cache reads and writes; an isolated server whose boot
     # migrations are off points this at its own scratch mirror.
