@@ -9,7 +9,7 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-from server.memory.store.rows import MemoryRow, _hydrate
+from server.memory.store.rows import MemoryRow, _hydrate, next_version
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL, attested_sql
 
 _NOT_TTL_MANAGED = (
@@ -362,6 +362,17 @@ async def find_memories_to_reindex(
     ]
 
 
+def in_flight_cutoff(version: int) -> int:
+    """The newest version a repair scan drawn at `version` judges:
+    `orphan_vector_reconcile_grace_seconds` below it, in the version's nanoseconds. A
+    write stores its memory rows and then their embedding rows, so a younger row may
+    have its other insert in flight: it is neither an orphan nor drift yet."""
+    from server.settings import settings
+
+    grace = max(0, int(settings.orphan_vector_reconcile_grace_seconds))
+    return max(0, int(version) - grace * 1_000_000_000)
+
+
 async def find_memories_without_embedding_rows(
     *,
     batch_size: int,
@@ -379,6 +390,13 @@ async def find_memories_without_embedding_rows(
     without FINAL: a version row of any age names the namespace, and a
     superset there only widens the pruned side.
 
+    Only a head written more than the grace ago is an orphan (`in_flight_cutoff`): a
+    write between its memory insert and its embedding insert reads the same as one that
+    lost the second, and a stub for it would land at the version of the vector the
+    writer is about to store, with a fill above it that carries no conflict mark. The
+    predicate is on the head's version, the writer's clock, in both forms of the scan
+    and in the read of the rows; a rewrite of a key carries `created_at` forward.
+
     Distinct from `find_embedding_stubs`, which returns rows with
     `embedding_dim = 0`: those are queued and the worker drains them. These have no
     row to queue, so nothing would ever pick them up: stored, permanently
@@ -391,7 +409,7 @@ async def find_memories_without_embedding_rows(
     """
     ch = ch or _default_client()
     extra_where = ""
-    params: dict[str, Any] = {"lim": int(batch_size)}
+    params: dict[str, Any] = {"lim": int(batch_size), "cutoff": in_flight_cutoff(next_version())}
     if org_filter is not None:
         extra_where += " AND m.org = {org_filter:String}"
         params["org_filter"] = org_filter
@@ -457,6 +475,9 @@ async def find_memories_without_embedding_rows(
           -- Episodic and profile rows are never embedded (is_embedded()); a
           -- missing embedding row is their normal state, not an orphan.
           AND m.memory_type NOT IN {{unsearchable:Array(String)}}
+          -- Under FINAL this is the head's version: a key whose head is younger
+          -- than the grace is left alone, whatever the age of its older versions.
+          AND m.version <= {{cutoff:UInt64}}
           {extra_where}{window_where}
         ORDER BY m.created_at ASC
         LIMIT {{cand_lim:UInt32}}
@@ -482,6 +503,7 @@ async def find_memories_without_embedding_rows(
     ]
     # The memory row's version rides along as the stub's: a 'high' write that lands
     # after this read fences above it, so the stub (and its fill at + 1) stays hidden.
+    # The cutoff again: a key rewritten since phase 1 has a head in flight.
     return await ch.query_all(
         f"""
         SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version
@@ -491,6 +513,7 @@ async def find_memories_without_embedding_rows(
           AND m.tombstoned_at IS NULL
           AND m.sensitivity != 'high'
           AND length(m.value) > 0
+          AND m.version <= {{cutoff:UInt64}}
           {extra_where}
         ORDER BY m.created_at ASC
         LIMIT {{lim:UInt32}}

@@ -119,11 +119,11 @@ def verified_drift_sql() -> str:
 
 
 async def _heal_verified_drift(
-    ch: _CHClient, result: OrphanReconcileResult, *, version: int, grace: int, limit: int
+    ch: _CHClient, result: OrphanReconcileResult, *, version: int, limit: int
 ) -> None:
     import server.memory.store as memory_repo
 
-    cutoff = max(0, version - grace * 1_000_000_000)
+    cutoff = memory_repo.in_flight_cutoff(version)
     try:
         rows = await ch.query_all(verified_drift_sql(), params={"cutoff": cutoff, "limit": limit})
         items = [
@@ -197,7 +197,7 @@ async def run_pass(ch: _CHClient | None = None) -> OrphanReconcileResult:
             except Exception as e:  # noqa: BLE001 — one namespace's failure never stops the rest
                 result.errors.append(f"entity_vectors {ns}: {e}")
 
-        await _heal_verified_drift(ch, result, version=version, grace=grace, limit=limit)
+        await _heal_verified_drift(ch, result, version=version, limit=limit)
 
         if result.orphans_seen:
             log.info(
