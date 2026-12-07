@@ -393,7 +393,7 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
                 is_service_account=True,
                 creator="ann",
             ),
-            f"principal 'sa:bot' cannot access {ORG}/{CODE_NS} This is a repository namespace: "
+            f"principal 'sa:bot' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
             "the account that created this token can join it from the dashboard's "
             "Repositories page.",
             id="delegated",
@@ -422,3 +422,50 @@ async def test_a_caller_with_no_grant_on_a_repository_is_told_to_join(
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == said
+
+
+@pytest.mark.asyncio
+async def test_an_end_user_refused_on_a_repository_is_not_told_to_join(plane) -> None:
+    """An end user's grant comes from an admin: the join ops are not open to it."""
+    auth = AuthInfo(
+        subject="user:42", org=ORG, namespaces=(), roles=(Role.VIEWER,), is_service_account=False
+    )
+    with pytest.raises(PermissionError) as ei:
+        await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
+    assert str(ei.value) == (
+        f"principal 'user:42' cannot access {ORG}/{CODE_NS} (JWT namespaces + no grant)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_service_account_that_inherits_is_told_its_creator_holds_the_grant(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The role is its creator's, so the refusal names the grant an admin can find."""
+    import server.auth.service_accounts as service_accounts
+
+    async def _viewer(*_a: object) -> Role:
+        return Role.VIEWER
+
+    async def _none(*_a: object) -> None:
+        return None
+
+    async def _ann(*_a: object, **_k: object) -> str:
+        return "ann"
+
+    monkeypatch.setattr(authz, "_lookup_grant", _viewer)
+    monkeypatch.setattr(authz, "grant_role_for", _none)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _ann)
+    auth = AuthInfo(
+        subject="sa:bot",
+        org=ORG,
+        namespaces=("personal",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+    )
+    with pytest.raises(PermissionError) as ei:
+        await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=MEMORY_NS)
+    assert str(ei.value) == (
+        f"principal 'sa:bot' reads through its creator 'ann', who holds VIEWER on {ORG}/{MEMORY_NS}, "
+        "which does not allow WRITER. An admin of the namespace can raise the grant."
+    )

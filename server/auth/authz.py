@@ -422,16 +422,15 @@ async def _check_authorized_claims(
             offer_join=grant_role is None,
         )
     if not covered and grant_role is not None:
-        raise PermissionError(
-            f"principal {auth.subject!r} holds {grant_role.name} on {org}/{namespace}, which "
-            f"does not allow {required_role.name}. An admin of the namespace can raise the grant."
-        )
+        raise await _held_role_refusal(auth, required_role, org, namespace, grant_role)
     if not covered:
+        # An end user's grant comes from an admin: the join ops are not open to it.
         raise _refused(
             f"principal {auth.subject!r} cannot access {org}/{namespace} "
             f"(JWT namespaces + no grant)",
             org,
             namespace,
+            offer_join=not principal_id(auth.subject, USER),
         )
     raise _refused(
         f"role {required_role.name} required; "
@@ -441,6 +440,28 @@ async def _check_authorized_claims(
         org,
         namespace,
         offer_join=grant_role is None,
+    )
+
+
+async def _held_role_refusal(
+    auth: AuthorizationClaims, required_role: Role, org: str, namespace: str, held: Role
+) -> PermissionError:
+    """A caller whose grant is below the role: the grant it holds, named under the account
+    that holds it, which for a service account that inherits is its creator."""
+    holder = auth.subject
+    if auth.is_service_account and await grant_role_for(org, namespace, auth.subject) is None:
+        from server.auth.service_accounts import inheriting_creator
+
+        try:
+            holder = await inheriting_creator(org, auth.subject) or auth.subject
+        except Exception:  # noqa: BLE001 — a read for the wording must not change the refusal
+            holder = auth.subject
+    who = f"principal {auth.subject!r}"
+    if holder != auth.subject:
+        who += f" reads through its creator {holder!r}, who"
+    return PermissionError(
+        f"{who} holds {held.name} on {org}/{namespace}, which does not allow "
+        f"{required_role.name}. An admin of the namespace can raise the grant."
     )
 
 
@@ -568,8 +589,7 @@ async def _check_delegated(
         raise PermissionError(denied)
     if grant is None:
         # The token is admitted through its creator's grant, so the creator is who joins.
-        hint = _CREATOR_JOIN_HINT if _is_code_namespace(org, namespace) else ""
-        raise PermissionError(denied + hint)
+        raise _refused(denied, org, namespace, hint=_CREATOR_JOIN_HINT)
     # Raising the creator's grant is the remedy, not a join.
     raise PermissionError(
         f"the account that created this token holds {grant.name} on {org}/{namespace}, "
@@ -947,7 +967,9 @@ _CREATOR_JOIN_HINT = (
 )
 
 
-def _refused(message: str, org: str, namespace: str, *, offer_join: bool = True) -> PermissionError:
+def _refused(
+    message: str, org: str, namespace: str, *, offer_join: bool = True, hint: str = _JOIN_HINT
+) -> PermissionError:
     """The refusal for a namespace-bound check. On a repository namespace the refusal
     also says how to get in: the join IS the read, so "no access" on a code namespace is
     an invitation the caller could not see. A caller a join would not help (one holding a
@@ -956,7 +978,7 @@ def _refused(message: str, org: str, namespace: str, *, offer_join: bool = True)
     directory read, no CH, so the scoped-resolve path stays CH-free. The error class, and
     so the AUTH_INSUFFICIENT code the transport maps it to, is unchanged."""
     if offer_join and _is_code_namespace(org, namespace):
-        message += _JOIN_HINT
+        message += ("" if message.endswith((".", "?", "!")) else ".") + hint
     return PermissionError(message)
 
 
