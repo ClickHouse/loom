@@ -28362,6 +28362,15 @@ pub struct KnowledgeListOutput {
     pub next_cursor: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeListInputOrder {
+    #[serde(rename = "ingested")]
+    Ingested,
+    #[serde(rename = "recent")]
+    Recent,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeListInput {
@@ -28424,6 +28433,12 @@ pub struct KnowledgeListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub order: Option<KnowledgeListInputOrder>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub limit: Option<Integer>,
     #[serde(
         default,
@@ -28455,6 +28470,7 @@ impl KnowledgeListInput {
             until: None,
             uri_prefix: None,
             include_superseded: None,
+            order: None,
             limit: None,
             cursor: None,
             fields: None,
@@ -28502,6 +28518,10 @@ impl KnowledgeListInput {
     }
     pub fn include_superseded(mut self, include_superseded: bool) -> Self {
         self.include_superseded = Some(include_superseded);
+        self
+    }
+    pub fn order(mut self, order: KnowledgeListInputOrder) -> Self {
+        self.order = Some(order);
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {

@@ -1177,7 +1177,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # ---- Knowledge: bulk + dedup ----
     "knowledge.list": (
         "Enumerate stored documents (source_uri + title), of the namespace or of several "
-        "(`namespaces`) as one list, each row naming its namespace. Use for inventory "
+        "(`namespaces`) as one list, each row naming its namespace, newest first by write "
+        'time, or by the document\'s date with `order: "recent"`. Use for inventory '
         "questions; for semantic recall use loom_search."
     ),
     "knowledge.source.live": (
@@ -2533,7 +2534,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "knowledge.list": (
         "Enumerate the namespace's documents (source_uri and title), or several "
-        "namespaces' (`namespaces`) as one list, for an inventory. For content search "
+        "namespaces' (`namespaces`) as one list, for an inventory, newest first by write "
+        'time, or by the document\'s date with `order: "recent"`. For content search '
         "them with knowledge.search."
     ),
     "knowledge.get": (
