@@ -866,6 +866,9 @@ type CostSummaryOutput = wire.CostSummaryOutput
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow = wire.CostSummaryRow
 
+// Coverage is a model used by Loom operations.
+type Coverage = wire.Coverage
+
 // CuratorBudget is a model used by Loom operations.
 type CuratorBudget = wire.CuratorBudget
 
@@ -1109,6 +1112,9 @@ type FactsTraverseOutput = wire.FactsTraverseOutput
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
+// Gap is a model used by Loom operations.
+type Gap = wire.Gap
+
 // GrantEntry is a model used by Loom operations.
 type GrantEntry = wire.GrantEntry
 
@@ -1276,6 +1282,9 @@ type InventoryScope = wire.InventoryScope
 
 // InventorySection is a model used by Loom operations.
 type InventorySection = wire.InventorySection
+
+// KindCoverage is a model used by Loom operations.
+type KindCoverage = wire.KindCoverage
 
 // KnowledgeAddInput is the request to knowledge.add.
 type KnowledgeAddInput = wire.KnowledgeAddInput
@@ -2822,6 +2831,9 @@ type PolicySetInput = wire.PolicySetInput
 // PolicySetOutput is the response from policy.set.
 type PolicySetOutput = wire.PolicySetOutput
 
+// Precision is a model used by Loom operations.
+type Precision = wire.Precision
+
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
 
@@ -3667,6 +3679,9 @@ type UserNamespaceGrant = wire.UserNamespaceGrant
 
 // UserSummary is a model used by Loom operations.
 type UserSummary = wire.UserSummary
+
+// ValidBasis is a model used by Loom operations.
+type ValidBasis = wire.ValidBasis
 
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput

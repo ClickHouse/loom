@@ -6597,10 +6597,26 @@ export interface MemoryBulkGetInput {
   run_id?: string;
   memory_keys: string[];
   fields?: string[];
+  /** Record time: answer as a read at that instant would have. */
+  known_as_of?: string | null;
+  /** World time: answer what held on that date. */
+  as_of?: string | null;
+  stated_dates_only?: boolean;
 }
 
 export interface MemoryGetOutput {
+  verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
+  recorded_at?: string | null;
+  valid_from?: string | null;
+  valid_basis?: "stated" | "anchor" | "first_write" | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+  status_dated?: boolean | null;
+  redacted_at?: string | null;
+  redaction_reason?: string | null;
+  withheld?: "refused" | null;
   found: boolean;
+  coverage?: Coverage | null;
   unchanged?: boolean;
   memory_id?: string;
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
@@ -6651,6 +6667,49 @@ export interface MemoryGetOutput {
   sensitivity?: string;
 }
 
+export interface Coverage {
+  clock: "record" | "world" | "both";
+  known_as_of: string; // date-time
+  record_defaulted: boolean;
+  as_of: string | null;
+  namespace: string;
+  complete: boolean;
+  kinds: KindCoverage[];
+  gaps: Gap[];
+  todays: string[];
+  precision: Precision;
+  retention_days: number | null;
+  valid_basis?: ValidBasis | null;
+  summary: string;
+}
+
+export interface KindCoverage {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  level: "exact" | "identified" | "today_only" | "none";
+  retained_from?: string | null;
+  reason?: string | null;
+}
+
+export interface Gap {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
+  count?: number | null;
+}
+
+export interface Precision {
+  record_clock?: "server_stamp_ns";
+  tolerance_s?: number;
+  settle_s: number;
+  documents_s?: number;
+  settled: boolean;
+}
+
+export interface ValidBasis {
+  stated?: number;
+  anchor?: number;
+  first_write?: number;
+}
+
 export interface RecallByAgent {
   agent: string;
   count: number;
@@ -6660,6 +6719,7 @@ export interface RecallByAgent {
 export interface MemoryBulkGetOutput {
   results?: Record<string, MemoryGetOutput>;
   missing?: string[];
+  coverage?: Coverage | null;
 }
 
 export interface BulkSetEntry {
@@ -7381,7 +7441,12 @@ export interface MemoryGetInput {
   memory_key: string;
   if_version?: number | null;
   include_recall_breakdown?: boolean;
+  /** Record time: answer as a read at that instant would have. */
+  known_as_of?: string | null;
+  /** World time: answer what held on that date. */
   as_of?: string | null;
+  version?: number | null;
+  stated_dates_only?: boolean;
   fields?: string[];
   follow?: boolean;
 }
@@ -7389,12 +7454,28 @@ export interface MemoryGetInput {
 export interface MemoryGetByIdInput {
   org: string;
   memory_id: string;
+  /** Record time: answer as a read at that instant would have. */
+  known_as_of?: string | null;
+  /** World time: answer what held on that date. */
   as_of?: string | null;
+  stated_dates_only?: boolean;
   omit_high_value?: boolean;
 }
 
 export interface MemoryGetByIdOutput {
+  verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
+  recorded_at?: string | null;
+  valid_from?: string | null;
+  valid_basis?: "stated" | "anchor" | "first_write" | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+  status_dated?: boolean | null;
+  redacted_at?: string | null;
+  redaction_reason?: string | null;
+  withheld?: "refused" | null;
   found: boolean;
+  coverage?: Coverage | null;
+  status?: string | null;
   memory_id?: string;
   namespace?: string;
   agent?: string;
@@ -7521,6 +7602,7 @@ export interface MemoryHistoryRow {
   lock_mode?: string;
   lock_reason?: string;
   lock_until?: string | null;
+  withheld?: "refused" | null;
 }
 
 export interface MemoryHistoryOutput {

@@ -15464,6 +15464,9 @@ class MemoryBulkGetInput(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_keys: Required[list[str]]
     fields: NotRequired[list[str]]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
+    stated_dates_only: NotRequired[bool]
 
 
 class MemoryBulkGetBody(TypedDict, total=False):
@@ -15477,15 +15480,42 @@ class MemoryBulkGetBody(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_keys: Required[list[str]]
     fields: NotRequired[list[str]]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
+    stated_dates_only: NotRequired[bool]
 
 
 class MemoryBulkGetOutput(TypedDict, total=False):
     results: NotRequired[dict[str, "MemoryGetOutput"]]
     missing: NotRequired[list[str]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class MemoryGetOutput(TypedDict, total=False):
+    verdict: NotRequired[
+        Optional[
+            Literal[
+                "value",
+                "no_recorded_assertion",
+                "not_retained",
+                "withdrawn",
+                "ended",
+                "redacted",
+                "pending",
+            ]
+        ]
+    ]
+    recorded_at: NotRequired[Optional[str]]
+    valid_from: NotRequired[Optional[str]]
+    valid_basis: NotRequired[Optional[Literal["stated", "anchor", "first_write"]]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
+    superseded_at: NotRequired[Optional[str]]
+    status_dated: NotRequired[Optional[bool]]
+    redacted_at: NotRequired[Optional[str]]
+    redaction_reason: NotRequired[Optional[str]]
+    withheld: NotRequired[Optional[Literal["refused"]]]
     found: Required[bool]
+    coverage: NotRequired[Optional["Coverage"]]
     unchanged: NotRequired[bool]
     memory_id: NotRequired[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
@@ -15534,6 +15564,96 @@ class MemoryGetOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
+
+
+class Coverage(TypedDict, total=False):
+    "What an answer about the past covers, and what it may leave out."
+
+    clock: Required[Literal["record", "world", "both"]]
+    known_as_of: Required[str]  # date-time as ISO-8601 text
+    record_defaulted: Required[bool]
+    as_of: Required[Optional[str]]
+    namespace: Required[str]
+    complete: Required[bool]
+    kinds: Required[list["KindCoverage"]]
+    gaps: Required[list["Gap"]]
+    todays: Required[list[str]]
+    precision: Required["Precision"]
+    retention_days: Required[Optional[int]]
+    valid_basis: NotRequired[Optional["ValidBasis"]]
+    summary: Required[str]
+
+
+class KindCoverage(TypedDict, total=False):
+    "How well one kind of content is answered for at the instants asked."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    level: Required[Literal["exact", "identified", "today_only", "none"]]
+    retained_from: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
+
+
+class Gap(TypedDict, total=False):
+    "One reason the answer may leave something out."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    reason: Required[
+        Literal[
+            "before_retained_history",
+            "retention_window",
+            "not_recorded",
+            "pending",
+            "cut",
+            "date_not_stated",
+            "below_precision",
+            "todays",
+        ]
+    ]
+    count: NotRequired[Optional[int]]
+
+
+class Precision(TypedDict, total=False):
+    "The precision of the record clock the answer was read on."
+
+    record_clock: NotRequired[Literal["server_stamp_ns"]]
+    tolerance_s: NotRequired[int]
+    settle_s: Required[float]
+    documents_s: NotRequired[int]
+    settled: Required[bool]
+
+
+class ValidBasis(TypedDict, total=False):
+    "How many items took their world start from each source."
+
+    stated: NotRequired[int]
+    anchor: NotRequired[int]
+    first_write: NotRequired[int]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -16592,7 +16712,10 @@ class MemoryGetInput(TypedDict, total=False):
     memory_key: Required[str]
     if_version: NotRequired[Optional[int]]
     include_recall_breakdown: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
+    version: NotRequired[Optional[int]]
+    stated_dates_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     follow: NotRequired[bool]
 
@@ -16607,7 +16730,10 @@ class MemoryGetBody(TypedDict, total=False):
     memory_key: Required[str]
     if_version: NotRequired[Optional[int]]
     include_recall_breakdown: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
+    version: NotRequired[Optional[int]]
+    stated_dates_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     follow: NotRequired[bool]
 
@@ -16615,19 +16741,47 @@ class MemoryGetBody(TypedDict, total=False):
 class MemoryGetByIdInput(TypedDict, total=False):
     org: Required[str]
     memory_id: Required[str]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
+    stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
 
 
 class MemoryGetByIdBody(TypedDict, total=False):
     org: NotRequired[str]
     memory_id: Required[str]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
+    stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
 
 
 class MemoryGetByIdOutput(TypedDict, total=False):
+    verdict: NotRequired[
+        Optional[
+            Literal[
+                "value",
+                "no_recorded_assertion",
+                "not_retained",
+                "withdrawn",
+                "ended",
+                "redacted",
+                "pending",
+            ]
+        ]
+    ]
+    recorded_at: NotRequired[Optional[str]]
+    valid_from: NotRequired[Optional[str]]
+    valid_basis: NotRequired[Optional[Literal["stated", "anchor", "first_write"]]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
+    superseded_at: NotRequired[Optional[str]]
+    status_dated: NotRequired[Optional[bool]]
+    redacted_at: NotRequired[Optional[str]]
+    redaction_reason: NotRequired[Optional[str]]
+    withheld: NotRequired[Optional[Literal["refused"]]]
     found: Required[bool]
+    coverage: NotRequired[Optional["Coverage"]]
+    status: NotRequired[Optional[str]]
     memory_id: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -16792,6 +16946,7 @@ class MemoryHistoryRow(TypedDict, total=False):
     lock_mode: NotRequired[str]
     lock_reason: NotRequired[str]
     lock_until: NotRequired[Optional[str]]
+    withheld: NotRequired[Optional[Literal["refused"]]]
 
 
 class MemoryImportInput(TypedDict, total=False):

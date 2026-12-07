@@ -354,3 +354,70 @@ def test_lean_mcp_preserves_the_exact_guidance_of_each_served_item() -> None:
         }
     )
     assert context["use_guidance"][0]["use_guidance"] == document
+
+
+def _past_answer() -> dict[str, object]:
+    from datetime import UTC, datetime
+
+    from server.core.past_time import Instants, KindCoverage, build_coverage
+    from server.memory.api.models_crud import MemoryGetOutput
+
+    coverage = build_coverage(
+        Instants(clock="record", record_ns=1_900_000_000_000_000_000),
+        namespace="ns",
+        kinds=[KindCoverage(kind="memory", level="exact", retained_from=None)],
+        gaps=[],
+        todays=["access"],
+        retention_days=None,
+        valid_basis=None,
+    )
+    at = datetime(2030, 3, 1, tzinfo=UTC)
+    out = MemoryGetOutput(
+        found=True,
+        value="the text of then",
+        verdict="value",
+        recorded_at=at,
+        superseded_at=at,
+        since="changed",
+        coverage=coverage,
+    )
+    return out.model_dump(mode="json")
+
+
+def test_lean_keeps_coverage_and_item_times() -> None:
+    """The lean result keeps the coverage block whole (its empty `gaps` and null fields
+    say what the answer covers) and the times of the version served."""
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.transport.lean_results import coverage_field, keep_coverage
+
+    full = _past_answer()
+    assert coverage_field(MemoryGetOutput) == "coverage"
+    leaned = keep_coverage(MemoryGetOutput, full, lean_result(full, {}))
+    assert leaned["coverage"] == full["coverage"]
+    assert leaned["coverage"]["gaps"] == [] and "as_of" in leaned["coverage"]
+    for name in ("verdict", "recorded_at", "superseded_at", "since", "value"):
+        assert leaned[name] == full[name], name
+
+
+def test_lean_adds_no_coverage_to_an_answer_without_one() -> None:
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.transport.lean_results import coverage_field, keep_coverage
+
+    today = MemoryGetOutput(found=True, value="v").model_dump(mode="json")
+    assert "coverage" not in keep_coverage(MemoryGetOutput, today, lean_result(today, {}))
+    assert coverage_field(SearchOutput) is None
+
+
+def test_tool_text_starts_with_the_coverage_sentence() -> None:
+    """A reader of the text block alone sees what the answer covers first; an answer
+    with no coverage block is its JSON, as before."""
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.transport.lean_results import tool_text
+
+    full = _past_answer()
+    text = tool_text(MemoryGetOutput, full)
+    summary, _, body = text.partition("\n")
+    assert summary == full["coverage"]["summary"] and summary
+    assert json.loads(body) == full
+    today = {"found": True, "value": "v"}
+    assert tool_text(MemoryGetOutput, today) == json.dumps(today)

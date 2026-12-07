@@ -670,6 +670,11 @@ module ClickHouse
       CODE = "PASSWORD_LOGIN_SSO"
     end
 
+    # `PAST_TIME_UNSUPPORTED`: HTTP 422. 422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or combines one with an argument that only today's state answers.
+    class PastTimeUnsupported < Error
+      CODE = "PAST_TIME_UNSUPPORTED"
+    end
+
     # `PERSONAL_NAMESPACE`: Server code
     class PersonalNamespace < Error
       CODE = "PERSONAL_NAMESPACE"
@@ -1045,7 +1050,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (208 codes); a code not
+    # The Error subclass for each server code (209 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1181,6 +1186,7 @@ module ClickHouse
       "OVERLOADED" => Overloaded,
       "OVERRIDE_NOT_STORED" => OverrideNotStored,
       "PASSWORD_LOGIN_SSO" => PasswordLoginSso,
+      "PAST_TIME_UNSUPPORTED" => PastTimeUnsupported,
       "PERSONAL_NAMESPACE" => PersonalNamespace,
       "PINNED_CONFLICT" => PinnedConflict,
       "POLICY_FORBIDDEN" => PolicyForbidden,
