@@ -96,9 +96,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    `entity_triples`, which N-1 would replay by inserting the triples again. A replay of
    an `entity_triples` failure that inserts them and then fails its repair keeps the
    failure: one mutation records that they landed and moves its `entries` and `results`
-   to keys N-1 does not read, so N-1 refuses it (no entries) and leaves it active. N
-   writes a failure's `abandoned` status because N-1 reads that status as a plain string and
-   lists only `active` ones; the `status="abandoned"` list filter works only on N
+   to keys N-1 does not read, so N-1 refuses it (no entries) and leaves it active. An
+   `entity_edges` failure N records for a revision that kept the row's value names the
+   pairs the row already linked in `edges_linked_pairs`, and N's replay writes none of
+   them. N-1's repair does not read the key: it observes every pair of the list, so each
+   pair the row already linked gains one observation. N writes a failure's `abandoned`
+   status because N-1 reads that status as a plain string and lists only `active` ones;
+   the `status="abandoned"` list filter works only on N
    replicas. The conflict resolver's owed follow is `triples_follow_owed`, not
    `triples_follow_rows`, for the same reason: N-1's follow does not check that the
    loser is still retired. While N-1 leads, its repair re-reads every failure whose
