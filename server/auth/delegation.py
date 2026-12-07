@@ -377,9 +377,10 @@ def ceiling_role(
 ) -> Role | None:
     """The most `token` itself allows on `namespace`, at most admin. A scoped
     token's `ns_roles` entry; a delegated flat token's role where its claim
-    covers the namespace (`write`: its write claim); a primary flat token's
-    role anywhere, since it reads through its subject's grants by design.
-    A write also stays inside a scoped token's `ns_write` claim when it has one."""
+    covers the namespace (`write`: and its write claim, which a child inherits
+    whole from its parent); a primary flat token's role anywhere, since it reads
+    through its subject's grants by design. A write also stays inside a scoped
+    token's `ns_write` claim when it has one."""
     if token.has_ns_roles():
         if write and token.write_namespaces and not token.can_write(org, namespace):
             return None
@@ -388,8 +389,9 @@ def ceiling_role(
     if flat is None:
         return None
     if token.creator:
-        covered = token.can_write(org, namespace) if write else token.can_access(org, namespace)
-        if not covered:
+        if not token.can_access(org, namespace):
+            return None
+        if write and not token.can_write(org, namespace):
             return None
     return min(flat, Role.ADMIN)
 

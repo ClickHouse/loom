@@ -177,6 +177,15 @@ def _token(**claims: Any) -> AuthInfo:
         ),
         pytest.param(
             _token(
+                namespaces=("team-notes",),
+                roles=(Role.WRITER,),
+                write_namespaces=("code-clickhouse", "team-notes"),
+                creator="bob",
+            ),
+            id="delegated-claim-leaves-it-out-its-write-claim-names-it",
+        ),
+        pytest.param(
+            _token(
                 namespaces=("code-clickhouse", "team-notes"),
                 roles=(Role.WRITER,),
                 write_namespaces=("team-notes",),

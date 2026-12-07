@@ -285,8 +285,9 @@ authenticated call, from `gates.authorize` in both transports:
 2. A delegated token (a `creator` claim, minted by `server/auth/delegation.py`) is refused
    when its creator's account is disabled, on an op with no namespace that writes unless the
    creator holds that role somewhere in the org, and on a namespace needs its own claim to reach
-   the role and the creator's live grant to reach it too (`_check_delegated`; restricted
-   namespaces also take the restricted gate). Nothing below applies to it.
+   the role (for a write, its namespaces and the write claim it inherits both) and the
+   creator's live grant to reach it too (`_check_delegated`; restricted namespaces also take
+   the restricted gate). Nothing below applies to it.
 3. A restricted namespace goes to the restricted gate, including its repository read
    exception below.
 4. An authenticated platform administrator using its own unscoped authority reads every
@@ -485,9 +486,9 @@ internal data.
 
 The member-write fallback checks the ordinary read rules without the platform read
 exception, the token's own write ceiling (`delegation.ceiling_role`: a scoped token's
-role map names the repository, a delegated token's claim covers it), and its write
-claim: `ns_write`, on any token that has one, holds the repository. A live viewer grant alone cannot widen a
-token's restricted write scope.
+role map names the repository, a delegated token's claim covers it), and its write claim:
+`ns_write`, on any token that has one, holds the repository. A live viewer grant alone
+cannot widen a token's restricted write scope.
 
 Classification must remain available, `restricted_serve=false` refuses restricted reads
 even for platform administrators, and tenancy and token verification still run first.

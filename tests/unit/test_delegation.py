@@ -864,6 +864,17 @@ async def test_read_scope_and_write_namespaces_are_inherited(world) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_flat_child_writes_only_inside_its_own_namespaces(world) -> None:
+    """A child inherits its parent's write claim whole; its own namespaces still bound
+    where it writes."""
+    parent = _login(namespaces=("a", "b"), write_namespaces=("a", "b"))
+    child = await _child(parent, {"a": None})
+    assert child.namespaces == ("a",) and child.write_namespaces == ("a", "b")
+    assert await _reaches(child, "a", Role.WRITER)
+    assert not await _reaches(child, "b", Role.WRITER)
+
+
+@pytest.mark.asyncio
 async def test_a_scoped_child_cannot_write_outside_the_parents_write_claim(world) -> None:
     """Reads a and b, writes only a: a scoped writer child for b is refused at
     mint, one naming no role on b is minted viewer there, and one that carries

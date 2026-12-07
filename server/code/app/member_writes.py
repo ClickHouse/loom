@@ -9,8 +9,9 @@ not pin / lock / redact, not any `code.*` op, not namespace admin, not any other
 namespace kind, not a read. Admins keep their full rights through the ordinary gate,
 which runs first. A private repository follows the same rule for its own members: the
 member test is a live grant plus the ordinary read gate, which enforces the
-restricted-namespace rules. On every repository the token's own claim must also reach
-it, so a join never takes a token past the claim it was minted with.
+restricted-namespace rules. On every repository a scoped or delegated token's claim,
+and any token's write claim (`ns_write`), must also reach it, so a join never takes a
+token past the claim it was minted with.
 
 `authorize_op` is the transports' gate; `assert_own_row` is the handlers'
 second check, once the row is known.
