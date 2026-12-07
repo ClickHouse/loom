@@ -1016,6 +1016,41 @@ async def _refuse_blacklisted(
     return policy
 
 
+async def _embed_and_check(
+    input: Any,
+    existing: MemoryRow,
+    embedder: Any,
+    serialized_value: str,
+    cfg_task: Any,
+    *,
+    op: str,
+) -> tuple[list[float], list[float], str, Any]:
+    """(the revised value's vector, its key's vector, the key text embedded, the conflict
+    verdict) for a searchable row; empty ones and None for a row with no `embedder`."""
+    if embedder is None:
+        return [], [], "", None
+    # Same embed text as memory.set (topic-keying aside). Recompute the
+    # key embedding too (its vector lives only on the embeddings table)
+    # and mirror the prior ranking signals forward, else FINAL surfaces
+    # zeroed columns. Humanized key form must match memory.set's input or
+    # the same key embeds two different ways.
+    key_text = key_axis_text(existing.memory_key or "")
+    embedding, key_embedding = await _embed_value_and_key(
+        embedder,
+        _build_embed_text(serialized_value, memory_key=existing.memory_key),
+        key_text,
+    )
+    conflict_result = await _update_conflict_check(
+        input,
+        existing,
+        serialized_value=serialized_value,
+        embedding=embedding,
+        cfg_task=cfg_task,
+        op=op,
+    )
+    return embedding, key_embedding, key_text, conflict_result
+
+
 async def _write_revision(
     input: Any,
     existing: MemoryRow,
@@ -1068,30 +1103,9 @@ async def _write_revision(
     # The namespace's write config in one round trip beside the embedding call, as memory.set
     # does — not six reads in a row.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
-    embedding: list[float] = []
-    key_embedding: list[float] = []
-    key_text = ""
-    conflict_result = None
-    if embedder is not None:
-        # Same embed text as memory.set (topic-keying aside). Recompute the
-        # key embedding too (its vector lives only on the embeddings table)
-        # and mirror the prior ranking signals forward, else FINAL surfaces
-        # zeroed columns. Humanized key form must match memory.set's input or
-        # the same key embeds two different ways.
-        key_text = key_axis_text(existing.memory_key or "")
-        embedding, key_embedding = await _embed_value_and_key(
-            embedder,
-            _build_embed_text(serialized_value, memory_key=existing.memory_key),
-            key_text,
-        )
-        conflict_result = await _update_conflict_check(
-            input,
-            existing,
-            serialized_value=serialized_value,
-            embedding=embedding,
-            cfg_task=cfg_task,
-            op=op,
-        )
+    embedding, key_embedding, key_text, conflict_result = await _embed_and_check(
+        input, existing, embedder, serialized_value, cfg_task, op=op
+    )
     duplicate_of_id, status_cols = _status_columns(conflict_result)
     revision_run_id = _revision_run_id(input, existing)
     # value_json only for dict-shaped values (CH JSON rejects primitives).

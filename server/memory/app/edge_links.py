@@ -25,6 +25,7 @@ from server.memory.app.projection_failures import (
     record_projection_failure,
 )
 from server.memory.domain.entity_sentinels import public_entities
+from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, edge_holder_sql
 from server.memory.store import edge_row_links
 from server.memory.store.rows import version_time
@@ -392,6 +393,15 @@ async def drop_undeclared_edges_beside(input: Any, versions: Mapping[str, int], 
     after_write.schedule(drop(), name=f"{op}.drop-undeclared", scope=(input.org, input.namespace))
 
 
+def _entities_on(holder: tuple[str, set[str]] | None) -> set[str]:
+    """The entities, canonical, on a row `edge_holders` read: every one, as a pair whose
+    two names are on the row is one its list makes. Empty for a row that no longer holds
+    the value."""
+    if holder is None:
+        return set()
+    return {c for e in public_entities(holder[1]) if (c := canonical_entity_text(e))}
+
+
 async def drop_redeclared_links(
     scope: Any, memory_id: str, sha: str, version: int, *, ch: Any
 ) -> None:
@@ -404,7 +414,8 @@ async def drop_redeclared_links(
     value's links are its own, and a 'high' row's drop is `drop_undeclared_links`. The
     edges end before their links go, the value read as holding none of those pairs
     (`dropped_versions`), so a failure between the two leaves the links for the next
-    such write to find the edges by."""
+    such write to find the edges by. The row is read again once the edges ended: a pair
+    its entities make by then keeps its link, and its edge opens again."""
     org, namespace = scope.org, scope.namespace
     linked = await edge_row_links.pairs_at(
         ch, org=org, namespace=namespace, memory_id=memory_id, content_sha256=sha
@@ -415,12 +426,12 @@ async def drop_redeclared_links(
     holder = holders.get((memory_id, sha))
     if holder is None or holder[0] == "high":
         return
-    keep = set(set_entities.declared_entities(public_entities(sorted(holder[1]))))
+    keep = _entities_on(holder)
     drop = [pair for pair in linked if not set(pair) <= keep]
     if not drop:
         return
     at = version_time(version)
-    await projections.end_edges(
+    close_ids = await projections.end_edges(
         ch,
         org=org,
         namespace=namespace,
@@ -428,8 +439,20 @@ async def drop_redeclared_links(
         open_only=True,
         dropped_versions=[(memory_id, sha)],
     )
+    # Read again right before the DELETE: a write that declared another list for this
+    # value while the edges ended keeps the links of the pairs it makes. The close read
+    # this value as holding none (`dropped_versions`), so it ended their edges.
+    holders = await graph_holders.edge_holders(org, namespace, [(memory_id, sha)], ch=ch)
+    keep = _entities_on(holders.get((memory_id, sha)))
+    made = [pair for pair in drop if set(pair) <= keep]
+    await projections.reopen_closed_by(
+        ch, org=org, namespace=namespace, close_ids=close_ids, pairs=made
+    )
     await edge_row_links.delete_links(
-        ch, org=org, namespace=namespace, links=[(memory_id, sha, a, b) for a, b in drop]
+        ch,
+        org=org,
+        namespace=namespace,
+        links=[(memory_id, sha, a, b) for a, b in drop if (a, b) not in made],
     )
 
 

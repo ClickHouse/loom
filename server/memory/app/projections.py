@@ -1137,9 +1137,6 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
               WHERE org = {{org:String}} AND namespace = {{ns:String}}
                 AND (memory_id, content_sha256) IN {{skip_versions:Array(Tuple(UUID, String))}}
                 AND sensitivity = 'high')
-          -- Nor do the values whose links to the pairs asked about a drop is deleting.
-          AND (memory_id, toString(content_sha256))
-              NOT IN {{dropped_versions:Array(Tuple(UUID, String))}}
     ),
     keyed AS (
         SELECT memory_key, entity_a, entity_b, max(seen_at) AS seen_at
@@ -1184,6 +1181,11 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND memory_id IN (SELECT memory_id FROM rowed)
               AND {EDGE_HOLDER_SQL})
+          -- The values whose links to the pairs asked about a drop is deleting hold none
+          -- of them. Their links stay in `linked`, so no other row of their key holds a
+          -- pair by its key link.
+          AND (memory_id, toString(content_sha256))
+              NOT IN {{dropped_versions:Array(Tuple(UUID, String))}}
         UNION ALL
         SELECT k.entity_a AS entity_a, k.entity_b AS entity_b
         FROM keyed AS k

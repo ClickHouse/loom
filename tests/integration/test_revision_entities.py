@@ -60,8 +60,10 @@ async def _links(ch: Any, org: str, memory_id: str, sha: str) -> set[tuple[str, 
     )
 
 
-async def _written(ch: Any, org: str, value: str, entities: list[str], **fields: Any) -> str:
-    """A row holding `value` with the declared `entities`, its pair links in."""
+async def _written(
+    ch: Any, org: str, value: str, entities: list[str], user_id: str = "u1", **fields: Any
+) -> str:
+    """A row of `user_id` holding `value` with the declared `entities`, its pair links in."""
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import after_write
     from server.memory.app.write import handle_memory_set
@@ -71,7 +73,7 @@ async def _written(ch: Any, org: str, value: str, entities: list[str], **fields:
             org=org,
             namespace=NS,
             agent="bot",
-            user_id="u1",
+            user_id=user_id,
             session_id="s1",
             memory_key=KEY,
             value=value,
@@ -239,6 +241,80 @@ async def test_redeclaring_fewer_than_two_entities_for_the_same_value_ends_every
     assert await _open_edge_pairs(ch, org) == set()
 
 
+# 25 names: one more than a row pairs. The first sent is the last by spelling.
+_STARS = [
+    "Zenith", "Altair", "Bellatrix", "Capella", "Deneb", "Electra", "Fomalhaut", "Gacrux",
+    "Hadar", "Izar", "Kochab", "Mimosa", "Nunki", "Polaris", "Rigel", "Sirius", "Tarazed",
+    "Unukalhai", "Vega", "Wezen", "Alcor", "Betelgeuse", "Castor", "Diphda", "Acrux",
+]  # fmt: skip
+
+
+async def test_redeclaring_more_entities_than_a_row_pairs_keeps_the_links_it_wrote(ch, org) -> None:
+    """A drop that caps the row's entities by spelling, where the projection caps them as
+    sent, deletes the links of `zenith` that the same revision wrote and ends its edges."""
+    memory_id = await _written(ch, org, "Orion ships with Vega", ["Orion", "Vega"])
+
+    await _revised(org, memory_id, entities=_STARS)
+
+    head = await _head(ch, org, memory_id)
+    assert head["entities"] == [name.lower() for name in _STARS]
+    # The first 24 as sent are paired, up to the most pairs one row links: each is linked.
+    paired = set(head["entities"][:24])
+    links = await _links(ch, org, memory_id, head["sha"])
+    assert {name for pair in links for name in pair} == paired
+    assert await _open_edge_pairs(ch, org) == links
+
+
+async def test_an_unlinked_row_of_the_same_key_holds_no_pair_a_declaration_drops(ch, org) -> None:
+    """A drop that hides the row's links from the key's links lets another user's row of
+    the same key, which links nothing, hold the three edges open by the key link."""
+    await _written(ch, org, "n/a", [], user_id="u2")
+    memory_id = await _written(ch, org, "Orion ships with Vega and Lyra", ["Orion", "Vega", "Lyra"])
+    first = await _head(ch, org, memory_id)
+    assert await _open_edge_pairs(ch, org) == _pairs("orion", "vega", "lyra")
+
+    await _revised(org, memory_id, entities=[])
+
+    assert await _links(ch, org, memory_id, first["sha"]) == set()
+    assert await _open_edge_pairs(ch, org) == set()
+
+
+async def test_a_list_declared_while_a_drop_ends_edges_keeps_its_links_and_edges(
+    ch, org, monkeypatch
+) -> None:
+    """A drop that deletes the links it chose before it ended their edges removes the
+    links of a list declared meanwhile, and leaves that list's edges ended."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+    from server.memory.app import after_write, projections
+    from server.memory.app.update import handle_memory_update_by_id
+
+    memory_id = await _written(ch, org, "Orion ships with Vega and Lyra", ["Orion", "Vega", "Lyra"])
+    end_edges = projections.end_edges
+    later: list[Any] = []
+
+    async def end_after_a_later_write(*args: Any, **kwargs: Any) -> list[str]:
+        # The narrowing drop has read the row: the wider list lands before it ends an edge.
+        if kwargs.get("dropped_versions") and not later:
+            later.append(
+                await handle_memory_update_by_id(
+                    MemoryUpdateByIdInput(
+                        org=org, memory_id=memory_id, entities=["Orion", "Vega", "Lyra"]
+                    )
+                )
+            )
+        return await end_edges(*args, **kwargs)
+
+    monkeypatch.setattr(projections, "end_edges", end_after_a_later_write)
+    await _revised(org, memory_id, entities=["Orion", "Lyra"])
+    await after_write.drain()  # the later write's own drop
+
+    assert [out.updated for out in later] == [True]
+    head = await _head(ch, org, memory_id)
+    assert head["entities"] == ["orion", "vega", "lyra"]
+    assert await _links(ch, org, memory_id, head["sha"]) == _pairs("orion", "vega", "lyra")
+    assert await _open_edge_pairs(ch, org) == _pairs("orion", "vega", "lyra")
+
+
 async def test_a_high_rows_revision_links_the_pairs_of_the_entities_it_declares(ch, org) -> None:
     """A revision that projects nothing for a 'high' row stores `lyra` and links it to
     neither `orion` nor `vega`, where `memory.set` links a 'high' row's declared pairs."""
@@ -314,3 +390,4 @@ async def test_concurrent_revisions_leave_the_links_of_the_heads_entities(ch, or
     head = await _head(ch, org, memory_id)
     assert head["entities"] in (["orion", "vega", "lyra"], ["orion", "lyra"])
     assert await _links(ch, org, memory_id, head["sha"]) == _pairs(*head["entities"])
+    assert await _open_edge_pairs(ch, org) == _pairs(*head["entities"])

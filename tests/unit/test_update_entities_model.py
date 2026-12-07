@@ -113,8 +113,6 @@ def test_a_list_declared_empty_is_stored_with_the_workers_mark() -> None:
     assert stored_entities([], declared=True) == [NONE_SENTINEL]
     assert stored_entities(["orion"], declared=True) == ["orion"]
     assert stored_entities([], declared=False) == []
-    # A row holding only the mark stores no entity: its column is carried, mark included.
-    assert revision_entities(None, [NONE_SENTINEL], "Orion ships with Vega") is None
 
 
 def test_a_row_that_stores_no_entity_or_keeps_its_value_carries_its_column() -> None:
