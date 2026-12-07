@@ -152,12 +152,14 @@ def _reached_by_bare_call(path: str, qualified_name: str) -> bool:
     return not python or qualified_name.count("::") == 1
 
 
-def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
-    """The `(path, qualified name)` definitions among `symbols` that a bare name of a
-    long report does not place: a class, a struct or a record (`_NOUN_KINDS`), and the
-    constructor a language names after it (`Quota::Quota`, `Quota.Quota`), which the
-    same word reaches. The kind is the symbol's: a chunk's `class_skeleton` is also
-    that of a constant or a macro."""
+def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
+    """The chunks, as `(path, scope, kind)`, that a bare name of a long report does not
+    place: the skeleton of a class, a struct or a record (`_NOUN_KINDS`), and the
+    function that is the constructor a language names after it (`Quota::Quota`,
+    `Quota.Quota`), which the same word reaches. Which chunk is a noun's is read from
+    the symbol's kind: a chunk's `class_skeleton` is also that of a constant or a
+    macro. The chunk's kind is in the key for a function that shares its file and its
+    name with a struct, as C allows (`struct stat`, `stat()`): it is no noun."""
     constructors = {
         f"{row['qualified_name']}{sep}{row['name']}"
         for row in symbols
@@ -165,7 +167,11 @@ def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
         for sep in ("::", ".")
     }
     return {
-        (str(row["path"]), str(row["qualified_name"]))
+        (
+            str(row["path"]),
+            str(row["qualified_name"]),
+            "class_skeleton" if row["kind"] in _NOUN_KINDS else "function",
+        )
         for row in symbols
         if row["kind"] in _NOUN_KINDS or str(row["qualified_name"]) in constructors
     }
@@ -316,12 +322,12 @@ async def _name_leg(
     (`Query.clone`), which says which definition is meant, then the first other name
     that has one (a field or a constant has a symbol row and no chunk of its own). One
     bare name, because the order of mention ranks nothing among them and each
-    definition takes a place from the legs' answers. In a `long_report` a class is no
-    definition of a bare name (`_nouns`): the text names it as a noun (`a Dataset with
-    a variable of type ...`), and its skeleton does not say where the fault is. The
-    name's other definitions were counted with it and stay. A name of `pasted_calls`
-    is read as `named_definitions` reads one. Two keyed reads; `scope` filters the
-    chunks after the names are counted."""
+    definition takes a place from the legs' answers. In a `long_report` the chunk of a
+    class is no definition of a bare name (`_nouns`): the text names it as a noun (`a
+    Dataset with a variable of type ...`), and its skeleton does not say where the
+    fault is. The name's other definitions were counted with it and stay. A name of
+    `pasted_calls` is read as `named_definitions` reads one. Two keyed reads; `scope`
+    filters the chunks after the names are counted."""
     if not names:
         return []
     symbols = await repo.symbols_named(
@@ -343,13 +349,16 @@ async def _name_leg(
 
     owned = wanted([name for name in names if len(name) > 1])
     bare = wanted([name for name in names if len(name) == 1])
-    if long_report:
-        nouns = _nouns(symbols)
-        bare = [[d for d in name if d not in nouns] for name in bare]
     found = await repo.definition_chunks(
         org, ns, model, [d for name in owned + bare for d in name], scope=scope
     )
     chunk = {(str(r["path"]), str(r["scope"])): r for r in found}
+    if long_report:
+        nouns = _nouns(symbols)
+        bare = [
+            [d for d in name if d in chunk and (*d, str(chunk[d]["kind"])) not in nouns]
+            for name in bare
+        ]
 
     def hits(wanted_names: list[list[tuple[str, str]]]) -> list[list[dict[str, Any]]]:
         return [[chunk[d] for d in name if d in chunk] for name in wanted_names]

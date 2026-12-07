@@ -974,12 +974,15 @@ struct or a Java record the text writes without an owner, in its prose or in a p
 call, takes no definition place, and neither does the constructor a language names
 after it (`Quota::Quota`). This holds under every kind prior, `flat` included, and
 whether or not the prose is searched. A class spelled with an owner (its module, an
-outer class, a namespace) is placed, and so are a function another file defines under
-the same name, a constant, a macro, an interface, an enum and a type alias. A request
-written in prose alone keeps the class it names at any length, and so do a shorter
-request and a text sent as the query alone. The pasted block is all that tells a
-report from a task: a task prompt past the cap that pastes one loses the place of a
-class it names alone, and the ranked legs can still return that chunk.
+outer class, a namespace) is placed, and so are a constant, a macro, an interface, an
+enum and a type alias. A function that has the class's name is placed as for any other
+text: one that another file defines, and in C one that shares its file with a struct
+of its name when it comes first there (the lookup reads one chunk of a file and a
+name, the first). A request written in prose alone keeps the class it names at any
+length, and so do a shorter request and a text sent as the query alone. The pasted
+block is all that tells a report from a task: a task prompt past the cap that pastes
+one loses the place of a class it names alone, and the ranked legs can still return
+that chunk.
 
 Under the `functions_first` kind prior (`LOOM_CODE_SEARCH_KIND_PRIOR`, or `kind_prior`
 on a request) a question that long is ranked functions first: the fix of a report most
