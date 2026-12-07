@@ -120,7 +120,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    position in N, after the org hash in its second string. N-1 reads that string whole
    as the queue's position, where it sorts as the hash does, so its page is the same; it
    writes the cursor back without the scan's position, and N's scan starts over
-   (rule 81). The re-extraction's progress record (the `extractor_stamp` row's detail in
+   (rule 81). The `adoption_telemetry` resume cursor appends the last processed snapshot
+   timestamp after the report window. The suffix preserves N-1's report window comparison.
+   If N-1 advances the report cursor, N can send a snapshot on its next pass.
+   The re-extraction's progress record (the `extractor_stamp` row's detail in
    `code_index_state`) names in N the last path healed (`through`) and the language families
    healed (`languages`). N writes both at once, an exception to this rule that is safe
    because N-1 ignores `through` and reads `languages` as the families it would compute
@@ -2039,7 +2042,30 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and a rollback leaves nothing behind. `tests/unit/test_knowledge_reports.py` checks
      N's side; the mixed-version gate does not check this rule.
 
-119. **Corrections** (`loom.corrections`, migration `147_corrections.sql`): N-1 has no
+119. **Reads of memory at another time** (`known_as_of`, `as_of`, `version` and
+     `stated_dates_only` on `memory.get`, `memory.get_by_id` and `memory.bulk_get`; no
+     migration, and one setting only N reads, `past_time_retained_from`): N answers such a request from `loom.memory_versions`,
+     which both builds fill, and stores nothing, so nothing a replica keeps differs
+     between the builds. N-1 does not know `known_as_of`, `version` or
+     `stated_dates_only`: it serves today's row and names the field in `ignored_args`.
+     It applies `as_of` on `memory.get` and `memory.get_by_id` as a date filter on
+     today's row and ignores it on `memory.bulk_get`. So while N-1 replicas serve, an
+     answer to a request with a time field may be today's: an answer for another time
+     always carries `coverage`, and every SDK raises on one without it
+     (`PastTimeNotAnswered`, retryable), so a caller sends the request again and never
+     reads today's row as the answer for the time asked. N refuses a time field on an op that
+     has none (`PAST_TIME_UNSUPPORTED`), where N-1 serves the call and names the field
+     in `ignored_args`. N's `memory.history` lists a revision, a delete aside, only
+     where N's read of that version serves it or answers with its marker
+     ([what a past-time read never returns](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns)),
+     and omits a text that matches a deletion; N-1 lists what N leaves out, so the two
+     builds can answer one key differently until every replica runs N. After a rollback N-1
+     answers as before; no row needs repair.
+     `tests/integration/test_past_time_get.py::test_two_servers_same_answer` checks
+     that two replicas of N answer alike; `past_time_get_across` in the mixed-version
+     gate checks what each build answers to a request with `known_as_of`.
+
+120. **Corrections** (`loom.corrections`, migration `147_corrections.sql`): N-1 has no
      op, no reader and no erasure step for the table. So while any live replica, in every
      deployment sharing the database, has a schema version below 147, or no heartbeat has
      been read, `knowledge.corrections.open` answers 503, as knowledge reports do under

@@ -1604,6 +1604,11 @@ fn memory_bulk_get() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.bulk_get:missing"
     );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.bulk_get:coverage"
+    );
 }
 #[test]
 fn memory_extraction_status() {
@@ -1927,6 +1932,66 @@ fn memory_get_by_id() {
         serde_json::from_str("{\"found\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["verdict"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:verdict"
+    );
+    assert_eq!(
+        encoded["recorded_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:recorded_at"
+    );
+    assert_eq!(
+        encoded["valid_from"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:valid_from"
+    );
+    assert_eq!(
+        encoded["valid_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:valid_basis"
+    );
+    assert_eq!(
+        encoded["since"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:since"
+    );
+    assert_eq!(
+        encoded["superseded_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:superseded_at"
+    );
+    assert_eq!(
+        encoded["status_dated"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:status_dated"
+    );
+    assert_eq!(
+        encoded["redacted_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:redacted_at"
+    );
+    assert_eq!(
+        encoded["redaction_reason"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:redaction_reason"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:withheld"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:coverage"
+    );
+    assert_eq!(
+        encoded["status"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:status"
+    );
     assert_eq!(
         encoded["memory_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),

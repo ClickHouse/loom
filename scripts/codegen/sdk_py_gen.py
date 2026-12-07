@@ -34,6 +34,7 @@ from scripts.codegen.common import (  # noqa: E402
     generator_main,
     ident,
     pascal,
+    past_time_ops,
     ruff_format,
 )
 
@@ -242,6 +243,7 @@ def build() -> str:
         "__all__ = [",
         '    "OPS",',
         '    "OP_NAMES",',
+        '    "PAST_TIME_OPS",',
         '    "OpName",',
         '    "OpSpec",',
         '    "spec",',
@@ -285,6 +287,18 @@ def build() -> str:
             f"{json.dumps(f.maturity)}, {f.budget_p99_ms}, {f.audit}, {f.read_only}),"
         )
     out += [
+        "}",
+        "",
+        "",
+        "# Each op whose answer carries the coverage block: the request fields that ask it",
+        "# for another time, and the answer field that holds the block. A request that",
+        "# sent one of the fields and got no block was not answered for that time.",
+        "PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {",
+        *[
+            f"    {json.dumps(name)}: (({', '.join(json.dumps(f) for f in fields)},), "
+            f"{json.dumps(block)}),"
+            for name, (fields, block) in past_time_ops().items()
+        ],
         "}",
         "",
         "",

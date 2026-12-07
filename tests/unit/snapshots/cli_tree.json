@@ -20227,6 +20227,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "history": {
+     "prog": "loom history",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -20304,7 +20328,8 @@
     "curator": "loom curator",
     "skill": "loom skill",
     "copy-rule": "loom copy-rule",
-    "proposals": "loom proposals"
+    "proposals": "loom proposals",
+    "history": "loom history"
    },
    "choices_help": [
     {
@@ -20681,6 +20706,11 @@
      "dest": "proposals",
      "help": "List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`).",
      "metavar": "proposals"
+    },
+    {
+     "dest": "history",
+     "help": "Read what a memory key held at another time, with what the answer covers (`loom history --help`).",
+     "metavar": "history"
     }
    ]
   }

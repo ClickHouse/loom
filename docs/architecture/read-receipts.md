@@ -130,7 +130,9 @@ moves the row and its search document to different versions, and the version his
 
 The hash is left empty, and the version still recorded, for:
 
-- a high-sensitivity row: the hash of a short secret names it as well as the value does;
+- a high-sensitivity row, and a version that a read at another time serves of a key
+  labelled high-sensitivity in any version: the hash of a short secret names it as well
+  as the value does;
 - a redacted row: its stored hash is the removed text's;
 - a search hit ranked by a leg that reads no hash (the main fact leg and the
   `anchor_first` and `recent_first` tiers read it; the other legs record the version

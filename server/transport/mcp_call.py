@@ -8,7 +8,6 @@ the handler. The outcome (telemetry, the result, a failure) is
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 import uuid
@@ -63,7 +62,12 @@ from server.transport.arg_check import (
 )
 from server.transport.arg_feedback import feedback, refused_result, tool_error
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
-from server.transport.lean_results import lean_result, search_reply_is_places
+from server.transport.lean_results import (
+    keep_coverage,
+    lean_result,
+    search_reply_is_places,
+    tool_text,
+)
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     INVALID_PARAMS,
@@ -887,14 +891,16 @@ async def _idempotency_gate(
             replay.body_hash,
         )
     if replay.hit is not None:
-        cached = lean_result(replay.hit.body, arguments)
+        cached = keep_coverage(
+            op.output_model, replay.hit.body, lean_result(replay.hit.body, arguments)
+        )
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
         _emit_mcp_event(
             op.name, arguments, elapsed_ms, success=True, error_code="", request_id=request_id
         )
         result = {
-            "content": [{"type": "text", "text": json.dumps(cached, default=str)}],
+            "content": [{"type": "text", "text": tool_text(op.output_model, cached)}],
             "isError": False,
             "structuredContent": cached if isinstance(cached, dict) else {"result": cached},
             "_meta": {"idempotentReplay": True},

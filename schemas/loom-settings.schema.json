@@ -6374,6 +6374,11 @@
           "type": "integer",
           "description": "Seconds a password set-up link stays valid, at most a week (it sets a password once)."
         },
+        "past_time_retained_from": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether an answer for another time reports where the namespace's retained history starts (`coverage.kinds[].retained_from`). On, each such read computes the oldest version of the namespace, which reads the namespace's whole version range; off, the read only checks that the history reaches the time asked."
+        },
         "pg_admission_deadline_ms": {
           "default": 3000,
           "minimum": 100,
