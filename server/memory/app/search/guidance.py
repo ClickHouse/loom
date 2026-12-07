@@ -13,10 +13,10 @@ from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app.code_link_reads import guidance_code_states
+from server.memory.app.code_link_reads import guidance_code_states, unlinked
 from server.memory.app.search.pg_validation import doc_key, doc_version
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain.code_change import worst
+from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
@@ -365,5 +365,7 @@ async def attach_search_guidance(
                 # the commit the first page cached may not be the one that state rests on now
                 hit.code_changed_since = ""
                 hit.code_moved = []
+                if unlinked(hit):  # no link state, which the rewrite left blank
+                    hit.code_state = UNLINKED
         kept.append(hit)
     return kept

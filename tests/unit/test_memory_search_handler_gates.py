@@ -1405,6 +1405,71 @@ async def test_a_parked_page_keeps_the_rankings_notes_not_the_served_blocks(
     assert "memory.search: tags_unread (TimeoutError)" in degradations.current()
 
 
+def _park_with_head_reads(
+    search_env: Any, monkeypatch: pytest.MonkeyPatch, failing_read: int
+) -> dict[str, Any]:
+    """Three versioned hits of one writer, a page store that keeps what was parked, and
+    head reads of which the `failing_read`-th fails: the first is the served page's, the
+    second the parked tail's."""
+    import json
+
+    from server.memory.app import search_pages
+    from server.memory.app.search import guidance
+
+    parked: dict[str, Any] = {}
+    reads: list[int] = []
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        reads.append(len(keys))
+        if len(reads) == failing_read:
+            raise ConnectionError("x")
+        return {key: {"version": 42, "status": "active"} for key in keys}
+
+    async def store_page(ch: Any, **kw: Any) -> str:
+        parked.update(json.loads(kw["content"]))
+        return "page/abc"
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(search_pages, "store_page", store_page)
+    search_env.hits = [
+        replace(_svc_hit(k, sim=s), identity=("a", "-", "-"), version=42)
+        for k, s in (("a", 0.9), ("b", 0.8), ("c", 0.7))
+    ]
+    return parked
+
+
+async def test_a_parked_page_leaves_out_the_served_pages_guidance_notes(
+    search_env, monkeypatch
+) -> None:
+    """Guidance is read for each page when it is served: a head read that failed for the
+    first page is named there and not parked, so a later page names only its own."""
+    from server.observability import degradations
+
+    parked = _park_with_head_reads(search_env, monkeypatch, failing_read=1)
+    degradations.begin()
+    out = await _run(search_env, top_k=1, paging=True)
+    assert out.next_page and parked["hits"]
+    assert "degraded" not in parked
+    assert "memory.search: guidance_heads_unread (ConnectionError)" in degradations.current()
+
+
+async def test_a_failed_head_read_for_the_parked_tail_is_named_by_its_pages(
+    search_env, monkeypatch
+) -> None:
+    """The tail is parked without the head each hit was served on, so a later page may
+    drop a hit or serve it with less guidance: the note is parked with the tail, and
+    the first page, which the read does not change, does not name it."""
+    from server.observability import degradations
+
+    parked = _park_with_head_reads(search_env, monkeypatch, failing_read=2)
+    degradations.begin()
+    out = await _run(search_env, top_k=1, paging=True)
+    assert out.next_page and parked["hits"]
+    note = "memory.search: guidance_heads_unread (ConnectionError)"
+    assert parked["degraded"] == [note]
+    assert note not in degradations.current() and note not in out.degraded
+
+
 async def test_a_parked_page_keeps_the_term_legs_note(search_env, monkeypatch) -> None:
     """The term leg joins the pool before its tail is parked: when its read fails, the
     definitions it would have placed are missing from every page, so the note is parked

@@ -1831,7 +1831,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      read the table. Guidance on a link that is neither checked at the checked head nor
      covered is unknown until the next pass covers it, whether or not a previous-build
      replica is still running. A page parked by the previous build answers
-     `page_expired` on this one.
+     `page_expired` on this one, and a page this build parks is served by the previous
+     build without use guidance. An erasure the previous build runs does not rewrite
+     the `seen/<org>/<code namespace>` cursor of the pass that covers its links, so the
+     cursor can name an erased memory's id until that pass writes its next page or
+     clears the cursor at its end.
 
 ## What checks them
 

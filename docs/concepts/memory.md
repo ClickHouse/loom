@@ -665,7 +665,8 @@ definition, under any of the link's last 16 names, with the text the memory was 
 against: a release branch that still has the old text reads `fresh` after trunk changed
 it, and one that has code trunk removed still gets its lesson. Where the branch's files
 cannot be read (a host with `LOOM_GIT_HISTORY=none` has no git mirror), a lesson carries
-trunk's last state.
+trunk's last state, and its `use_guidance` is decided with the code state unknown, so it
+never reads `follow_if_applicable`.
 
 The links are read where the code is:
 

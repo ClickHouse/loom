@@ -1105,9 +1105,10 @@ def test_a_lesson_keeps_the_links_the_code_moved_to() -> None:
     assert kept["code_moved"] == moved
 
 
-def _keys_written_on_a_lesson(module: Any) -> set[str]:
-    """The keys `module` writes on a `lesson`: those of the literal it starts from, those
-    it sets by subscript and those of a literal it merges in."""
+def _keys_written_on_a_lesson(source: str) -> set[str]:
+    """The keys `source` writes on a `lesson`: those of the literal it starts from, those
+    it sets by subscript and those of a literal it merges in (`lesson | {...}`,
+    `lesson |= {...}`, `lesson.update({...})` and its keywords)."""
 
     def named(node: ast.AST) -> bool:
         return isinstance(node, ast.Name) and node.id == "lesson"
@@ -1117,7 +1118,7 @@ def _keys_written_on_a_lesson(module: Any) -> set[str]:
         return {str(k.value) for k in keys if isinstance(k, ast.Constant)}
 
     written: set[str] = set()
-    for node in ast.walk(ast.parse(Path(module.__file__).read_text())):
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                 if named(target):
@@ -1126,7 +1127,32 @@ def _keys_written_on_a_lesson(module: Any) -> set[str]:
                     written.add(str(ast.literal_eval(target.slice)))
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr) and named(node.left):
             written |= literal(node.right)
+        elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.BitOr):
+            if named(node.target):
+                written |= literal(node.value)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "update"
+            and named(node.func.value)
+        ):
+            for arg in node.args:
+                written |= literal(arg)
+            written |= {str(kw.arg) for kw in node.keywords if kw.arg}
     return written
+
+
+def test_the_lesson_key_scan_reads_every_way_a_key_is_added() -> None:
+    source = """
+lesson: dict[str, object] = {"a": 1}
+lesson["b"] = 2
+merged = lesson | {"c": 3}
+lesson |= {"d": 4}
+lesson.update({"e": 5})
+lesson.update(f=6)
+other = {"not_a_lesson": 7}
+"""
+    assert _keys_written_on_a_lesson(source) == {"a", "b", "c", "d", "e", "f"}
 
 
 @pytest.mark.parametrize(
@@ -1143,7 +1169,7 @@ def test_every_key_written_on_a_lesson_is_declared_on_the_wire(
     not declare: a key a lesson writer adds is declared there, or it never reaches a caller."""
     from server.code.domain.lesson import CodeLesson
 
-    written = _keys_written_on_a_lesson(module)
+    written = _keys_written_on_a_lesson(Path(module.__file__).read_text())
     assert known <= written, "the scan no longer reads this module's lesson"
     assert written <= set(CodeLesson.__annotations__)
 

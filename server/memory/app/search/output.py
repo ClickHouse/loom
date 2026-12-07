@@ -522,9 +522,13 @@ async def _finish_search_output(
             from server.memory.app import search_pages as _pages
             from server.settings import settings as _pg_settings
 
-            tail = await attach_search_guidance(
-                input, ctx.page_tail, replay=input.as_of is not None, snapshot_only=True
-            )
+            # A head read that fails here changes nothing on this page: the tail is parked
+            # without the head each hit was served on, so its pages name the note.
+            with _degradations.scoped():
+                tail = await attach_search_guidance(
+                    input, ctx.page_tail, replay=input.as_of is not None, snapshot_only=True
+                )
+                tail_degraded = _degradations.current()
             _content = _pages.encode_page(
                 query=input.query,
                 top_k=int(input.top_k),
@@ -534,7 +538,7 @@ async def _finish_search_output(
                 namespaces_searched=_output.namespaces_searched,
                 namespaces_skipped=_output.namespaces_skipped,
                 replay=input.as_of is not None,
-                degraded=ctx.pool_degraded,
+                degraded=[*ctx.pool_degraded, *tail_degraded],
             )
             _blob_key = await _pages.store_page(
                 get_client(),

@@ -21,7 +21,11 @@ Handle format: `page/<sha256 prefix>@<offset>`. The blob's JSON is
 where `hits` is the tail in rank order, each a `_MemorySearchHit` dump, and
 the namespace lists are the first call's, so every page says what it covers.
 A hit is stored without its `unlinked` label, which is not a link state: the
-page that serves it labels it again (`unparked`).
+page that serves it labels it again (`unparked`, and `attach_search_guidance`
+after its own code read). A later page shows a fact hit's link state only when
+that read found one: a parked state it cannot confirm for this caller is left
+out, with `code_changed_since` and `code_moved`, and the hit's guidance reads
+the code state `unknown`.
 """
 
 from __future__ import annotations
@@ -144,7 +148,8 @@ def encode_page(
     degraded: Sequence[str] = (),
 ) -> str:
     """`replay`: the search was an `as_of` replay, whose pages the Postgres authority does
-    not check (`pg_validation`). `degraded`: the ranking's notes, which each page names."""
+    not check (`pg_validation`). `degraded`: the notes of the ranking and of the read that
+    recorded the tail's heads, which each page names."""
     hits = [_parked(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,

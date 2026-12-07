@@ -471,6 +471,19 @@ def _startup_listing(input: ContextPackInput, namespace: str) -> tuple[Any, dict
     return ident, shape
 
 
+async def _listed_guidance(org: str, rows: list[Any]) -> list[UseGuidance]:
+    """The use guidance of each listed row, built on the revision the listing read."""
+    return await recall_guidance_for_rows(
+        org,
+        [
+            dict(row.model_dump(), content_sha256=row_content_sha256(row))
+            if hasattr(row, "model_dump")
+            else {}
+            for row in rows
+        ],
+    )
+
+
 async def _pack_startup_recall(st: _PackState) -> None:
     """Zero-query startup recall: at session start an agent wants cheap
     pins + recency, not a paid semantic search. Pull pinned memories first,
@@ -512,14 +525,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
     for h in hits:
         note_row(h.row)  # the revision this recall read
 
-    rows = [h.row for h in hits]
-    guidance_rows = [
-        dict(row.model_dump(), content_sha256=row_content_sha256(row))
-        if hasattr(row, "model_dump")
-        else {}
-        for row in rows
-    ]
-    guidance = await recall_guidance_for_rows(input.org, guidance_rows)
+    guidance = await _listed_guidance(input.org, [h.row for h in hits])
     evidence = [
         EvidenceItem(
             citation=f"memory:{input.namespace}/{r.memory_key}",
@@ -663,10 +669,13 @@ def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
     return item[:kept].rstrip() + pointer if kept >= len(escape_data(label)) else ""
 
 
-def _other_pins(namespace: str, pins: list[Any], room: int) -> PackedEvidence:
+def _other_pins(
+    namespace: str, pins: list[Any], guidance: list[UseGuidance], room: int
+) -> PackedEvidence:
     """Another namespace's pinned rows as evidence lines of at most `room` characters,
-    in the order listed (newest first). Every line names its writer: none of them is
-    in the `memories` section, where a line with no `by=` is the reader's own."""
+    in the order listed (newest first), each with its use guidance. Every line names
+    its writer: none of them is in the `memories` section, where a line with no `by=`
+    is the reader's own."""
     evidence = [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
@@ -683,8 +692,9 @@ def _other_pins(namespace: str, pins: list[Any], room: int) -> PackedEvidence:
             ),
             conflict=(r.status == "conflicted"),
             author=author_label([getattr(r, "actor", "")]),
+            use_guidance=use_guidance,
         )
-        for r in pins
+        for r, use_guidance in zip(pins, guidance, strict=True)
     ]
     return pack_evidence(evidence, char_budget=room, max_per_group=_OTHER_NAMESPACE_PINS)
 
@@ -726,18 +736,30 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     parts: list[str] = []
     citations: list[str] = []
     rows: list[tuple[str, str] | None] = []
+    guidance: list[UseGuidance | None] = []
     shown: list[str] = []
     pins_cut: list[str] = []
+    # One guidance read for the pins of every namespace served.
+    listed = iter(
+        await _listed_guidance(input.org, [pin for other in served for pin in other.pins])
+    )
     for other in served:
         guide = _other_guide_item(other.namespace, other.guide, (room + 1) // 2)
-        packed = _other_pins(other.namespace, other.pins, room - (len(guide) + 1 if guide else 0))
+        packed = _other_pins(
+            other.namespace,
+            other.pins,
+            [next(listed) for _ in other.pins],
+            room - (len(guide) + 1 if guide else 0),
+        )
         if guide:
             parts.append(guide)
             citations.append(f"guide:{other.namespace}/{other.guide.revision}")
             rows.append(None)  # a guide is no memory row: it has no receipt
+            guidance.append(None)  # and no use guidance
         if packed.rendered:
             parts.append(packed.rendered)
             citations.extend(packed.citations)
+            guidance.extend(item.use_guidance for item in packed.kept)
             # Of two rows under one key the newer is printed (`pack_evidence`).
             row_of: dict[str, Any] = {}
             for r in other.pins:
@@ -756,6 +778,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
         "\n".join(parts) + more,
         citations=citations,
         rows=rows,
+        guidance=guidance,
         source_count=len(rows),
         extra_meta={"namespaces": shown, "pins_cut": pins_cut},
     )

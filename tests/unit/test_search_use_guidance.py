@@ -102,6 +102,35 @@ async def test_parked_hit_refreshes_cached_code_state(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["unknown", "not_applicable"])
+async def test_a_parked_hit_that_names_a_file_and_shows_no_link_reads_unlinked(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """`unlinked` is no link state: a page stores the hit without it, and the page that
+    serves the hit labels it again after its own code read found no link state."""
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head()}
+
+    async def code_states(org: str, rows: list[dict[str, Any]]) -> list[str]:
+        return [state]
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "guidance_code_states", code_states)
+    hit = _hit()
+    hit.content_excerpt = "the deploy step is in server/deploy.py"
+    hit.code_state = "unlinked"
+    await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
+    stored = search_pages._parked(hit)
+    assert stored["code_state"] == ""
+    parked = search_pages.unparked(stored)
+    assert parked is not None and parked.code_state == "unlinked"
+    assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
+    assert parked.use_guidance is not None and parked.use_guidance.freshness.code == state
+    assert parked.code_state == "unlinked"
+
+
+@pytest.mark.asyncio
 async def test_search_guidance_classifies_the_served_quarantined_procedure(monkeypatch):
     async def heads(keys):
         return {_KEY: _head(procedure_fields='{"quarantined": {}}')}

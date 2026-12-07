@@ -458,6 +458,11 @@ no `rev` or `code_moved`, and its `use_guidance` never reads
 `missing` reads as on trunk and still asks for a check. `unlinked` and an empty
 `code_state` report no check, so they read the same on every branch.
 
+A `code.symbol` lesson compares the branch's own definition with the text the
+memory was written against. Where the branch's files cannot be read, the lesson
+carries trunk's last `code_state` and `rev`, and its `use_guidance` is decided
+with the code state unknown, so it never reads `follow_if_applicable`.
+
 `code.search` has no response token cap by default. Set
 `LOOM_CODE_SEARCH_TOKEN_BUDGET` to a positive token count to set a deployment default;
 `0` means unlimited. A request's `token_budget` overrides that default, including

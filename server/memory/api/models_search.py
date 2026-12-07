@@ -780,9 +780,11 @@ class MemorySearchOutput(BaseModel):
     # not the caller's checkout. '' when no hit names code.
     code_note: str = ""
     # render="reader" only: the results as memory.ask's prompt block would read them
-    # ("[date] [key] (type) excerpt", in its order), except that a row served short ends with
-    # a mark naming the call that reads the rest, where one does. The mark is
-    # `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next` is empty.
+    # ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance
+    # names its step after the key ("[date] [key] [use: <step>] (type) excerpt") and a row
+    # served short ends with a mark naming the call that reads the rest, where one does. The
+    # mark is `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next`
+    # is empty.
     reader_block: str = ""
     # render="reader" only: the synthesizer instructions memory.ask pairs
     # with `reader_block`; empty otherwise.

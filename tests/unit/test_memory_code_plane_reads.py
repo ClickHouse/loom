@@ -1113,10 +1113,10 @@ async def test_history_reads_past_the_deadline_read_unknown(monkeypatch) -> None
     assert cancelled == 3
 
 
-@pytest.mark.parametrize("failing", ["links", "indexed_heads", "history"])
+@pytest.mark.parametrize("failing", ["links", "coverage", "indexed_heads", "history"])
 async def test_a_guidance_code_read_that_fails_is_named_in_degraded(monkeypatch, failing) -> None:
-    """Guidance reads `unknown` when the links, the indexed heads or a history read
-    cannot be read, and the answer names that it is less certain."""
+    """Guidance reads `unknown` when the links, the checked head, the indexed heads or a
+    history read cannot be read, and the answer names that it is less certain."""
     from server.memory.app import code_link_reads
     from server.observability import degradations
 
@@ -1126,6 +1126,8 @@ async def test_a_guidance_code_read_that_fails_is_named_in_degraded(monkeypatch,
     _two_memories(monkeypatch, [_link("m1", checked="c" * 40, covered=1)])
     if failing == "links":
         monkeypatch.setattr(code_link_reads.store, "for_memories", down)
+    elif failing == "coverage":
+        monkeypatch.setattr(code_link_reads.code, "checked_head", down)
     elif failing == "indexed_heads":
         monkeypatch.setattr(code_link_reads.code, "caught_up_heads", down)
     else:

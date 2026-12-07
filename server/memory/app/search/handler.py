@@ -355,9 +355,6 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         final_hits, calibration, abstain_verdict = await _verdict(
             ctx, run, final_hits, evidence_support_count
         )
-        # The ranked pool's notes, the term leg's included, which its later pages name
-        # again; the tags and bodies filled below are each page's own.
-        ctx.pool_degraded = degradations.current()
 
         _unit_bodies, _namespaces_searched = await _shape_final_hits(ctx, final_hits)
         _output = _build_search_output(
@@ -384,6 +381,9 @@ async def _verdict(
     final_hits, abstain_verdict = await term_leg.join(
         ctx, run.term_task, verdict_hits, abstain_verdict
     )
+    # The ranked pool's notes, the term leg's included, which its later pages name
+    # again; the tiers, guidance, tags and bodies read after this are each page's own.
+    ctx.pool_degraded = degradations.current()
     final_hits, guidance_dropped = await _select_served_hits(ctx, final_hits)
     if guidance_dropped:
         calibration, abstain_verdict = await _verdict_after_guidance(
