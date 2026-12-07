@@ -122,7 +122,8 @@ async def refuse_unfinished_erasures(ch: Any, orgs: Sequence[str]) -> set[str]:
     if unfinished := [r for r in rows if r["state"] != "completed"]:
         raise TransferRefused(
             f"erasures that have not completed reach the selected orgs: {_listed(unfinished)}. "
-            "Export once each completes (loom doctor lists failed ones)."
+            "Export once each completes "
+            "(loom erasure-re-verify lists the failed ones; --resume runs them again)."
         )
     return {r["id"] for r in rows}
 

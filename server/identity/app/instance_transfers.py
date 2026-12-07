@@ -138,7 +138,7 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
         raise OverloadedError(
             f"erasures in orgs the export names have not completed or were just requested "
             f"({', '.join(erased)}); export once each completes and is a few minutes old "
-            "(loom doctor lists failed ones)",
+            "(loom erasure-re-verify lists the failed ones; --resume runs them again)",
             retry_after_s=300,
         )
     row = _new_row(
@@ -169,7 +169,7 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
         raise OverloadedError(
             f"erasures in orgs the import names have not completed or were just requested "
             f"({', '.join(erased)}); import once each completes and is a few minutes old "
-            "(loom doctor lists failed ones)",
+            "(loom erasure-re-verify lists the failed ones; --resume runs them again)",
             retry_after_s=300,
         )
     row = _new_row(

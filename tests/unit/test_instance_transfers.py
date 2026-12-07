@@ -362,12 +362,12 @@ async def test_an_erasure_since_the_export_drops_its_bundle(
     assert "e1" in failed["error"] and ledger.parts == {} and ledger.orgs == {("acme", t.id)}
 
 
-async def test_an_export_refused_before_it_stores_is_named_by_its_orgs_from_its_queuing(
+async def test_an_export_the_engine_refuses_is_named_by_its_orgs_before_the_engine_runs(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The engine refuses the export (an original it cannot read back) before the run
-    names its orgs: the refusal names the document, and an erasure finds the transfer
-    by the org index written when it was queued."""
+    """The engine refuses the export (an original it cannot read back): the refusal names
+    the document, and an erasure finds the transfer by the org index, written when it was
+    queued, and by its run before the engine when the queue's write failed."""
     from server.cli import instance_export
 
     async def export(ch: Any, **_: Any) -> dict[str, Any]:
@@ -407,18 +407,27 @@ async def test_an_export_waits_out_an_erasure_requested_moments_ago(ledger: _Sto
 async def test_a_transfer_waits_for_an_erasure_that_has_not_completed(
     ledger: _Store, tmp_path: Path
 ) -> None:
-    """An erasure requested long ago and still running may yet find a transfer queued now
-    by the org index and blank it: the export and the import wait until it completes."""
+    """An erasure requested long ago and still running may yet find a transfer by the org
+    index and blank it: the export and the import wait until it completes, and an upload,
+    whose orgs only its run reads, is refused with the erasure named, and no index row."""
+    ledger.erase("e1", timedelta(hours=1), orgs=["a"])
+    ledger.unfinished.add("e1")
+    refused = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    failed = ledger.rows[refused]
+    assert failed["status"] == "failed" and "e1" in failed["error"]
+    assert not {tid for _, tid in ledger.orgs} & {refused}
+    ledger.unfinished = {"e0"}  # e1 completed
     bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
     await _pass()
+    assert ledger.rows[bundle]["status"] == "ready"
     ledger.erase("e0", timedelta(hours=1), orgs=["t"])
-    ledger.unfinished.add("e0")
     imp = InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}")
     for queue in (h.handle_export(InstanceExportInput(orgs=["t"])), h.handle_import(imp)):
         with pytest.raises(OverloadedError, match="e0") as refused:
             await queue
         assert refused.value.extra["retry_after_s"] == 300
-    assert [r["kind"] for r in ledger.rows.values()] == ["upload"]
+    assert [r["kind"] for r in ledger.rows.values()] == ["upload", "upload"]
     ledger.unfinished.clear()
     assert (await h.handle_export(InstanceExportInput(orgs=["t"]))).status == "queued"
     assert (await h.handle_import(imp)).status == "queued"

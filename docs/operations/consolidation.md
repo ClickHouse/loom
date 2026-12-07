@@ -159,7 +159,9 @@ requested for since its transfer began is dropped before any part of it is serve
 imported. An import an erasure in an org its bundle or map names was requested for
 since it was queued ends unapplied, with no map or plan. An export or an import waits
 until every erasure in an org it names has completed and is a few minutes old (503,
-`retry_after_s` 300). An import already applying when such an erasure is requested
+`retry_after_s` 300), and an upload whose bundle holds such an org fails: upload it again
+once each completes. A failed erasure completes once it is run again: `loom
+erasure-re-verify` lists the failed ones, and `--resume` runs them. An import already applying when such an erasure is requested
 still writes the rest of its bundle, as any write after an erasure lands: the worker
 logs the erasures to request again. During a rolling upgrade, `instance.export`,
 `instance.import` and an upload's first part answer 503 until every replica serves the

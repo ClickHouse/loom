@@ -321,6 +321,14 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     bundle, sha256 = await _fetch(row, tmp)
     orgs = sorted(set(bundle.manifest["orgs"]))  # the manifest's shape is checked on open
     await _hold_for_rollout()
+    # Its orgs are known only now, so no queue waited for their erasures: one that has not
+    # completed, however old, may yet find the bundle by the org index and end it unrun.
+    if erased := await store.erased_since(orgs, row["created_at"], unfinished=True):
+        raise TransferRefused(
+            f"erasures in orgs the bundle holds have not completed or were requested since "
+            f"the upload began ({', '.join(erased)}): upload it again once each completes "
+            "(loom erasure-re-verify lists the failed ones; --resume runs them again)"
+        )
     await store.index_orgs(row["id"], orgs, row["expires_at"])
     await refuse_erased({**row, "orgs": orgs})
     size = (tmp / "bundle.tar").stat().st_size
