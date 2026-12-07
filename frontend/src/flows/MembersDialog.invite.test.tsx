@@ -205,6 +205,30 @@ describe("MembersDialog invites a person", () => {
     expect(screen.queryByText("pat@example.com")).toBeNull();
   });
 
+  it("names a repository's roles as it does: reader and maintainer", async () => {
+    vi.mocked(invites.invite).mockResolvedValue({ ...granted, role: "viewer", subject: "robin" });
+    vi.mocked(invites.listInvites).mockResolvedValue({
+      rows: [
+        {
+          invite_id: "abc",
+          email: "pat@example.com",
+          role: "admin",
+          created_by: "ann",
+          created_at: "2026-12-04T12:00:00Z",
+          expires_at: "2026-12-11T12:00:00Z",
+          stopped: false,
+        },
+      ],
+      truncated: false,
+    });
+    const user = userEvent.setup();
+    render(<MembersDialog open onOpenChange={() => {}} org="dev" namespace="code-api" kind="code" />);
+    expect(await screen.findByText(/^maintainer, by ann, until /)).toBeInTheDocument();
+    await user.click((await screen.findAllByRole("button", { name: /Add reader/ }))[0]);
+    await user.type(await screen.findByRole("textbox", { name: /reader to add/ }), "robin{Enter}");
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Added robin as reader", "ok"));
+  });
+
   it("grants a service account through grants.create, as typed", async () => {
     await add("sa:triage");
     await waitFor(() =>
