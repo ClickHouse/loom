@@ -15,11 +15,14 @@ from pydantic import (
     BaseModel,
     Field,
     PrivateAttr,
+    SerializerFunctionWrapHandler,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
     KnowledgeQueryOutput,
@@ -308,6 +311,23 @@ class KnowledgeSearchInput(BaseModel):
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
     # "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
+    live_sources: list[LiveSourceRef] = Field(
+        default_factory=list,
+        max_length=3,
+        description=(
+            "Live connected sources to search now, in this order (at most 3, each "
+            "`{namespace, name}`); the answer's `live` section reports one outcome for "
+            "each. Empty runs no live search."
+        ),
+    )
+
+    @field_validator("live_sources")
+    @classmethod
+    def _named_once(cls, v: list[LiveSourceRef]) -> list[LiveSourceRef]:
+        named = [(ref.namespace, ref.name) for ref in v]
+        if len(set(named)) != len(named):
+            raise ValueError("live_sources names a source more than once")
+        return v
 
     @field_validator("source_classes")
     @classmethod
@@ -352,6 +372,16 @@ class KnowledgeSearchOutput(BaseModel):
     # current version does not serve them (an older version still being retired, a
     # deleted document, a write not committed); 0 otherwise.
     stale_dropped: int = 0
+    # What the request's `live_sources` returned and one outcome per source; absent
+    # when the request named none.
+    live: KnowledgeLiveResults | None = None
+
+    @model_serializer(mode="wrap")
+    def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("live") is None:
+            data.pop("live", None)
+        return data
 
 
 class _KnowledgeBulkEntry(BaseModel):
