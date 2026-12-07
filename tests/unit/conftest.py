@@ -32,6 +32,7 @@ from typing import Any
 
 import dns.asyncresolver
 import pytest
+import pytest_asyncio
 
 # A run from a git hook exports GIT_DIR; drop it so every test's git uses the
 # repository the test made.
@@ -301,6 +302,36 @@ def settings_override() -> Iterator[Callable[..., None]]:
     yield _override
     for name, value in saved.items():
         setattr(settings, name, value)
+
+
+@pytest_asyncio.fixture(loop_scope="function")
+async def pg_clock(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """Postgres cleanup deadlines and the test's loop on one manual clock that moves only
+    while every task waits, so a paused process cannot spend a deadline before the close or
+    drain it bounds has started. `pg`, `pg_migrate`, `cell_control` and `provider_barrier`
+    read it.
+
+    It drives the test's own loop, so a test that uses it runs on a function loop
+    (`pytest.mark.asyncio(loop_scope="function")`): on the session loop those clocks would
+    never move. A task the test leaves on that loop is cancelled and fails the test."""
+    from server.cli import cell_control
+    from server.core import pg
+    from server.core.schema import pg_migrate
+    from server.insights.app import provider_barrier
+    from tests.unit.clock_fake import ManualClock, idle_time
+
+    clock = ManualClock()
+    for module in (pg, pg_migrate, cell_control):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(provider_barrier, "monotonic", clock.monotonic)
+    before = asyncio.all_tasks()
+    with idle_time(asyncio.get_running_loop(), clock):
+        yield clock
+        leaked = asyncio.all_tasks() - before - {asyncio.current_task()}
+        for task in leaked:
+            task.cancel()
+        await asyncio.gather(*leaked, return_exceptions=True)
+    assert not leaked, f"the test left tasks on its loop: {leaked}"
 
 
 @pytest.fixture(autouse=True)
