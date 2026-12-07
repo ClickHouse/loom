@@ -25,6 +25,8 @@ from bench import bench_namespaces, pi_llm, supersession_audit
 from bench._gate import DEFAULT_BAND_PP, gate_from_args
 from bench.bootstrap import paired_bootstrap
 from bench.quality import run_metadata
+from server.memory.app.ask.question_shapes import is_chain_question, looks_temporal
+from server.memory.app.ask.rendering import evidence_order
 
 ROOT = Path(__file__).resolve().parents[2]
 EPISODES = 100
@@ -42,7 +44,7 @@ def test_update_dates_strictly_increase_past_a_month() -> None:
 
 
 def test_row_scores_only_the_episodes_that_answered() -> None:
-    flags = {"has_later": False, "abstain": False, "labels": ["CORRECT"]}
+    flags = {"has_later": False, "abstain": False, "labels": ["CORRECT"], "repeats": []}
     res = [
         {**flags, "has_gold": True, "has_stale": False, "clean_correct": True},
         {**flags, "has_gold": True, "has_stale": True, "clean_correct": False},
@@ -115,6 +117,47 @@ def test_a_two_fact_question_never_names_the_entity_and_no_token_hides_in_anothe
                 assert not [other for other in values if other != v and v in other]
 
 
+def test_two_fact_questions_read_as_chains_and_one_fact_questions_do_not() -> None:
+    # `memory.ask` follows a bridge entity only for a question its detector reads
+    # as a chain. A two-fact question it does not read is answered without the
+    # second hop, and a one-fact question it does read is answered with one:
+    # either way the pair does not compare one hop with two.
+    for ep in range(EPISODES):
+        for depth in (1, 2, 10):
+            for q in pi_llm.questions(ep, depth, pi_llm.KINDS):
+                assert is_chain_question(q.text) == q.kind.endswith("_2hop"), q.text
+    # The run's header names the phrasing that is read and one that is not.
+    read, unread = re.findall(r'"([^"]+)"', pi_llm.HOP_NOTE)
+    assert is_chain_question(read) and not is_chain_question(unread)
+    asked = pi_llm.questions(0, 1, ["current_2hop"])[0].text
+    assert asked.replace(pi_llm.owner_of(0), "X").startswith(read)
+
+
+def test_both_questions_of_a_pair_differ_only_in_the_subject() -> None:
+    # A pair's delta is read as the cost of the second fact: any other word that
+    # differs between its two questions is a second cause.
+    for ep in range(EPISODES):
+        entity = pi_llm.entity_of(ep)
+        described = f"the project owned by team {pi_llm.owner_of(ep)}"
+        for depth in DEPTHS:
+            texts = {q.kind: q.text for q in pi_llm.questions(ep, depth, pi_llm.KINDS)}
+            assert len(texts) == (4 if depth > 1 else 2)
+            for one_fact in [k for k in texts if not k.endswith("_2hop")]:
+                two_fact = texts[f"{one_fact}_2hop"]
+                assert two_fact.count(described) == 1 and entity not in two_fact
+                assert two_fact.replace(described, entity) == texts[one_fact]
+
+
+def test_the_current_questions_keep_a_latest_cue() -> None:
+    # Without the cue the ask path reads the window in rank order, where an
+    # earlier update can stand before the latest one.
+    for ep in range(EPISODES):
+        for q in pi_llm.questions(ep, 5, ["current", "current_2hop"]):
+            _, mode = evidence_order([object()], None, q.text)
+            assert mode == "reverse_chronological", q.text
+            assert looks_temporal(q.text, None, mode)
+
+
 async def test_the_default_kind_sends_the_requests_it_sent_before() -> None:
     sent: list[tuple[str, dict]] = []
 
@@ -154,8 +197,7 @@ async def test_the_default_kind_sends_the_requests_it_sent_before() -> None:
                 "reinforce": False,
                 "org": "dev",
                 "namespace": ns,
-                "query": "What module is Crumwald3 currently assigned to? "
-                "Give the current module only.",
+                "query": "What is the current module of Crumwald3? Give the current module only.",
             },
         ),
     ]
@@ -341,6 +383,68 @@ async def test_the_per_kind_table_of_a_withheld_run_reads_each_kinds_answered_qu
     assert {(accuracy, clean) for _, _, _, accuracy, _, _, clean, *_ in lines} == {
         ("100.0%", "100.0%")
     }
+
+
+def _hop_on_three_episodes_of_four(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
+    # A server that follows the bridge entity on the two-fact questions of three
+    # episodes in four. Episode 1 is wrong with the hop; without it only
+    # episode 0 is right.
+    if not q.kind.endswith("_2hop"):
+        return _gold(q, ep, depth)
+    followed = bool(ep % 4)
+    right = ep != 1 if followed else ep == 0
+    answer = _gold(q, ep, depth) if right else {"answer": "no module on record"}
+    return {**answer, "entity_followed": [pi_llm.entity_of(ep)] if followed else []}
+
+
+async def test_the_table_reports_the_hop_share_per_kind(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A two-fact answer proves the second hop only on an ask that followed the
+    # bridge entity: the table says on what share of a kind's asks it ran.
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--kinds", "current,current_2hop", "--depths", "1", "--episodes", "20"]
+    await _finished([*flags, "--out", str(out)], _hop_on_three_episodes_of_four)
+    printed = capsys.readouterr().out
+    head = next(line.split() for line in printed.splitlines() if line.startswith("depth"))
+    assert head[-3:] == ["hop_share", "acc_hop", "acc_no_hop"]
+    lines = [line.split() for line in printed.splitlines() if "errs=" in line]
+    # 15 of the 20 two-fact asks followed the bridge and 14 of them hold the
+    # gold; 1 of the 5 that did not holds it. A kind with no ask on one side
+    # has no split.
+    assert [(line[1], *line[-4:-1]) for line in lines] == [
+        ("current", "0.0%", "-", "-"),
+        ("current_2hop", "75.0%", "93.3%", "20.0%"),
+    ]
+    header = json.loads(out.read_text().splitlines()[0])
+    assert header["entity_followed"] == {
+        "note": pi_llm.HOP_NOTE,
+        "shares": [
+            {"depth": 1, "kind": "current", "asks": 20, "hop_share_pct": 0.0},
+            {"depth": 1, "kind": "current_2hop", "asks": 20, "hop_share_pct": 75.0},
+        ],
+    }
+
+    # The unit is the ask, not the question: a repeat that got no answer is no
+    # ask, and one question's repeats can fall on both sides.
+    q = pi_llm.questions(0, 1, ["current_2hop"])[0]
+    hop = {"answer": q.gold, "entity_followed": ["Quorvex0"]}
+    replies = [hop, hop, {"answer": "none", "entity_followed": []}, {"_err": _NO_CODE}]
+    item = pi_llm._item("ns", 0, 1, q, [pi_llm._repeat(reply, q) for reply in replies])
+    row = pi_llm._row(1, [item], q.kind)
+    assert (row["n"], row["asks"]) == (1, 3)
+    assert row["hop_share"] == pytest.approx(200 / 3)
+    assert (row["accuracy_hop"], row["accuracy_no_hop"]) == (100.0, 0.0)
+    # Every ask on one side: the share, and no split.
+    all_hop = pi_llm._row(1, [pi_llm._item("ns", 0, 1, q, [pi_llm._repeat(hop, q)])], q.kind)
+    assert (all_hop["hop_share"], all_hop["accuracy_hop"], all_hop["accuracy_no_hop"]) == (
+        100.0,
+        None,
+        None,
+    )
+    # No answered ask: a share of 0, as for a reply without the field.
+    none = pi_llm._row(1, [{"error": _NO_CODE}], q.kind)
+    assert (none["asks"], none["hop_share"], none["accuracy_hop"]) == (0, 0.0, None)
 
 
 def _two_fact_wrong(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:

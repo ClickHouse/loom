@@ -1684,8 +1684,16 @@ trigger cost for independent writes, not semantic conflict resolution. Each API 
 50 unmeasured warmups and 2,000 sequential measured requests with
 4,096-byte values, with five runs per arm in counterbalanced order. Each delivery block
 times five complete `pg_delivery.run_pass` calls at the unchanged configured batch size,
-with five blocks per arm. The latency gate is `median(p99_on) - median(p99_off) <= 10 ms`;
-the throughput gate is `1 - median(rows_per_second_on) / median(rows_per_second_off) <= 0.10`.
+with five blocks per arm. The latency gate reads the p99 rise (on minus off) of each
+counterbalanced pair after the first. The first pair's on arm runs on the empty namespace,
+where latency climbs fastest. `p99_delta_ms` is the rises' mean and `p99_delta_bounds_ms`
+their paired bootstrap interval (`bench/bootstrap.py`, `paired_bootstrap`), narrower than
+its nominal 95% with four pairs. `latency_verdict` is `fail` when the lower bound is above
+10 ms, `pass` when the upper bound is at most 10 ms, and `unresolved` otherwise, which does
+not fail the gate. A run's p99 moves by tens of milliseconds from one run to the next, so
+one gate run fails a rise reliably only once it exceeds 10 ms by about twice that spread;
+the statement timings above bound the triggers' own cost. The throughput gate is
+`1 - median(rows_per_second_on) / median(rows_per_second_off) <= 0.10`.
 The driver retains every run and raw outcome; it does not substitute statement timings.
 
 ```bash

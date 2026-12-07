@@ -119,7 +119,7 @@ the operations reference.
 | Operation                    | Role   | Does                                                                                                           |
 | ---------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
 | `knowledge.add`              | writer | Store one document and its chunks.                                                                             |
-| `knowledge.bulk_add`         | writer | Store up to 500 documents in one call; the same per-document behaviour as `add`.                               |
+| `knowledge.bulk_add`         | writer | Store up to 500 documents in one call, each as `add` does; with `replace`, each replaces its document.         |
 | `knowledge.upsert`           | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                  |
 | `knowledge.search`           | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                     |
 | `knowledge.get`              | viewer | One document's full text and metadata by `source_uri`.                                                         |
@@ -2007,6 +2007,7 @@ that scope, and `memory_findings` is skipped, since the audit reads every user's
 | You want to                            | Use                                                     | What happens                                                                                          |
 | -------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | Replace a changed document             | `knowledge.upsert` (same `source_uri`)                  | New chunks are written; the previous version's chunks are marked superseded and kept for history.     |
+| Load a corpus again                    | `knowledge.bulk_add` with `replace=true`                | Each changed entry replaces its document; an unchanged one is skipped ([below](#reloading-a-corpus)). |
 | Change the title, tags or blurb        | `knowledge.update_metadata`                             | The document row changes; chunks keep the old context in both legs unless `reindex=true` rewrites it. |
 | Rename a document                      | `knowledge.delete`, then `knowledge.add` at the new URI | `source_uri` is the identity agents cite, so it is not editable.                                      |
 | Remove a document                      | `knowledge.delete`                                      | Chunks and the document row are superseded; searches stop returning them at once.                     |
@@ -2015,8 +2016,9 @@ that scope, and `memory_findings` is skipped, since the audit reads every user's
 | Erase a person's or a namespace's data | [`erasure.request`](./memory/retention-and-erasure.md)  | The erasure saga deletes documents, chunks and stored originals, and cascades to external systems.    |
 
 Under the ClickHouse authority `knowledge.add` does not retire an earlier version at
-the same `source_uri`; use `knowledge.upsert` to replace one (under the Postgres authority
-both retire it, see the limits below). `knowledge.upsert` also reports duplicates without
+the same `source_uri`; use `knowledge.upsert` to replace one, or `knowledge.bulk_add`
+with `replace` to replace many (under the Postgres authority an add retires it too,
+see the limits below). `knowledge.upsert` also reports duplicates without
 blocking: `duplicate_of_uri` names a live document under another URI with the same
 title and content hash, and `duplicate_chunk_count` counts new chunks whose hash
 already lives under another URI. The caller decides whether to keep both.
@@ -2071,6 +2073,50 @@ which Loom's do not use, so a replica behind a write could call its object unnam
 the min age well above the floor there (the 3600 default leaves about 45 minutes), or send
 every Loom process to one replica. `loom doctor` warns about this topology
 (`replica_consistency`).
+
+### Reloading a corpus
+
+A script that loads a corpus from another system runs again when a load was cut off or
+the source changed. It sends the same batches to `knowledge.bulk_add` with
+`replace: true`:
+
+```python
+out = await agent.knowledge.bulk_add(entries, replace=True, source_class="imported")
+out["written"]  # the entries stored, each with its new doc_id
+out["unchanged"]  # the source_uri of each entry skipped
+```
+
+For each entry the op does one of two things:
+
+- **Skips it** when the live document at its `source_uri` has the same title,
+  description, content, tags and metadata (`source_link` and `source_modified_at`
+  included) and the address serves that document's chunks alone. Nothing is embedded or
+  written for it, and its `source_uri` is listed in `unchanged`. A batch of only such
+  entries writes nothing and answers every address in `unchanged`.
+- **Replaces the document** otherwise, as `knowledge.upsert` does: the new version is
+  written, then the earlier versions at that address stop being searched, under both
+  storage authorities. A change to the title, a tag or the source link alone is a
+  replacement. So is an entry whose address still serves an earlier version beside the
+  current one, which a load without the flag or a cut-off replacement leaves.
+
+Only the addresses a batch names are touched: a document the reload no longer names
+stays until `knowledge.delete` or `knowledge.bulk_delete` removes it. The op refuses a
+change to the `source:*` tags or `source_*` metadata of a document a source's sync wrote,
+as every other write does, and then writes no entry of the batch.
+
+A repeat of a call whose answer was lost is safe: the entries that landed are unchanged
+and the rest are written. A 503 that says an earlier version still serves means the new
+version is stored and the retirement did not finish; the repeat finishes it. Under the
+ClickHouse authority, loads of one address that run at the same time leave the newest
+one's version live, and a delete of an address that lands while a load of it runs wins
+when its row is the newer one: the address stays deleted and none of the load's chunks
+are searched. Under the Postgres authority the second of two such writes is refused (409
+`PRECONDITION_FAILED`) and its script sends the batch again.
+
+Without `replace` the op adds each entry as `knowledge.add` does and `unchanged` is
+empty. While a rollout serves two builds, a server that does not know the field adds
+the entries without replacing and names `replace` in `ignored_args`
+([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Restoring a deleted document
 
@@ -2690,11 +2736,12 @@ The reporter, the read checks, the states and their erasure are in
   (`loom rechunk --apply` re-chunks and re-embeds them).
 - **A cold namespace has no lexical leg** until its statistics exist; results are
   vector-only in the meantime.
-- **`bulk_add` does not supersede under the ClickHouse authority.** It behaves like
-  `add` per document, and an `add` again at a source keeps its earlier text searchable
-  beside the new one; use `upsert` per document to replace. A batch names each
-  `source_uri` at most once; one that repeats a source is refused (422) with nothing
-  written.
+- **`bulk_add` supersedes under the ClickHouse authority only with `replace`.** Without
+  the flag it behaves like `add` per document, and an `add` again at a source keeps its
+  earlier text searchable beside the new one; send `replace: true` to
+  [reload a corpus](#reloading-a-corpus), or use `upsert` per document. A batch names
+  each `source_uri` at most once; one that repeats a source is refused (422) with
+  nothing written.
 - **Under the Postgres authority search serves each document's current version alone.**
   An `add` or a `bulk_add` again at a source retires its earlier text, as an `upsert`
   does. A version still being retired, a deleted document whose delete is not published

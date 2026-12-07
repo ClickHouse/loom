@@ -63,7 +63,7 @@ from server.code.app.index.review_brief import (
     whole_files,
     wiring_kind,
 )
-from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
+from server.code.app.symbol.diff import Hunk, _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain.index.epistemic import (
     CAUSE_NEW_SIDE_FAILED,
@@ -375,9 +375,15 @@ def _cut_paths(diff: str) -> set[str]:
     leaves out, is counted by `_unmapped` over the whole diff."""
     if len(diff) <= MAX_DIFF_CHARS:
         return set()
-    whole = _parse_unified_diff_full(diff)[2]
-    sent = _parse_unified_diff_full(diff[:MAX_DIFF_CHARS])[2]
+    whole = _changes(_parse_unified_diff_full(diff)[2])
+    sent = _changes(_parse_unified_diff_full(diff[:MAX_DIFF_CHARS])[2])
     return {p for p, hunks in whole.items() if sent.get(p) != hunks}
+
+
+def _changes(by_path: dict[str, list[Hunk]]) -> dict[str, list[Hunk]]:
+    """The hunks without the old lines they show: a cut inside trailing context leaves
+    every changed line."""
+    return {p: [h._replace(old_lines=()) for h in hunks] for p, hunks in by_path.items()}
 
 
 _CLASS_KINDS = ("class", "struct")

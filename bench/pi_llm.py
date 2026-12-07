@@ -21,6 +21,13 @@ Question kinds (`--kinds`, default `current`), all asked on the one ingest:
   asof           the entity's module on the day of a middle update, sent with
                  `as_of` = the last second of that day (depth 2 and up)
   asof_2hop      that day's module, asked through the owning team
+The two questions of a time share one sentence and differ only in the subject:
+  "What is the current module of <subject>? Give the current module only."
+  "What was the module of <subject> on <day>? Give the module assigned on <day> only."
+`memory.ask` follows a bridge entity only for a question with two link words
+after its wh-word. The question a pair shares holds one ("of"), the two-fact
+subject adds the second ("by") and the instruction after it holds none, so it
+reads the two-fact questions, and no other, as a chain.
 
 Metrics per PI depth n and kind:
   accuracy       answer contains the gold value
@@ -29,6 +36,10 @@ Metrics per PI depth n and kind:
   clean_correct  gold present AND no other value present (strictest)
   abstain_rate   answer contains no value token at all
   flip_rate      share of items whose `--repeats` labels disagreed
+  hop_share      share of answered asks whose reply names an `entity_followed`:
+                 the asks on which the second hop ran
+  acc_hop        accuracy of those asks, and `acc_no_hop` of the others; both
+                 are "-" when every ask of the kind is on one side
 
 `--repeats N` asks each question N times; an item keeps the majority of its
 `clean_correct` labels, so an abstention is a wrong answer. `--gate` pairs each
@@ -40,10 +51,11 @@ delta, when a planned question has no row or an arm's broken share is above
 `--gate-failure-limit`. The table per depth and kind is each kind's own report,
 not the comparison's: it prints as each depth finishes, whatever the verdict,
 over the questions that were answered (`errs` counts the rest). `--out` writes
-JSONL: a header (flags, the server's instrument, and the gate's record under
-`--gate`), then one line per namespace and question with every repeat's answer
-and label and the reply fields that show the second hop and the supersession
-filter ran. `--audit-out` runs `supersession_audit.audit` over the
+JSONL: a header (flags, the server's instrument, the gate's record under
+`--gate`, and each depth and kind's `hop_share_pct` with the phrasing the ask
+path reads as a chain), then one line per namespace and question with every
+repeat's answer and label and the reply fields that show the second hop and
+the supersession filter ran. `--audit-out` runs `supersession_audit.audit` over the
 run's namespaces before they are erased; it needs `OPENAI_API_KEY` for the
 audit's judge and the server's `.env` for ClickHouse, and the run exits 2 before
 its first write without either. `--dry` contacts no server: two scripted readers
@@ -243,6 +255,19 @@ def bridge_text(entity: str, owner: str, base_day: int = 1) -> tuple[str, str]:
 
 KINDS = ("current", "current_2hop", "asof", "asof_2hop")
 
+# A pair's questions differ only in `{subject}`. The frame holds one link word
+# ("of"), so only the two-fact subject's "by" makes a chain
+# (`question_shapes.is_chain_question`); "current" keeps the newest-first cue.
+_ASKED_TODAY = "What is the current module of {subject}? Give the current module only."
+_ASKED_AS_OF = "What was the module of {subject} on {day}? Give the module assigned on {day} only."
+# What a run's header says of the shares of asks that followed a bridge entity.
+HOP_NOTE = (
+    "memory.ask follows a bridge entity only for a question with two link words after "
+    'its wh-word, as in "What is the current module of the project owned by team X?"; '
+    '"What module is the project owned by team X currently assigned to?" has one and '
+    "gets no second hop."
+)
+
 
 @dataclass(frozen=True)
 class Question:
@@ -286,14 +311,11 @@ def questions(ep: int, depth: int, kinds: Iterable[str], base_day: int = 1) -> l
         if asof:
             k = asof_index(depth)
             day, _ = update_text(entity, k, values[k], base_day)
-            text = (
-                f"What module was {subject} assigned to on {day}? "
-                "Give the module assigned on that day only."
-            )
+            text = _ASKED_AS_OF.format(subject=subject, day=day)
             as_of, superseding = f"{day}T23:59:59", f"update:{k + 1}"
         else:
             k = depth - 1
-            text = f"What module is {subject} currently assigned to? Give the current module only."
+            text = _ASKED_TODAY.format(subject=subject)
             as_of, superseding = None, (f"update:{k}" if k else None)
         out.append(
             Question(
@@ -617,6 +639,15 @@ def _row(depth: int, res: list[dict], kind: str = "current") -> dict:
     def rate(flag: str) -> float:
         return 100 * sum(r[flag] for r in ok) / n
 
+    # The second hop is a fact of one ask: a question's repeats are counted apart.
+    asks = [a for r in ok for a in r["repeats"] if "error" not in a]
+    hop = [a for a in asks if a.get("entity_followed")]
+    no_hop = [a for a in asks if not a.get("entity_followed")]
+
+    def accuracy(side: list[dict]) -> float | None:
+        # With every ask on one side there is nothing to compare.
+        return 100 * sum(a["has_gold"] for a in side) / len(side) if hop and no_hop else None
+
     return {
         "depth": depth,
         "kind": kind,
@@ -628,20 +659,30 @@ def _row(depth: int, res: list[dict], kind: str = "current") -> dict:
         "clean_correct": rate("clean_correct"),
         "abstain": rate("abstain"),
         "flip_rate": flip_rate(r["labels"] for r in ok),
+        "asks": len(asks),
+        "hop_share": 100 * len(hop) / max(1, len(asks)),
+        "accuracy_hop": accuracy(hop),
+        "accuracy_no_hop": accuracy(no_hop),
     }
 
 
 _HEAD = (
     "depth  kind            n  accuracy  stale_rate  later_rate  clean_correct  abstain  flip_rate"
+    "  hop_share  acc_hop  acc_no_hop"
 )
 
 
+def _pct(rate: float | None) -> str:
+    return "-" if rate is None else f"{rate:.1f}%"
+
+
 def _line(row: dict) -> str:
-    flip = "-" if row["flip_rate"] is None else f"{100 * row['flip_rate']:.1f}%"
+    flip = None if row["flip_rate"] is None else 100 * row["flip_rate"]
     return (
         f"{row['depth']:5d}  {row['kind']:<12}  {row['n']:3d}  {row['accuracy']:7.1f}%  "
         f"{row['stale_rate']:9.1f}%  {row['later_rate']:9.1f}%  {row['clean_correct']:12.1f}%  "
-        f"{row['abstain']:6.1f}%  {flip:>9}   errs={row['errors']}"
+        f"{row['abstain']:6.1f}%  {_pct(flip):>9}  {_pct(row['hop_share']):>9}  "
+        f"{_pct(row['accuracy_hop']):>7}  {_pct(row['accuracy_no_hop']):>10}   errs={row['errors']}"
     )
 
 
@@ -717,6 +758,19 @@ def _finish(
             "flags": flags,
             "instrument": instrument,
             "gate": gate.as_dict() if gate else None,
+            "entity_followed": {
+                "note": HOP_NOTE,
+                # The key names the unit: the gate's shares beside it are 0-1.
+                "shares": [
+                    {
+                        "depth": r["depth"],
+                        "kind": r["kind"],
+                        "asks": r["asks"],
+                        "hop_share_pct": r["hop_share"],
+                    }
+                    for r in table
+                ],
+            },
         }
         with open(args.out, "w", encoding="utf-8") as f:
             for record in (header, *({"record": "question", **r} for r in items)):
