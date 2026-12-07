@@ -753,9 +753,10 @@ revision of the guide, and `curator.status` serves the answers in its `opinions`
 section, with how many pending proposals have one in `proposals.with_opinion`.
 
 In this mode the curator sends content of this namespace to the deployment's model
-provider: the namespace's guide and the text of each pending proposal of its shared
-scope that is not marked `high`, cut to 2,000 characters. A namespace with no guide gets
-no opinion.
+provider: the namespace's guide, the text of each pending proposal of its shared scope
+that is not marked `high`, cut to 2,000 characters, the questions people keep asking
+that no search answered, and the passages of its shared documents that answer them. A
+namespace with no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,
 and the `advice` of `memory.proposals` does not read it. An opinion on a proposal that
@@ -780,6 +781,26 @@ can change it ([what the curator needs](../../architecture/curator.md#what-the-c
 and its `budget` section says what the curator spent of its share. In the dashboard an
 admin reads an opinion on the proposal's row of the **Review queue**'s **Proposals** tab
 and in its review.
+
+### A drafted answer to a repeated question
+
+A pass in `assist` mode also drafts an answer to a question several people asked and no
+search answered, when a shared document of the namespace answers it. The model is sent
+the question and passages of that document, and its answer is kept only when every quote
+it rests on stands in the document. A draft is not a fact: no search and no listing of
+memories serves it. It waits in the
+[learnings review queue](procedures-and-learnings.md#learnings-review-queue) as a
+candidate of `source_kind` `curator_draft`, which only the namespace's administrators
+read, until a person accepts it by its hash or rejects it
+([drafted answers](../../architecture/curator.md#drafted-answers)).
+
+A pass makes at most 5 drafting calls, and none while 20 drafts wait for review in the
+namespace. `curator.status` says how each question ended in the `questions` of its
+`last_pass`, and whether drafts wait in the `under_draft_cap` entry of `setup`
+([the draft step](../../architecture/curator.md#the-draft-step)).
+
+The check proves that each quote stands in the document, not that the answer follows
+from the quotes. Read a draft against the document it cites before you accept it.
 
 [Curator status](../../architecture/curator.md) describes what each section reads, its
 bounds and its codes. In the dashboard the same findings are on the **Review queue**'s

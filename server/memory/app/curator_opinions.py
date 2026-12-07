@@ -234,11 +234,17 @@ async def _ask(
 
 async def _gate(org: str, namespace: str, began: float, work: ModelWork) -> bool:
     """Whether the next call may start, read before every call: the step still has
-    time, the namespace's mode is still `assist`, the org's model calls are on and the
-    curator's share of the cap is unspent. What stops the step is left on `work`."""
+    time and `gate` lets a call out."""
     pass_context.check_stop()
     if time.monotonic() - began >= codes.OPINION_START_SECONDS:
         return False
+    return await gate(org, namespace, work)
+
+
+async def gate(org: str, namespace: str, work: ModelWork) -> bool:
+    """Whether a call may be made for the namespace, read before every call of a pass:
+    its mode is still `assist`, the org's model calls are on and the curator's share of
+    the cap is unspent. What stops the model work is left on `work`."""
     if await store.pass_mode(org, namespace) != codes.MODE_ASSIST:
         work.mode_changed = True
     elif not await gates.model_on(org, namespace):

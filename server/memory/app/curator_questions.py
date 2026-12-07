@@ -68,17 +68,37 @@ class Walk:
     # How a walk that did not reach its last question ended: `time_bound` or
     # `mode_changed`; '' for one that decided every question.
     ended: str = ""
+    # When the gap build the questions come from was written, in epoch seconds.
+    built_s: int = 0
+    # Each `draftable` question, most asked first, with the passages it was decided on:
+    # what the draft step works from. The row stores neither.
+    draftable: list[tuple[BuiltGap, list[Any]]] = field(default_factory=list)
+    # By question hash, the keyed hash of the material the draft step decided the
+    # question on (`curator_drafts.material_hash`).
+    shown: dict[str, str] = field(default_factory=dict)
+
+    def record(self, question: str, code: str, material: str = "") -> None:
+        """Give the question with the hash `question` the code the draft step found,
+        in place of `draftable`, with the hash of the material it was decided on when
+        the code is one that is remembered."""
+        self.decided = [(q, code if q == question else c) for q, c in self.decided]
+        if material:
+            self.shown[question] = material
 
     def metadata(self) -> dict[str, Any]:
         """The key the walk adds to its pass row's metadata: a count per code that
-        holds a question, `draftable` always, and each question's code by its hash."""
+        holds a question, `draftable` always, each question's code by its hash, and
+        the material hash of each question the draft step decided."""
         counts = {codes.QUESTION_DRAFTABLE: 0}
         for _, code in self.decided:
             counts[code] = counts.get(code, 0) + 1
-        return {"questions": {"counts": counts, "by_hash": dict(self.decided)}}
+        questions: dict[str, Any] = {"counts": counts, "by_hash": dict(self.decided)}
+        if self.shown:
+            questions["shown"] = dict(self.shown)
+        return {"questions": questions}
 
 
-def _keyed(label: bytes, value: str) -> str:
+def keyed(label: bytes, value: str) -> str:
     """A hash of `value` keyed with the root secret under `label`: a reader without
     the key cannot test a guessed question against it, as against an unkeyed one."""
     key = hmac.new(settings.jwt_secret.encode(), label, hashlib.sha256).digest()
@@ -89,14 +109,14 @@ def draft_key(gap_id: str) -> str:
     """The gap's draft key. A gap's id is derived from its question, and a key must
     not reveal the question: the key holds 12 hex digits of a hash of the id, keyed
     under its own label."""
-    return codes.DRAFT_KEY_PREFIX + _keyed(b"curator-draft-key", gap_id)[:12]
+    return codes.DRAFT_KEY_PREFIX + keyed(b"curator-draft-key", gap_id)[:12]
 
 
 def question_hash(gap_id: str) -> str:
     """What a pass row holds of a question: 12 hex digits of a hash of its gap's id,
     keyed under a label of its own, so the row names neither the question nor its
     draft key."""
-    return _keyed(b"curator-question", gap_id)[:12]
+    return keyed(b"curator-question", gap_id)[:12]
 
 
 async def _holds(read: Awaitable[object]) -> bool:
@@ -120,7 +140,7 @@ async def _stopped(org: str, namespace: str) -> str:
     return ""
 
 
-async def _eligibility(org: str, namespace: str, gap: BuiltGap, built_s: int) -> str:
+async def eligibility(org: str, namespace: str, gap: BuiltGap, built_s: int) -> str:
     """Step 1: '' for a gap a draft may rest on, else its code. A consent that cannot
     be read ends the question as ineligible, as an unreadable erasure ledger ends it as
     erased."""
@@ -163,11 +183,11 @@ async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
     return ""
 
 
-async def _evidence(org: str, namespace: str, gap: BuiltGap) -> str:
+async def _evidence(org: str, namespace: str, gap: BuiltGap) -> tuple[str, list[Any]]:
     """Step 4: the code of a question the namespace's shared documents do not answer,
-    '' for one they could. The search is a call made for the org: its model-call
-    switch applies to the embedding, and the spend lands in the namespace's cost
-    events under the curator's operation."""
+    or '' and the passages that answer it and do not read as `high`. The search is a
+    call made for the org: its model-call switch applies to the embedding, and the
+    spend lands in the namespace's cost events under the curator's operation."""
     started = time.monotonic()
     cost_accumulator.begin_op()
     try:
@@ -184,22 +204,26 @@ async def _evidence(org: str, namespace: str, gap: BuiltGap) -> str:
             agent=PASS_AGENT,
         )
     if not passages:
-        return codes.QUESTION_NO_EVIDENCE
-    if not without_high(passages, lambda hit: f"{hit.context}\n{hit.content}"):
-        return codes.QUESTION_SENSITIVE_PASSAGE
-    return ""
+        return codes.QUESTION_NO_EVIDENCE, []
+    screened = without_high(passages, lambda hit: f"{hit.context}\n{hit.content}")
+    if not screened:
+        return codes.QUESTION_SENSITIVE_PASSAGE, []
+    return "", screened
 
 
-async def _question(org: str, namespace: str, gap: BuiltGap, built_s: int, shared: bool) -> str:
-    """One question's code: that of the first step that ends it, else `draftable`.
-    `shared` is whether the namespace holds a shared document at all; without one no
-    search is made."""
-    code = await _eligibility(org, namespace, gap, built_s) or await _claimed(org, namespace, gap)
+async def _question(
+    org: str, namespace: str, gap: BuiltGap, built_s: int, shared: bool
+) -> tuple[str, list[Any]]:
+    """One question's code: that of the first step that ends it, else `draftable`
+    with the passages that answer it. `shared` is whether the namespace holds a shared
+    document at all; without one no search is made."""
+    code = await eligibility(org, namespace, gap, built_s) or await _claimed(org, namespace, gap)
     if code:
-        return code
+        return code, []
     if not shared:
-        return codes.QUESTION_NO_EVIDENCE
-    return await _evidence(org, namespace, gap) or codes.QUESTION_DRAFTABLE
+        return codes.QUESTION_NO_EVIDENCE, []
+    code, passages = await _evidence(org, namespace, gap)
+    return code or codes.QUESTION_DRAFTABLE, passages
 
 
 async def walk(org: str, namespace: str, began: float) -> Walk | None:
@@ -210,7 +234,7 @@ async def walk(org: str, namespace: str, began: float) -> Walk | None:
     mode no longer `assist`, keeps the questions it decided and says how it ended."""
     set_query_tag(gates.OPERATION)
     built_s, built = await gap_drafts.most_asked(org, namespace, codes.QUESTIONS_A_PASS)
-    walked = Walk()
+    walked = Walk(built_s=built_s)
     if not built:
         return walked
     stopped = await _stopped(org, namespace)
@@ -230,6 +254,8 @@ async def walk(org: str, namespace: str, began: float) -> Walk | None:
         if await store.pass_mode(org, namespace) != codes.MODE_ASSIST:
             walked.ended = codes.OUTCOME_MODE_CHANGED
             break
-        code = await _question(org, namespace, gap, built_s, shared)
+        code, passages = await _question(org, namespace, gap, built_s, shared)
         walked.decided.append((question_hash(gap.gap_id), code))
+        if code == codes.QUESTION_DRAFTABLE:
+            walked.draftable.append((gap, passages))
     return walked

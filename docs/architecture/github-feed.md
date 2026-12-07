@@ -63,9 +63,12 @@ whose visibility then expires after its bounded interval as for any feed that st
 After the first read, a failure hides the repository as any rejected scan does.
 
 When the API answers 401 during a run, the token expired or was revoked. The run mints
-one more token and treats the refused token's observation as void: it observes the
-repository again and scans the stream again from its stored cursor. Streams the run
-already published are not read again. A second 401 fails the run.
+one more token and publishes nothing from the refused token's observation: it observes
+the repository again and scans the stream again from its stored cursor. If the mint or
+the second observation fails, the refused token's observation still counts for hiding,
+as for any rejected scan: a private observation hides a public record even when another
+turn replaced it. Streams the run already published are not read again. A second 401
+fails the run.
 
 Given both a sealed token and the application values, a run uses the application key,
 leaves the sealed token in the record unread and says so in one line. Configuring the

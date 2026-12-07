@@ -257,6 +257,18 @@ def _parse_unified_diff_full(
     return ranges, names, changes
 
 
+def new_side_paths(changes: dict[str, list[Hunk]]) -> list[str]:
+    """The changed files whose new side a brief places, of `_parse_unified_diff_full`'s
+    changes: a source file in a graphed language, no test, that the diff adds lines to."""
+    return [
+        p
+        for p, hunks in changes.items()
+        if is_graphed_path(p)
+        and not is_test_path(p)
+        and any(b.added for h in hunks for b in h.blocks)
+    ]
+
+
 def _file_header_at(lines: list[str], i: int, *, body_seen: bool) -> bool:
     """Whether `lines[i]` opens the next file's header where a hunk's counts still expect
     lines: the hunk came without its lines, or with fewer than its header counts. A

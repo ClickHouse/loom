@@ -193,9 +193,11 @@ the extraction
 left to Loom, which runs it only on fact-dense turns. **Curator** sets the
 [namespace's curator mode](../architecture/curator.md#the-namespaces-mode): **Off**,
 **Findings only, no model**, under which a scheduled pass reports what in the namespace
-needs a person, or **Findings and model opinions, uses a model**, under which the pass
+needs a person, or **Findings, opinions and drafts, uses a model**, under which the pass
 also asks the deployment's model whether each pending proposal fits the namespace's
-guide. Before that third mode is saved, the dialog says what is sent to the model
+guide, and to draft an answer to a question people keep asking from a shared document
+that answers it. A drafted answer waits in the **Review queue** until an admin accepts
+it. Before that third mode is saved, the dialog says what is sent to the model
 provider, how much the curator's share of the namespace's daily cost cap allows in 24
 hours, and each thing the curator still needs, with what it is needed for and who can
 change it. Saving is allowed while some are missing. The pass runs only where the
