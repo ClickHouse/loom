@@ -20,8 +20,8 @@ def _waves_of_16(monkeypatch) -> None:
 
 
 class _WaveStore:
-    """The lock table as the batched path sees it: which names are held, and every
-    statement sent, by its first words."""
+    """The lock table as the batched path sees it: which names are held, and the kind
+    of every statement sent (`holders`, `insert`, `release`)."""
 
     def __init__(self, held: Iterable[str] = (), insert_error: str = "") -> None:
         self.held = set(held)
@@ -158,3 +158,24 @@ async def test_a_failed_wave_release_is_logged_once_and_leaves_the_keys_to_expir
     # one delete for the wave, which failed: the keys stay until their TTL, no error
     assert store.sent == ["holders", "insert", "release"] and store.held == set(names)
     assert len([r for r in caplog.records if "release failed" in r.getMessage()]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_one_key_fence_takes_its_key_alone(monkeypatch):
+    take_free = AsyncMock()
+    monkeypatch.setattr(writes.leases, "take_free", take_free)
+    taken: list[str] = []
+
+    async def take(name: str, **kw):
+        taken.append(name)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes.leases, "release_shielded", AsyncMock())
+    monkeypatch.setattr(writes.leases, "work_left", lambda *args: 24.0)
+    monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
+    _waves_of_16(monkeypatch)
+    async with writes.fenced_many(["memory_insert/0"], ch=_WaveStore()):
+        pass
+    assert taken == ["memory_insert/0"]
+    take_free.assert_not_awaited()
