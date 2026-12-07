@@ -103,15 +103,16 @@ verified.
 The server emails only an address an account of the org signs in with, whatever its
 domain: the link goes to a password account's address, a person granted at once by a
 verified email is told where the role is, and a namespace's admins (at most four, the
-first in address order) are told of a new request to join it at their accounts'
-addresses. Anyone else gets no email, and the dashboard shows the link for the admin to
-send. A password account's address is not checked, so where sign-up is open, anyone can
-make an address count by signing up under it; the mail limits then bound what it gets. To
-send mail, set `LOOM_SMTP_URL` (`smtps://user:password@host:465`, or `smtp://…:587` with
-STARTTLS), `LOOM_MAIL_FROM`, the sender's address, and `LOOM_PUBLIC_BASE_URL`, the
-address people open the dashboard at (such as `https://loom.example.com`), which every
-emailed link starts with. Without them, or when a send fails, the dashboard shows the
-link to copy, and a join request waits in its admins' pending approvals. The design is in
+first in address order) are told of a new request to join it, or a member's request for a
+higher role, at their accounts' addresses. Anyone else gets no email, and the dashboard
+shows the link for the admin to send. A password account's address is not checked, so
+where sign-up is open, anyone can make an address count by signing up under it; the mail
+limits then bound what it gets. To send mail, set `LOOM_SMTP_URL`
+(`smtps://user:password@host:465`, or `smtp://…:587` with STARTTLS), `LOOM_MAIL_FROM`,
+the sender's address, and `LOOM_PUBLIC_BASE_URL`, the address people open the dashboard
+at (such as `https://loom.example.com`), which every emailed link starts with. Without
+them, or when a send fails, the dashboard shows the link to copy, and a join request
+waits in its admins' pending approvals. The design is in
 [sharing](../architecture/sharing.md#invitations).
 
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in

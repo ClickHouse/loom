@@ -273,6 +273,8 @@ async def test_a_second_request_stays_a_request(monkeypatch: pytest.MonkeyPatch)
         ("approval", None, "writer", True),  # a new request
         ("approval", {"role": "viewer", "status": "active"}, "writer", True),  # asking for more
         ("approval", {"role": "writer", "status": "pending"}, "writer", False),  # the same again
+        # A pending request replaced by one for another role.
+        ("approval", {"role": "viewer", "status": "pending"}, "writer", True),
         # A member's same elevation again.
         (
             "approval",
