@@ -14,11 +14,12 @@ import pytest
 
 from server.core import pg, provider_process, retirement
 from server.insights.app import provider_barrier as barrier
+from tests.unit import test_pg_close_owned as close_owned
 from tests.unit import test_pg_retirement_settlement as settlement
-from tests.unit.clock_fake import ManualClock, idle_time
 
 pytestmark = pytest.mark.asyncio
 settlement_world = settlement.world
+pg_clock = close_owned.pg_clock
 TARGET = UUID(int=711)
 RAW_PROOF = "test-host|test-boot||test-pidns|711|10||"
 
@@ -160,15 +161,16 @@ async def recover(path, world, *, end):
 
 @pytest.mark.parametrize("path", ["manual", "reaped", "dead-here", "sweep"])
 @pytest.mark.parametrize("backend_live", [False, True])
+@pytest.mark.asyncio(loop_scope="function")
 async def test_every_death_recovery_path_requires_positive_backend_absence(
-    ownership, path, backend_live
+    ownership, path, backend_live, pg_clock
 ):
     world = ownership
     target_row(world)
     backend(world, provider_process.participant_tag(UUID(int=712)))
     if backend_live:
         backend(world, provider_process.participant_tag(TARGET))
-    await recover(path, world, end=time.monotonic() + 0.2)
+    await recover(path, world, end=pg_clock() + 0.2)
     assert world.censuses and all(not legacy for _, legacy, _ in world.censuses)
     assert len(world.rows) == (0 if backend_live else 1)
     if world.rows:
@@ -180,14 +182,17 @@ async def test_every_death_recovery_path_requires_positive_backend_absence(
         assert bool(barrier.stale_participants()) is backend_live
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("generic_idle", [False, True])
-async def test_raw_legacy_retired_row_waits_for_all_generic_sessions(ownership, generic_idle):
+async def test_raw_legacy_retired_row_waits_for_all_generic_sessions(
+    ownership, generic_idle, pg_clock
+):
     world = ownership
     target_row(world, legacy=True)
     backend(world, provider_process.participant_tag(UUID(int=712)))
     if generic_idle:
         backend(world, "loom")
-    result = await barrier.retire_participant(TARGET, ch=world, end=time.monotonic() + 0.2)
+    result = await barrier.retire_participant(TARGET, ch=world, end=pg_clock() + 0.2)
     assert result == ("live" if generic_idle else "retired")
     assert len(world.rows) == (0 if generic_idle else 1)
     assert world.censuses and all(legacy for _, legacy, _ in world.censuses)
@@ -239,10 +244,7 @@ class Pool:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_failed_close_is_retained_until_later_positive_census(ownership, monkeypatch):
-    clock = ManualClock()
-    monkeypatch.setattr(pg, "time", clock)  # deadlines are spent only while every task waits
-    monkeypatch.setattr(barrier, "monotonic", clock.monotonic)
+async def test_failed_close_is_retained_until_later_positive_census(ownership, pg_clock):
     world = ownership
     gate = stopped_gate()
     gate.pg_sealed = True
@@ -250,22 +252,18 @@ async def test_failed_close_is_retained_until_later_positive_census(ownership, m
     pool = Pool(fail=True)
     pg._pools[loop] = pool
     peer = backend(world, provider_process.participant_tag(provider_process.process_identity()))
-    with idle_time(loop, clock):
-        assert not await barrier.retire_process(world, end=clock() + 0.2)
-        child = pg._closing[loop]
-        assert child.done() and pg._pools[loop] is pool
-        assert pool.close_calls == 1 and not world.rows
-        world.sessions.pop(peer.pid)
-        assert await barrier.retire_process(world, end=clock() + 0.2)
+    assert not await barrier.retire_process(world, end=pg_clock() + 0.2)
+    child = pg._closing[loop]
+    assert child.done() and pg._pools[loop] is pool
+    assert pool.close_calls == 1 and not world.rows
+    world.sessions.pop(peer.pid)
+    assert await barrier.retire_process(world, end=pg_clock() + 0.2)
     assert len(world.rows) == 1 and pool.close_calls == 1
     assert loop not in pg._pools and loop not in pg._closing
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_pending_resistant_close_keeps_one_child_and_ownership(ownership, monkeypatch):
-    clock = ManualClock()
-    monkeypatch.setattr(pg, "time", clock)  # deadlines are spent only while every task waits
-    monkeypatch.setattr(barrier, "monotonic", clock.monotonic)
+async def test_pending_resistant_close_keeps_one_child_and_ownership(ownership, pg_clock):
     world = ownership
     gate = stopped_gate()
     gate.pg_sealed = True
@@ -273,30 +271,27 @@ async def test_pending_resistant_close_keeps_one_child_and_ownership(ownership, 
     finish = asyncio.Event()
     pool = Pool(finish=finish)
     pg._pools[loop] = pool
-    with idle_time(loop, clock):
-        try:
-            assert not await pg.close_pool_until(end=clock() + 0.01)
-            child = pg._closing[loop]
-            assert not child.done() and gate.active == 1
-            assert not await pg.close_pool_until(end=clock())
-            assert pg._closing[loop] is child and pool.close_calls == 1
-            assert not gate.quiescent and not world.rows
-        finally:
-            finish.set()
-            if loop in pg._closing:
-                await asyncio.gather(pg._closing[loop], return_exceptions=True)
-            await asyncio.sleep(0)
-        assert gate.quiescent and pg._pools[loop] is pool
-        assert await barrier.retire_process(world, end=clock() + 0.2)
+    try:
+        assert not await pg.close_pool_until(end=pg_clock() + 0.01)
+        child = pg._closing[loop]
+        assert not child.done() and gate.active == 1
+        assert not await pg.close_pool_until(end=pg_clock())
+        assert pg._closing[loop] is child and pool.close_calls == 1
+        assert not gate.quiescent and not world.rows
+    finally:
+        finish.set()
+        if loop in pg._closing:
+            await asyncio.gather(pg._closing[loop], return_exceptions=True)
+        await asyncio.sleep(0)
+    assert gate.quiescent and pg._pools[loop] is pool
+    assert await barrier.retire_process(world, end=pg_clock() + 0.2)
     assert len(world.rows) == 1 and pool.close_calls == 1
 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_repeated_cancellation_preserves_first_error_and_original_close_end(
-    ownership, monkeypatch
+    ownership, pg_clock
 ):
-    clock = ManualClock()
-    monkeypatch.setattr(pg, "time", clock)  # the deadline is spent only while every task waits
     entered, finish = asyncio.Event(), asyncio.Event()
     children, timeouts, aborted = [], [], []
 
@@ -311,25 +306,24 @@ async def test_repeated_cancellation_preserves_first_error_and_original_close_en
                 pass
 
     conn = SimpleNamespace(close=close, terminate=lambda: aborted.append(True))
-    start = clock()
+    start = pg_clock()
     end = start + 0.03
-    with idle_time(asyncio.get_running_loop(), clock):
-        task = asyncio.create_task(pg.close_owned(conn, end=end))
-        try:
-            await asyncio.wait_for(entered.wait(), 1)
-            task.cancel("first close cancellation")
-            await asyncio.sleep(0)
-            task.cancel("second close cancellation")
-            done, _ = await asyncio.wait({task}, timeout=1)
-            assert task in done
-            with pytest.raises(asyncio.CancelledError) as found:
-                await task
-            assert str(found.value) == "first close cancellation"
-            assert timeouts == [end - start]  # the close got the whole budget
-            assert aborted and len(children) == 1 and clock() == end
-        finally:
-            finish.set()
-            await asyncio.gather(task, *children, return_exceptions=True)
+    task = asyncio.create_task(pg.close_owned(conn, end=end))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        task.cancel("first close cancellation")
+        await asyncio.sleep(0)
+        task.cancel("second close cancellation")
+        done, _ = await asyncio.wait({task}, timeout=1)
+        assert task in done
+        with pytest.raises(asyncio.CancelledError) as found:
+            await task
+        assert str(found.value) == "first close cancellation"
+        assert timeouts == [end - start]  # the close got the whole budget
+        assert aborted and len(children) == 1 and pg_clock() == end
+    finally:
+        finish.set()
+        await asyncio.gather(task, *children, return_exceptions=True)
 
 
 async def test_unpublished_pool_cannot_cross_terminal_seal(ownership, monkeypatch):
@@ -587,31 +581,29 @@ async def test_outer_disconnect_never_repeats_terminal_pg_cleanup(
     assert close.await_count == (0 if role and closed else 1)
 
 
-async def test_manual_recovery_uses_its_explicit_ch_for_both_authorities(ownership, monkeypatch):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_manual_recovery_uses_its_explicit_ch_for_both_authorities(
+    ownership, monkeypatch, pg_clock
+):
     target_row(ownership)
 
     def unrelated_default():
         raise AssertionError("explicit target cannot fall back to the process default")
 
     monkeypatch.setattr(barrier, "_default_client", unrelated_default)
-    assert (
-        await barrier.retire_participant(TARGET, ch=ownership, end=time.monotonic() + 0.2)
-        == "retired"
-    )
+    assert await barrier.retire_participant(TARGET, ch=ownership, end=pg_clock() + 0.2) == "retired"
     assert len(ownership.rows) == 1 and ownership.censuses
 
 
-async def test_verifier_close_failure_prevents_certificate_then_positive_close_recovers(ownership):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_verifier_close_failure_prevents_certificate_then_positive_close_recovers(
+    ownership, pg_clock
+):
     target_row(ownership)
     ownership.verifier_close_ack = False
-    assert (
-        await barrier.retire_participant(TARGET, ch=ownership, end=time.monotonic() + 0.2) == "live"
-    )
+    assert await barrier.retire_participant(TARGET, ch=ownership, end=pg_clock() + 0.2) == "live"
     assert not ownership.rows and ownership.sessions
     ownership.sessions.clear()
     ownership.verifier_close_ack = True
-    assert (
-        await barrier.retire_participant(TARGET, ch=ownership, end=time.monotonic() + 0.2)
-        == "retired"
-    )
+    assert await barrier.retire_participant(TARGET, ch=ownership, end=pg_clock() + 0.2) == "retired"
     assert len(ownership.rows) == 1 and not ownership.sessions
