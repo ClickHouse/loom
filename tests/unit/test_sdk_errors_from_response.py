@@ -123,6 +123,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "BAD_CONFIG": ValidationError,  # a 422 a document source's config or item is refused with
     "KNOWN_AS_OF_IN_FUTURE": ValidationError,  # a 422 a read of the past is refused with
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
+    "PAST_TIME_UNSUPPORTED": ValidationError,  # a 422: the op has no such time field
     "AUTH_INSUFFICIENT": AuthInsufficient,
     "IDENTITY_INCOMPLETE": ValidationError,
     "RESOURCE_NOT_FOUND": NotFound,

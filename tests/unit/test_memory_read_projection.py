@@ -18,6 +18,7 @@ from server.core.errors import ValidationError
 from server.core.tag_sql import TagFilter, tag_where
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_bulk import MemoryBulkGetInput
+from server.memory.api.models_common import PAST_TIME_ITEM_FIELDS
 from server.memory.api.models_crud import (
     MemoryGetInput,
     MemoryGetOutput,
@@ -42,6 +43,9 @@ def test_new_input_fields_default_off() -> None:
     assert ask.tags == [] and ask.tags_soft is False and ask.tag_boost is None
 
 
+_NOT_ON_A_PLAIN_READ = {"canonical_key", "resolved_from", "coverage", *PAST_TIME_ITEM_FIELDS}
+
+
 def _get_out(**kw: Any) -> MemoryGetOutput:
     return MemoryGetOutput(
         found=True,
@@ -58,10 +62,10 @@ def _get_out(**kw: Any) -> MemoryGetOutput:
 
 def test_get_payload_without_fields_is_unchanged() -> None:
     plain = _get_out().model_dump(mode="json")
-    # every declared field is on the wire (`canonical_key` rides only on a
-    # duplicate row and `resolved_from` only on a followed read: the two
-    # exceptions)
-    assert set(plain) == set(MemoryGetOutput.model_fields) - {"canonical_key", "resolved_from"}
+    # every declared field is on the wire, except `canonical_key` (only on a
+    # duplicate row), `resolved_from` (only on a followed read) and the fields
+    # of an answer for another time (only with a time field)
+    assert set(plain) == set(MemoryGetOutput.model_fields) - _NOT_ON_A_PLAIN_READ
     assert "_projection" not in plain
 
 
@@ -199,10 +203,10 @@ async def test_handle_memory_get_projects_and_validates_before_the_read(monkeypa
     full = await H.handle_memory_get(
         MemoryGetInput(org="o", namespace="n", agent="clickgap", memory_key="finding_1")
     )
-    assert set(full.model_dump(mode="json")) == set(MemoryGetOutput.model_fields) - {
-        "canonical_key",
-        "resolved_from",
-    }
+    assert (
+        set(full.model_dump(mode="json"))
+        == set(MemoryGetOutput.model_fields) - _NOT_ON_A_PLAIN_READ
+    )
 
 
 @pytest.mark.asyncio
