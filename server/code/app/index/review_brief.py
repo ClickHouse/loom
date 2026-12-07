@@ -63,17 +63,15 @@ from __future__ import annotations
 import json
 import logging
 import re
-from bisect import bisect_left
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from itertools import accumulate
 from typing import Any, Literal, get_args
 
 from server.code.domain.anchor import bare_name, mentions
 from server.code.domain.index.coverage_claim import COVERED_BY, PR_COOCCURRENCE
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
 from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
-from server.code.domain.lines_since import Hunk
+from server.code.domain.lines_since import Hunk, HunkIndex, moved_start
 from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
@@ -483,7 +481,7 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
     unchanged."""
     out: list[str] = []
     moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
-    indexed = {p: _Since(h) for p, h in since.items()}
+    indexed = {p: HunkIndex(h) for p, h in since.items()}
     unplaced: set[str] = set()
     seen: set[str] = set()
     old = path = ""
@@ -502,7 +500,7 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
             path = _side_path(line, "b/") or _side_path(old, "a/")
             seen.add(path)
         elif m and path in since and path not in unplaced:
-            start = _moved(indexed[path], int(m.group(1)), int(m.group(2) or 1))
+            start = moved_start(indexed[path], int(m.group(1)), int(m.group(2) or 1))
             if start is None:
                 unplaced.add(path)
                 continue
@@ -518,42 +516,6 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
     return "\n".join(out), unplaced
 
 
-class _Since:
-    """A file's `-U0` hunks since the diff's old side, indexed so placing a line finds the
-    hunks around it by binary search instead of walking the hunks above it."""
-
-    def __init__(self, hunks: list[Hunk]) -> None:
-        self.hunks = hunks  # git lists them in order, none overlapping
-        self.starts = [h.old_start for h in hunks]
-        # the lines the first i hunks add, less the lines they remove
-        self.shifts = list(accumulate((h.new_len - h.old_len for h in hunks), initial=0))
-
-    def line(self, old: int) -> int:
-        """Where old line `old`, which no hunk changed, is at the later commit: moved by the
-        hunks above it, as `lines_since.placed` moves it."""
-        return old + self.shifts[bisect_left(self.starts, old)]
-
-
-def _moved(since: _Since, start: int, count: int) -> int | None:
-    """Where old line `start` of a hunk of `count` old lines is at the later commit; None
-    when a hunk of `since` changed one of those lines or inserted lines between two of them.
-    A hunk of no old lines inserts between line `start` and the next one, so both of those
-    are its lines: the definition holding them is where it lands."""
-    end = start + count - 1 if count else start + 1
-    # only the last hunk starting above `start` can reach into it
-    first = max(bisect_left(since.starts, start) - 1, 0)
-    for i in range(first, len(since.hunks)):
-        h = since.hunks[i]
-        if h.old_start > end:
-            break
-        if h.old_len == 0:
-            if start <= h.old_start < end:
-                return None
-        elif h.old_start <= end and start < h.old_start + h.old_len:
-            return None
-    return since.line(start)
-
-
 def placed_runs(
     runs: dict[str, list[tuple[int, int]]], since: dict[str, list[Hunk]]
 ) -> dict[str, list[tuple[int, int]]]:
@@ -563,7 +525,7 @@ def placed_runs(
     out = dict(runs)
     for p, hunks in since.items():
         if p in runs:
-            s = _Since(hunks)
+            s = HunkIndex(hunks)
             out[p] = [(s.line(a), s.line(b)) for a, b in runs[p]]
     return out
 
@@ -795,10 +757,8 @@ NOT_READ = "not_read"
 # the index holds no row of (`ungraphed:<n>`), and changed files whose row records an index
 # error, whose symbol rows are an older commit's or none (`index_error:<n>`)
 DRIFTED = "drifted"
-# A merged brief's payload key, set by every merged build that places drifted lines
-# (`placed_old_side`); a drifted brief of this version without it is built again on read
-# (`_outdated`). Every merged build of this release writes it; the change that raises
-# `PAYLOAD_VERSION` deletes it and `_outdated`'s drift clause.
+# Set on every merged brief this build makes; a drifted brief of this version without it is
+# built again on read (`_outdated`). Raising PAYLOAD_VERSION deletes it and that clause.
 DRIFT_PLACED = "drift_placed"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
