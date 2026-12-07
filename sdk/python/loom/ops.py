@@ -13885,6 +13885,7 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     source_link: NotRequired[str]
     mime_type: Required[str]
     modified_at: NotRequired[str]
+    tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
 
@@ -13903,6 +13904,7 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     source_link: NotRequired[str]
     mime_type: Required[str]
     modified_at: NotRequired[str]
+    tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
 

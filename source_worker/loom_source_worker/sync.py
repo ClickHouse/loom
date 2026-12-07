@@ -460,8 +460,9 @@ def _upload(document: SyncDocument) -> dict[str, Any]:
         "title": document.title[:_TITLE_CHARS],
         # A value over the op's bound is left out: the op would refuse the document.
         "source_link": document.link if len(document.link) <= _LINK_CHARS else "",
-        "mime_type": "text/plain",
+        "mime_type": document.mime_type,
         "modified_at": document.modified_at if len(document.modified_at) <= _MODIFIED_CHARS else "",
+        "tags": list(document.tags),
         "payload": payload,
         "payload_encoding": encoding,
     }

@@ -576,8 +576,8 @@
   "options: -h, --help show this help message and exit --namespace NAMESPACE the tracker namespace --org ORG the org of the tracker namespace (default: LOOM_TRACKER_ORG) --kind KIND issue or pr (default: both) --apply clear the cursors (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
  ],
  "loom tracker-feed": [
-  "usage: loom tracker-feed [-h] {init,configure,sync,documents} ...",
-  "positional arguments: {init,configure,sync,documents} init Initialize the team's tracker record database configure Enable one allowlisted repository for a source, with a sealed provider token or an application key sync Import issues, pull requests and comments from an allowlisted repository into the tracker record documents Show the issue documents of the feed; --rebuild composes them again from the stored rows.",
+  "usage: loom tracker-feed [-h] {init,configure,sync,documents,ignore} ...",
+  "positional arguments: {init,configure,sync,documents,ignore} init Initialize the team's tracker record database configure Enable one allowlisted repository for a source, with a sealed provider token or an application key sync Import issues, pull requests and comments from an allowlisted repository into the tracker record documents Show the issue documents of the feed; --rebuild composes them again from the stored rows. ignore Leave issues with these labels, and issues and comments by these logins, out of the feed's documents. The tracker's own rows keep everything.",
   "options: -h, --help show this help message and exit"
  ],
  "loom tracker-feed init": [
@@ -599,6 +599,10 @@
  "loom tracker-feed documents": [
   "usage: loom tracker-feed documents [-h] --org ORG --writer-user WRITER_USER [--writer-password-env WRITER_PASSWORD_ENV] --source SOURCE [--repo REPO] [--rebuild]",
   "options: -h, --help show this help message and exit --org ORG Loom organization of the tracker record; must match LOOM_TRACKER_ORG --writer-user WRITER_USER ClickHouse user that writes the record --writer-password-env WRITER_PASSWORD_ENV Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD) --source SOURCE Name of the tracker source --repo REPO One repository in the source's allowlist; without it, every configured repository of the source --rebuild Compose every document again from the stored rows, 500 issues at a time; a cut run resumes from its cursor"
+ ],
+ "loom tracker-feed ignore": [
+  "usage: loom tracker-feed ignore [-h] --org ORG --writer-user WRITER_USER [--writer-password-env WRITER_PASSWORD_ENV] --source SOURCE [--label LABEL] [--login LOGIN] [--remove-label REMOVE_LABEL] [--remove-login REMOVE_LOGIN]",
+  "options: -h, --help show this help message and exit --org ORG Loom organization of the tracker record; must match LOOM_TRACKER_ORG --writer-user WRITER_USER ClickHouse user that writes the record --writer-password-env WRITER_PASSWORD_ENV Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD) --source SOURCE Name of the tracker source --label LABEL Ignore issues that carry this label; repeat for more --login LOGIN Ignore issues and comments by this login; repeat for more --remove-label REMOVE_LABEL Take this label off the list; repeat for more --remove-login REMOVE_LOGIN Take this login off the list; repeat for more"
  ],
  "loom namespaces-adopt": [
   "usage: loom namespaces-adopt [-h] --org ORG --owner OWNER [--prefix PREFIX] [--namespace NAMESPACE] [--kind {bench,memory}] [--apply | --dry-run] [--show SHOW]",

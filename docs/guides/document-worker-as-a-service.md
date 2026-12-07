@@ -129,6 +129,16 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   are left; the next turn goes on from the checkpoint.
 - A document whose upload is over the request cap of Loom (`LOOM_MAX_REQUEST_BYTES`) or
   of a proxy in front of it is counted `too_large`, and the turn goes on.
+- An upload carries the document's text, its media type (`text/plain` or
+  `text/markdown`) and the reader's tags for it. Loom stores the tags after the three
+  that mark the copy as its source's (`source-kind:design_doc`, `source:<name>`,
+  `source-id:<id>`), and they filter the library and a search as any document tag does.
+  An upload with more than 32 tags, a tag over 64 characters or a tag that starts with
+  `source:`, `source-id:` or `source-kind:` is refused: the document is counted
+  `failed`, and the turn goes on.
+- Upgrade Loom before the worker. A Loom one release behind the worker ignores an
+  upload's `tags`, so a copy written through it carries its source's three tags alone
+  until the document's next revision is uploaded.
 - `SIGTERM` stops the process. A request to Loom in flight is awaited to its answer and
   none is sent after it; a wait a rate limit asked for ends at once. A turn that is
   reading its upstream goes on until its next request to Loom, within the turn's lease,
@@ -231,13 +241,13 @@ loom knowledge source assign --namespace team-docs --name product-docs \
   and left to the reader by `robots.txt`. The document's id is the URL's path and query,
   its link is the URL, and its revision is its `<lastmod>`.
 - **It reads what changed.** A page whose copy has the listed `<lastmod>` is not
-  requested. Any other page is fetched with one GET and converted to Markdown text. The
-  title is the page's `<title>`. The text is that of `<main>`, of the `<article>`
-  elements in a page without `<main>`, and of the body otherwise, without scripts,
-  styles, navigation, page headers and footers, asides and forms. Headings, lists, code
-  blocks, table rows and link texts are kept. A page without a `<lastmod>`, or with one
-  that is not a date, is fetched every turn and uploaded when the SHA-256 of its text
-  changed.
+  requested. Any other page is fetched with one GET, converted to Markdown text and
+  uploaded as `text/markdown`, with no tags. The title is the page's `<title>`. The
+  text is that of `<main>`, of the `<article>` elements in a page without `<main>`, and
+  of the body otherwise, without scripts, styles, navigation, page headers and footers,
+  asides and forms. Headings, lists, code blocks, table rows and link texts are kept. A
+  page without a `<lastmod>`, or with one that is not a date, is fetched every turn and
+  uploaded when the SHA-256 of its text changed.
 - **It retires what the site removed.** A copy is retired when its page answers 404 or
   410 while the sitemap answers before and after that answer, or when a sitemap that
   one turn read whole no longer names the page. A sitemap file that answered an error,
