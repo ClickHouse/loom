@@ -47,7 +47,9 @@ def quoted(value: object) -> str:
     """A value the caller sent, as a refusal names it: in single quotes, with none inside
     and no line break, so a failed request's log row, which keeps a message's quoted spans
     out (`bounded_error`), never holds it. A map's keys name subjects, often by email."""
-    text = str(value).replace("'", '"').replace("\r", " ").replace("\n", " ")
+    # `splitlines`, as the log row keeps a message's first line by it: YAML escapes give a
+    # key \v, \f, U+0085, U+2028 or U+2029 too.
+    text = " ".join(str(value).replace("'", '"').splitlines())
     return f"'{text}'"
 
 

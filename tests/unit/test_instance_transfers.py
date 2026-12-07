@@ -831,6 +831,18 @@ async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_coul
         ),
         # A number among the keys: named as a refusal, not a 500 from sorting them.
         ("carol@example.com: 1\n2: x", "unknown map keys: '2', 'carol@example.com'", "carol@"),
+        # A line break in a key, which the log row would cut the message at, inside its
+        # quotes: YAML's \L is U+2028, and its \n a newline.
+        (
+            'subjects:\n  "acme/dave@example.com\\L": 1',
+            "subjects.'acme/dave@example.com': expected a target subject",
+            "dave@",
+        ),
+        (
+            'subjects:\n  "acme/erin@\\nexample.com": 1',
+            "subjects.'acme/erin@ example.com'",
+            "erin@",
+        ),
     ],
 )
 def test_a_map_refusal_names_its_key_to_the_admin_and_not_to_the_request_log(
@@ -844,6 +856,23 @@ def test_a_map_refusal_names_its_key_to_the_admin_and_not_to_the_request_log(
     assert shown in str(refused.value)
     _, logged = bounded_error(refused.value)
     assert kept_out not in logged and logged
+
+
+async def test_an_export_names_an_org_the_cell_does_not_hold_and_not_to_the_request_log(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 422 names the org the cell does not hold for the admin; the failed request's
+    log row, which keeps quoted spans out, does not."""
+    from server.auth import tenancy
+
+    async def is_held(org: str) -> bool:
+        return org != "elsewhere"
+
+    monkeypatch.setattr(tenancy, "is_held", is_held)
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_export(InstanceExportInput(orgs=["acme", "elsewhere"]))
+    assert "this cell does not hold 'elsewhere'" in str(refused.value) and ledger.rows == {}
+    assert "elsewhere" not in bounded_error(refused.value)[1]
 
 
 async def test_an_import_refuses_a_map_that_does_not_parse_and_names_every_org_one_may(
