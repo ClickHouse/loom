@@ -47,8 +47,13 @@ import { readSessionState, removeFile, sessionStatePath, writeSessionState } fro
 const MIN_WHOLE_SECONDS = 60;
 // A file of one case has no -k selection smaller than itself.
 const MIN_WHOLE_TESTS = 2;
-// The default timeout of one shell call under Claude Code.
+// The default timeout of one shell call under Claude Code, and the longest
+// a call can ask for by default.
 const CALL_TIMEOUT_SECONDS = 120;
+const MAX_CALL_TIMEOUT_SECONDS = 600;
+// The timeout a whole run is given, over its measured seconds: pytest's
+// clock leaves out the interpreter's start, and a busy machine runs slower.
+const CALL_MARGIN = 1.5;
 // A run that skipped a larger share of its cases did not run them.
 // The report counts an expected failure (xfail) as skipped, the summary line
 // does not: a run that outlived its call has the report's count only.
@@ -296,13 +301,18 @@ export function parseClaim(repo, value) {
 /** The line a prompt carries. It is made of the claim's parts and never of
  *  the stored text, so a row written by another hand adds no sentence. */
 export function renderCost({ path: file, tests, seconds, filtered }) {
+  const fits = Math.ceil((seconds * CALL_MARGIN) / 10) * 10;
   const slow =
-    seconds > CALL_TIMEOUT_SECONDS ? `, longer than the default ${CALL_TIMEOUT_SECONDS} s timeout of a shell call` : "";
+    seconds <= CALL_TIMEOUT_SECONDS
+      ? ""
+      : ` A whole run does not end within the default ${CALL_TIMEOUT_SECONDS} s timeout of a shell call` +
+        (fits <= MAX_CALL_TIMEOUT_SECONDS ? `; it ends within one call given a timeout of ${fits * 1000} ms.` : ".");
   return (
     `Test cost in this repository (measured in earlier sessions): a whole run of ${file} collects about ${tests} ` +
-    `cases and takes about ${seconds} s${slow}.` +
+    `cases and takes about ${seconds} s.` +
     (filtered ? ` A run filtered with -k takes about ${filtered} s.` : "") +
-    " Check a change with -k selections of the cases it affects."
+    " Check a change with -k selections of the cases it affects." +
+    slow
   );
 }
 

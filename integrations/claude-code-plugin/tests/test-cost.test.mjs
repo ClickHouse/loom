@@ -516,15 +516,23 @@ test("the stored claim and the prompt's line, byte for byte", () => {
   assert.deepEqual(parseClaim(REPO, claim(REPO, whole)), whole);
 
   const lead = `Test cost in this repository (measured in earlier sessions): a whole run of ${FILE} collects about `;
-  const slow = ", longer than the default 120 s timeout of a shell call";
   const check = " Check a change with -k selections of the cases it affects.";
-  // Over the default timeout of a shell call, with and without a time for a filtered run.
+  const cut = " A whole run does not end within the default 120 s timeout of a shell call";
+  const slow = `${cut}; it ends within one call given a timeout of 210000 ms.`;
+  // Over the default timeout of a shell call, with and without a time for a filtered
+  // run: the timeout a whole run fits in closes the line, after the -k sentences.
   assert.equal(
     renderCost({ ...whole, filtered: 2 }),
-    `${lead}8000 cases and takes about 140 s${slow}. A run filtered with -k takes about 2 s.${check}`,
+    `${lead}8000 cases and takes about 140 s. A run filtered with -k takes about 2 s.${check}${slow}`,
   );
-  assert.equal(renderCost(whole), `${lead}8000 cases and takes about 140 s${slow}.${check}`);
-  // At the timeout or under it, no clause.
+  assert.equal(renderCost(whole), `${lead}8000 cases and takes about 140 s.${check}${slow}`);
+  // The timeout is one and a half times the run, up to the next ten seconds, and is
+  // named only where a call can ask for it.
+  const fits = (seconds) => renderCost({ ...whole, seconds }).slice(`${lead}8000 cases and takes about ${seconds} s.${check}`.length);
+  assert.equal(fits(121), `${cut}; it ends within one call given a timeout of 190000 ms.`);
+  assert.equal(fits(400), `${cut}; it ends within one call given a timeout of 600000 ms.`);
+  assert.equal(fits(401), `${cut}.`);
+  // At the timeout or under it, no sentence.
   assert.equal(
     renderCost({ path: FILE, tests: 900, seconds: 120, filtered: 1 }),
     `${lead}900 cases and takes about 120 s. A run filtered with -k takes about 1 s.${check}`,
