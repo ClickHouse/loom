@@ -23,7 +23,7 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import gaps as gaps_app
-from server.knowledge.app import source_publication, synced_from
+from server.knowledge.app import hit_documents, source_publication
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
@@ -95,7 +95,7 @@ class _SearchRenderer:
         top = noise_last(all_hits)[: self.input.top_k]
         if self.input.narrow_spans and top:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
-        await synced_from.fill(self.input.org, top)
+        await hit_documents.fill(self.input.org, top)
         if proofs is not None:
             await proofs.check()
         for hit in top:

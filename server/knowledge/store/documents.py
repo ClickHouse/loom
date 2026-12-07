@@ -391,6 +391,56 @@ async def live_versions(
     return {str(r["source_uri"]): int(r["version"]) for r in rows}
 
 
+class PageDocument(TypedDict):
+    """What a page of search hits reads of one live document: its address and title,
+    the text its `metadata` holds under `source_link` and `source_modified_at` ('' for
+    none, unchecked: a hit serves them through `source_fields.served`), who wrote it
+    and its `metadata`."""
+
+    namespace: str
+    source_uri: str
+    title: str
+    source_link: str
+    source_modified_at: str
+    actor: str
+    metadata: str
+
+
+async def page_documents(
+    org: str, addresses: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[PageDocument]:
+    """The live documents at these `(namespace, source_uri)` addresses, in one keyed
+    read for a page of search hits: each address is one point of the sort key, and no
+    document text is read. No address, no read."""
+    wanted = sorted(set(addresses))
+    if not wanted:
+        return []
+    # No LIMIT: the addresses bound the answer at one live row each, and with a LIMIT
+    # ClickHouse reads the wide columns in a second pass over the same granules.
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_uri, title, source_link, "
+        "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, "
+        "actor, metadata "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} "
+        "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
+        "AND superseded_at IS NULL",
+        params={"org": org, "addresses": wanted},
+    )
+    return [
+        PageDocument(
+            namespace=str(r["namespace"]),
+            source_uri=str(r["source_uri"]),
+            title=str(r.get("title") or ""),
+            source_link=str(r.get("source_link") or ""),
+            source_modified_at=str(r.get("source_modified_at") or ""),
+            actor=str(r.get("actor") or ""),
+            metadata=str(r.get("metadata") or ""),
+        )
+        for r in rows
+    ]
+
+
 class RevisionHead(NamedTuple):
     """A live document's identifiers: its revision, its row version and the UTF-8 bytes
     of its stored text."""

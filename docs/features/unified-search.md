@@ -156,6 +156,18 @@ Abstain codes are listed in [search and ask](./memory/search-and-ask.md).
 The text block starts with a count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge, 0
 conversation hit.`), then the sections with hits, then a clause for anything withheld.
 
+A knowledge hit's line names its document, so an answer can cite it:
+
+```text
+  - [<source_uri>] <title> (<source_link>, <date>) <passage>
+```
+
+`<title>` is the document's title, `<source_link>` its https link at its source and `<date>` the UTC day that source
+last changed; each part is left out when the document has none, and the structured hit carries the three fields whole
+(`title`, `source_link`, `source_modified_at`; see [searching](./knowledge.md#searching)). The tool's description tells
+the agent to cite the link when a hit has one and its `source_uri` otherwise; the `coding` toolset's shorter text leaves
+that sentence out, and its hit lines are the same.
+
 ### `search.query` over HTTP and the SDKs
 
 `search.query` (viewer, read-only, idempotent) is served at `POST /v1/search.query` and through the SDKs' generic

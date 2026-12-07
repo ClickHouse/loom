@@ -1653,8 +1653,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     check N's side, and the mixed-version gate does not check this rule.
 
 99. **An MCP worker copy's `synced_from` keys** (no migration): N's copy turn writes
-    `source_document_id` and `source_link` in a copy's metadata, and N's search reads them
-    for a hit's `synced_from`. N decides from the stored row whether a copy has them, so a
+    `source_document_id` and `source_link` in a copy's metadata, and N's search reads the
+    id for a hit's `synced_from` and the link as the hit's `source_link`. N decides from the stored row whether a copy has them, so a
     copy N-1 writes or rewrites without them reads `synced_from: null` until N's next turn
     of its source, which reads it through the worker once more and writes it with the keys.
     A snapshot copy whose resource changed upstream since it was copied takes the current

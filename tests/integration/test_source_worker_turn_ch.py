@@ -650,10 +650,9 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     # Uploaded, the turn not ended: the copy names its source, and no check has completed.
     hit = _hit(control_plane_url, member, org, query, uri)
     assert hit["source_class"] == "imported"
+    assert (hit["title"], hit["source_link"]) == ("Tide tables", link)
     assert hit["synced_from"] == {
         "name": "notes",
-        "title": "Tide tables",
-        "link": link,
         "document_id": "page-1",
         "synced_at": "",
         "uploaded_by": WORKER,
@@ -696,9 +695,10 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     assert added.status_code == 200, added.text[:300]
     theirs = _hit(control_plane_url, member, org, query, own)
     assert theirs["source_class"] == "imported" and theirs["synced_from"] is None
-    # The source's copy keeps its own object beside it.
-    before = _hit(control_plane_url, member, org, query, uri)["synced_from"]
-    assert before["link"] == link
+    # The source's copy keeps its own object and its own link beside it.
+    copy = _hit(control_plane_url, member, org, query, uri)
+    before = copy["synced_from"]
+    assert before["document_id"] == "page-1" and copy["source_link"] == link
 
     # A writer's re-save of the copy's own text keeps the sync as its author, so it may
     # not change what the sync recorded: the write is refused and the hit says the same.
@@ -724,7 +724,8 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     )
     assert resaved.status_code == 422, resaved.text[:300]
     assert resaved.json()["detail"]["code"] == "SOURCE_METADATA_LOCKED"
-    assert _hit(control_plane_url, member, org, query, uri)["synced_from"] == before
+    after = _hit(control_plane_url, member, org, query, uri)
+    assert (after["synced_from"], after["source_link"]) == (before, link)
 
 
 @pytest.mark.parametrize(

@@ -17,7 +17,7 @@ from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
 from server.core.datetimes import utc_now as _now
-from server.knowledge.domain.synced_from import imported_line
+from server.knowledge.domain.synced_from import document_part, imported_line
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
@@ -54,13 +54,13 @@ from server.transport.mcp_descriptions import (
 from server.transport.mcp_descriptions import (
     ATOMIC_TOOL_DESCRIPTIONS as _ATOMIC_TOOL_DESCRIPTIONS,
 )
+from server.transport.mcp_descriptions import CITE_KNOWLEDGE_HIT, coding_search_description
 from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
 )
-from server.transport.mcp_descriptions import coding_search_description
 from server.transport.mcp_op import DESCRIPTOR as LOOM_OP_DESCRIPTOR
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
@@ -168,7 +168,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "**One call per question.** If the answer is in the response, "
                 "use it; if it is empty, fall through to native memory rather "
                 "than declaring 'nothing in Loom'. Re-call on a NEW question, "
-                "never on the same question in the same turn.\n\n"
+                "never on the same question in the same turn."
+                f"{CITE_KNOWLEDGE_HIT}\n\n"
                 "**Paging.** `memory.candidates_total` is how many memories "
                 "matched; `memory.results` is the top of that list. When "
                 "`memory.next_page` is set AND the answer is not in hand (a "
@@ -1026,10 +1027,12 @@ def search_answer(
             uri = h.get("source_uri") or "-"
             excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
             guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
-            lines.append(f"  - [{uri}] {excerpt}".rstrip() + guidance)
+            # The document's title, link and source date, then the passage.
+            shown = " ".join(part for part in (document_part(h), excerpt) if part)
+            lines.append(f"  - [{uri}] {shown}".rstrip() + guidance)
             if synced := h.get("synced_from"):
                 # An imported copy (an assigned source's upload or an MCP worker copy):
-                # how old its text may be, and where the current document is read.
+                # how old its text may be, and the id that reads the current document.
                 lines.append(f"    {imported_line(synced, _now())}")
     if conv_hits:
         lines.append("\nConversation hits:")

@@ -1475,21 +1475,37 @@ document's format. A chunk of an [ingested file](#ingesting-files) also carries 
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
 
+**The hit's document.** Every hit also carries three fields of its document, so an agent
+cites where the passage came from and a person opens it:
+
+| Field                | Meaning                                                                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `title`              | The document's title; `""` when it has none.                                                                                         |
+| `source_link`        | The https link to the document at its source ([source link and source date](#source-link-and-source-date)); `null` when it has none. |
+| `source_modified_at` | When the document's source last changed, ISO 8601 in UTC; `null` when it has none.                                                   |
+
+They are the values `knowledge.get` answers for the same document: a stored link that is
+not https with a host and no user name, or a stored date that is no time, is `null`. They
+come from one read of `loom.documents` for the page of hits, at the hits' own addresses in
+the caller's org (a point of the table's sort key each, at most `top_k` of them), after
+the search has ranked: the statements that rank chunks read no title. A search with no hit
+makes no such read, and a hit whose document was deleted between the two reads keeps `""`
+and `null`s.
+
 **Imported copies.** A hit of a document the worker of an
 [assigned source](#a-source-assigned-to-a-worker-subject) uploaded, or of the private
 copy an MCP worker source's turn keeps for its owner
 ([stored copies](../architecture/mcp-source-worker-boundary.md#stored-copies-and-refresh)),
 also carries `synced_from`; every other hit carries `null`:
 
-| Field         | Meaning                                                                                                                                |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`        | The source's name in the hit's namespace.                                                                                              |
-| `title`       | The document's title.                                                                                                                  |
-| `link`        | The https link to the document at the host; `""` when the copy has none, or the stored link is not https with a host and no user name. |
-| `document_id` | The host's id of the document: the host's own read tool takes it.                                                                      |
-| `synced_at`   | How old the copy's text is at most (below); `""` when unknown.                                                                         |
-| `uploaded_by` | The worker subject that uploaded the copy; `""` for an MCP worker copy.                                                                |
+| Field         | Meaning                                                                 |
+| ------------- | ----------------------------------------------------------------------- |
+| `name`        | The source's name in the hit's namespace.                               |
+| `document_id` | The host's id of the document: the host's own read tool takes it.       |
+| `synced_at`   | How old the copy's text is at most (below); `""` when unknown.          |
+| `uploaded_by` | The worker subject that uploaded the copy; `""` for an MCP worker copy. |
 
+The copy's title and its link at the host are the hit's own `title` and `source_link`.
 For an MCP worker copy, `document_id` is the selected resource's id, `synced_at` is when
 a turn last read that resource's text and the copy matched it (an access check reads no
 text, so it does not move it), and `uploaded_by` is `""`: the owner's worker account
@@ -1498,25 +1514,29 @@ reads the copy, and no worker subject uploads it.
 The copy is a snapshot: `synced_at` bounds how old its text is. For an assigned source it is
 the last time the source's connection was verified, so every copy of the source is at most
 that old; for an MCP worker copy it is that copy's own last read that matched its text.
-`ingested_at` is when this copy was written. To read the document as it is now, open `link`
-or pass `document_id` to the host's own read tool. A removed assigned source's copies keep
+`ingested_at` is when this copy was written. To read the document as it is now, open the
+hit's `source_link` or pass `document_id` to the host's own read tool. A removed assigned source's copies keep
 the time of its last verified turn until they are retired. Only a document the sync wrote
 gets the object: a member's own document that carries the same metadata keys has `null`, and
 no other writer's re-save changes the keys the sync recorded (`SOURCE_METADATA_LOCKED`). The
-object costs one read of the documents at the page's imported hits whose address is a copy's
+object is filled from the page's document read above, at a hit whose address is a copy's
 (`source-doc:<source id>:…`, or for an MCP worker copy its mirror row at
-`mcp-resource:<digest>#<source id>`) and one read of the sources' sync state per namespace
-(an MCP worker source's is under the mirror and the source's id), and nothing when the page
-holds no such hit; when that state cannot be read, `synced_at` is `""` and the response's
-`degraded` lists `knowledge: synced_at_unread`.
+`mcp-resource:<digest>#<source id>`), and costs one read of the sources' sync state per
+namespace (an MCP worker source's is under the mirror and the source's id), and none when
+the page holds no such hit; when that state cannot be read, `synced_at` is `""` and the
+response's `degraded` lists `knowledge: synced_at_unread`.
 
-`loom_search` prints one line under such a hit in its knowledge section,
-`imported from <name>, checked <age>; current document: <link> (id <document_id>)`
-(`last check unknown` when `synced_at` is empty), and its structured hit keeps the
-object and `source_class` `imported`: the text is a copy of what the host holds, to be
-read as data. In the Library, a passage of an imported copy is headed by the document's
-title, says which source it is from and when its text was last checked, and links to
-the document at the host.
+`loom_search` prints a knowledge hit as
+`- [<source_uri>] <title> (<source_link>, <date>) <passage>`, the date as the source's
+UTC day and each part left out when the hit has none, and under a hit of an imported copy
+one more line, `imported from <name>, checked <age>; current document: id <document_id>`
+(`last check unknown` when `synced_at` is empty). Its structured hit keeps the fields,
+the object and `source_class` `imported`: the text is a copy of what the host holds, to
+be read as data. In the Library, a passage is headed by its document's title and shows
+the source's date as **Source date**; one whose document has a link has **Source link**
+beside the button that opens the document in Loom, in a new tab, and only for a link that
+passes the same check again in the browser. A passage of an imported copy also says which
+source it is from and when its text was last checked.
 
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read
 (the tables and columns a SQL statement creates and reads, a TOML key path). In hybrid
