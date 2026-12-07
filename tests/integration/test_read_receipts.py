@@ -43,7 +43,7 @@ LOCK = {"mode": "no_delete", "reason": "kept for the audit"}
 
 _COLUMNS = (
     "kind, namespace, item_key, version, content_sha256, doc_version, chunk_idx, operation,"
-    " request_id, run_id, actor, token_id, agent, user_id, session_id"
+    " request_id, run_id, actor, token_id, agent, user_id, session_id, consumer"
 )
 
 
@@ -707,36 +707,51 @@ def _consumers(ch: Any, namespace: str, org: str = ORG) -> dict[str, list[str]]:
 
 
 async def test_a_dashboard_read_keeps_its_receipt_and_names_its_consumer(
-    control_plane_url: str, ch_client: Any
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     from loom import Agent
 
     ns, looked, served = _ns("look"), _request_id("look"), _request_id("served")
-    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+    subject = f"frank-{uuid.uuid4().hex[:6]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject=subject)
+    async with Agent(
+        org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=token
+    ) as a:
         await a.memory.set("backup_window", FIRST, memory_type="semantic")
         # the dashboard names itself on every op it sends
         await _read(
             a, "memory.get", request_id=looked, memory_key="backup_window", consumer="loom-ui"
         )
-        await _read(a, "memory.get", request_id=served, memory_key="backup_window")
+        got = await _read(a, "memory.get", request_id=served, memory_key="backup_window")
+    assert got["version"] > 0
 
     async def both() -> list[dict[str, Any]]:
         rows = _receipts(ch_client, ns)
         return rows if {looked, served} <= {r["request_id"] for r in rows} else []
 
     rows = await eventually(both, description="the look and the served read are receipted")
-    # the look is receipted as the served read is: same item, same revision, its own request
     by_request = {r["request_id"]: r for r in rows}
-    assert by_request[looked]["version"] == by_request[served]["version"] > 0
-    assert by_request[looked]["agent"] == by_request[served]["agent"] == "w"
-    consumers = dict(
-        ch_client.query(
-            "SELECT request_id, consumer FROM loom.read_receipts"
-            " WHERE org = {org:String} AND namespace = {ns:String}",
-            parameters={"org": ORG, "ns": ns},
-        ).result_rows
-    )
-    assert consumers == {looked: "loom-ui", served: ""}
+    assert set(by_request) == {looked, served}
+    assert by_request[served] == {
+        "kind": "memory",
+        "namespace": ns,
+        "item_key": "backup_window",
+        "version": got["version"],
+        "content_sha256": got["content_sha256"],
+        "doc_version": 0,
+        "chunk_idx": -1,
+        "operation": "memory.get",
+        "request_id": served,
+        "run_id": "-",
+        "actor": subject,
+        "token_id": _token_id(token),
+        "agent": "w",
+        "user_id": "-",
+        "session_id": "-",
+        "consumer": "",
+    }
+    # the look is receipted as the served read is, under its own request and consumer
+    assert by_request[looked] == {**by_request[served], "request_id": looked, "consumer": "loom-ui"}
 
     from server.memory.store import receipt_reads
 
