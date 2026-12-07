@@ -170,7 +170,7 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
         pytest.param(
             _scoped(CODE_NS, "writer", write=("clickgap-public",)),
             0,
-            f"no write there. {NO_WRITE_HOW}",
+            f"no access there. {NO_WRITE_HOW}",
             id="no-write-claim-grant-gone",
         ),
     ],
@@ -181,8 +181,9 @@ async def test_a_scoped_token_that_may_not_write_a_repository_is_not_told_to_joi
     """The member-write join goes only to a token whose own write claim reaches the
     repository: a scoped token that names no repository, or whose write claim leaves this
     one out (with no grant row there, or one that is gone), is refused a member's write
-    there with the scoped text, and one that reads there is told its write claim leaves
-    the repository out."""
+    there with the scoped text. One whose role map names the repository is told its write
+    claim leaves it out, and that it holds no write there, or no access where a grant row
+    that is gone caps it."""
 
     async def _cap(*_a: object) -> int | None:
         return cap
