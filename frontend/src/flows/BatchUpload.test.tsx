@@ -590,9 +590,12 @@ describe("BatchUpload", () => {
       );
       const made = await screen.findByRole("list", { name: "Collections the folders go to" });
       expect(screen.getByText("Creates 1 collection in Team:")).toBeInTheDocument();
-      expect(within(made).getByText("Q3 · 1 file · exists — files added to it")).toBeInTheDocument();
       // The path's steps split by a chevron, heard as a slash.
-      expect(made).toHaveTextContent("Q3 / Drafts · 1 file");
+      expect(
+        within(made)
+          .getAllByRole("listitem")
+          .map((li) => li.textContent),
+      ).toEqual(["Q3 · 1 file · exists — files added to it", "Q3 / Drafts · 1 file"]);
       expect(screen.queryByRole("radiogroup")).toBeNull();
     });
 
