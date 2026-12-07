@@ -317,8 +317,8 @@ has no more requests in flight than that limit, registration included. An episod
 registration is not confirmed sends no write, because the server registers a namespace on
 its first write with its own defaults and not the settings the run registers. Each of its
 questions is a broken run: the question's line in `pi_llm.jsonl` carries
-`"error": {"_err": "namespace_not_registered"}`, the gate counts it under that reason, and
-the namespace is still erased when the run ends.
+`"error": {"status": 0, "code": "namespace_not_registered"}`, the gate counts it under that
+code, and the namespace is still erased when the run ends.
 
 `pi_llm.py` sends its requests under the
 [HTTP policy](./methodology.md#http-policy) of `bench/_http.py`:
@@ -330,10 +330,11 @@ the namespace is still erased when the run ends.
 
 The write is not idempotent: each call runs extraction and writes versions, and a 5xx may
 follow the write, so a second request could store an episode's session twice. A 429 on any
-call waits out `Retry-After`. No other refusal is resent, and neither is a transport
-error, because a request that timed out may have landed. The harness sends no
-session-protection header: a write the server refuses with `SESSION_PROTECTION_REQUIRED`
-is not sent again, and its episode is a broken run under that code.
+call waits out `Retry-After`. No other refusal is resent. A transport error is not resent
+either: the shared helper propagates it, and a write that timed out may have landed. The
+harness sends no session-protection header: a write the server refuses with
+`SESSION_PROTECTION_REQUIRED` is not sent again, and its episode is a broken run under
+that code.
 
 A refused write ends its episode, and each of the episode's questions is a broken run. A
 refused ask is a failed repeat, and a question with no answered repeat is a broken run.

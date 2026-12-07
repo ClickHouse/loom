@@ -624,7 +624,8 @@ async def test_an_unconfirmed_registration_is_a_named_broken_run(
     assert [op for op, body in server.sent if body.get("namespace") == ns] == ["namespace.register"]
     assert [r["kind"] for r in lost] == list(pi_llm.KINDS)
     for row in lost:
-        assert row["error"] == {"_err": "namespace_not_registered"}
+        # The same fields as a refusal's `error`, so a reader takes `code` from any row.
+        assert row["error"] == {"status": 0, "code": "namespace_not_registered"}
         assert row["label"] == "ERROR" and row["labels"] == ["ERROR"]
     # The gate counts each of its questions as a broken run under that name.
     planned = pi_llm.planned_pairs(2, (2,), pi_llm.KINDS)
@@ -865,7 +866,8 @@ async def test_a_transport_error_is_a_network_receipt(
     flags = ["--token", "t", "--episodes", "2", "--depths", "1", "--gate"]
     flags += ["--kinds", "current,current_2hop"]
     assert await pi_llm.main([*flags, "--out", str(out)]) == 1
-    # A request that timed out may have landed: neither the write nor an ask is resent.
+    # The shared helper propagates a transport error, and a write that timed out
+    # may have landed: neither the write nor an ask is resent.
     sent = Counter((op, body["namespace"][-3:]) for op, body in server.sent if "namespace" in body)
     assert sent[("memory.set_from_messages", "-e0")] == 1 and sent[("memory.ask", "-e0")] == 0
     assert sent[("memory.set_from_messages", "-e1")] == 2 and sent[("memory.ask", "-e1")] == 2

@@ -57,13 +57,14 @@ episode whose registration is not confirmed sends no write: each of its
 questions is a broken run with the receipt `namespace_not_registered`.
 
 Requests follow `bench/_http.py`'s policy. `memory.set_from_messages` is not
-idempotent and is sent once, whatever the answer; `namespace.register`,
-`memory.ask` and `erasure.request` are sent up to four times on a 5xx; a 429
-on any call waits out `Retry-After`. A refused write ends its episode and a
-refused ask is a failed repeat. The `error` each leaves is `{"status", "code",
-"retryable"}`, read from the response's JSON detail, or `{"status": 0, "code":
-"NETWORK"}` for a transport error, which is not resent either. A broken run's
-receipt is that code, or `request_error` when the answer carried none.
+idempotent and is not resent after a 5xx or a transport error;
+`namespace.register`, `memory.ask` and `erasure.request` are sent up to four
+times on a 5xx; a 429 on any call waits out `Retry-After`. A refused write
+ends its episode and a refused ask is a failed repeat. The `error` each leaves
+is `{"status", "code", "retryable"}`, read from the response's JSON detail, or
+`{"status": 0, "code": "NETWORK"}` for a transport error, which no call
+resends. A broken run's receipt is that code, or `request_error` when the
+answer carried none.
 Exit 1 when every episode of the run errored.
 
 Usage:
@@ -359,7 +360,8 @@ async def _send(
 ) -> dict[str, Any]:
     """One call under `bench/_http.py`'s policy: a 429 waits out `Retry-After`,
     a 5xx is resent only for an op of `ATTEMPTS`, and any other refusal is the
-    answer. A transport error is the answer too: the request may have landed."""
+    answer. A transport error is the answer too: the shared helper propagates
+    it, and a write that timed out may have landed."""
     attempts = ATTEMPTS.get(path.rsplit("/", 1)[-1], 1)
     try:
         r = await apost(cl, base + path, body, token=tok, timeout_s=180.0, attempts=attempts)
@@ -472,7 +474,7 @@ def _item(
 
 
 # The receipt of a question whose episode's namespace registration was not
-# confirmed, and the `_err` of its row's `error`.
+# confirmed, and the `code` of its row's `error`.
 NOT_REGISTERED = "namespace_not_registered"
 
 
@@ -532,18 +534,17 @@ def gate_receipts(
 ) -> tuple[dict[Any, str], dict[Any, str]]:
     """The failure receipts of arm A and arm B: each `planned` item whose row
     carries `error`, because a write of its episode or every ask of its
-    question failed. `namespace_not_registered` when its episode's namespace
-    registration was not confirmed; else the error's `code`, which is the
-    server's error code or `NETWORK`; else `request_error`, for a refusal that
-    carried no code."""
+    question failed. The receipt is the error's `code`: `namespace_not_registered`
+    when its episode's namespace registration was not confirmed, else the
+    server's error code or `NETWORK`. A refusal that carried no code is
+    `request_error`."""
     items = set(planned)
     broken_a: dict[Any, str] = {}
     broken_b: dict[Any, str] = {}
     for r in rows:
         key = _pair_key(r)
         if r.get("error") and key in items:
-            unregistered = r["error"] == {"_err": NOT_REGISTERED}
-            receipt = NOT_REGISTERED if unregistered else r["error"].get("code") or "request_error"
+            receipt = r["error"].get("code") or "request_error"
             (broken_b if r["kind"].endswith("_2hop") else broken_a)[key] = receipt
     return broken_a, broken_b
 
@@ -840,7 +841,7 @@ async def main(argv: list[str] | None = None) -> int:
                     # A first write would make the server register the namespace
                     # with its own defaults, not the settings this run measures.
                     asked = questions(ep, depth, args.kinds)
-                    return _unasked(ns, ep, depth, asked, {"_err": NOT_REGISTERED})
+                    return _unasked(ns, ep, depth, asked, {"status": 0, "code": NOT_REGISTERED})
                 return await run_episode(
                     send, ns, args.org, ep, depth, 1, args.credit, args.kinds, args.repeats
                 )
