@@ -4,6 +4,8 @@ client raises: a server that did not read the time field served today's state.""
 from __future__ import annotations
 
 import asyncio
+import re
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -86,3 +88,51 @@ def test_the_table_lists_the_ops_whose_answer_carries_the_block() -> None:
         "memory.get": (("known_as_of", "as_of", "version"), "coverage"),
         "memory.get_by_id": (("known_as_of", "as_of"), "coverage"),
     }
+
+
+def _java_table(source: str) -> dict[str, tuple[str, ...]]:
+    """`PAST_TIME_OPS` of the Java client: `"op", List.of("field", ...)` pairs of one `Map.of`."""
+    table = re.search(r"PAST_TIME_OPS\s*=\s*Map\.of\((.*?)\);", source, re.S)
+    assert table is not None, "the Java client has no PAST_TIME_OPS table"
+    pairs = re.findall(r'"([^"]+)",\s*List\.of\(([^)]*)\)', table.group(1))
+    return {op: tuple(re.findall(r'"([^"]+)"', fields)) for op, fields in pairs}
+
+
+def _dotnet_table(source: str) -> dict[str, tuple[str, ...]]:
+    """`PastTimeOps` of the .NET client: `["op"] = new[] { "field", ... }` entries."""
+    table = re.search(r"PastTimeOps\s*=\s*new\(\)\s*\{(.*?)\};", source, re.S)
+    assert table is not None, "the .NET client has no PastTimeOps table"
+    entries = re.findall(r'\["([^"]+)"\]\s*=\s*new\[\]\s*\{([^}]*)\}', table.group(1))
+    return {op: tuple(re.findall(r'"([^"]+)"', fields)) for op, fields in entries}
+
+
+@pytest.mark.parametrize(
+    ("path", "table", "reads_block"),
+    [
+        (
+            "sdk/java/src/main/java/com/clickhouse/loom/LoomClient.java",
+            _java_table,
+            'answer.hasNonNull("{block}")',
+        ),
+        (
+            "sdk/dotnet/src/ClickHouse.Loom/LoomClient.cs",
+            _dotnet_table,
+            'answer.TryGetProperty("{block}"',
+        ),
+    ],
+)
+def test_the_hand_kept_tables_match_the_generated_one(
+    path: str, table: Callable[[str], dict[str, tuple[str, ...]]], reads_block: str
+) -> None:
+    """The Java and .NET clients keep the table by hand, where the other clients read a
+    generated one. Each lists the ops and the fields of `past_time_ops()` and no other,
+    and reads the block under its name: an op that gains the block fails here until both
+    clients check it."""
+    from scripts.codegen.common import past_time_ops
+    from server.core.paths import REPO_ROOT
+
+    source = (REPO_ROOT / path).read_text()
+    generated = past_time_ops()
+    assert table(source) == {op: fields for op, (fields, _) in generated.items()}
+    for block in {block for _, block in generated.values()}:
+        assert reads_block.format(block=block) in source
