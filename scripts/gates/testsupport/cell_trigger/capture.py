@@ -974,7 +974,7 @@ class Workload:
             take(
                 "provisional_statistics",
                 (
-                    "kind on off p99_delta_ms throughput_loss "
+                    "kind on off p99_delta_ms p99_delta_bounds_ms throughput_loss "
                     "latency_within_limit throughput_within_limit "
                     "paired_p99_differences_ms"
                 ),

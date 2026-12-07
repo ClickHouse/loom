@@ -27,6 +27,7 @@ SUMMARY = {
     "latency_within_limit": True,
     "throughput_within_limit": True,
     "p99_delta_ms": 0.0,
+    "p99_delta_bounds_ms": [0.0, 0.0],
     "throughput_loss": 0.0,
 }
 

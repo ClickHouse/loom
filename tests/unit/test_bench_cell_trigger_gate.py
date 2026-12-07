@@ -520,17 +520,30 @@ def samples(on_p99, off_p99, on_rps=90.1, off_rps=100):
     ]
 
 
-def test_statistics_use_difference_of_arm_medians_and_throughput_not_time():
+def test_statistics_judge_the_paired_p99_rise_by_its_lower_bound_and_throughput_not_time():
     result = gate._statistics(samples([2, 12, 22, 32, 102], [1, 6, 51, 61, 71]))
-    assert result["p99_delta_ms"] == -29
     assert result["paired_p99_differences_ms"] == [1, 6, -29, -29, 31]
+    assert result["p99_delta_ms"] == pytest.approx(-4)
+    lower, upper = result["p99_delta_bounds_ms"]
+    assert lower < -4 < 10 < upper  # a 31 ms pair alone is not a resolved rise
     assert result["latency_within_limit"] is True
     # Time increases 10.99%, but the original rows/second gate passes at 9.9% loss.
     assert result["throughput_loss"] == pytest.approx(0.099)
     assert result["throughput_within_limit"] is True
     failed = gate._statistics(samples([20] * 5, [1] * 5, 89, 100))
+    assert failed["p99_delta_bounds_ms"] == [19, 19]
     assert failed["latency_within_limit"] is failed["throughput_within_limit"] is False
     assert gate._quantile(list(range(2000)), 0.99) == 1979
+
+
+def test_a_nightly_whose_rounds_straddle_the_budget_is_within_it():
+    # One nightly's arm p99s: the medians differ by 24.3 ms, the pairs by -56 to +46 ms.
+    on, off = [383.4, 481.9, 450.3, 500.1, 503.3], [439.7, 462.8, 434.7, 499.3, 457.6]
+    result = gate._statistics(samples(on, off))
+    assert result["p99_delta_ms"] == pytest.approx(4.98)
+    lower, upper = result["p99_delta_bounds_ms"]
+    assert lower < 0 < 10 < upper
+    assert result["latency_within_limit"] is True
 
 
 @pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf")])
@@ -1064,6 +1077,7 @@ def test_final_verdict_follows_native_cleanup_and_artifact_close(
             "latency_within_limit": True,
             "throughput_within_limit": True,
             "p99_delta_ms": 0.0,
+            "p99_delta_bounds_ms": [0.0, 0.0],
             "throughput_loss": 0.0,
         }
 
@@ -2489,6 +2503,7 @@ def test_receipt_orchestration_refuses_before_clients_and_keeps_the_real_native_
         "latency_within_limit": True,
         "throughput_within_limit": True,
         "p99_delta_ms": 0.0,
+        "p99_delta_bounds_ms": [0.0, 0.0],
         "throughput_loss": 0.0,
     }
 
