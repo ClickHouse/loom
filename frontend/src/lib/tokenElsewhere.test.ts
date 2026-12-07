@@ -35,17 +35,18 @@ const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntr
 });
 
 describe("tokenChangedElsewhere", () => {
-  it("drops the namespaces the platform admin role reached once the same person's whoami lacks it", async () => {
+  it("drops what the platform admin role reached or was refused once the same person's whoami lacks it", async () => {
     const own = row("team", "admin");
     useStore.setState({
       whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
       myNamespaces: [own],
       reachedNamespaces: [],
+      reachRefused: "nowhere",
     });
     useStore.getState().addReachedNamespace(row("group-b-shared", "jwt"));
     expect(useStore.getState().myNamespaces).toHaveLength(2);
     await tokenChangedElsewhere("same-person", null);
-    expect(useStore.getState()).toMatchObject({ reachedNamespaces: [], myNamespaces: [own] });
+    expect(useStore.getState()).toMatchObject({ reachedNamespaces: [], myNamespaces: [own], reachRefused: null });
     expect(useStore.getState().whoami?.roles).toEqual(["ADMIN"]);
   });
 });

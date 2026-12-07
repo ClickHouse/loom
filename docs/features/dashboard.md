@@ -892,15 +892,15 @@ shows the same namespace.
   namespace. Without the platform admin role, nothing of the link's namespace is read.
 - **A platform admin's link** to a namespace no claim or active grant opens, a pending
   request included, first reads `namespace.get` for it. Found live, the namespace opens,
-  and its pages, the picker and the header search's Jump to follow its kind. Not found (a repository before its first
-  index pass has no namespace row yet), deleted, or refused (a restricted namespace other
-  than a repository), the page above opens: it says a request is waiting where there is
-  one, and otherwise says Loom finds no namespace by that name that the role reaches and
-  that a restricted namespace other than a repository also needs a grant and a token that
-  names it. When `namespace.get` cannot answer, the link opens and the server answers each
-  read. A URL without `?namespace=`, or a link that stays denied, reads `namespace.get`
-  the same way for a saved pick no claim or grant reaches, one picked on an earlier visit,
-  and opens it when found.
+  and its pages, the picker and the header search's Jump to follow its kind. Not found (a
+  repository before its first index pass has no namespace row yet), deleted, or refused (a
+  restricted namespace other than a repository), the page above opens: it says a request
+  is waiting where there is one, and otherwise says Loom finds no namespace by that name
+  that the role reaches and that a restricted namespace other than a repository also needs
+  a grant and a token that names it. When `namespace.get` cannot answer, the link opens
+  and the server answers each read. A URL without `?namespace=`, or a link that stays
+  denied, reads `namespace.get` the same way for a saved pick no claim or grant reaches,
+  one picked on an earlier visit, and opens it when found.
 - **A link whose `?namespace=` is a collection** opens that collection in the Library
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the

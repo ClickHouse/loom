@@ -489,6 +489,7 @@ export interface AppState {
   setSessionExpired: (v: boolean) => void;
   setMyNamespaces: (rows: MyNamespaceEntry[] | null) => void;
   addReachedNamespace: (row: MyNamespaceEntry) => void;
+  setReachRefused: (namespace: string | null) => void;
   setWhoami: (w: WhoAmI | null) => void;
   setIdentity: (i: Identity | null) => void;
   /** Boot's identity, provisional or settled: not a switch, so the URL's object stays, and
@@ -597,16 +598,21 @@ export const useStore = create<AppState>((set, get) => ({
       const reachedNamespaces = [...s.reachedNamespaces, row];
       return { reachedNamespaces, myNamespaces: s.myNamespaces && withReached(s.myNamespaces, reachedNamespaces) };
     }),
-  // The reached rows last only while whoami holds the role that reached them; withReached
-  // put these very objects in myNamespaces.
+  setReachRefused: (reachRefused) => set({ reachRefused }),
+  // What platform reach found (its rows) or refused lasts only while whoami holds the role;
+  // withReached put these very row objects in myNamespaces.
   setWhoami: (whoami) =>
     set((s) =>
-      hasPlatformAdminClaim(whoami) || s.reachedNamespaces.length === 0
+      hasPlatformAdminClaim(whoami)
         ? { whoami }
         : {
             whoami,
+            reachRefused: null,
             reachedNamespaces: [],
-            myNamespaces: s.myNamespaces && s.myNamespaces.filter((m) => !s.reachedNamespaces.includes(m)),
+            myNamespaces:
+              s.reachedNamespaces.length === 0
+                ? s.myNamespaces
+                : s.myNamespaces && s.myNamespaces.filter((m) => !s.reachedNamespaces.includes(m)),
           },
     ),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The

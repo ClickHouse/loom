@@ -505,7 +505,7 @@ export default function App() {
           if (linked !== null && !readable) {
             // fail-quiet: the server answers each read of the link
             readable = await reachRow(linked).catch(() => true);
-            if (!readable) useStore.setState({ reachRefused: linked });
+            if (!readable) useStore.getState().setReachRefused(linked);
           }
           if (
             !readable &&
