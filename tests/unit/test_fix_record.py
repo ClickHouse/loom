@@ -248,10 +248,11 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "if pgrep -f runner >/dev/null; then wait; else ps; fi; : ; tail /tmp/t.out",
                 "timeout 110 bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
                 'timeout 110 bash -c "until grep -q \\"passed\\|failed\\" /tmp/t.out; do sleep 3; done"; cat /tmp/t.out',
+                "if pgrep -f a >/dev/null; then wait; elif pgrep -f b; then wait; fi; tail /tmp/t.out",
                 # the shell named by its path
                 "timeout 110 /bin/bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
                 "/bin/sh -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
-                "if pgrep -f a >/dev/null; then wait; elif pgrep -f b; then wait; fi; tail /tmp/t.out",
+                "$HOME/bin/sh -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
                 # written over several lines
                 "until grep -q passed /tmp/t.out; do\n  sleep 5\ndone\ntail -8 /tmp/t.out",
                 "if pgrep -f runner >/dev/null; then\n  wait\nelse\n  ps\nfi\ntail /tmp/t.out",
@@ -282,6 +283,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 'bash -lc "git stash push -q; pytest -q tests | tail -2; git stash pop"',
                 "git -C /work/repo stash; pytest -q tests; git -C /work/repo stash pop",
                 "git -c core.hooksPath=/dev/null stash; pytest -q tests; git stash pop",
+                # an option whose value ends in the word `git` does not hide the stash
+                "git --git-dir .git stash -q; pytest -q tests; git stash pop",
                 # the stash that was dropped or listed brought nothing back
                 "git stash; git stash list; pytest -q tests; git stash pop",
                 "git stash; git stash drop; pytest -q tests",
@@ -305,8 +308,25 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 (_PASS, "git stash; bin/test core"),
                 (_FAIL, "bin/test core; git stash"),
                 (_PASS, "bin/test core; git stash"),
+                # the stash command stands only in quoted text
+                (_PASS, 'echo "git stash"; bin/test core'),
+                # the runner stands only in a here-document, between the stash and its pop
+                (
+                    _PASS,
+                    "git stash -q; python - <<'PY'\nimport pytest\npytest.main()\nPY\ngit stash pop",
+                ),
             )
         ),
+        # A script in a here-document that stashes the change itself is read as any run
+        # that names no runner: one that fails takes the pass before it away.
+        [
+            _edit(),
+            _run(_PASS),
+            _run(
+                _FAIL,
+                "python - <<'PY'\nimport os, pytest\nos.system('git stash')\npytest.main()\nPY",
+            ),
+        ],
         # A command with a run on each side of the stash has no verdict, and takes the
         # pass before it away.
         *(
@@ -325,6 +345,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
             for command in (
                 "pytest tests/a.py -q; pytest tests/b.py -q",
                 "pytest tests/a.py -q\npytest tests/b.py -q",
+                # two runs in a script handed to a shell named from the home folder
+                "~/bin/sh -c 'pytest tests/a.py -q; pytest tests/b.py -q'",
                 "pytest tests/a.py 2>&1 | tail -20; pytest tests/b.py 2>&1 | tail -20",
                 "pytest tests/a.py -q || true; pytest tests/b.py -q",
                 "pytest tests/a.py -q ||\npytest tests/b.py -q",
@@ -1502,6 +1524,9 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
         # nor is the value of an option the command
         "git -c stash.showStat=false log -1; pytest -q tests",
         "git -C stash status; pytest -q tests",
+        # an option other than `-C` and `-c` is read without a value, so the word after
+        # this one's value is not read as the command
+        "git --work-tree .. stash; pytest -q tests",
         # a runner inside a substitution is run by a command that shows its output
         'echo "$(pytest -q tests 2>&1 | tail -3)"',
     ):

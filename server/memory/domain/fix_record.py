@@ -130,9 +130,12 @@ _PIPELINE_END = re.compile(r"&&|\|\||[;\n]")
 # A line end after `&&`, `||` or `|`, where the shell reads on: it joins nothing itself.
 _READS_ON = re.compile(r"(?:(?<=&&)|(?<=\|))[ \t]*\n\s*")
 # The script a shell is handed in quotes (`bash -lc "pytest a; pytest b"`), whose parts are
-# parts of the command. The shell may be named by its path (`/bin/sh -c '...'`).
+# parts of the command. The shell may be named by its path, one that starts at the home
+# folder or a variable too (`/bin/sh -c '...'`, `~/bin/sh`, `$HOME/bin/sh`): the path
+# goes with the call, so nothing of it hides the script's first word.
 _HANDED = re.compile(
-    r"(?<![\w./-])(?:[\w./-]*/)?(?:ba|z|da)?sh\s+-l?c\s+(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")"
+    r"(?<![\w./~${}-])(?:[\w./~${}-]*/)?(?:ba|z|da)?sh\s+-l?c\s+"
+    r"(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")"
 )
 _ESCAPED = re.compile(r"\\(.)")  # an escaped character of a double-quoted script
 # A part that opens a loop, whose body runs once for each of its items, with the group
