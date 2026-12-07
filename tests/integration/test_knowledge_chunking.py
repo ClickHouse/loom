@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import live_chunk_sql
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -115,7 +115,7 @@ async def test_long_doc_lands_as_multiple_chunks(
         SELECT count() FROM loom.chunks
         WHERE org = {org:String} AND namespace = {ns:String}
           AND source_uri = {su:String} AND """
-        + LIVE_CHUNK_SQL
+        + live_chunk_sql(namespace="ns")
         + """
         """,
         parameters={"org": ORG, "ns": ns, "su": src},
@@ -149,7 +149,7 @@ async def test_upsert_supersedes_all_old_chunks(control_plane_url, ch_client) ->
         SELECT count() FROM loom.chunks
         WHERE org = {org:String} AND namespace = {ns:String}
           AND source_uri = {su:String} AND """
-        + LIVE_CHUNK_SQL
+        + live_chunk_sql(namespace="ns")
         + """
         """,
         parameters={"org": ORG, "ns": ns, "su": src},

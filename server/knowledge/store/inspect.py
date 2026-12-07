@@ -22,7 +22,7 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.ingest_states import OPEN_STATES
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store.ingestions import CANCELS, INGESTIONS, UNEXPIRED
 
 # The most format and scheme pairs the grouping returns.
@@ -62,7 +62,7 @@ FORMAT_SQL = format_sql(_SYNCED)
 _DOCS = "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String}"
 _LIVE_CHUNKS = (
     f"FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-    f"AND {LIVE_CHUNK_SQL}"
+    f"AND {live_chunk_sql(namespace='ns')}"
 )
 
 

@@ -35,7 +35,7 @@ from server.core.leases import LOCK_HOLDER, LOCK_RELEASE
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.assigned_source import assigned_prefix, decode_assigned_source
-from server.knowledge.domain.live_chunks import has_live_chunks_sql
+from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
@@ -70,6 +70,8 @@ STATE_TABLE = "loom.code_index_state"
 DOCUMENTS_LIMIT = 200
 # Rows one statement of a revision read returns; the read pages by address to the end.
 REVISIONS_PAGE = 10_000  # not a setting: a bound on one statement
+# Liveness of the chunks a statement here reads: those of the namespace it binds as `ns`.
+_LIVE_SQL = live_chunk_sql(namespace="ns")
 
 # A registry row without its version: the raw history read tells versions apart by
 # what they hold.
@@ -1032,7 +1034,8 @@ async def _revisions(
     (`only`), every copy flagged `searchable` (`flag`), or every copy (`ignore`)."""
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
-        "AND source_uri > {after:String}"
+        "AND source_uri > {after:String}",
+        _LIVE_SQL,
     )
     only = f"AND {has_live_chunks} " if searchable == "only" else ""
     # A mirror's flagged read also takes each copy's list, which no other caller reads.
@@ -1187,7 +1190,8 @@ async def assigned_stored(
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} "
         "AND startsWith(source_uri, {prefix:String}) "
-        "AND source_uri > {after:String} AND source_uri <= {last:String}"
+        "AND source_uri > {after:String} AND source_uri <= {last:String}",
+        _LIVE_SQL,
     )
     rows = await client.query_all(
         f"SELECT {_STORED_COLUMNS}, {has_live_chunks} AS searchable "
@@ -1221,7 +1225,8 @@ async def assigned_stored_at(
     if not wanted:
         return []
     has_live_chunks = has_live_chunks_sql(
-        "org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}"
+        "org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
+        _LIVE_SQL,
     )
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_STORED_COLUMNS}, {has_live_chunks} AS searchable "
@@ -1246,7 +1251,8 @@ async def document_at(
     metadata names, its document hash and whether its chunks are live; None when no
     live document is there."""
     has_live_chunks = has_live_chunks_sql(
-        "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+        "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
+        _LIVE_SQL,
     )
     row = await (ch or _default_client()).query_one(
         "SELECT actor, JSONExtractString(metadata, 'source_revision') AS source_revision, "

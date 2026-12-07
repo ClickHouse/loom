@@ -446,6 +446,36 @@ first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots
 | `loom.auth.trust_agents`            | gauge   | live agents of an active trust (a released one does not count), as the cap counts them; computed by the workers-lease holder every five minutes                          |
 | `loom.auth.trust_agents_used_ratio` | gauge   | `loom.auth.trust_agents` over the trust's `--max-agents`; at 1 every new agent is refused                                                                                |
 
+### Session protection
+
+A request to an op that reads session content, sent without the session-protection
+declaration, runs one proof against ClickHouse before it is admitted
+([the session rule](../../architecture/document-sources.md#the-session-rule)). With
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request runs no proof and
+records nothing. A process with it on runs `ensure` at startup, on its heartbeat and for
+every request to such an op, declared or not.
+
+| Metric                                  | Type      | Meaning                                                                                                   |
+| --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
+| `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage |
+
+- `stage`: `gate_wait` (the wait for one of the process's slots, which its streamed
+  reads also hold), `channel_open` (opening the coordination session's channel, with its
+  ready check) and `statements` (everything after, a refused proof's cleanup of its own
+  key included).
+- `outcome`: `absent` (the request is admitted), `set` (the latch is set: a 409 for a
+  request, the confirmed write for `ensure`), `unreadable` (503: the proof passed its
+  deadline or met a store too busy to run a statement) and `unavailable` (409: every
+  other refusal). A cancelled proof reached no decision and records nothing.
+- `proof`: `enabled` (the check a request runs) or `ensure` (a process writing the latch
+  and confirming it, which enters two sessions and adds them up).
+
+The 5-second deadline bounds the sum of a proof's stages, the cleanup aside. A high
+`gate_wait` under `unreadable` is a process with more proofs and streamed reads than
+slots; a high `channel_open` or `statements` is a busy ClickHouse or a process whose
+connection pool is full, since each statement of a proof first waits for a pooled
+connection.
+
 ### Retrieval quality
 
 These catch a search that is fast and wrong, which HTTP metrics cannot see.
