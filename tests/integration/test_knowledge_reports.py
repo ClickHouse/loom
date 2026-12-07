@@ -538,7 +538,7 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
             return
         written.add(str(out.version))
 
-    async def resolve() -> None:
+    async def resolve() -> int:
         head = await _served(key)
         try:
             await reports_app.handle_knowledge_reports_update(
@@ -547,14 +547,22 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
         except ValidationError as e:
             # The head moved on, or was the reported one; no reason: the report is closed.
             lost.append(e.extra.get("reason", "closed"))
+            return 0
         except LoomServerError as e:
-            assert e.status_code == 503, e  # busy, or failed around its insert
+            # Busy, or ClickHouse failed; one that failed after its insert stored its version.
+            assert e.status_code == 503, e
             lost.append("busy")
+            return 0
+        return 1
 
+    won = 0
     for _ in range(20):
-        await asyncio.gather(*(write() for _ in range(16)), *(resolve() for _ in range(16)))
+        tasks = [*(write() for _ in range(16)), *(resolve() for _ in range(16))]
+        won += sum(n or 0 for n in await asyncio.gather(*tasks))
         if stored:
             break
+    # Every other resolve is refused. The stored one can answer 503, so none may succeed.
+    assert won <= 1
     assert set(lost) <= {"not_newer", "not_served_revision", "closed", "busy"}
     row = await reports_store.latest(org, NS, report_id)
     assert row is not None
@@ -728,7 +736,7 @@ async def test_concurrent_references_store_one_whole_reference(
     lost: list[str] = []
     stored = _record_versions(monkeypatch)
 
-    async def resolve(memory_key: str, agent: str) -> None:
+    async def resolve(memory_key: str, agent: str) -> int:
         try:
             await reports_app.handle_knowledge_reports_update(
                 KnowledgeReportsUpdateInput(
@@ -742,12 +750,17 @@ async def test_concurrent_references_store_one_whole_reference(
         except ValidationError as e:
             assert "only by reopen" in str(e), e  # already resolved: no reason code
             lost.append(e.extra.get("reason", "closed"))
+            return 0
         except LoomServerError as e:
-            assert e.status_code == 503, e  # busy, or failed around its insert
+            # Busy, or ClickHouse failed; one that failed after its insert stored its version.
+            assert e.status_code == 503, e
             lost.append("busy")
+            return 0
+        return 1
 
-    await asyncio.gather(*(resolve(k, a) for k, a in facts))
-    assert set(lost) <= {"closed", "busy"}
+    won = sum(await asyncio.gather(*(resolve(k, a) for k, a in facts)))
+    # Every other resolve is refused. The stored one can answer 503, so none may succeed.
+    assert won <= 1 and set(lost) <= {"closed", "busy"}
     row = await reports_store.latest(org, NS, upd["report_id"])
     assert row is not None
     assert (row["state"], row["version"], row["resolution_kind"]) == ("resolved", 2, "memory")
