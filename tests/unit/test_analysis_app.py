@@ -1166,36 +1166,48 @@ def test_a_newer_boundary_is_trusted_only_after_its_key_canary(
         assert seen == []
 
 
+_REFUSED_LOGIN = "Code: 516. DB::Exception: loom_analyst: Authentication failed"
+_REFUSED_READ = "Code: 497. DB::Exception: Not enough privileges"
+
+
 @pytest.mark.parametrize(
-    ("answer", "problem", "detail"),
+    ("answer", "expected"),
     [
-        (1, "", ""),
-        (0, "the analyst's policies do not accept this replica's key", ""),
+        (0, ("the analyst's policies do not accept this replica's key", True, "")),
         (
-            RuntimeError("Code: 516. DB::Exception: loom_analyst: Authentication failed"),
-            "ClickHouse refused loom_analyst's login",
-            "Authentication failed",
+            _REFUSED_LOGIN,
+            (
+                "ClickHouse refused loom_analyst's login: the user does not exist, or its "
+                "password is not the one in loom.analysis_secrets, which a write never changes "
+                "(`DROP USER loom_analyst`, and the next write creates it)",
+                True,
+                _REFUSED_LOGIN,
+            ),
         ),
         (
-            RuntimeError("Code: 497. DB::Exception: Not enough privileges"),
-            "the canary read as loom_analyst failed with Code 497",
-            "Not enough privileges",
+            _REFUSED_READ,
+            (
+                "the canary read as loom_analyst failed with Code 497: a privilege the "
+                "statement needs is missing",
+                True,
+                _REFUSED_READ,
+            ),
         ),
     ],
 )
 def test_the_canary_names_why_it_did_not_read(
-    monkeypatch: pytest.MonkeyPatch, ready: None, answer: Any, problem: str, detail: str
+    monkeypatch: pytest.MonkeyPatch, ready: None, answer: int | str, expected: tuple
 ) -> None:
-    # A missing user, a refused read and a key out of force each have their own fix.
-    async def count_rows(*_: Any, **__: Any) -> int:
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
+    # A missing user, a refused read and a key out of force each have their own fix;
+    # ClickHouse's error line is the detail, which goes to the log only.
+    async def run(sql: str, **_: Any) -> Any:
+        assert boundary.CANARY_TABLE in sql, "the probe stops at a failed canary"
+        if isinstance(answer, str):
+            raise RuntimeError(answer)
+        return [], [], [(answer,)]
 
-    monkeypatch.setattr(app.store, "count_rows", count_rows)
-    shown, logged = asyncio.run(app._canary_refusal(SECRETS))
-    assert shown.startswith(problem) and (problem or not shown)
-    assert detail in logged and (detail or not logged)
+    monkeypatch.setattr(app.store, "run_statement", run)
+    assert asyncio.run(app._probe()) == expected
 
 
 def test_guarded_apply_refuses_a_new_key_beside_a_live_analyst_user(

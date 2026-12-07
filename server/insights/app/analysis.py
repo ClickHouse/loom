@@ -402,8 +402,10 @@ async def reprobe() -> None:
     global _loaded
     try:
         stored = _opened(await store.sealed_secrets())
-        if stored is not None and stored != _loaded and not (await _canary_refusal(stored))[0]:
-            _loaded = stored
+        if stored is not None and stored != _loaded:
+            refused, _ = await _canary_refusal(stored)
+            if not refused:
+                _loaded = stored
         problem, repairable, detail = await _probe()
         manages = await store.can_manage_access()
     except Exception as e:  # noqa: BLE001 — a failed probe is a reported problem
@@ -525,9 +527,11 @@ async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, str]:
         if _no_answer(e):
             raise  # no answer about the key
         if error_code(e) == _AUTHENTICATION_FAILED:
+            # The write is CREATE USER IF NOT EXISTS: it never changes a password.
             return (
                 f"ClickHouse refused {boundary.ANALYST_USER}'s login: the user does not exist, "
-                "or its password is not the one in loom.analysis_secrets",
+                "or its password is not the one in loom.analysis_secrets, which a write never "
+                f"changes (`DROP USER {boundary.ANALYST_USER}`, and the next write creates it)",
                 error_line(e),
             )
         cause, _ = shown_cause(e)
