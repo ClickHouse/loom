@@ -2887,7 +2887,9 @@ curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LO
 ```
 
 The reporter, the read checks, the states and their erasure are in
-[knowledge reports](../architecture/knowledge-reports.md).
+[knowledge reports](../architecture/knowledge-reports.md). A host that investigates
+reports, facts or documents records the investigation as a
+[correction](../architecture/corrections.md) with `knowledge.corrections.open`.
 
 ## Settings
 

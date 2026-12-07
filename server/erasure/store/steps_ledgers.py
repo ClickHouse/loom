@@ -29,6 +29,8 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import (
     COPY_RULE_NS_EQ,
+    CORRECTION_DECIDED,
+    CORRECTION_PEOPLE,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -49,6 +51,9 @@ from server.erasure.store.predicates import (
     label_actors,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
+from server.knowledge.domain.corrections import (
+    writer_lease_name as correction_writer_lease_name,
+)
 from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.observability import events_stream
@@ -500,6 +505,61 @@ async def delete_knowledge_reports_by_namespace(
                 scope_where=NS_EQ,
                 params={"ns": namespace},
                 ch=ch,
+            )
+        uncertain(False)
+        return n
+
+
+# Corrections: on a row the user decided, the decision loses the user's name and words.
+# Every assignment reads the old row. A cancelled correction's `reason` is its canceller's
+# words; a closed one's is its opener's, who is in `people`, and stays.
+_CORRECTION_SCRUB = (
+    f"UPDATE decision_reason = if({CORRECTION_DECIDED}, '', decision_reason),"
+    f" reason = if({CORRECTION_DECIDED} AND state = 'cancelled', '', reason),"
+    f" actor = if({CORRECTION_DECIDED}, '', actor),"
+    f" decided_by = if({CORRECTION_DECIDED}, '', decided_by)"
+)
+
+
+async def delete_corrections_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the corrections that rest on the user: opened by them, on a report
+    they filed or a row stored for them, or under their user id. On a correction the user
+    only decided, every version loses their name and their words; the rest stays. Runs
+    inside the corrections' write fence, after any write in flight, and counts in
+    sequence: a replica behind an acknowledged correction counts none."""
+    params = {"spellings": list(spellings)}
+    where = f"org = {{org:String}} AND {CORRECTION_DECIDED}"
+    async with lease_writes.fenced(correction_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            n = await delete_scoped(
+                "loom.corrections", org=org, scope_where=CORRECTION_PEOPLE, params=params, ch=ch
+            )
+            n += await count_then_mutate(
+                "loom.corrections",
+                count_where=where,
+                mutation=_CORRECTION_SCRUB,
+                mutation_where=where,
+                params={"org": org, **params},
+                final=False,
+                ch=ch,
+            )
+        uncertain(False)
+        return n
+
+
+async def delete_corrections_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Runs inside the corrections' write fence, after any write in flight, and counts in
+    sequence, as the user step does."""
+    async with lease_writes.fenced(correction_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            n = await delete_scoped(
+                "loom.corrections", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
             )
         uncertain(False)
         return n

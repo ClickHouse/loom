@@ -179,6 +179,8 @@ OpName = Literal[
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
     "knowledge.citations.check",
+    "knowledge.corrections.get",
+    "knowledge.corrections.open",
     "knowledge.dataset_approve",
     "knowledge.dataset_get",
     "knowledge.dedup_list",
@@ -613,6 +615,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
     "knowledge.citations.check",
+    "knowledge.corrections.get",
+    "knowledge.corrections.open",
     "knowledge.dataset_approve",
     "knowledge.dataset_get",
     "knowledge.dedup_list",
@@ -2575,6 +2579,30 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "knowledge.corrections.get": OpSpec(
+        "knowledge.corrections.get",
+        "KnowledgeCorrectionsGetInput",
+        "KnowledgeCorrectionsGetBody",
+        "KnowledgeCorrectionsGetOutput",
+        True,
+        "writer",
+        "experimental",
+        150,
+        False,
+        False,
+    ),
+    "knowledge.corrections.open": OpSpec(
+        "knowledge.corrections.open",
+        "KnowledgeCorrectionsOpenInput",
+        "KnowledgeCorrectionsOpenBody",
+        "KnowledgeCorrectionsOpenOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
+        False,
+        False,
     ),
     "knowledge.dataset_approve": OpSpec(
         "knowledge.dataset_approve",
@@ -12053,6 +12081,96 @@ class CitationAnswer(TypedDict, total=False):
     reason: NotRequired[str]
     recheck: NotRequired[str]
     text_sha256: NotRequired[str]
+
+
+class KnowledgeCorrectionsGetInput(TypedDict, total=False):
+    "One correction, for its opener or an admin of the namespace; anyone else is answered"
+
+    org: Required[str]
+    namespace: Required[str]
+    correction_id: Required[str]
+
+
+class KnowledgeCorrectionsGetBody(TypedDict, total=False):
+    "One correction, for its opener or an admin of the namespace; anyone else is answered"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    correction_id: Required[str]
+
+
+class KnowledgeCorrectionsGetOutput(TypedDict, total=False):
+    found: Required[bool]
+    correction: NotRequired[Optional["Correction"]]
+
+
+class Correction(TypedDict, total=False):
+    correction_id: Required[str]
+    version: Required[int]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    opened_by: Required[str]
+    attempt: Required[int]
+    run_id: NotRequired[str]
+    state: Required[Literal["open", "closed", "cancelled"]]
+    result: NotRequired[str]
+    reason: NotRequired[str]
+    cost_usd: NotRequired[float]
+    limits: Required["CorrectionLimits"]
+    inputs: NotRequired[list["CorrectionInput"]]
+    interrupted: NotRequired[bool]
+    actions: NotRequired[list[str]]
+    action_reasons: NotRequired[dict[str, str]]
+    opened_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+
+
+class CorrectionLimits(TypedDict, total=False):
+    max_stages: NotRequired[int]
+    max_refs: NotRequired[int]
+    max_usd: NotRequired[float]
+    max_idle_s: NotRequired[int]
+
+
+class CorrectionInput(TypedDict, total=False):
+    ref: Required[str]
+    kind: Required[Literal["report", "memory", "document", "gap", "run", "reflection"]]
+    revision: NotRequired[int]
+    revision_text: NotRequired[str]
+    sha256: NotRequired[str]
+
+
+class KnowledgeCorrectionsOpenInput(TypedDict, total=False):
+    "Open a correction: the record of one investigation of doubtful shared knowledge,"
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    inputs: Required[list[str]]
+    limits: NotRequired["CorrectionLimits"]
+    run_id: NotRequired[str]
+
+
+class KnowledgeCorrectionsOpenBody(TypedDict, total=False):
+    "Open a correction: the record of one investigation of doubtful shared knowledge,"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    inputs: Required[list[str]]
+    limits: NotRequired["CorrectionLimits"]
+    run_id: NotRequired[str]
+
+
+class KnowledgeCorrectionsOpenOutput(TypedDict, total=False):
+    correction: Required["Correction"]
+    resumed: Required[bool]
 
 
 class KnowledgeDatasetApproveInput(TypedDict, total=False):

@@ -3711,6 +3711,47 @@ type CopyRuleRow struct {
 	TargetMemoryID *string `json:"target_memory_id,omitempty"`
 }
 
+// Correction is a model used by Loom operations.
+type Correction struct {
+	CorrectionID  string             `json:"correction_id"`
+	Version       int64              `json:"version"`
+	Namespace     string             `json:"namespace"`
+	Agent         string             `json:"agent"`
+	UserID        string             `json:"user_id"`
+	SessionID     string             `json:"session_id"`
+	OpenedBy      string             `json:"opened_by"`
+	Attempt       int64              `json:"attempt"`
+	RunID         *string            `json:"run_id,omitempty"`
+	State         string             `json:"state"`
+	Result        *string            `json:"result,omitempty"`
+	Reason        *string            `json:"reason,omitempty"`
+	CostUsd       *float64           `json:"cost_usd,omitempty"`
+	Limits        CorrectionLimits   `json:"limits"`
+	Inputs        *[]CorrectionInput `json:"inputs,omitempty"`
+	Interrupted   *bool              `json:"interrupted,omitempty"`
+	Actions       *[]string          `json:"actions,omitempty"`
+	ActionReasons *map[string]string `json:"action_reasons,omitempty"`
+	OpenedAt      string             `json:"opened_at"`
+	UpdatedAt     string             `json:"updated_at"`
+}
+
+// CorrectionInput is a model used by Loom operations.
+type CorrectionInput struct {
+	Ref          string  `json:"ref"`
+	Kind         string  `json:"kind"`
+	Revision     *int64  `json:"revision,omitempty"`
+	RevisionText *string `json:"revision_text,omitempty"`
+	SHA256       *string `json:"sha256,omitempty"`
+}
+
+// CorrectionLimits is a model used by Loom operations.
+type CorrectionLimits struct {
+	MaxStages *int64   `json:"max_stages,omitempty"`
+	MaxRefs   *int64   `json:"max_refs,omitempty"`
+	MaxUsd    *float64 `json:"max_usd,omitempty"`
+	MaxIdleS  *int64   `json:"max_idle_s,omitempty"`
+}
+
 // CostAgentSummaryInput is the request to cost.agent_summary.
 type CostAgentSummaryInput struct {
 	Org       string           `json:"org"`
@@ -5565,6 +5606,45 @@ type KnowledgeCitationsCheckOutput struct {
 	VerdictCounts map[string]int64   `json:"verdict_counts"`
 	ReasonCounts  *map[string]int64  `json:"reason_counts,omitempty"`
 	Note          string             `json:"note"`
+}
+
+// KnowledgeCorrectionsGetInput is the request to knowledge.corrections.get.
+type KnowledgeCorrectionsGetInput struct {
+	Org          string `json:"org"`
+	Namespace    string `json:"namespace"`
+	CorrectionID string `json:"correction_id"`
+}
+
+// KnowledgeCorrectionsGetOutput is the response from knowledge.corrections.get.
+type KnowledgeCorrectionsGetOutput struct {
+	IgnoredArgs *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                `json:"mirrored,omitempty"`
+	Degraded    *[]string            `json:"degraded,omitempty"`
+	Found       bool                 `json:"found"`
+	Correction  Optional[Correction] `json:"correction,omitempty"`
+}
+
+// KnowledgeCorrectionsOpenInput is the request to knowledge.corrections.open.
+type KnowledgeCorrectionsOpenInput struct {
+	Org       string            `json:"org"`
+	Namespace string            `json:"namespace"`
+	Agent     *string           `json:"agent,omitempty"`
+	UserID    *string           `json:"user_id,omitempty"`
+	SessionID *string           `json:"session_id,omitempty"`
+	Inputs    []string          `json:"inputs"`
+	Limits    *CorrectionLimits `json:"limits,omitempty"`
+	RunID     *string           `json:"run_id,omitempty"`
+}
+
+// KnowledgeCorrectionsOpenOutput is the response from knowledge.corrections.open.
+type KnowledgeCorrectionsOpenOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Correction  Correction         `json:"correction"`
+	Resumed     bool               `json:"resumed"`
 }
 
 // KnowledgeDatasetApproveInput is the request to knowledge.dataset_approve.
