@@ -50,12 +50,13 @@ async def batch_read_sources(
     # one round after another: a round holds as many pool slots as a call of eight does
     read = [await read_sources_for_definitions(org, ns, definitions, r) for r in rounds]
     merged: dict[tuple[str, str, int, str], CodeEditReadSource] = {}
-    for source in (source for sources in read for source in sources):
-        key = (source.qualified_name, source.path, source.start_line, source.commit)
-        if (kept := merged.get(key)) is None:
-            merged[key] = source
-        else:
-            kept.sites += [site for site in source.sites if site not in kept.sites]
+    for sources in read:
+        for source in sources:
+            key = (source.qualified_name, source.path, source.start_line, source.commit)
+            if (kept := merged.get(key)) is None:
+                merged[key] = source
+            else:
+                kept.sites += [site for site in source.sites if site not in kept.sites]
     return list(merged.values())
 
 
