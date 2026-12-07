@@ -241,5 +241,5 @@ facts stay in memory. `context.pack` loads it at session start.
 | Op | Use it to |
 |---|---|
 | `namespace.list_mine` | The namespaces your token reaches. |
-| `grants.create`, `grants.list` | Share a namespace with another agent or person (`grants.create`: admin); list the grants. |
+| `grants.invite`†, `grants.create`, `grants.list` | Add a person by login handle or email (`grants.invite`†, which grants at once or answers a link to pass on); share with a service account or an end user's `user:<id>`, or on a collection with a group, an agent or everyone (`grants.create`); both admin. List the grants. |
 | `erasure.request`, `erasure.status`†‡ | Erase everything about a user or subject, across every table that can hold memory content (org admin for a user, admin for a namespace). |
