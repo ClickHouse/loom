@@ -509,8 +509,9 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     upd = {"org": org, "namespace": NS, "report_id": report_id, "action": "resolve"}
     written: set[str] = set()
     lost: list[str] = []
-    # The resolution_revision of every version inserted after the filing, including one whose
-    # resolve then answered 503. Not a row count: merges fold the report's versions into one.
+    # The resolution_revision of each version whose insert returned after the filing, including
+    # one whose resolve then answered 503; an insert cut off mid-send is not recorded. Not a row
+    # count: merges fold the report's versions into one.
     stored: list[str] = []
     insert = reports_store.insert_version
 
