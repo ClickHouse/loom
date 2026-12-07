@@ -241,6 +241,35 @@ end
     ]
 
 
+def test_a_block_or_singleton_class_on_an_unnamed_object_keeps_its_classes_and_requires() -> None:
+    # only the methods of the unnamed object are dropped; what the block defines
+    # lexically, and what it requires, is still the file's
+    src = b"""module Admin
+  class << config
+    require "helpers"
+    def hidden; end
+  end
+  helper.class_eval do
+    class Panel; end
+    def gone; end
+  end
+  Struct.new(:x) do
+    module Tools
+      def self.run; end
+    end
+  end
+end
+"""
+    pf = parse_ruby("admin.rb", src)
+    assert [s.qualified_name for s in pf.symbols] == [
+        "root.admin::Admin",
+        "root.admin::Admin::Panel",
+        "root.admin::Admin::Tools",
+        "root.admin::Admin::Tools.run",
+    ]
+    assert pf.includes == ["helpers"]
+
+
 def test_a_class_built_by_a_call_holds_the_methods_of_its_block() -> None:
     src = b"""module Geo
   Point = Struct.new(:x, :y) do
