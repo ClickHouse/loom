@@ -7546,7 +7546,7 @@
         "tracker_live_text_budget_ms": {
           "default": 900,
           "type": "integer",
-          "description": "Budget of the range scans, ms: the text-index reads (similar bugs, threads, changelog, PRs by path, area escalations / incidents by term), the diff scans and the edge graph read; above the 300 ms interactive budget."
+          "description": "Budget of the tracker reads that scan (text-index, diff, id and edge scans, build history), ms, but bisect and per-test history reads, which have their own."
         },
         "tracker_live_timeout_s": {
           "default": 1.5,

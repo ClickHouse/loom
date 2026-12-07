@@ -6006,9 +6006,8 @@ settings:
   # triage step, not an interactive one. [restart]
   # tracker_live_bisect_budget_ms: 6000
 
-  # Budget of the range scans, ms: the text-index reads (similar bugs, threads,
-  # changelog, PRs by path, area escalations / incidents by term), the diff scans and
-  # the edge graph read; above the 300 ms interactive budget. [restart]
+  # Budget of the tracker reads that scan (text-index, diff, id and edge scans, build
+  # history), ms, but bisect and per-test history reads, which have their own. [restart]
   # tracker_live_text_budget_ms: 900
 
   # Consecutive failures of a tracker source's credential that open its breaker.
