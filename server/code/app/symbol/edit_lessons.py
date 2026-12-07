@@ -7,6 +7,7 @@ import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from server.code.api.models_symbol import EDIT_CONTEXT_MAX_NAMES
 from server.code.app import enrich
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.lesson import code_lessons
@@ -75,20 +76,28 @@ async def attach_verified_caller_lessons(
     if not callers or remaining <= 0:
         return
     seen = {_key(note) for unit in definitions for note in unit.lessons}
+    gate = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)  # a diff's batch has many callers
+
+    deadline = time.monotonic() + remaining
+
+    async def lessons(path: str, caller: str, revision: str) -> Any:
+        async with gate:
+            left = deadline - time.monotonic()  # a queued read gets what time is left
+            if left <= 0:
+                return []
+            return await enrich.lessons_for_symbol(
+                org,
+                ns,
+                symbol_name=caller,
+                paths=[path],
+                extra_namespaces=input.lesson_namespaces,
+                fresh_at_commit=revision,
+                seconds=left,
+            )
+
     with code_span("enrich.indirect_caller_lessons", seeds=len(callers)) as sp:
         results = await asyncio.gather(
-            *(
-                enrich.lessons_for_symbol(
-                    org,
-                    ns,
-                    symbol_name=caller,
-                    paths=[path],
-                    extra_namespaces=input.lesson_namespaces,
-                    fresh_at_commit=revision,
-                    seconds=remaining,
-                )
-                for path, caller, revision in callers
-            )
+            *(lessons(path, caller, revision) for path, caller, revision in callers)
         )
         attached = 0
         for ((_, caller, _), unit), notes in zip(callers.items(), results, strict=True):

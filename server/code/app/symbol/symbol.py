@@ -817,8 +817,6 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
     # model_copy skips validation: a diff's batch may pass the eight names a caller may send
     asked = input.model_copy(update={"diff": "", "names": names[:read]})
     out = await handle_code_edit_context(asked)
-    if len(asked.names) > EDIT_CONTEXT_MAX_NAMES:
-        note_budget_shape("diff_batch")  # more than one round of eight reads
     rest = names[read:]
     out.names_not_read = rest[:DIFF_NAMES_LISTED]
     out.names_not_listed = len(rest) - len(out.names_not_read)
@@ -1083,7 +1081,10 @@ async def _batched_edit_context(
     deduplicate_indirect_caller_sources(definitions)
     org, ns = resolve_code_identity(input.org, input.namespace)
     await attach_verified_caller_lessons(input, org, ns, definitions, started=started)
-    shape = "declaration_batch" if located else "named_batch"
+    if located:
+        shape = "declaration_batch"
+    else:  # a diff's batch past eight names reads in more than one round
+        shape = "diff_batch" if len(names) > EDIT_CONTEXT_MAX_NAMES else "named_batch"
     note_budget_shape(shape)
     candidates = located.candidates if located else []
     tokens = (

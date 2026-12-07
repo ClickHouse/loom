@@ -602,3 +602,26 @@ def test_at_most_eight_files_are_diffed_at_once(tmp_path, monkeypatch) -> None:
     names = [f"f{n}.cc:3" for n in range(12)]
     at_head, _ = asyncio.run(lines_at.names_at_head(at, names))
     assert at_head == [f"f{n}.cc:4" for n in range(12)] and peak == 8
+
+    # a failed diff cancels the running ones and the ones still waiting for the gate
+    from server.core.errors import BackendUnavailableError
+
+    started: list[str] = []
+
+    async def first_fails(git_dir: str, sha: str, path: str, *args: Any, **kwargs: Any) -> Any:
+        nonlocal reading
+        started.append(path)
+        reading += 1
+        try:
+            if path == "f0.cc":
+                raise lines_at.gitrepo.GitError("timed out")
+            await asyncio.sleep(1)
+            return await headers(git_dir, sha, path, *args, **kwargs)
+        finally:
+            reading -= 1
+
+    monkeypatch.setattr(lines_at.gitrepo, "file_hunk_headers", first_fails)
+    with pytest.raises(BackendUnavailableError, match="did not diff f0.cc"):
+        asyncio.run(lines_at.names_at_head(at, names))
+    # the slot f0 frees may start one more before the cancel lands; the rest never start
+    assert len(started) < len(names) and reading == 0

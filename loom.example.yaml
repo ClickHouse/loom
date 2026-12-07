@@ -2474,8 +2474,8 @@ settings:
   # code_conventions_diff_timeout_s: 25.0
 
   # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
-  # time; the rest are listed in `names_not_read`. Its `diff_batch` budget prices 64.
-  # [live]
+  # time; the rest are listed in `names_not_read`. At most 64, which its `diff_batch`
+  # budget prices. [live]
   # code_edit_context_diff_names: 64
 
   # Seconds a repository job's egress tunnel waits to connect to its upstream host.

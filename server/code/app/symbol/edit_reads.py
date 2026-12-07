@@ -9,6 +9,7 @@ from typing import Any
 
 from server.code.api.models_common import _safe_path
 from server.code.api.models_symbol import (
+    EDIT_CONTEXT_MAX_NAMES,
     CodeEditContextTarget,
     CodeEditReadSite,
     CodeEditReadSource,
@@ -257,13 +258,21 @@ async def _hydrate_read_sources(
                 identity = site.path, site.symbol
                 required_anchors[identity] = anchors[identity], revision
 
+    # the bodies both reads fetch: at most eight at once, as a batch's own reads
+    gate = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)
+
     async def read_member(key: _TargetKey) -> str:
-        return await symbol_body(
-            repo, org, ns, {**destinations[key], "_extent_commit": key[2]}, expected_commit=key[2]
-        )
+        async with gate:
+            return await symbol_body(
+                repo,
+                org,
+                ns,
+                {**destinations[key], "_extent_commit": key[2]},
+                expected_commit=key[2],
+            )
 
     checked, bodies = await asyncio.gather(
-        _verified_anchors(repo, org, ns, required_anchors),
+        _verified_anchors(repo, org, ns, required_anchors, gate),
         asyncio.gather(*(read_member(key) for key in live_groups)),
     )
     remaining = settings.code_chunk_max_chars
@@ -339,7 +348,11 @@ def _read_candidates(
 
 
 async def _verified_anchors(
-    repo: CodeRepo, org: str, ns: str, anchors: dict[_AnchorKey, tuple[CodeUnit, str]]
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    anchors: dict[_AnchorKey, tuple[CodeUnit, str]],
+    gate: asyncio.Semaphore,
 ) -> set[_AnchorKey]:
     async def current(unit: CodeUnit, revision: str) -> bool:
         metadata = {
@@ -350,7 +363,8 @@ async def _verified_anchors(
             "symbol_id": unit.unit_id,
             "_extent_commit": revision,
         }
-        body = await symbol_body(repo, org, ns, metadata, expected_commit=revision)
+        async with gate:
+            body = await symbol_body(repo, org, ns, metadata, expected_commit=revision)
         return body == unit.body
 
     verified = await asyncio.gather(

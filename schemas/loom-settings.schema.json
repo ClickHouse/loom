@@ -1081,10 +1081,10 @@
         },
         "code_edit_context_diff_names": {
           "default": 64,
-          "maximum": 256,
+          "maximum": 64,
           "minimum": 8,
           "type": "integer",
-          "description": "Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a time; the rest are listed in `names_not_read`. Its `diff_batch` budget prices 64."
+          "description": "Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a time; the rest are listed in `names_not_read`. At most 64, which its `diff_batch` budget prices."
         },
         "code_egress_connect_timeout_s": {
           "default": 15.0,
