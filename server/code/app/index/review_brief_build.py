@@ -314,6 +314,12 @@ def _denylist(inp: BriefInputs) -> Any:
         return Denylist()
 
 
+def impact_failure(cause: str) -> str:
+    """The symbols section's `failed` entry for a `code.impact` cause a later build may not
+    meet (`review_brief._rebuild` reads `placement_pending`'s)."""
+    return f"code.impact:{cause}"
+
+
 def _paths_section(
     impact: dict[str, Any] | None,
     paths: list[str],
@@ -443,7 +449,7 @@ async def _symbols_section(
     for cause in (CAUSE_NEW_SIDE_FAILED, CAUSE_PLACEMENT_PENDING):
         if cause in causes:
             causes.remove(cause)
-            failed.append(f"code.impact:{cause}")
+            failed.append(impact_failure(cause))
     drifted = sum(1 for p in inp.drifted if kinds.get(p))
     if drifted:
         causes.append(f"{DRIFTED}:{drifted}")

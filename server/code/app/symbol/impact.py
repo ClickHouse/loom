@@ -8,7 +8,8 @@ import asyncio
 import json
 import logging
 import time
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, NamedTuple
 
 from server.code.api.models_symbol import CodeImpactInput, CodeImpactOutput
 from server.code.app.common import (
@@ -57,7 +58,13 @@ from server.code.app.symbol.test_links import (
     touched_of,
 )
 from server.code.app.ttl_cache import TtlCache
-from server.code.domain.extract.extractor_stamp import heal_stages, stage_stamps
+from server.code.domain.extract.extractor_stamp import (
+    extractor_stamp,
+    heal_families,
+    heal_stages,
+    language_family_of_path,
+    stage_stamps,
+)
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import (
@@ -72,6 +79,7 @@ from server.code.domain.index.verdicts import (
     impact_reason,
     impact_verdict,
     is_abstain,
+    is_graphed_path,
     verdict_is_exact,
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
@@ -161,9 +169,38 @@ async def _impact_inputs(
 # struct and function rows it reads of their C++ files for placement.
 # not a setting: a bound on one request's reads; at that many rows no line is placed
 _ROWS_LIMIT = 2000
-# Per namespace, whether its rows come from the running symbol extraction, and the error
-# that kept the state from being read.
-_SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(300.0)
+
+
+class SymbolStage(NamedTuple):
+    """Which files' rows the namespace's state says come from the running symbol extraction
+    (`current`), and the error that kept the state from being read."""
+
+    # every file's rows are the running parser's
+    converged: bool
+    # a re-extraction onto the running stamps has healed every path of `languages` up to
+    # this one, in sorted order ('' when it has healed none or names none)
+    through: str = ""
+    # the families the heal re-extracts: a file of another family is current
+    languages: frozenset[str] = frozenset()
+    error: str = ""
+
+    def current(self, path: str) -> bool:
+        """Whether the rows of `path` are the running parser's: the namespace converged, or
+        a re-extraction onto the running stamps healed the file or leaves its family alone.
+        A file a commit changed during the heal is the running parser's too, and still reads
+        as held until the heal passes it."""
+        if self.converged:
+            return True
+        if not self.languages:  # no re-extraction this build can read
+            return False
+        return language_family_of_path(path) not in self.languages or path <= self.through
+
+
+# How long a namespace's stage read is kept.
+# not a setting: the five minutes the docs promise a stage read and a held rebuild
+STAGE_READ_TTL_S = 300.0
+# Per namespace, what its state says of its rows' symbol extraction.
+_SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], SymbolStage] = TtlCache(STAGE_READ_TTL_S)
 
 
 def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
@@ -172,35 +209,84 @@ def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
     (`heal_stages`, the ingest's own rule). A detail that is no JSON object reads as one
     under way. This sees a re-extraction only once its first batch is recorded, and no
     row an older build writes as it ingests a commit."""
-    raw = str((state.get("extractor_stamp") or {}).get("detail") or "{}")
-    try:
-        detail = json.loads(raw)
-    except ValueError:
-        return True
-    if not isinstance(detail, dict):
+    detail = _stamp_detail(state)
+    if detail is None:
         return True
     return bool(detail.get("target")) and "symbol" in heal_stages(detail)
 
 
-async def placement_held(repo: CodeRepo, org: str, ns: str) -> bool:
-    """Whether `code.impact` places no line in the namespace now and a later call may:
-    the recorded `symbol` stage stamp is not the running one, a re-extraction of that
-    stage is under way or the state was not read, and `code_extractor_rechunk_enabled`
-    is on (`placement_pending`)."""
-    return _held(await _symbol_stage_converged(repo, org, ns))
+def _stamp_detail(state: dict[str, Any]) -> dict[str, Any] | None:
+    """The `extractor_stamp` row's detail, None when it is no JSON object."""
+    raw = str((state.get("extractor_stamp") or {}).get("detail") or "{}")
+    try:
+        detail = json.loads(raw)
+    except ValueError:
+        return None
+    return detail if isinstance(detail, dict) else None
 
 
-def _held(converged: bool) -> bool:
-    """`placement_held` over a stage read already made: one call reads the state once."""
-    return not converged and settings.code_extractor_rechunk_enabled
+def _stage_of(state: dict[str, Any]) -> SymbolStage:
+    """`SymbolStage` of a state read. A re-extraction places a file once the heal passed
+    it, only when it is onto the running stamps (its target is the running combined
+    stamp) and its detail names the last path healed and the families healed; a detail
+    an older build wrote names neither, and holds every file. A list naming no family
+    this build knows holds by `through` in every family."""
+    recorded = state_value(state, "extractor_stamp_symbol")
+    if (
+        bool(recorded)
+        and recorded == stage_stamps()["symbol"]
+        and not _symbol_stage_migrating(state)
+    ):
+        return SymbolStage(True)
+    detail = _stamp_detail(state) or {}
+    through, languages = detail.get("through"), detail.get("languages")
+    if (
+        detail.get("target") != extractor_stamp()
+        or not isinstance(through, str)
+        or not isinstance(languages, list)
+        or not languages
+    ):
+        return SymbolStage(False)
+    return SymbolStage(False, through, heal_families(languages))
 
 
-async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
-    """Whether the namespace's recorded `symbol` stage stamp is the running one. While
-    the ingest re-extracts after a parser change, the index's rows are the old parser's:
-    a type or a method it gave no row reads as part of the class around it, so a line is
-    placed only on rows of the running parser, and none while a re-extraction of the
-    symbol stage is under way (`_symbol_stage_migrating`). One state read per namespace
+async def placement_held(repo: CodeRepo, org: str, ns: str, paths: list[str] | None) -> bool:
+    """Whether `code.impact` may place no line of a change to `paths` now and a later call
+    may: one of them is a source file the index reads whose rows may not be the running
+    parser's (`SymbolStage.current`), or with `paths` unknown (None) the namespace has not
+    converged, and `code_extractor_rechunk_enabled` is on (`placement_pending`)."""
+    if not settings.code_extractor_rechunk_enabled:
+        return False  # no re-extraction runs: no later call places more
+    stage = await _symbol_stage(repo, org, ns)
+    if paths is None:
+        return not stage.converged
+    return bool(_held(stage, paths, _indexed_prefixes(org, ns)))
+
+
+def _held(
+    stage: SymbolStage,
+    paths: Iterable[str],
+    prefixes: tuple[str, ...],
+    *,
+    read: Iterable[str] = (),
+) -> set[str]:
+    """The source files of `paths`, and of `read` (those whose rows were read), whose rows
+    may not be the running parser's, so no placement reads them now. A test file and one
+    outside the call graph hold nothing, nor does a path of `paths` outside the indexed
+    `prefixes`, as no row of it is read."""
+    inside = [p for p in paths if not prefixes or p.startswith(prefixes)]
+    return {
+        p
+        for p in [*inside, *read]
+        if is_graphed_path(p) and not is_test_path(p) and not stage.current(p)
+    }
+
+
+async def _symbol_stage(repo: CodeRepo, org: str, ns: str) -> SymbolStage:
+    """What the namespace's state says of its rows' symbol extraction (`SymbolStage`). While
+    the ingest re-extracts after a parser change, a file's rows are the old parser's until
+    the heal passes it: a type or a method it gave no row reads as part of the class around
+    it, so a line is placed only on rows of the running parser. One state read per namespace
     per five minutes; an unreadable state places nothing, and that answer is kept only
     `PROBE_ERROR_TTL_S`, so one transient error does not hold the namespace."""
     hit = _SYMBOL_STAGE_CACHE.get((org, ns))
@@ -210,15 +296,13 @@ async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
             with shared_work():
                 state = await repo.all_state(org, ns)
         except Exception as e:  # noqa: BLE001 — state unreadable: place no line
-            hit, ttl = (False, caller_text(e)), PROBE_ERROR_TTL_S
+            hit, ttl = SymbolStage(False, error=caller_text(e)), PROBE_ERROR_TTL_S
         else:
-            recorded = state_value(state, "extractor_stamp_symbol")
-            current = bool(recorded) and recorded == stage_stamps()["symbol"]
-            hit = (current and not _symbol_stage_migrating(state), "")
+            hit = _stage_of(state)
         _SYMBOL_STAGE_CACHE.put((org, ns), hit, ttl_s=ttl)
-    if hit[1]:
-        degradations.partial("code_index", "symbol_stage_unread", hit[1])
-    return hit[0]
+    if hit.error:
+        degradations.partial("code_index", "symbol_stage_unread", hit.error)
+    return hit
 
 
 async def _diff_seeds(
@@ -264,17 +348,21 @@ async def _diff_seeds(
     changes = {p: h for p, h in changes.items() if not prefixes or p.startswith(prefixes)}
     # a line is placed by the rows around it: a file past the 200 read has no rows at all,
     # so its class-body lines would read as file scope, and with either read cut at its
-    # limit, or the rows an older parser's, a missing row (a method, a struct) would leave
-    # its lines in the class around it
+    # limit a missing row (a method, a struct) would leave its lines in the class around it
     read = set(seed_paths)
     within = all(p in read for p in changes)
-    (new_side, unread, failed), parsed, current = await asyncio.gather(
+    (new_side, unread, failed), parsed, stage = await asyncio.gather(
         _new_side(repo, org, ns, changes, definitions, overlay, new_side_sha),
         _parser_rows(repo, org, ns, changes if within else {}),
-        _symbol_stage_converged(repo, org, ns),
+        _symbol_stage(repo, org, ns),
     )
     added_rows = _overlay_added_rows(overlay)
-    complete = within and current and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
+    complete = within and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
+    # held: the files whose rows may be an older parser's, of those whose rows are read and
+    # every other file the request reads or changes, one it deletes included: a file with no
+    # rows yet may get one before the diff merges
+    row_paths = {str(r["path"]) for r in [*definitions, *parsed]}
+    held_paths = _held(stage, [*seed_paths, *changes], prefixes, read=row_paths)
     structs = [r for r in parsed if str(r.get("kind")) == "struct"]
     signatures = {
         str(r["symbol_id"]): str(r.get("signature") or "")
@@ -287,6 +375,7 @@ async def _diff_seeds(
         new_side=new_side,
         added=added_rows,
         placing=complete,
+        held=held_paths,
         signatures=signatures,
     )
     causes = [CAUSE_NEW_SIDE_UNREAD] if unread else []
@@ -296,7 +385,8 @@ async def _diff_seeds(
     # functions are then a floor
     if unmapped:
         causes.append(CAUSE_UNMAPPED)
-        if _held(current):
+        # a held file's rows place no line, its own or another file's prototype
+        if held_paths and settings.code_extractor_rechunk_enabled:
             causes.append(CAUSE_PLACEMENT_PENDING)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.
@@ -308,10 +398,10 @@ async def _diff_seeds(
     symbol_rows = [r for r in definitions if str(r.get("kind")) != "class"]
     if added_rows:
         # a prototype placed on an added function names it already
-        held = {(str(r["path"]), str(r["symbol_id"])) for r in touched_rows}
+        touched = {(str(r["path"]), str(r["symbol_id"])) for r in touched_rows}
         touched_rows = [
             *touched_rows,
-            *(r for r in added_rows if (str(r["path"]), str(r["symbol_id"])) not in held),
+            *(r for r in added_rows if (str(r["path"]), str(r["symbol_id"])) not in touched),
         ]
         seed_ids = list(dict.fromkeys([*seed_ids, *(str(r["symbol_id"]) for r in added_rows)]))
         symbol_rows = [*symbol_rows, *(s.row() for s in overlay.symbols)]
