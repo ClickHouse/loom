@@ -2074,7 +2074,7 @@ The tracker plane: records, duplicate checks, bisect.
 | `LOOM_TRACKER_LIVE_CACHE_TTL_S` | `float` | `300.0` |  | Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an empty result is kept at most 60 s. |
 | `LOOM_TRACKER_LIVE_SERVE` | `bool` | `True` |  | Kill switch: off = every tracker read answers `tracker_unavailable`. |
 | `LOOM_TRACKER_LIVE_BISECT_BUDGET_MS` | `int` | `6000` |  | Budget of the bisect candidate read, which scans a release range's diffs, ms: a triage step, not an interactive one. |
-| `LOOM_TRACKER_LIVE_TEXT_BUDGET_MS` | `int` | `900` |  | Budget of the tracker reads that scan (text-index, diff, id and edge scans, build history), ms, but bisect and per-test history reads, which have their own. |
+| `LOOM_TRACKER_LIVE_TEXT_BUDGET_MS` | `int` | `900` |  | Budget of a tracker scan that has no budget of its own (the bisect and checks budgets), ms; above the 300 ms point budget. |
 | `LOOM_TRACKER_CIRCUIT_FAILURE_THRESHOLD` | `int` | `3` |  | Consecutive failures of a tracker source's credential that open its breaker. |
 | `LOOM_TRACKER_CIRCUIT_COOLDOWN_S` | `float` | `120.0` |  | Seconds an open breaker stays open before one probe read (at least 1 s). |
 
