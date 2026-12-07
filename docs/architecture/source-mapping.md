@@ -282,7 +282,9 @@ UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a body over
 A list item is indented by the lists around it, eight levels at most, so the text
 stays within a small multiple of the page's size. The revision is the listed
 `<lastmod>`, and the SHA-256 of the text when the listing gave none. The document's
-media type is `text/markdown`, and it has no tags.
+media type is `text/markdown`. Its tags are `path:<segment>` for each of the first
+`path_tag_segments` segments of its path, in lower case, without a segment whose tag
+would be over 64 characters: none at the profile's default of 0.
 
 **Removal.** `removed` answers `gone` for a page that answers 404 or 410, when this
 reader's listing read the sitemap before that answer and the sitemap answers again
