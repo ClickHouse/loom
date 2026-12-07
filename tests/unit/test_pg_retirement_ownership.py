@@ -15,6 +15,7 @@ import pytest
 from server.core import pg, provider_process, retirement
 from server.insights.app import provider_barrier as barrier
 from tests.unit import test_pg_retirement_settlement as settlement
+from tests.unit.clock_fake import ManualClock, idle_time
 
 pytestmark = pytest.mark.asyncio
 settlement_world = settlement.world
@@ -280,7 +281,12 @@ async def test_pending_resistant_close_keeps_one_child_and_ownership(ownership):
     assert len(world.rows) == 1 and pool.close_calls == 1
 
 
-async def test_repeated_cancellation_preserves_first_error_and_original_close_end(ownership):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_repeated_cancellation_preserves_first_error_and_original_close_end(
+    ownership, monkeypatch
+):
+    clock = ManualClock()
+    monkeypatch.setattr(pg, "time", clock)  # the deadline is spent only while every task waits
     entered, finish = asyncio.Event(), asyncio.Event()
     children, timeouts, aborted = [], [], []
 
@@ -295,22 +301,23 @@ async def test_repeated_cancellation_preserves_first_error_and_original_close_en
                 pass
 
     conn = SimpleNamespace(close=close, terminate=lambda: aborted.append(True))
-    start = time.monotonic()
+    start = clock()
     end = start + 0.03
-    task = asyncio.create_task(pg.close_owned(conn, end=end))
-    try:
-        await entered.wait()
-        task.cancel("first close cancellation")
-        await asyncio.sleep(0)
-        task.cancel("second close cancellation")
-        with pytest.raises(asyncio.CancelledError) as found:
-            await task
-        assert str(found.value) == "first close cancellation"
-        assert len(timeouts) == 1 and 0 < timeouts[0] <= end - start
-        assert aborted and len(children) == 1
-    finally:
-        finish.set()
-        await asyncio.gather(task, *children, return_exceptions=True)
+    with idle_time(asyncio.get_running_loop(), clock):
+        task = asyncio.create_task(pg.close_owned(conn, end=end))
+        try:
+            await entered.wait()
+            task.cancel("first close cancellation")
+            await asyncio.sleep(0)
+            task.cancel("second close cancellation")
+            with pytest.raises(asyncio.CancelledError) as found:
+                await task
+            assert str(found.value) == "first close cancellation"
+            assert len(timeouts) == 1 and 0 < timeouts[0] <= end - start
+            assert aborted and len(children) == 1 and clock() == end
+        finally:
+            finish.set()
+            await asyncio.gather(task, *children, return_exceptions=True)
 
 
 async def test_unpublished_pool_cannot_cross_terminal_seal(ownership, monkeypatch):

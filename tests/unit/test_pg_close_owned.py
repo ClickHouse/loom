@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from tests.unit.clock_fake import ManualClock, idle_time
 
 pytestmark = pytest.mark.asyncio
 
@@ -148,10 +149,14 @@ async def test_abort_failure_cannot_replace_the_close_failure(abort_error: BaseE
     assert result.value is original
 
 
-async def test_second_cancellation_waits_for_the_original_cleanup_end() -> None:
+@pytest.mark.asyncio(loop_scope="function")
+async def test_second_cancellation_waits_for_the_original_cleanup_end(monkeypatch) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(pg, "time", clock)  # the deadline is spent only while every task waits
     conn = Connection()
     supervisor_started = asyncio.Event()
     original = asyncio.CancelledError("operation cancelled")
+    end = clock() + 0.03
 
     async def supervisor() -> None:
         try:
@@ -159,27 +164,22 @@ async def test_second_cancellation_waits_for_the_original_cleanup_end() -> None:
             await asyncio.Future()
         except asyncio.CancelledError:
             try:
-                await pg.close_owned(conn, end=time.monotonic() + 10)
+                await pg.close_owned(conn, end=end)
             except BaseException:  # noqa: BLE001 — preserve the original cancellation.
                 pass
             raise original from None
 
-    task = asyncio.create_task(supervisor())
-    try:
+    with idle_time(asyncio.get_running_loop(), clock):
+        task = asyncio.create_task(supervisor())
         await supervisor_started.wait()
         task.cancel()
         await asyncio.wait_for(conn.started.wait(), 1)
         task.cancel()
         await asyncio.sleep(0)
-        assert not task.done() and not conn.aborted
-        # The close ends here, not at a deadline that a paused runner could reach first.
-        conn.finished.set()
-        with pytest.raises(asyncio.CancelledError, match="operation cancelled"):
-            await asyncio.wait_for(task, 1)
         assert not conn.aborted
-    finally:
-        conn.finished.set()
-        await asyncio.gather(task, return_exceptions=True)
+        with pytest.raises(asyncio.CancelledError, match="operation cancelled"):
+            await asyncio.wait_for(task, 0.3)
+        assert conn.aborted and clock() == end  # aborted at the original deadline
 
 
 async def test_failed_public_close_aborts_and_reports_failure() -> None:
@@ -342,8 +342,7 @@ async def test_failed_migration_abort_preserves_first_and_finishes_context(
         error(original_kind, "migration failed"),
         error(abort_kind, "abort failed"),
     )
-    events, first, exits, ends, retrieved, triples = [], [], [], [], [], []
-    closed_at: list[float] = []
+    events, first, exits, ends, retrieved, triples, closed_at = [], [], [], [], [], [], []
     conn = Connection()
     real_wait, real_failed, real_retrieve = (
         asyncio.wait,
