@@ -1457,6 +1457,13 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
         ("12 runs, 30 assertions, 0 failures, 0 errors, 0 skips", "bin/rails t", None),
         # A brace group is a command, not a tool input that names none.
         ("Ran 3 tests in 0.093s\n\nOK", "{ ./run_tests.sh; } 2>&1 | tail -5", None),
+        # A command that ends inside a here-document is a run by its summary: the lines
+        # passed over after a `<<` in quoted text may hold the run.
+        (
+            "Ran 3 tests in 0.093s\n\nOK",
+            'grep -c "<<EOF" run.sh\n./run_tests.sh',
+            'grep -c "<<EOF" run.sh',
+        ),
     ],
 )
 def test_a_command_that_names_no_runner_is_a_test_run_by_its_closing_summary(

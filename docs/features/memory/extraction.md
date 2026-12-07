@@ -264,7 +264,9 @@ background command's output). The braces of a group are no command of their own:
 `{ cat a.log; } 2>&1 | tail -5` only shows text. The command may stand on one line or
 several. A line that a backslash continues is one with the next, and the text of a
 here-document is no part of it. Comment lines are taken out before anything reads the
-command: one is no part of it, names no runner and is not listed.
+command: one is no part of it, names no runner and is not listed. A command that ends
+inside a here-document, with no line that is its end word, is not read as one that only
+shows text: the lines passed over may hold a run.
 
 A part that waits for a background run to end is read like one that shows text: one that
 starts with `pgrep`, `ps`, `kill -0`, `test`, `[`, `true`, `:` or `break`. The words of a

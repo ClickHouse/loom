@@ -244,9 +244,10 @@ def _command(payload: str) -> str:
     return ""
 
 
-def _script(command: str) -> list[str]:
+def _script(command: str) -> tuple[list[str], bool]:
     """The lines of `command` that the shell runs: without the text of a here-document,
-    and a line a backslash continues as one."""
+    and a line a backslash continues as one. And whether the command ends inside a
+    here-document: no line after the last one opened is the word that ends it."""
     lines: list[str] = []
     until = ""  # the word that ends the here-document being passed over
     for line in command.replace("\\\n", " ").splitlines():
@@ -256,7 +257,7 @@ def _script(command: str) -> list[str]:
         opened = _HEREDOC.search(line)
         until = opened[1] if opened else ""
         lines.append(line)
-    return lines
+    return lines, bool(until)
 
 
 def _listed(command: str, named: bool = True) -> str:
@@ -269,7 +270,7 @@ def _listed(command: str, named: bool = True) -> str:
     inside the last word, which is then no path that was run. The rest of the line, and
     a cut line of a run known by its summary alone, is not the command that ran."""
     lines: list[str] = []
-    for line in _script(command):
+    for line in _script(command)[0]:
         whole, *cut = _CUT.split(line, maxsplit=1)
         if cut and not whole[-1:].isspace():
             whole = whole[: whole.rfind(" ") + 1]
@@ -296,14 +297,18 @@ def _handed(command: str) -> str:
     def script(call: re.Match[str]) -> str:
         return (call[1] or _ESCAPED.sub(r"\1", call[2] or "")).lstrip()
 
-    return _HANDED.sub(script, "\n".join(_script(command)))
+    return _HANDED.sub(script, "\n".join(_script(command)[0]))
 
 
 def _shows_only(command: str) -> bool:
     """Whether `command` ran nothing: each part of it only shows text or waits (`tail -3
     /tmp/t.log`, `cd repo && git diff`), the parts of a script a shell is handed among
     them. Its lines are the ones the shell runs (`_handed`): the text of a here-document
-    is no part."""
+    is no part. A command that ends inside a here-document is not such a command: the
+    lines passed over after a `<<` in quoted text may hold a run (`grep -c "<<EOF"
+    run.sh` above `./run_tests.sh`)."""
+    if _script(command)[1]:
+        return False
     parts = _PART.split(_QUOTED.sub("''", _handed(command)))
     return all(_SHOWS.match(part) for part in parts if part.strip())
 
