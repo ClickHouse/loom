@@ -362,7 +362,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "with grants.create."
     ),
     "namespace.join": (
-        "Self-join a namespace or ask its admins for a role. Viewer on an "
+        "Self-join a namespace or ask its admins for a role, writer unless "
+        "role names another. Viewer on an "
         "open namespace whose directory row is not restricted is granted at "
         "once, and a join for more than the caller holds waits for an admin's "
         "grants.approve. A closed namespace, one whose row is restricted where "

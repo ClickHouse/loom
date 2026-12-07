@@ -696,5 +696,7 @@ def test_the_join_help_row_is_one_whole_sentence() -> None:
     from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 
     purpose = mcp_op._purpose(OPERATIONS_BY_NAME["namespace.join"])
-    assert purpose == "Self-join a namespace or ask its admins for a role."
+    assert purpose == (
+        "Self-join a namespace or ask its admins for a role, writer unless role names another."
+    )
     assert TOOL_DESCRIPTIONS["namespace.join"].startswith(purpose + " ")
