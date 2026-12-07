@@ -527,6 +527,11 @@ body {
   details[open] > .details-summary > .details-chevron {
     rotate: 90deg;
   }
+  /* EmptyState's "How it works": the label type and colour of Click UI's small Accordion. */
+  .empty-state-summary {
+    font: var(--click-accordion-sm-typography-label-default);
+    color: var(--click-accordion-color-default-label-default);
+  }
 }
 
 /* Popovers, menus, selects and tooltips: Click UI gives them z-index 1–2 and

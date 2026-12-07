@@ -32,9 +32,7 @@ export function EmptyState({ icon, title, description, action, actions, details,
       {children}
       {details && (
         <details className="mt-4 max-w-md">
-          <Summary className="justify-center [font:var(--click-accordion-sm-typography-label-default)] text-text">
-            How it works
-          </Summary>
+          <Summary className="empty-state-summary justify-center">How it works</Summary>
           <div className="mt-2 text-left text-sm text-text-muted">{details}</div>
         </details>
       )}
