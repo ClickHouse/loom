@@ -86,15 +86,17 @@ async def test_outer_signals_do_not_abort_pending_public_close(pg_clock) -> None
         await asyncio.gather(task, return_exceptions=True)
 
 
-async def test_self_cancelled_close_child_does_not_spin_to_deadline(pg_clock) -> None:
+async def test_self_cancelled_close_child_does_not_spin_to_deadline() -> None:
     class SelfCancelled(Connection):
         async def close(self, **_: Any) -> None:
             raise asyncio.CancelledError("close child cancelled")
 
-    started = pg_clock()
+    # The wall clock, not pg_clock: a close that spins never lets the manual clock move, so it
+    # would hang there. Against the 10 s deadline, 5 s is a bound no pause reaches.
+    started = time.monotonic()
     with pytest.raises(asyncio.CancelledError, match="close child cancelled"):
         await pg.close_owned(SelfCancelled(), end=started + 10)
-    assert pg_clock() == started  # no time spent toward the deadline
+    assert time.monotonic() - started < 5
 
 
 @pytest.mark.parametrize(
