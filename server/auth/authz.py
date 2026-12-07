@@ -411,7 +411,8 @@ async def _check_authorized_claims(
         )
 
     # Be specific so the failing gate is visible to debug clients. A caller holding a grant
-    # there has joined, so these refusals do not tell them to join.
+    # there is a member already, so these refusals do not tell them to join: their remedy is
+    # a raised grant, which an admin gives directly or by approving their request for it.
     if capped:
         # The grant step above admits on the grant alone, so raising it is the whole remedy.
         raise _refused(
@@ -572,7 +573,7 @@ async def _check_delegated(
     if grant is None:
         # The token is admitted through its creator's grant, so the creator is who joins.
         raise _refused(denied, org, namespace, hint=_CREATOR_JOIN_HINT)
-    # Raising the creator's grant is the remedy, not a join.
+    # The creator is a member already: raising their grant is the remedy.
     raise PermissionError(
         f"the account that created this token holds {grant.name} on {org}/{namespace}, "
         f"which does not allow {required_role.name}. {_RAISE_GRANT}"
