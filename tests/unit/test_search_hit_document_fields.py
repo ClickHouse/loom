@@ -77,8 +77,11 @@ def _store(monkeypatch: pytest.MonkeyPatch, documents: list[dict[str, Any]]) -> 
     return ch.install(monkeypatch)
 
 
-async def _search(monkeypatch: pytest.MonkeyPatch, chunks: list[ChunkHit]) -> KnowledgeSearchOutput:
-    """`knowledge.search` over `chunks` as its legs ranked them."""
+async def _search(
+    monkeypatch: pytest.MonkeyPatch, chunks: list[ChunkHit], **request: Any
+) -> KnowledgeSearchOutput:
+    """`knowledge.search` over `chunks` as its legs ranked them; `request` sets fields
+    of the search's `SearchRequest`."""
     by_ns: dict[str, list[ChunkHit]] = {}
     for chunk in chunks:
         by_ns.setdefault(chunk.namespace, []).append(chunk)
@@ -89,12 +92,13 @@ async def _search(monkeypatch: pytest.MonkeyPatch, chunks: list[ChunkHit]) -> Kn
     monkeypatch.setattr(app, "_search_private_first", AsyncMock(return_value=list(by_ns.items())))
     monkeypatch.setattr(app, "_missed", lambda *_a, **_k: False)
     degradations.begin()
-    request = app.SearchRequest(
+    asked = app.SearchRequest(
         KnowledgeSearchInput(org=ORG, namespace="team", query="lamp", top_k=20),
         tuple(by_ns),
         (),
+        **request,
     )
-    return (await app.run_checked_search(request, ReadPlan(ORG))).output
+    return (await app.run_checked_search(asked, ReadPlan(ORG))).output
 
 
 async def test_every_hit_gets_its_documents_title_link_and_date(
@@ -180,6 +184,32 @@ async def test_one_document_read_serves_the_page_and_synced_from(
     assert quiet.calls == []
 
 
+async def test_a_search_that_serves_no_hit_reads_no_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a search whose caller serves no hit (`document_fields` off: the
+    passages `context.pack` and `memory.ask` read, and the hits `memory.ask` picks
+    whole documents from) pays the page's document read or the sync state read."""
+    copy = _document(
+        "team",
+        COPY,
+        "Page one",
+        actor=SYNC_WORKER_ACTOR,
+        source_name="notes",
+        source_document_id="page-1",
+    )
+    ch = _store(monkeypatch, [copy, _document("lab", "docs/rota.md", "Lab rota")])
+    out = await _search(
+        monkeypatch,
+        [_chunk("team", COPY, "imported"), _chunk("lab", "docs/rota.md")],
+        document_fields=False,
+    )
+    assert ch.calls == []
+    assert [(h.title, h.source_link, h.source_modified_at, h.synced_from) for h in out.results] == [
+        ("", None, None, None)
+    ] * 2
+
+
 async def test_a_hit_whose_document_row_is_missing_keeps_empty_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -239,9 +269,9 @@ def _lines(hit: _SearchHit, **arguments: Any) -> list[str]:
 def test_the_loom_search_line_carries_title_link_and_date() -> None:
     """Fails when the tool's line for a knowledge hit lacks the title, the link or the
     source's day, prints an empty part, lets a stored title start a line of its own, or
-    when the tool's description does not say which of the link and the address to cite."""
-    from server.transport import mcp_tools
-    from server.transport.mcp_descriptions import coding_search_description
+    when the tool's description, on any toolset that lists it, does not say which of the
+    link and the address to cite."""
+    from tests.unit.loom_op_marks import synthetic_descriptors
 
     hit = _SearchHit(
         source_uri="docs/rota.md",
@@ -274,13 +304,8 @@ def test_the_loom_search_line_carries_title_link_and_date() -> None:
     assert sum(line.startswith("  - [") for line in lines) == 1
     assert "x" * 200 not in lines[-1]
 
-    (tool,) = [
-        t for t in mcp_tools._synthetic_tool_descriptors_core() if t["name"] == "loom_search"
-    ]
     said = "Cite a knowledge hit by its link when it has one, else by its `source_uri`."
-    assert said in tool["description"]
-    # The coding tier's listing is at its token ceiling: its text leaves the sentence
-    # out and nothing else of the paragraph.
-    coding = coding_search_description(tool["description"])
-    assert said not in coding
-    assert "never on the same question in the same turn.\n\n**Paging.**" in coding
+    # The coding toolset is the one the coding-agent plugins list.
+    for toolset in ("core", "coding"):
+        (tool,) = [t for t in synthetic_descriptors(toolset) if t["name"] == "loom_search"]
+        assert said in tool["description"], toolset

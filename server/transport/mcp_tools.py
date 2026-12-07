@@ -54,13 +54,13 @@ from server.transport.mcp_descriptions import (
 from server.transport.mcp_descriptions import (
     ATOMIC_TOOL_DESCRIPTIONS as _ATOMIC_TOOL_DESCRIPTIONS,
 )
-from server.transport.mcp_descriptions import CITE_KNOWLEDGE_HIT, coding_search_description
 from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
 )
+from server.transport.mcp_descriptions import coding_search_description
 from server.transport.mcp_op import DESCRIPTOR as LOOM_OP_DESCRIPTOR
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
@@ -168,8 +168,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "**One call per question.** If the answer is in the response, "
                 "use it; if it is empty, fall through to native memory rather "
                 "than declaring 'nothing in Loom'. Re-call on a NEW question, "
-                "never on the same question in the same turn."
-                f"{CITE_KNOWLEDGE_HIT}\n\n"
+                "never on the same question in the same turn. Cite a knowledge "
+                "hit by its link when it has one, else by its `source_uri`.\n\n"
                 "**Paging.** `memory.candidates_total` is how many memories "
                 "matched; `memory.results` is the top of that list. When "
                 "`memory.next_page` is set AND the answer is not in hand (a "

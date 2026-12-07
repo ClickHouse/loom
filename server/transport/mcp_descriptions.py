@@ -2391,22 +2391,15 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-# How `loom_search` tells an agent to cite a knowledge hit, whose line names the
-# document's title, link and source date.
-CITE_KNOWLEDGE_HIT = " Cite a knowledge hit by its link when it has one, else by its `source_uri`."
-
-
 def coding_search_description(core_text: str) -> str:
     """The coding tier's `loom_search` text, derived from the core text: the
-    two store parentheticals the coding client never writes to go, and so does
-    the citing rule for a document's link (that listing is at its token
-    ceiling, and the hit's line names the link); every call / one-call /
-    paging / do-not-call sentence stays."""
+    two store parentheticals the coding client never writes to go; every
+    call / one-call / citing / paging / do-not-call sentence stays."""
     return core_text.replace(
         "profile (always-loaded persona sections), knowledge (uploaded documents)",
         "profile, knowledge",
         1,
-    ).replace(CITE_KNOWLEDGE_HIT, "", 1)
+    )
 
 
 # Descriptions for the assistant toolset, where the tools these replace point at

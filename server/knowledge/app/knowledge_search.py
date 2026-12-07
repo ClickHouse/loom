@@ -64,6 +64,7 @@ class _SearchRenderer:
     pool: int
     skipped: list[str]
     marked: bool
+    document_fields: bool
 
     async def render(
         self,
@@ -95,7 +96,8 @@ class _SearchRenderer:
         top = noise_last(all_hits)[: self.input.top_k]
         if self.input.narrow_spans and top:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
-        await hit_documents.fill(self.input.org, top)
+        if self.document_fields:
+            await hit_documents.fill(self.input.org, top)
         if proofs is not None:
             await proofs.check()
         for hit in top:
@@ -202,6 +204,10 @@ class SearchRequest:
     input: KnowledgeSearchInput
     namespaces: tuple[str, ...]
     skipped: tuple[str, ...]
+    # Whether each hit gets its document's title, link and date and its `synced_from`
+    # (`hit_documents`). A caller that serves no hit turns it off: the search then
+    # reads no document.
+    document_fields: bool = True
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -305,7 +311,9 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     else:
         results_per_ns = await _search_private_first(input, namespaces, search)
         ordinary, ordinary_dropped, proofs = results_per_ns, dropped.count, None
-    renderer = _SearchRenderer(input, embedder, query_vec, endpoint, pool, skipped, plan.marked)
+    renderer = _SearchRenderer(
+        input, embedder, query_vec, endpoint, pool, skipped, plan.marked, request.document_fields
+    )
     lost = False
     try:
         output, noted = await _attempt(renderer.render(results_per_ns, dropped.count, proofs))

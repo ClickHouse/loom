@@ -5,7 +5,8 @@ One read of `loom.documents` for the page, at the addresses of the hits the sear
 read gate already admitted, in the caller's org: a hit's own namespace and address, or
 for a mirrored hit the mirror row that stores it. A chunk row holds no title, so the
 vector statement reads none of this. A page with no hit reads nothing, and a hit whose
-document row the read does not find keeps an empty title and no link or date.
+document row the read does not find keeps an empty title and no link or date. A search
+whose caller serves no hit turns the read off (`SearchRequest.document_fields`).
 """
 
 from __future__ import annotations

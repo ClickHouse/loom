@@ -165,8 +165,9 @@ A knowledge hit's line names its document, so an answer can cite it:
 `<title>` is the document's title, `<source_link>` its https link at its source and `<date>` the UTC day that source
 last changed; each part is left out when the document has none, and the structured hit carries the three fields whole
 (`title`, `source_link`, `source_modified_at`; see [searching](./knowledge.md#searching)). The tool's description tells
-the agent to cite the link when a hit has one and its `source_uri` otherwise; the `coding` toolset's shorter text leaves
-that sentence out, and its hit lines are the same.
+the agent to cite the link when a hit has one and its `source_uri` otherwise, on every toolset that lists the tool; the
+compact shapes (`schema_profile=compact` or `plugin`) keep a description's first paragraph, which leaves that sentence
+out, and their hit lines are the same.
 
 ### `search.query` over HTTP and the SDKs
 
