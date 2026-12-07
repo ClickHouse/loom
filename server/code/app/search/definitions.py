@@ -185,12 +185,12 @@ def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
 
 
 def _spellings(qualified_name: str) -> list[str]:
-    """`qualified_name` as a member defined outside it can spell its owner: whole, and
-    without its leading namespaces, which a C++ file that opens them with `using
-    namespace` leaves out (`Quota::Quota` of `DB::Quota`). A qualified name does not
-    tell that spelling from any other function whose owner is the type's name alone, a
-    Python function named after its top-level module (`Quota` of `Quota.py`) among
-    them, which is dropped where a type of the name is indexed."""
+    """The ways a member defined outside the type `qualified_name` can write that type
+    as the member's owner: whole, and without its leading namespaces, which a C++ file
+    that opens them with `using namespace` leaves out (`Quota::Quota` of `DB::Quota`).
+    A qualified name does not tell that spelling from any other function whose owner is
+    the type's name alone, a Python function named after its top-level module (`Quota`
+    of `Quota.py`) among them, which is dropped where a type of the name is indexed."""
     parts = qualified_name.split("::")
     return ["::".join(parts[at:]) for at in range(len(parts))]
 

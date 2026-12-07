@@ -1037,6 +1037,7 @@ class _Framed:
                 "name": c["scope"].rsplit("::", 1)[-1],
                 "qualified_name": c["scope"],
                 "path": c["path"],
+                "kind": "function",
             }
             for c in _CHUNKS
             if c["scope"].rsplit("::", 1)[-1] in names and not c["content"].startswith("# …")
@@ -1982,7 +1983,8 @@ def test_a_class_is_served_for_a_question_that_names_it_and_not_for_a_long_repor
     pasted = "```python\nquota = load()\n```"
 
     def sent(text: str) -> tuple[list[str], int]:
-        return served(" ".join(text.split()), text)  # as a plugin sends a text of several lines
+        # as a plugin sends a text of several lines
+        return served(" ".join(text.split()), text)
 
     # a bug report, long and with a pasted block: the class it names takes no place
     assert sent(f"{body}\n\n{mention}\n\n{pasted}") == (["a", "c", "b"], 0)
