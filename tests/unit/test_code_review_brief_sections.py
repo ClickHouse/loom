@@ -2615,8 +2615,8 @@ async def _held_since(git_dir: str, shas: list[str], paths: set[str]) -> dict[st
 
 
 class _MovedShiftRepo(_ShiftRepo):
-    """`_ShiftRepo` at a head five lines past the merge commit's line 11, inside the class
-    and above `g` and `k`."""
+    """`_ShiftRepo` at a head with five lines inserted after the merge commit's line 11,
+    inside the class and above `g` and `k`."""
 
     async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
         return [
@@ -2820,7 +2820,7 @@ async def test_the_lines_since_the_merge_are_read_for_at_most_fifty_source_files
 
 
 class _MovedGetFooRepo(_WiringRepo):
-    """`_GetFooRepo` at a head three lines past the file's line 2."""
+    """`_GetFooRepo` at a head with three lines inserted after the file's line 2."""
 
     async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
         return [
