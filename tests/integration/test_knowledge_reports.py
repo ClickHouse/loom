@@ -548,7 +548,7 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
             # The head moved on, or was the reported one; no reason: the report is closed.
             lost.append(e.extra.get("reason", "closed"))
         except LoomServerError as e:
-            assert e.status_code == 503, e  # the report's claim stayed held
+            assert e.status_code == 503, e  # busy, or failed around its insert
             lost.append("busy")
 
     for _ in range(20):
@@ -743,7 +743,7 @@ async def test_concurrent_references_store_one_whole_reference(
             assert "only by reopen" in str(e), e  # already resolved: no reason code
             lost.append(e.extra.get("reason", "closed"))
         except LoomServerError as e:
-            assert e.status_code == 503, e  # the report's claim stayed held
+            assert e.status_code == 503, e  # busy, or failed around its insert
             lost.append("busy")
 
     await asyncio.gather(*(resolve(k, a) for k, a in facts))
