@@ -2627,6 +2627,7 @@ export interface ConversationGetOutput {
   found: boolean;
   thread_id: string;
   retention_cutoff?: string | null;
+  imported_extraction?: boolean;
   title?: string;
   metadata?: Record<string, unknown>;
   run_id?: string;

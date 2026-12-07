@@ -397,7 +397,7 @@ class _ImportTally:
     skipped: int = 0
     duplicates: int = 0
     logging_disabled: bool = False
-    # Turns the server refused to store (past retention), by msg_id.
+    # Turns the server refused to store (past retention or deleted), by msg_id.
     refused: set[str] = field(default_factory=set)
 
 
@@ -590,6 +590,14 @@ def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, _ThreadState | N
             file=sys.stderr,
         )
         return 4, None
+    if answer.get("imported_extraction") is not True:
+        print(
+            "ERROR: the server does not extract imported turns as imported; an operator "
+            "turns on memory_extract_declared_source_class once every replica runs a build "
+            "that has it.",
+            file=sys.stderr,
+        )
+        return 4, None
     me = run.identity["agent"]
     peer = [m for m in every if str(m.get("agent") or "") not in ("", me)]
     code, own, _ = _read_thread(run, thread_id, me)
@@ -705,18 +713,12 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     def redact(text: str, n: int) -> str:
         return redact_head(text, n, token=run.token)
 
-    turn_ts = {t.msg_id: t.ts for t in sess.turns}
-
     def past_retention(t: ExportTurn) -> bool:
+        # The server's cutoff bounds age; any other refusal (a tombstoned turn)
+        # leaves out that turn alone.
         if t.msg_id in run.tally.refused:
             return True
-        if t.ts is None:
-            return False
-        if cutoff is not None and t.ts < cutoff + _RETENTION_MARGIN:
-            return True
-        # A turn the server refused moves the cutoff past every turn up to its time.
-        refused = [ts for i in run.tally.refused if (ts := turn_ts.get(i)) is not None]
-        return bool(refused) and t.ts <= max(refused)
+        return cutoff is not None and t.ts is not None and t.ts < cutoff + _RETENTION_MARGIN
 
     def write(turns: Sequence[ExportTurn], metadata: dict[str, Any] | None = None) -> int:
         return _import_turns(

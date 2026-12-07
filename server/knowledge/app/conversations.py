@@ -1032,6 +1032,7 @@ def _thread_reader(agent: str) -> str | None:
 
 async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGetOutput:
     from server.knowledge.store import conversations as conversation_repo
+    from server.settings import settings
 
     agent = _thread_reader(input.agent)
     thread = await conversation_repo.fetch_thread(
@@ -1057,7 +1058,10 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
     cutoff = naive_utc_now() - timedelta(days=retention_days) if retention_days > 0 else None
     if thread is None and msg_count == 0:
         return ConversationGetOutput(
-            found=False, thread_id=input.thread_id, retention_cutoff=cutoff
+            found=False,
+            thread_id=input.thread_id,
+            retention_cutoff=cutoff,
+            imported_extraction=settings.memory_extract_declared_source_class,
         )
     thread_row: Mapping[str, Any] = thread if thread is not None else {}
 
@@ -1103,6 +1107,7 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
         found=True,
         thread_id=input.thread_id,
         retention_cutoff=cutoff,
+        imported_extraction=settings.memory_extract_declared_source_class,
         title=thread_row.get("title", "") or "",
         metadata=metadata_object(thread_row.get("metadata")),
         run_id=thread_row.get("run_id", "-") or "-",

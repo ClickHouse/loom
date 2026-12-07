@@ -771,3 +771,30 @@ async def test_get_reports_the_retention_cutoff_import_refuses_before(
     )
     assert out.found is stored
     assert out.retention_cutoff == datetime(2026, 5, 31, 12, 0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [True, False], ids=["thread", "no-thread"])
+@pytest.mark.parametrize("setting", [True, False], ids=["on", "off"])
+async def test_get_reports_whether_extraction_keeps_the_imported_class(
+    monkeypatch: pytest.MonkeyPatch, stored: bool, setting: bool
+) -> None:
+    from server.knowledge.api.models_conversations import ConversationGetInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.settings import settings
+
+    async def fetch_thread(*_a: object, **_kw: object) -> dict | None:
+        return _thread() if stored else None
+
+    async def count_thread_msgs(*_a: object, **_kw: object) -> int:
+        return 0
+
+    monkeypatch.setattr(settings, "memory_extract_declared_source_class", setting)
+    monkeypatch.setattr(conversation_repo, "fetch_thread", fetch_thread)
+    monkeypatch.setattr(conversation_repo, "count_thread_msgs", count_thread_msgs)
+
+    out = await h.handle_conversation_get(
+        ConversationGetInput(org="clickhouse", namespace="finance", agent="*", thread_id="t-1")
+    )
+    assert out.imported_extraction is setting

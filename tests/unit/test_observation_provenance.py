@@ -75,3 +75,39 @@ def test_set_from_messages_accepts_only_a_downgrade() -> None:
     assert MemorySetFromMessagesInput(**body, source_class="imported").source_class == "imported"
     with pytest.raises(ValidationError):
         MemorySetFromMessagesInput(**body, source_class="asserted")
+
+
+def test_a_declared_downgrade_waits_for_the_setting(monkeypatch: Any) -> None:
+    """A build without the field would extract the request, or replay its queued
+    payload, as `extracted`: the request is refused until the setting is on, and a
+    replay of a payload queued while it was on runs whatever it reads now."""
+    import asyncio
+
+    import pytest
+
+    from server.core.errors import ValidationError
+    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+    from server.memory.app.extract import handler
+    from server.settings import settings
+
+    ran: list[str | None] = []
+
+    async def extract(input: Any, rule_agent: str, learnings_on: bool) -> Any:
+        ran.append(input.source_class)
+        return handler.MemorySetFromMessagesOutput()
+
+    monkeypatch.setattr(handler, "_set_from_messages", extract)
+    monkeypatch.setattr(handler, "request_rule_agent", lambda agent: agent)
+    body = {"org": "o", "namespace": "n", "agent": "a", "messages": [{"content": "hi"}]}
+    imported = MemorySetFromMessagesInput(**body, source_class="imported")
+
+    monkeypatch.setattr(settings, "memory_extract_declared_source_class", False)
+    with pytest.raises(ValidationError, match="memory_extract_declared_source_class"):
+        asyncio.run(handler.handle_memory_set_from_messages(imported))
+    asyncio.run(handler.handle_memory_set_from_messages(MemorySetFromMessagesInput(**body)))
+    asyncio.run(handler.handle_memory_set_from_messages(imported, rule_agent=""))
+    assert ran == [None, "imported"]
+
+    monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
+    asyncio.run(handler.handle_memory_set_from_messages(imported))
+    assert ran == [None, "imported", "imported"]

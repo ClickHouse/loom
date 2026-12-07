@@ -352,9 +352,8 @@ class _FakeServer:
         self.fail_import_of = ""  # a msg_id whose import answers 503
         # What conversation.get reports; conversation.import refuses an older turn.
         self.retention_cutoff: str | None = None
-        # conversation.import refuses an older turn; the cutoff when unset. Set apart,
-        # it is a cutoff that moved after conversation.get reported it.
-        self.refuse_before: str | None = None
+        self.tombstoned: set[str] = set()  # msg_ids conversation.import refuses as deleted
+        self.imported_extraction = True  # memory_extract_declared_source_class
         self.clock = 0  # enqueued_at of the next batch, in minutes after the fixture's day
 
     def urlopen(self, req: Any, timeout: float = 15) -> Any:
@@ -370,6 +369,7 @@ class _FakeServer:
                 "found": bool(rows),
                 "msg_count": len(rows),
                 "retention_cutoff": self.retention_cutoff,
+                "imported_extraction": self.imported_extraction,
             }
             if body.get("include_messages"):
                 start = body.get("offset", 0)
@@ -385,8 +385,9 @@ class _FakeServer:
                 raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
             if self.import_reason:
                 return _resp({"stored": False, "reason": self.import_reason})
-            refuse_before = self.refuse_before or self.retention_cutoff
-            if refuse_before and body.get("ts", "") < refuse_before.replace("Z", "+00:00"):
+            cutoff = self.retention_cutoff
+            expired = cutoff and body.get("ts", "") < cutoff.replace("Z", "+00:00")
+            if expired or body["msg_id"] in self.tombstoned:
                 return _resp({"stored": False, "reason": "deleted"})
             mine = self.stored.setdefault(body["agent"], [])
             if body["msg_id"] in mine:
@@ -1098,18 +1099,18 @@ def test_turns_older_than_another_agents_trimmed_batch_are_extracted_here(
     assert len(server.extracts) == 1
 
 
-def test_a_refused_turn_keeps_every_older_turn_out_of_extraction(
+def test_a_tombstoned_turn_alone_is_left_out_of_extraction(
     tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The cutoff moved after conversation.get reported none: the server refuses
-    t003 to t005, so the plugin's older t000 to t002 are not sent either."""
+    """A deleted turn in the middle of a live window is refused; its neighbours,
+    the plugin's and this run's, are still extracted."""
     _long_session(tmp_path, 12)
     server.stored = {"claude-code": ["t000", "t001", "t002"]}
-    server.refuse_before = "2026-10-01T00:00:06Z"
+    server.tombstoned = {"t005"}
     assert _run(monkeypatch, "--yes") == 0
     [batch] = server.extracts
     sent = [m["content"] for m in batch["messages"]]
-    assert sent == [f"turn {i} of the long session about caching" for i in range(6, 12)]
+    assert sent == [f"turn {i} of the long session about caching" for i in range(12) if i != 5]
 
 
 def test_a_closing_window_large_enough_only_with_expired_turns_waits(
@@ -1130,3 +1131,18 @@ def test_a_closing_window_large_enough_only_with_expired_turns_waits(
         "It hashes (org, namespace, key).",
         *(t[3] for t in _LATER),
     ]
+
+
+def test_nothing_is_imported_until_the_server_keeps_the_imported_class(
+    tmp_path: Path,
+    server: _FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Off, a replica of any build may extract the windows as `extracted`."""
+    _claude_fixture(tmp_path)
+    server.imported_extraction = False
+    assert _run(monkeypatch, "--yes") == 4
+    assert server.imports == []
+    assert server.extracts == []
+    assert "memory_extract_declared_source_class" in capsys.readouterr().err

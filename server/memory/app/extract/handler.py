@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from server.core.background import create_deferred_task
 from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
+from server.core.errors import ValidationError
 from server.embedding import get_embedder
 from server.memory.api.models_bulk import (
     REFUSED,
@@ -579,6 +580,17 @@ async def handle_memory_set_from_messages(
     when it was queued ('' files nothing)."""
     from server.settings import settings as _settings
 
+    if (
+        input.source_class is not None
+        and rule_agent is None
+        and not _settings.memory_extract_declared_source_class
+    ):
+        # A build without the field extracts the request, or replays its queued
+        # payload, as `extracted`; the setting is on only once none serves.
+        raise ValidationError(
+            "source_class is refused while memory_extract_declared_source_class is off; "
+            "an operator turns it on once every replica runs a build that has it"
+        )
     setting_on = _settings.memory_extract_agent_learnings
     learnings_on = setting_on and input.agent_learnings is not False
     ignored = bool(input.agent_learnings) and not setting_on

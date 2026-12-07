@@ -264,6 +264,10 @@ Claude Code session is read along its active branch, so the turns of an edited o
 rewound fork stay out. The command names the matched projects and asks before sending
 (`--yes` skips the question).
 
+- The import writes and queues nothing, and exits 4, until `conversation.get` reports
+  `imported_extraction`: the server keeps the `imported` class an extraction request
+  declares only while `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` is on, which an
+  operator turns on once every replica runs a build that has it.
 - Turns another agent already stored, by the ids the plugins log a transcript's turns
   under, are not written again. A session another agent logged under ids no local turn
   has (the plugin's event-fed path) is left to that agent.
@@ -275,7 +279,7 @@ rewound fork stay out. The command names the matched projects and asks before se
   reports (and within an hour of it), and turns another agent's extraction batch of
   the session sent (the newest `message_count` turns before the batch was queued; the
   plugin queues one even while recording is off; the queue keeps 30 days), are not
-  sent. A window with no turn this import may write is left out whole.
+  sent, nor is a turn the server refused to store, such as a deleted one. A window with no turn this import may write is left out whole.
 - Once a window is queued, the newest of its turns no agent stored yet is written
   carrying the window's end in its metadata, and a rerun resumes after the newest
   mark: a window whose queueing failed is queued again, a finished session queues

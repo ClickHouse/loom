@@ -306,6 +306,9 @@ class ConversationGetOutput(BaseModel):
     # `conversation.import` refuses them and the TTL deletes them. None when no
     # retention applies.
     retention_cutoff: datetime | None = None
+    # Whether `memory.set_from_messages` keeps a declared `source_class` downgrade (the
+    # `memory_extract_declared_source_class` setting); an import extracts only when true.
+    imported_extraction: bool = False
     # Title from `conversation.create` or `update`; empty when none was set.
     title: str = ""
     # Thread metadata JSON; `{}` when none was set, apart from the titler's

@@ -5347,6 +5347,11 @@ fn conversation_get() {
         "conversation.get:retention_cutoff"
     );
     assert_eq!(
+        encoded["imported_extraction"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "conversation.get:imported_extraction"
+    );
+    assert_eq!(
         encoded["title"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "conversation.get:title"
