@@ -1020,24 +1020,24 @@ the first that added the flag): of the <R> sessions that ran <program>, <C>
 first ran it without <flag> and then added that flag to a <program> command
 they had already run; none had the flag on its first <program> run.` The
   last clause reads `<F> had the flag on their first <program> run` where
-  some did (`renderFlag` in lib/command-flags.mjs). A pair is handed when
-  the row names its flag by its word, three sessions or more converged on
-  it, and more converged on it than had the flag on their first run. A pair
-  counts 30 sessions at most, so those that converged are a tenth or more
-  of the sessions that ran the program. The counts start at the first
-  session that converged on the pair, and the line says so. The two pairs
-  with the most converged sessions are printed. The line gives counts and
-  no instruction. The row is a second `memory.get` by key, sent, bounded,
-  kept in the session's state and asked again as the test cost row is, and
-  the two reads share one resolution of the checkout's scope. The line is
-  made of the row's program, flag and counts and never of its text: a value
-  that is not the stored sentence prints nothing. namespace.audit leaves
-  reads of the row's key out of its exact-key count (`exact_key_store` from
-  rule version 4) and the mentor out of the agent's exact-key reads, as
-  with the test cost row (`HOOK_READ_KEYS`); a server of an earlier release
-  counts it in both, one a session and checkout. The lines need the memory
-  plane and a Claude Code session on a POSIX host, with or without the test
-  report.
+  some did, with `its` for one (`renderFlag` in lib/command-flags.mjs). A
+  pair is handed when the row names its flag by its word, three sessions or
+  more converged on it, and more converged on it than had the flag on their
+  first run. A pair counts 30 sessions at most, so those that converged are
+  a tenth or more of the sessions that ran the program. The counts start at
+  the first session that converged on the pair, and the line says so. The
+  two pairs with the most converged sessions are printed. The line gives
+  counts and no instruction. The row is a second `memory.get` by key, sent,
+  bounded, kept in the session's state and asked again as the test cost row
+  is, and the two reads share one resolution of the checkout's scope. The
+  line is made of the row's program, flag and counts and never of its text:
+  a value that is not the stored sentence prints nothing. namespace.audit
+  leaves reads of the row's key out of its exact-key count
+  (`exact_key_store` from rule version 4) and the mentor out of the agent's
+  exact-key reads, as with the test cost row (`HOOK_READ_KEYS`); a server of
+  an earlier release counts it in both, one a session and checkout. The
+  lines need the memory plane and a Claude Code session on a POSIX host,
+  with or without the test report.
   **The listwise pick.** For a request that reads as a bug report (twelve
   words or more, or the vocabulary of a failure, as the search reads it) the
   search carries `rerank: "builtin:pick"`. On a server that names a pick
@@ -2187,10 +2187,10 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                                           | the collections line                                                                                                     |
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                                           | the setup line                                                                                                           |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start                            | briefs, the primer line, a fixed key, the flusher's bound                                                                |
-| `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-recall                              | off: the plugin adds nothing to a prompt, neither code pointers nor recall                                               |
+| `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-recall, loom-record, session-start  | off: the plugin adds nothing to a prompt, neither code pointers nor recall, and notes no command conventions             |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                                           | first, on or off; a value that names none is off; off leaves the memory search to the primer                             |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                                           | the confidence bar, hits per plane, pack budget, injected cap                                                            |
-| `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk, or a pick worded `high` or `medium`), `LOOM_PROMPT_PACK_TOP_K` (3)   | prompt-pack                                             | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                                          |
+| `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk, or a pick worded `high` or `medium`), `LOOM_PROMPT_PACK_TOP_K` (3)   | prompt-pack, loom-record, session-start                 | per-prompt code pointers (`auto`, `on`, `off`; off notes no command conventions); their confidence gate and count        |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                                             | the bound for a prompt that asks for no pick: its repository lookup and its answer, together                             |
 | `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                                                     | prompt-pack                                             | a searched bug report's bound, in place of the one above: its search asks for the listwise pick                          |
 | `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                                                     | the run ledger; keep, demote or expire the run's rows                                                                    |
