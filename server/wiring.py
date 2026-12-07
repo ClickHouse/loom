@@ -23,7 +23,7 @@ def wire() -> None:
     from server.core.ch import add_insert_observer
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app.directory import IdentityDirectory
-    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
     from server.memory.app import blacklist_guard, provenance, recent_writes
     from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
     from server.memory.store import blacklist_policy, pg_publish, refusals
@@ -55,7 +55,7 @@ def wire() -> None:
     )
     use_state_inputs(
         StateInputs(
-            live_chunk_sql=LIVE_CHUNK_SQL,
+            live_chunk_sql=LIVE_CHUNK_SQL_ALL,
             unembedded_memory_types=tuple(sorted(NON_SEARCHABLE_TYPES)),
             agent_label_kinds=AGENT_LABEL_EVENT_TYPES,
             # read through the module at every probe: the registry snapshot moves

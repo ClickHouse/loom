@@ -1160,12 +1160,12 @@ async def test_inspect_counts_a_job_whose_latest_version_clickhouse_does_not_hol
 async def _live_versions(org: str, ns: str, uri: str) -> set[int]:
     """The chunk versions of the source ClickHouse reads as live."""
     from server.core.ch import get_client
-    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+    from server.knowledge.domain.live_chunks import live_chunk_sql
 
     rows = await get_client().query_all(
         "SELECT DISTINCT doc_version FROM loom.chunks WHERE org = {org:String} "
         "AND namespace = {ns:String} AND source_uri = {uri:String} AND "
-        + LIVE_CHUNK_SQL
+        + live_chunk_sql(namespace="ns")
         + " SETTINGS select_sequential_consistency = 1",
         params={"org": org, "ns": ns, "uri": uri},
     )
