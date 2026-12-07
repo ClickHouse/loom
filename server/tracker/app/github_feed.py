@@ -392,7 +392,8 @@ async def _compose(
     """Write the documents of the issues among `numbers` again from the stored rows, under
     the record writer's lease. A number that names a pull request writes nothing. With
     `keep_private`, the caller observed none of these issues: a document stored private
-    is written private again, whatever its stored rows carry."""
+    is written private again, whatever its stored rows carry. They are read only when
+    `private` does not already write every row private."""
     numbers = sorted(set(numbers))
     for start in range(0, len(numbers), DOCUMENT_BATCH):
         issues, comments = await store.document_sources(
@@ -405,7 +406,7 @@ async def _compose(
             await store.private_documents(
                 ch, row["org"], row["repository"], [int(issue["number"]) for issue in issues]
             )
-            if keep_private
+            if keep_private and not private
             else set()
         )
         rows = [

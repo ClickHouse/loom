@@ -276,8 +276,8 @@ document left, which is every turn of a Linear team, the key read is the whole c
 and nothing is written. After a repository becomes public, the replay of its streams
 composes each issue again. A document stays private until a publication composes it
 from an issue row and comments that all carry a public observation: only a
-publication, which writes under its turn's observation the issues its scan returned,
-makes a document public.
+publication, which composes under its turn's observation the documents of the issues
+it wrote and of the issues whose comments it wrote, makes a document public.
 
 The definer view `documents` serves `item_id`, `repository`, `title`, `body`, `link`,
 `tags` (the labels and `state:<state>`), `created_at`, `updated_at`, `changed_at` (the
@@ -295,22 +295,26 @@ whose cursor was not written; a repeated document replaces itself. A rebuild mak
 request: it takes the repository's stored privacy and the time of its last
 observation.
 
-A rebuild observes nothing, so it publishes nothing. Each batch reads which of its
-issues have a document stored private and writes those documents private again,
-whatever the issue rows and the comments carry. The read filters on the sort key in
-`PREWHERE` for the batch's numbers and names no body. An issue row keeps the
-classification of the turn that wrote it, so a row stored while the repository was
-public still says public after the repository was private; the mark of the private
-turn is on the document, and a rebuild keeps it. An issue that has no document yet
-takes the classification of its stored rows and of the repository.
+A rebuild observes nothing, so it publishes nothing. Each batch of a repository
+stored public reads which of its issues have a document stored private and writes
+those documents private again, whatever the issue rows and the comments carry. The
+read filters on the sort key in `PREWHERE` for the batch's numbers and names no body.
+A batch of a repository stored private, which is every batch of a Linear team, writes
+every document private and makes no such read. An issue row keeps the classification
+of the turn that wrote it, so a row stored while the repository was public still says
+public after the repository was private; the mark of the private turn is on the
+document, and a rebuild keeps it. An issue that has no document yet takes the
+classification of its stored rows and of the repository.
 
 A private-to-public reset clears the stream cursors and keeps the rebuild cursor, so a
 rebuild that waits or was cut still finishes, including for an issue the replay does
 not return, and in the turn that first observes the repository public. The rebuild
 runs before the replay has returned most issues. Their documents take the text the
-current lists leave and stay private until the replay returns the issue and its
-publication composes the document again. The document of an issue the replay never
-returns stays private.
+current lists leave and stay private until the replay returns the issue or one of its
+conversation comments and that publication composes the document again. The result is
+public once the issue row and every stored comment carry a public classification. A
+document stays private when the replay returns neither its issue nor any of its
+comments.
 
 A `sync` whose repository row holds a rebuild cursor after its streams goes on with
 that rebuild, batch by batch under the same lease. It starts no batch once the turn's
@@ -465,7 +469,8 @@ registered trackers are unchanged until an operator initializes and schedules a 
   is the most restrictive of the repository, the issue and its comments, and a private
   observation gives every document of the repository still stored public a later
   version. A rebuild writes a document stored private as private: only a publication
-  under a public observation makes a document public.
+  under a public observation, of the issue or of one of its conversation comments,
+  makes a document public.
 - The ignore lists reach the documents only: the issue rows, the comment rows and the
   tracker views keep everything. A list change and every composition share the writer
   lease, and the change sets every rebuild cursor before it writes the lists, so no

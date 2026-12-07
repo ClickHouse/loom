@@ -489,6 +489,23 @@ async def test_a_rebuild_publishes_no_document_ahead_of_the_replay(memory, monke
     assert documents() == {1: (0, 0, True), 2: (0, 0, True), 3: (1, 1, False)}
 
 
+async def test_a_rebuild_of_a_private_repository_reads_no_private_documents(memory, monkeypatch):
+    """Fails when a batch reads which documents are stored private though the repository's
+    stored privacy already writes every row private."""
+    held = AsyncMock(return_value={2})
+    monkeypatch.setattr(app.store, "private_documents", held)
+    memory.issues = _five_issues()
+    memory.rows[REPO] = _repository(is_private=1)
+    await _rebuild()
+    assert [row["is_private"] for row in memory.documents.values()] == [1] * 5
+    held.assert_not_awaited()
+    # A repository stored public reads them, and the document stored private stays so.
+    memory.rows[REPO] = _repository()
+    await _rebuild()
+    assert [call.args[3] for call in held.await_args_list] == [[1, 2, 3, 4, 5]]
+    assert [row["is_private"] for row in memory.documents.values()] == [0, 1, 0, 0, 0]
+
+
 async def test_a_turn_out_of_time_or_without_a_cursor_starts_no_batch(memory):
     memory.issues = _five_issues()
     spec = app._PROVIDERS["github"]

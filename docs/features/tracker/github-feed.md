@@ -197,8 +197,8 @@ that is still stored public again as private, with the time of the observation, 
 `changed_at` moves for each. With none left it reads the documents' keys, no body, and
 writes nothing. A hidden repository keeps its rows; their `fresh_until` is in the past.
 When the repository is public again, a document stays private until a `sync` reads its
-issue again. A rebuild writes a private document as private, since it reads nothing
-from the provider.
+issue or one of its comments again. A rebuild writes a private document as private,
+since it reads nothing from the provider.
 
 `documents` reports on the rows and composes them again:
 
