@@ -970,7 +970,13 @@ def _document(payload: bytes, scip_pb2):
     try:
         doc.ParseFromString(payload)
     except (DecodeError, UnicodeDecodeError):  # the pure-Python parser raises the second
-        doc.ParseFromString(_text_as_utf8(payload, doc.DESCRIPTOR))
+        try:
+            doc.ParseFromString(_text_as_utf8(payload, doc.DESCRIPTOR))
+        except (DecodeError, UnicodeDecodeError) as e:
+            raise DecodeError(
+                f"{_document_path(payload)}: refused with its text read as UTF-8: a path, a "
+                f"symbol or the record itself is malformed ({e})"
+            ) from e
         path = doc.relative_path
         if path not in _TEXT_REPAIRED:
             _TEXT_REPAIRED.add(path)
