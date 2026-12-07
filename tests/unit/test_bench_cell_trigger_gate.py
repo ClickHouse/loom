@@ -539,7 +539,7 @@ def test_statistics_pair_the_arm_p99s_and_judge_throughput_not_time():
         ([20] * 5, [1] * 5, "fail"),
         # Pair 0 runs on the empty namespace: its -100 ms does not offset four 19 ms rises.
         ([1, 20, 20, 20, 20], [101, 1, 1, 1, 1], "fail"),
-        # One nightly's arm p99s: pairs 1-4 rise 19, 16, 1 and 46 ms, inside the run's spread.
+        # One nightly's arm p99s: pairs 1-4 rise 19, 16, 1 and 46 ms, inside the run-to-run spread.
         ([383.4, 481.9, 450.3, 500.1, 503.3], [439.7, 462.8, 434.7, 499.3, 457.6], "unresolved"),
     ],
 )
