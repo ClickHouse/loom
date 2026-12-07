@@ -415,8 +415,7 @@ async def _check_authorized_claims(
     if capped:
         # The grant step above admits on the grant alone, so raising it is the whole remedy.
         raise _refused(
-            f"{_capped_message(org, namespace, required_role)} An admin of the namespace "
-            f"can raise the grant.",
+            f"{_capped_message(org, namespace, required_role)} {_RAISE_GRANT}",
             org,
             namespace,
             offer_join=grant_role is None,
@@ -426,8 +425,7 @@ async def _check_authorized_claims(
         # grant gives, not whose it is, so building it reads nothing.
         raise PermissionError(
             f"principal {auth.subject!r} has {grant_role.name} on {org}/{namespace} through a "
-            f"grant, which does not allow {required_role.name}. An admin of the namespace "
-            f"can raise the grant."
+            f"grant, which does not allow {required_role.name}. {_RAISE_GRANT}"
         )
     if not covered:
         # An end user's grant comes from an admin: the join ops are not open to it.
@@ -577,8 +575,7 @@ async def _check_delegated(
     # Raising the creator's grant is the remedy, not a join.
     raise PermissionError(
         f"the account that created this token holds {grant.name} on {org}/{namespace}, "
-        f"which does not allow {required_role.name}. An admin of the namespace can raise "
-        f"the grant."
+        f"which does not allow {required_role.name}. {_RAISE_GRANT}"
     )
 
 
@@ -782,6 +779,10 @@ def _scoped_refusal(
     )
 
 
+# Where a grant below the role is the refusal, raising it is the remedy.
+_RAISE_GRANT = "An admin of the namespace can raise the grant."
+
+
 def _capped_message(org: str, namespace: str, required_role: Role) -> str:
     return (
         f"this token's claim on {org}/{namespace} goes no further than the grant held "
@@ -954,14 +955,13 @@ _CREATOR_JOIN_HINT = (
 def _refused(
     message: str, org: str, namespace: str, *, offer_join: bool = True, hint: str = _JOIN_HINT
 ) -> PermissionError:
-    """The refusal for a namespace-bound check. On a repository namespace the refusal
-    also says how to get in: the join IS the read, so "no access" on a code namespace is
-    an invitation the caller could not see. A caller a join would not help (one holding a
-    grant there, a scoped token whose own role refuses, a delegated token whose ceiling
-    does) passes `offer_join=False`. The kind comes
-    from the in-memory repo config this path already consults (`_is_code_namespace`): no
-    directory read, no CH, so the scoped-resolve path stays CH-free. The error class, and
-    so the AUTH_INSUFFICIENT code the transport maps it to, is unchanged."""
+    """The refusal for a namespace-bound check. On a repository namespace the refusal also
+    says how to get in: the join IS the read, so "no access" on a code namespace is an
+    invitation the caller could not see. A refusal a join would not lift passes
+    `offer_join=False`, or is raised without this. The kind comes from the in-memory repo
+    config this path already consults (`_is_code_namespace`): no directory read, no CH, so
+    the scoped-resolve path stays CH-free. The error class, and so the AUTH_INSUFFICIENT
+    code the transport maps it to, is unchanged."""
     if offer_join and _is_code_namespace(org, namespace):
         message += ("" if message.endswith(".") else ".") + hint
     return PermissionError(message)

@@ -1,13 +1,14 @@
 """A refusal on a repository namespace says how to join it, where a join could help.
 
-Every code row is private and the join is the read, so a principal holding no grant
-on a code namespace is one click from access — the refusal text must say so. A caller
-who holds a grant there has joined, and a scoped token whose own role refuses, or a
+Every code row is private and the join is the read, so a principal holding no grant on a
+code namespace is one click from access — the refusal text must say so. A caller who
+holds a grant there has joined, and a scoped token whose own role refuses, or a
 delegated token whose ceiling does, is not helped by a join: their refusals say nothing
-of it, nor does a refusal on an ordinary memory namespace or a restricted one. A role refusal on a repository or a
-memory namespace also says how the role is held. Pure unit: the repo config and the
-grant lookup are patched; no CH (the scoped-resolve path is CH-free by invariant and
-this pins that it makes no read: the fake CH client raises on any use)."""
+of it, nor does a refusal on an ordinary memory namespace or a restricted one. A role
+refusal on a repository or a memory namespace also says how the role is held. Pure unit:
+the repo config and the grant lookup are patched; no CH (the scoped-resolve path is
+CH-free by invariant and this pins that it makes no read: the fake CH client raises on
+any use)."""
 
 from __future__ import annotations
 
