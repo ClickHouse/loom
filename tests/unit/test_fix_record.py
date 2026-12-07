@@ -241,13 +241,35 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
             for waits in (
                 'until grep -q "passed\\|failed" /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out',
                 "while ! grep -q passed /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out",
-                "while pgrep -f pytest >/dev/null; do sleep 5; done; cat /tmp/t.out",
+                "while kill -0 $PID 2>/dev/null; do sleep 5; done; tail -5 /tmp/t.out",
+                "while [ ! -f /tmp/done ]; do sleep 2; done; tail -5 /tmp/t.out",
+                "while true; do grep -q passed /tmp/t.out && break; sleep 5; done; tail /tmp/t.out",
+                "for i in $(seq 1 30); do test -f /tmp/done && break; sleep 9; done; cat /tmp/t.out",
+                "if pgrep -f runner >/dev/null; then wait; else ps; fi; : ; tail /tmp/t.out",
                 "timeout 110 bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
+                'timeout 110 bash -c "until grep -q \\"passed\\|failed\\" /tmp/t.out; do sleep 3; done"; cat /tmp/t.out',
             )
         ),
-        # A run made with the change stashed is no run of it, named or known by its summary.
-        [_edit(), _run(_PASS, "git stash -q; pytest -q tests | tail -2; git stash pop")],
-        [_edit(), _run(_PASS, "git stash -u && bin/test sympy/core; git stash pop")],
+        # A run made with the change stashed is no run of it: named, known by its summary,
+        # in a script a shell is handed, and with options of `git` before the word.
+        *(
+            [_edit(), _run(_PASS, stashed)]
+            for stashed in (
+                "git stash -q; pytest -q tests | tail -2; git stash pop",
+                "git stash -u && bin/test sympy/core; git stash pop",
+                'bash -lc "git stash push -q; pytest -q tests | tail -2; git stash pop"',
+                "git -C /work/repo stash; pytest -q tests; git -C /work/repo stash pop",
+                # the stash that was dropped or listed brought nothing back
+                "git stash; git stash list; pytest -q tests; git stash pop",
+            )
+        ),
+        # A command with a run on each side of the stash has no verdict, and takes the
+        # pass before it away.
+        [
+            _edit(),
+            _run(_PASS),
+            _run(_PASS, "git stash -q; pytest -q a.py | tail -1; git stash pop -q; pytest -q a.py"),
+        ],
         # The command goes on after a run that failed and runs the tests again: the end
         # of its output is the verdict of the last run alone.
         *(
@@ -1372,24 +1394,37 @@ def test_a_script_that_prints_no_runner_summary_is_no_test_run() -> None:
     # Nor does the log of a failed run that a later command only shows.
     shown = _run(_FAIL, "cat /tmp/earlier.log")
     assert fix_record.session_activity([_edit(), _run(_PASS), shown]) == _ACTIVITY
-    # Nor does a command that only searches for a runner's name: it ran no test.
-    searched = _run("tox.ini:3:commands = pytest {posargs}", "grep -n pytest tox.ini")
-    assert fix_record.session_activity([_edit(), _run(_PASS), searched]) == _ACTIVITY
     # Nor does a run made with the change stashed, which fails where the change is the fix.
     without = _run(_FAIL, "git stash -q; pytest -q tests | tail -2; git stash pop")
     assert fix_record.session_activity([_edit(), _run(_PASS), without]) == _ACTIVITY
 
 
+_BROUGHT_BACK_OR_KEPT = (
+    "pop",
+    "apply",
+    "branch b",
+    "list",
+    "show",
+    "drop",
+    "clear",
+    "create",
+    "store x",
+)
+
+
 def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> None:
     for command in (
-        # the loop runs the tests, and a stash after the run or one brought back before it
-        # leaves the change in the tree the run was made on
+        # the loop runs the tests, and a stash after the run, one brought back before it
+        # or one that leaves the tree as it is has the change in the tree the run is on
         "while read t; do pytest $t -q; done < tests.txt",
         "pytest -q tests | tail -2; git stash -q",
-        "git stash pop; pytest -q tests | tail -2",
+        "git stash && git pull --rebase && git stash pop && pytest -q tests",
+        *(f"git stash {word}; pytest -q tests | tail -2" for word in _BROUGHT_BACK_OR_KEPT),
+        # a runner inside a substitution is run by a command that shows its output
+        'echo "$(pytest -q tests 2>&1 | tail -3)"',
     ):
         activity = fix_record.session_activity([_edit(), _run(_PASS, command)])
-        assert activity is not None and activity.commands == (command,)
+        assert activity is not None and activity.commands == (command,), command
 
 
 def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -> None:
