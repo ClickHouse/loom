@@ -1220,9 +1220,9 @@ or characters with its lines, redacted and cut at 20,000 characters: the index r
 frames of a pasted traceback and the names a prompt spells as code from that text. When
 that text pastes a block (a fenced block, `{{{ }}}`, `<details>` or an HTML comment) and
 the first 2,000 characters hold more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS`,
-the prompt is read as a bug report, where a class, a struct or a Java record written
-alone is a noun and gets no place of its own: spell the class with its module
-(`quota.QuotaCache`) to have it placed
+a class, a struct or a Java record the prompt writes without an owner gets no place of
+its own, and neither does a member function that has its name: spell the class with
+its module (`quota.QuotaCache`) to have it placed
 ([the same block as the plugins](../../guides/issue-code-pointers.md#the-same-block-as-the-plugins)).
 A server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the
 prose of that text, without the code it pastes.
