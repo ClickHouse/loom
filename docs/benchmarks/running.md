@@ -320,6 +320,34 @@ questions is a broken run: the question's line in `pi_llm.jsonl` carries
 `"error": {"_err": "namespace_not_registered"}`, the gate counts it under that reason, and
 the namespace is still erased when the run ends.
 
+`pi_llm.py` sends its requests under the
+[HTTP policy](./methodology.md#http-policy) of `bench/_http.py`:
+
+| Call                                                     | A 5xx                                                              |
+| -------------------------------------------------------- | ------------------------------------------------------------------ |
+| `memory.set_from_messages`                               | is the answer: the write is sent once                              |
+| `namespace.register`, `memory.ask` and `erasure.request` | is resent after 0.5, 1 and 2 s, until four requests have been sent |
+
+The write is not idempotent: each call runs extraction and writes versions, and a 5xx may
+follow the write, so a second request could store an episode's session twice. A 429 on any
+call waits out `Retry-After`. No other refusal is resent, and neither is a transport
+error, because a request that timed out may have landed. The harness sends no
+session-protection header: a write the server refuses with `SESSION_PROTECTION_REQUIRED`
+is not sent again, and its episode is a broken run under that code.
+
+A refused write ends its episode, and each of the episode's questions is a broken run. A
+refused ask is a failed repeat, and a question with no answered repeat is a broken run.
+The `error` of the row or the repeat names the refusal:
+
+| Refusal                   | `error`                                                                                          |
+| ------------------------- | ------------------------------------------------------------------------------------------------ |
+| a response with a detail  | `{"status": 503, "code": "OVERLOADED", "retryable": true}`, read from the response's JSON detail |
+| a response with no detail | `{"status": 502, "code": "", "retryable": null}`                                                 |
+| a transport error         | `{"status": 0, "code": "NETWORK"}`                                                               |
+
+The gate counts a broken run under its `code`, or under `request_error` when the answer
+carried none.
+
 `pi_llm.py` asks four kinds of question on one ingest: the project's module today
 (`current`); the module of "the project owned by team …" (`current_2hop`), which never
 names the project and so needs the ownership fact and the latest update; and both again

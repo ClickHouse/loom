@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import itertools
 import json
 import random
 import re
@@ -25,6 +26,8 @@ from bench.quality import run_metadata
 ROOT = Path(__file__).resolve().parents[2]
 EPISODES = 100
 DEPTHS = (1, 2, 5, 10)
+# The `error` of a row whose refusal carried no error code.
+_NO_CODE = {"status": 500, "code": "", "retryable": None}
 
 
 def test_update_dates_strictly_increase_past_a_month() -> None:
@@ -40,7 +43,7 @@ def test_row_scores_only_the_episodes_that_answered() -> None:
     res = [
         {**flags, "has_gold": True, "has_stale": False, "clean_correct": True},
         {**flags, "has_gold": True, "has_stale": True, "clean_correct": False},
-        {"error": {"_err": 500}},
+        {"error": _NO_CODE},
     ]
     row = pi_llm._row(5, res)
     assert row["n"] == 2 and row["errors"] == 1
@@ -205,7 +208,7 @@ def test_gate_pairs_one_fact_with_two_fact_inside_an_episode() -> None:
     ]
     # Episode 0's one-fact question at depth 1 errored: its pair is gone.
     assert (rows[0]["ep"], rows[0]["depth"], rows[0]["kind"]) == (0, 1, "current")
-    rows[0] = {**rows[0], "labels": ["ERROR"], "error": {"_err": 500}}
+    rows[0] = {**rows[0], "labels": ["ERROR"], "error": _NO_CODE}
     planned = pi_llm.planned_pairs(20, (1, 2), pi_llm.KINDS)
     a, b, clusters = pi_llm.gate_pairs(rows, planned)
     items = {(ep, 1, "current") for ep in range(20)} | {
@@ -272,7 +275,7 @@ def test_a_kind_asked_without_its_twin_is_not_an_item_of_the_gate() -> None:
     assert planned == [(ep, 2, "current") for ep in range(20)]
     # An as-of question that errored has no two-fact twin to be missing from.
     asof = next(i for i, r in enumerate(rows) if r["kind"] == "asof")
-    rows[asof] = {**rows[asof], "labels": ["ERROR"], "error": {"_err": 500}}
+    rows[asof] = {**rows[asof], "labels": ["ERROR"], "error": _NO_CODE}
     a, b, _ = pi_llm.gate_pairs(rows, planned)
     assert set(a) == set(b) == set(planned)
     assert pi_llm.gate_receipts(rows, planned) == ({}, {})
@@ -294,7 +297,8 @@ async def test_the_per_kind_table_of_a_withheld_run_reads_each_kinds_answered_qu
         for q in pi_llm.questions(ep, depth, args.kinds):
             # Three two-fact questions at depth 1 get no answer: their requests failed.
             failed = (q.kind, depth) == ("current_2hop", 1) and ep < 3
-            reply = {"_err": 500} if failed else {"answer": f"The assigned module is {q.gold}."}
+            answer = {"answer": f"The assigned module is {q.gold}."}
+            reply = {"_err": _NO_CODE} if failed else answer
             rows.append(pi_llm._item("ns", ep, depth, q, [pi_llm._repeat(reply, q)]))
         return rows
 
@@ -525,16 +529,22 @@ async def test_audit_out_reads_the_runs_namespaces_over_the_audits_own_window(
     assert (record["pairs"], record["false_supersession_rate"]) == (0, None)
 
 
+# What a scripted server answers a request it refuses: a status, or the response.
+Refuse = Callable[[str, dict[str, Any]], int | httpx.Response | None]
+
+
 class _Server:
     """A scripted server behind `pi_llm.main`. `refuse` reads a request as it
-    arrives and names the status that refuses it, which is answered at once.
+    arrives and names the status, or the whole response, that refuses it, which
+    is answered at once; a transport error it raises reaches the harness as one.
     Every other request is held for one turn of the event loop, so requests
     sent together are in flight together, and `peak` is the most the server
     held at once per op and over every op (`*`)."""
 
-    def __init__(self, refuse: Callable[[str, dict[str, Any]], int | None]) -> None:
+    def __init__(self, refuse: Refuse) -> None:
         self.refuse = refuse
         self.sent: Calls = []
+        self.headers: list[httpx.Headers] = []
         self.refused: Calls = []
         self.in_flight: Counter[str] = Counter()
         self.peak: Counter[str] = Counter()
@@ -543,9 +553,14 @@ class _Server:
         op = request.url.path.rsplit("/", 1)[-1]
         body = json.loads(request.content or b"{}")
         self.sent.append((op, body))
-        if status := self.refuse(op, body):
+        self.headers.append(request.headers)
+        answer = self.refuse(op, body)
+        if isinstance(answer, httpx.Response):
             self.refused.append((op, body))
-            return httpx.Response(status, json={"detail": "refused"})
+            return answer
+        if answer:
+            self.refused.append((op, body))
+            return httpx.Response(answer, json={"detail": "refused"})
         for name in (op, "*"):
             self.in_flight[name] += 1
             self.peak[name] = max(self.peak[name], self.in_flight[name])
@@ -555,10 +570,7 @@ class _Server:
         return httpx.Response(200, json={"answer": "no module on record"})
 
 
-def _serve(
-    monkeypatch: pytest.MonkeyPatch,
-    refuse: Callable[[str, dict[str, Any]], int | None] = lambda _op, _body: None,
-) -> _Server:
+def _serve(monkeypatch: pytest.MonkeyPatch, refuse: Refuse = lambda _op, _body: None) -> _Server:
     """`pi_llm.main` sends its requests to a `_Server` that refuses what
     `refuse` names."""
     server = _Server(refuse)
@@ -678,3 +690,255 @@ async def test_a_refused_first_write_does_not_cascade(
     assert [body["namespace"] for _, body in server.refused] == []
     rows = _questions_of(out)
     assert len(rows) == 100 and [r["ep"] for r in rows if "error" in r] == []
+
+
+_REAL_SLEEP = asyncio.sleep
+
+
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The pauses the harness took between requests, in order. None is slept:
+    each gives up one turn of the event loop."""
+    taken: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        if seconds:
+            taken.append(seconds)
+        await _REAL_SLEEP(0)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return taken
+
+
+def _coded(status: int, code: str, retryable: bool, **headers: str) -> httpx.Response:
+    """The server's refusal: a JSON detail with the error's code and class, after
+    a message long enough that a cut of the body's text loses them."""
+    detail = {"message": "refused: " + "x" * 200, "code": code, "retryable": retryable}
+    return httpx.Response(status, headers=headers, json={"detail": detail})
+
+
+def _gate_of_run(out: Path) -> dict[str, Any]:
+    gate: dict[str, Any] = json.loads(out.read_text().splitlines()[0])["gate"]
+    return gate
+
+
+async def test_a_write_answered_500_is_sent_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    # `memory.set_from_messages` runs extraction and writes versions on every
+    # call, and a 5xx may follow the write: a second request stores the session twice.
+    server = _serve(
+        monkeypatch,
+        lambda op, _body: (
+            _coded(500, "INTERNAL_ERROR", False) if op == "memory.set_from_messages" else None
+        ),
+    )
+    out = tmp_path / "pi_llm.jsonl"
+    kinds = ",".join(pi_llm.KINDS)
+    flags = ["--token", "t", "--episodes", "1", "--depths", "2", "--kinds", kinds, "--gate"]
+    # The run's only episode errored: no measurement was taken.
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 1
+    assert [op for op, _ in server.sent] == [
+        "health",
+        "namespace.register",
+        "memory.set_from_messages",
+        "erasure.request",
+    ]
+    assert waits == []
+    # The episode is a broken run: each of its questions carries the refusal.
+    refusal = {"status": 500, "code": "INTERNAL_ERROR", "retryable": False}
+    rows = _questions_of(out)
+    assert [r["kind"] for r in rows] == list(pi_llm.KINDS)
+    for row in rows:
+        assert row["error"] == refusal and row["labels"] == ["ERROR"]
+        assert row["repeats"] == [{"label": "ERROR", "error": refusal}]
+    gate = _gate_of_run(out)
+    assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"] == {"INTERNAL_ERROR": 2}
+
+
+async def test_a_refused_row_names_the_servers_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    def refuse(op: str, body: dict[str, Any]) -> httpx.Response | None:
+        first = op == "memory.set_from_messages" and body["namespace"].endswith("-e0")
+        return _coded(409, "SESSION_PROTECTION_REQUIRED", False) if first else None
+
+    server = _serve(monkeypatch, refuse)
+    out = tmp_path / "pi_llm.jsonl"
+    kinds = ",".join(pi_llm.KINDS)
+    flags = ["--token", "t", "--episodes", "2", "--depths", "2", "--kinds", kinds, "--gate"]
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 0
+    rows = _questions_of(out)
+    lost = [r for r in rows if r["ep"] == 0]
+    ns = lost[0]["namespace"]
+    # One request: the refusal is the answer, and the episode asks nothing.
+    assert [op for op, body in server.sent if body.get("namespace") == ns] == [
+        "namespace.register",
+        "memory.set_from_messages",
+    ]
+    assert waits == []
+    # The check stays on the measured path: no request claims a protected session.
+    assert not any("x-loom-session-protection" in headers for headers in server.headers)
+    # The row keeps the fields of the detail that say why, not a cut of the body's text.
+    refusal = {"status": 409, "code": "SESSION_PROTECTION_REQUIRED", "retryable": False}
+    assert [r["kind"] for r in lost] == list(pi_llm.KINDS)
+    for row in lost:
+        assert row["error"] == refusal and row["labels"] == ["ERROR"]
+    # The receipt is the server's code, and the gate counts its broken runs under it.
+    planned = pi_llm.planned_pairs(2, (2,), pi_llm.KINDS)
+    named = dict.fromkeys([(0, 2, "current"), (0, 2, "asof")], "SESSION_PROTECTION_REQUIRED")
+    assert pi_llm.gate_receipts(rows, planned) == (named, named)
+    gate = _gate_of_run(out)
+    assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"]
+    assert gate["health_a"]["reasons"] == {"SESSION_PROTECTION_REQUIRED": 2}
+    # The other episode is written and asked: a row with no refusal has no `error`.
+    assert [r["kind"] for r in rows if r["ep"] == 1 and "error" not in r] == list(pi_llm.KINDS)
+
+
+async def test_a_register_answered_429_or_503_is_resent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    refusals = [
+        _coded(429, "RATE_LIMITED", True, **{"Retry-After": "7"}),
+        _coded(503, "BACKEND_UNAVAILABLE", True),
+    ]
+    server = _serve(
+        monkeypatch,
+        lambda op, _body: refusals.pop(0) if op == "namespace.register" and refusals else None,
+    )
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "1", "--depths", "1", "--out", str(out)]
+    assert await pi_llm.main(flags) == 0
+    # The rate limit is waited out as the server asked, the 503 for the first backoff.
+    assert waits == [7.0, 0.5]
+    assert [op for op, _ in server.sent] == [
+        "health",
+        *["namespace.register"] * 3,
+        "memory.set_from_messages",
+        "memory.ask",
+        "erasure.request",
+    ]
+    # The namespace is registered: its episode is written and asked.
+    (row,) = _questions_of(out)
+    assert "error" not in row and row["labels"] == ["WRONG"]
+
+
+async def test_an_ask_answered_503_is_resent_and_a_final_503_is_a_broken_repeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    # The first ask is answered on its second request, the second ask never.
+    statuses = [503, 200, 503, 503, 503, 503]
+
+    def refuse(op: str, _body: dict[str, Any]) -> httpx.Response | None:
+        if op != "memory.ask" or statuses.pop(0) == 200:
+            return None
+        return _coded(503, "BACKEND_UNAVAILABLE", True)
+
+    server = _serve(monkeypatch, refuse)
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "1", "--depths", "1", "--repeats", "2"]
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 0
+    # Four requests are the most an ask is sent, 0.5, 1 and 2 s apart.
+    assert [op for op, _ in server.sent].count("memory.ask") == 6 and statuses == []
+    assert waits == [0.5, 0.5, 1.0, 2.0]
+    (row,) = _questions_of(out)
+    answered, broken = row["repeats"]
+    assert answered["label"] == "WRONG" and "error" not in answered
+    refusal = {"status": 503, "code": "BACKEND_UNAVAILABLE", "retryable": True}
+    assert broken == {"label": "ERROR", "error": refusal}
+    # One repeat answered: the question has an answer and is no broken run.
+    assert "error" not in row and row["labels"] == ["WRONG", "ERROR"]
+
+
+async def test_a_transport_error_is_a_network_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    def refuse(op: str, body: dict[str, Any]) -> None:
+        ns = body.get("namespace", "")
+        if op == "memory.set_from_messages" and ns.endswith("-e0"):
+            raise httpx.ReadTimeout("timed out")
+        if op == "memory.ask" and ns.endswith("-e1"):
+            raise httpx.ReadError("connection reset")
+
+    server = _serve(monkeypatch, refuse)
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "2", "--depths", "1", "--gate"]
+    flags += ["--kinds", "current,current_2hop"]
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 1
+    # A request that timed out may have landed: neither the write nor an ask is resent.
+    sent = Counter((op, body["namespace"][-3:]) for op, body in server.sent if "namespace" in body)
+    assert sent[("memory.set_from_messages", "-e0")] == 1 and sent[("memory.ask", "-e0")] == 0
+    assert sent[("memory.set_from_messages", "-e1")] == 2 and sent[("memory.ask", "-e1")] == 2
+    assert waits == []
+    rows = _questions_of(out)
+    assert len(rows) == 4
+    for row in rows:
+        assert row["error"] == {"status": 0, "code": "NETWORK"}
+    gate = _gate_of_run(out)
+    assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"] == {"NETWORK": 2}
+
+
+async def test_a_reply_that_is_not_json_is_a_refusal_with_no_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    # A proxy's page in place of the server's reply: 502 for a write, 200 for an ask.
+    def refuse(op: str, body: dict[str, Any]) -> httpx.Response | None:
+        if op == "memory.set_from_messages" and body["namespace"].endswith("-e0"):
+            return httpx.Response(502, text="<html>bad gateway</html>")
+        if op == "memory.ask":
+            return httpx.Response(200, text="<html>ok</html>")
+        return None
+
+    _serve(monkeypatch, refuse)
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "2", "--depths", "1", "--gate"]
+    flags += ["--kinds", "current,current_2hop"]
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 1
+    errors = {r["ep"]: r["error"] for r in _questions_of(out)}
+    assert errors == {
+        0: {"status": 502, "code": "", "retryable": None},
+        1: {"status": 200, "code": "", "retryable": None},
+    }
+    # An answer with no code is counted under the receipt of an unnamed failure.
+    gate = _gate_of_run(out)
+    assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"] == {"request_error": 2}
+
+
+async def test_a_flapping_server_never_double_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    # Every other request after the health check is answered 503.
+    turn = itertools.count()
+    server = _serve(
+        monkeypatch,
+        lambda op, _body: (
+            _coded(503, "OVERLOADED", True) if op != "health" and next(turn) % 2 else None
+        ),
+    )
+    out = tmp_path / "pi_llm.jsonl"
+    kinds = ",".join(pi_llm.KINDS)
+    flags = ["--token", "t", "--episodes", "40", "--depths", "1,2,5", "--kinds", kinds, "--gate"]
+    await pi_llm.main([*flags, "--concurrency", "4", "--out", str(out)])
+    writes = Counter(
+        (body["namespace"], body["session_id"])
+        for op, body in server.sent
+        if op == "memory.set_from_messages"
+    )
+    # No session of an episode reached the server twice, answered or refused.
+    assert writes and set(writes.values()) == {1}
+    refused = {body["namespace"] for op, body in server.refused if op == "memory.set_from_messages"}
+    asked = {body["namespace"] for op, body in server.sent if op == "memory.ask"}
+    # A refused write ends its episode: nothing is asked of a store that may hold half of it.
+    assert refused and asked and not refused & asked
+    rows = _questions_of(out)
+    broken = [r for r in rows if "error" in r]
+    assert {r["namespace"] for r in broken} >= refused and len(broken) < len(rows)
+    # Every broken run has a receipt that names why.
+    planned = pi_llm.planned_pairs(40, (1, 2, 5), pi_llm.KINDS)
+    broken_a, broken_b = pi_llm.gate_receipts(rows, planned)
+    assert len(broken_a) + len(broken_b) == len(broken)
+    names = {"OVERLOADED", "namespace_not_registered"}
+    assert {*broken_a.values(), *broken_b.values()} <= names
+    reasons = Counter(_gate_of_run(out)["health_a"]["reasons"])
+    reasons.update(_gate_of_run(out)["health_b"]["reasons"])
+    assert sum(reasons.values()) == len(broken) and set(reasons) <= names
