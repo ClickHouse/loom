@@ -1515,16 +1515,16 @@ The copy is a snapshot: `synced_at` bounds how old its text is. For an assigned 
 the last time the source's connection was verified, so every copy of the source is at most
 that old; for an MCP worker copy it is that copy's own last read that matched its text.
 `ingested_at` is when this copy was written. To read the document as it is now, open the
-hit's `source_link` or pass `document_id` to the host's own read tool. A removed assigned source's copies keep
-the time of its last verified turn until they are retired. Only a document the sync wrote
-gets the object: a member's own document that carries the same metadata keys has `null`, and
-no other writer's re-save changes the keys the sync recorded (`SOURCE_METADATA_LOCKED`). The
-object is filled from the page's document read above, at a hit whose address is a copy's
-(`source-doc:<source id>:…`, or for an MCP worker copy its mirror row at
-`mcp-resource:<digest>#<source id>`), and costs one read of the sources' sync state per
-namespace (an MCP worker source's is under the mirror and the source's id), and none when
-the page holds no such hit; when that state cannot be read, `synced_at` is `""` and the
-response's `degraded` lists `knowledge: synced_at_unread`.
+hit's `source_link` or pass `document_id` to the host's own read tool. A removed assigned
+source's copies keep the time of its last verified turn until they are retired. Only a
+document the sync wrote gets the object: a member's own document that carries the same
+metadata keys has `null`, and no other writer's re-save changes the keys the sync recorded
+(`SOURCE_METADATA_LOCKED`). The object is filled from the page's document read above, at a
+hit whose address is a copy's (`source-doc:<source id>:…`, or for an MCP worker copy its
+mirror row at `mcp-resource:<digest>#<source id>`), and costs one read of the sources' sync
+state per namespace (an MCP worker source's is under the mirror and the source's id), and
+none when the page holds no such hit; when that state cannot be read, `synced_at` is `""`
+and the response's `degraded` lists `knowledge: synced_at_unread`.
 
 `loom_search` prints a knowledge hit as
 `- [<source_uri>] <title> (<source_link>, <date>) <passage>`, the date as the source's
