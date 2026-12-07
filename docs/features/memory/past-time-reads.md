@@ -93,7 +93,10 @@ call and a `verdict` for each key; `missing` lists the keys with `found: false`.
 the namespace's whole version range, so a server reports it only with
 `LOOM_PAST_TIME_RETAINED_FROM=true`; by default it is null and the read only checks
 whether the history reaches the record time, which decides `before_retained_history`
-either way.
+either way. A read that found a version of a key it asked for skips the check. Otherwise
+the check reads the namespace's versions in key order up to the first key that held one
+by the record time: one granule for a recent time, and up to the namespace's whole
+version range for a time near the start of its history.
 
 The settle window is the read timeout plus the write timeout plus 60 seconds. A record
 time nearer than that answers with the `pending` gap, and a key with no version yet
@@ -110,7 +113,7 @@ A read of the past serves nothing its writer removed since.
   existed. So does a key an erasure stamped deleted in place.
 - **A key past the retention window.** It answers `not_retained` until a merge removes
   its row, after which it answers as a key with no row today. Under a window a key
-  leaves at its own expiry when it has one, else one window after its first write.
+  leaves at its own expiry or one window after its first write, whichever is earlier.
 - **A redacted version.** It answers with its marker, never with the text of the version
   before or after it. An expiry that anonymized a key redacts every earlier version.
 - **A deleted text.** A version whose text matches a deletion the same user asked for
@@ -150,6 +153,18 @@ if answer["verdict"] == "value":
 if not answer["coverage"]["complete"]:
     print(answer["coverage"]["summary"])
 ```
+
+## A client checks the coverage
+
+Every SDK raises when a request with a time field gets an answer without `coverage`:
+`PastTimeNotAnswered` in Python and TypeScript, `Loom::PastTimeNotAnswered` in Ruby,
+`Error::PastTimeNotAnswered` in Rust, and an error with code `PAST_TIME_NOT_ANSWERED` in
+Go, Java and .NET. A server that does not read the time fields, such as an older build
+during a rolling upgrade, serves today's row and names the field in `ignored_args`; the
+check keeps that row from being read as the answer for the time asked. The error is
+retryable. An op whose answer has no `coverage` block, such as `memory.search` with
+`as_of`, is not checked. The Java and .NET clients take the two time fields on their
+typed `get` and reach every other op through their generic call.
 
 Search and listing over another time are described in
 [validity time](./writing.md#validity-time-valid_at-and-valid_to); the version list of

@@ -273,18 +273,16 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False
         return _answer
 
     version = INSTANTS.record_ns - 1
-    held: dict[str, Any] = {"versions_at": {}, "key_bounds": {}, "heads": {}}
+    held: dict[str, Any] = {"versions_at": {}, "bounds_and_heads": ({}, {})}
     if served:
         held = {
             "versions_at": {KEY: [_row(version)]},
-            "key_bounds": {KEY: _bounds(version)},
-            "heads": {KEY: _head(version)},
+            "bounds_and_heads": ({KEY: _bounds(version)}, {KEY: _head(version)}),
         }
     stubs: dict[str, tuple[Any, str, Any]] = {
         "admit": (pg_validation, "admit", False),
         "versions_at": (past_time.store, "versions_at", held["versions_at"]),
-        "key_bounds": (past_time.store, "key_bounds", held["key_bounds"]),
-        "heads": (past_time.store, "heads", held["heads"]),
+        "bounds_and_heads": (past_time.store, "bounds_and_heads", held["bounds_and_heads"]),
         "holders_at": (past_time.store, "holders_at", {}),
         "history_start": (past_time.store, "before_retained_history", False),
         "earliest": (past_time.history_store, "earliest_version_in_namespace", 0),
@@ -301,8 +299,7 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False
     [
         ("admit", False),
         ("versions_at", False),
-        ("key_bounds", False),
-        ("heads", False),
+        ("bounds_and_heads", False),
         ("holders_at", False),  # the wider lookup runs when the exact identity holds none
         ("history_start", False),
         ("window", False),
@@ -352,6 +349,92 @@ async def test_the_oldest_version_of_the_namespace_is_read_only_when_the_setting
     dated = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
     assert [g.reason for g in dated.coverage.gaps] == ["before_retained_history"]
     assert dated.coverage.kinds[0].retained_from is not None
+
+
+async def test_a_read_that_found_a_version_does_not_ask_where_the_history_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A version at or below the record time, inside the caller's scope, was read: the
+    time asked is not before retained history, and the statement that asks is not sent."""
+    _stub(monkeypatch, "history_start", served=True)
+    read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+    assert read.answers["k"].serves_value is True
+    assert "before_retained_history" not in [g.reason for g in read.coverage.gaps]
+
+
+async def test_a_widened_read_reads_bounds_and_heads_once_for_the_identity_it_settled_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The exact identity holds no version, so the read widens to the identity that
+    does. The bounds and the heads are read once, for that identity: the ones of the
+    exact identity would decide nothing."""
+    _stub(monkeypatch, "none")
+    version = INSTANTS.record_ns - 1
+    wider = ("b", "-", "s-2", "k")
+    sent: list[tuple[str, list[Any]]] = []
+
+    async def _versions(_o: str, _n: str, ids: list[Any], *_a: Any, **_k: Any) -> Any:
+        sent.append(("versions_at", list(ids)))
+        return {wider: [_row(version)]} if wider in ids else {}
+
+    async def _holders(_o: str, _n: str, keys: list[str], *_a: Any, **_k: Any) -> Any:
+        sent.append(("holders_at", list(keys)))
+        return {"k": wider}
+
+    async def _bounds_heads(_o: str, _n: str, ids: list[Any], *_a: Any, **_k: Any) -> Any:
+        sent.append(("bounds_and_heads", list(ids)))
+        return {wider: _bounds(version)}, {wider: _head(version)}
+
+    monkeypatch.setattr(past_time.store, "versions_at", _versions)
+    monkeypatch.setattr(past_time.store, "holders_at", _holders)
+    monkeypatch.setattr(past_time.store, "bounds_and_heads", _bounds_heads)
+    read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+    assert read.answers["k"].serves_value is True
+    assert sent == [
+        ("versions_at", [KEY]),
+        ("holders_at", ["k"]),
+        ("versions_at", [wider]),
+        ("bounds_and_heads", [wider]),
+    ]
+
+
+async def test_bounds_and_heads_are_one_statement() -> None:
+    """One statement answers both: a row of the history's leg is a key's bounds, a row
+    of the head's leg its head. A key with a head and no history has a head only."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    created = NOW - timedelta(days=1)
+    lagging = ("a", "-", "-", "lagging")
+    key_cols = dict(zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True))
+    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0}
+    rows = [
+        {**key_cols, "head": 0, "newest": 7, **blank, "next_above": 9, "first_write": created,
+         "newest_state": ("abc", "active"), "tombstoned_at": None, "expires_at": None},
+        {**key_cols, "head": 1, "newest": 9, **blank, "first_write": created,
+         "newest_state": ("", ""), "tombstoned_at": NOW, "expires_at": None},
+        {**key_cols, "memory_key": "lagging", "head": 1, "newest": 4, **blank,
+         "first_write": created, "newest_state": ("", ""), "tombstoned_at": None,
+         "expires_at": NOW},
+    ]  # fmt: skip
+    sent: list[str] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(sql)
+            assert params["k"] == 8 and params["ids"] == [KEY, lagging]
+            return rows
+
+    bounds, heads = await store.bounds_and_heads(
+        "o", "ns", [KEY, lagging], 8, scope=WHOLE_NAMESPACE, ch=_CH()  # type: ignore[arg-type]
+    )  # fmt: skip
+    assert len(sent) == 1
+    assert "FROM loom.memory_versions" in sent[0] and "FROM loom.memory FINAL" in sent[0]
+    assert bounds == {KEY: _bounds(7, next_above=9, first_write=created)}
+    assert heads == {
+        KEY: Head(9, NOW, None, created),
+        lagging: Head(4, None, NOW, created),
+    }
 
 
 async def test_a_served_value_passes_the_probe_and_a_refused_one_is_withheld(
@@ -441,7 +524,7 @@ async def test_a_bulk_read_of_no_keys_at_another_time_carries_coverage(
 async def test_under_the_postgres_authority_the_heads_are_cut_to_the_callers_scope(
     monkeypatch: pytest.MonkeyPatch, scope_kind: str | None, kept: list[str]
 ) -> None:
-    """The authority's read is by exact key and applies no read scope, so `heads` drops
+    """The authority's read is by exact key and applies no read scope, so the head read drops
     a head outside it: a token narrowed to one user or one session gets no head, and so
     no history, of another's key. A deleted head is asked for too."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -472,6 +555,9 @@ async def test_under_the_postgres_authority_the_heads_are_cut_to_the_callers_sco
             for key in keys
         }
 
+    async def _no_bounds(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
     monkeypatch.setattr(store.pg_memory, "heads_by_keys", _heads_by_keys)
     scope = (
@@ -480,7 +566,8 @@ async def test_under_the_postgres_authority_the_heads_are_cut_to_the_callers_sco
         else ReadFilters(scope=scope_kind, user_id="u-1", session_id="s-1")  # type: ignore[arg-type]
     )
     ids = [("a", user, session, key) for key, (user, session) in owners.items()]
-    heads = await store.heads("o", "ns", ids, scope=scope)
+    monkeypatch.setattr(store, "_bounds", _no_bounds)
+    _, heads = await store.bounds_and_heads("o", "ns", ids, 8, scope=scope)
     assert sorted(key[3] for key in heads) == sorted(kept)
     assert asked == [([("o", "ns", *i) for i in ids], {"include_tombstoned": True})]
     assert heads[("a", "u-1", "s-1", "mine")] == Head(7, NOW, None, NOW - timedelta(days=1))

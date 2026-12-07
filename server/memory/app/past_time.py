@@ -448,17 +448,19 @@ class HistoryStart:
     oldest: int = 0
 
 
-async def _history_start(org: str, namespace: str, record_ns: int) -> HistoryStart:
-    """Whether the time asked is before retained history. With
-    `past_time_retained_from` on, the oldest version too, from an aggregate over the
-    namespace's whole version range; off, one statement that stops at the first version
-    at or below the time asked."""
+async def _history_start(org: str, namespace: str, record_ns: int, *, held: bool) -> HistoryStart:
+    """Whether the time asked is before retained history. `held` says the read found a
+    version at or below the time asked inside the caller's scope: the answer is then no,
+    with no statement. Otherwise one statement asks. With `past_time_retained_from` on,
+    the oldest version too, from an aggregate over the namespace's whole version range."""
     scope = request_scope()
-    if not settings.past_time_retained_from:
-        before = await store.before_retained_history(org, namespace, record_ns, scope=scope)
-        return HistoryStart(after_asked=before)
-    oldest = await history_store.earliest_version_in_namespace(org, namespace, scope=scope)
-    return HistoryStart(after_asked=bool(oldest) and record_ns < oldest, oldest=oldest)
+    if settings.past_time_retained_from:
+        oldest = await history_store.earliest_version_in_namespace(org, namespace, scope=scope)
+        return HistoryStart(after_asked=bool(oldest) and record_ns < oldest, oldest=oldest)
+    if held:
+        return HistoryStart()
+    before = await store.before_retained_history(org, namespace, record_ns, scope=scope)
+    return HistoryStart(after_asked=before)
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,43 +485,38 @@ async def _content(
     head. The exact identity answers when it holds a version of the key at or below the
     record bound; otherwise, with `widen`, the identity of the same user that holds the
     key's newest version then, as a read with no time field widens. The `*` agent takes
-    the newest holder in the caller's scope at once. The statements run one after
-    another: a read holds one ClickHouse connection at a time, as a read with no time
-    field does."""
+    the newest holder in the caller's scope at once. The bounds and the heads are read
+    once, for the identities settled on. The statements run one after another: a read
+    holds one ClickHouse connection at a time, as a read with no time field does."""
     scope = request_scope()
     agent, user_id, session_id = identity
     ids = {k: (agent, user_id, session_id, k) for k in memory_keys}
     record_ns = instants.record_ns
 
-    async def read(held: list[KeyId]) -> _Content:
-        versions = await store.versions_at(org, namespace, held, record_ns, scope=scope)
-        bounds = await store.key_bounds(org, namespace, held, record_ns, scope=scope)
-        heads = await store.heads(org, namespace, held, scope=scope)
-        return _Content(ids, versions, bounds, heads)
+    async def versions_of(held: Sequence[KeyId]) -> dict[KeyId, list[MemoryRow]]:
+        return await store.versions_at(org, namespace, list(held), record_ns, scope=scope)
 
     if agent == "*":
         user = None if user_id in ("-", "*") else user_id
         ids |= await store.holders_at(
             org, namespace, list(ids), record_ns, user_id=user, scope=scope
         )
-        return await read(list(ids.values()))
-    content = await read(list(ids.values()))
-    missing = [k for k, key_id in ids.items() if key_id not in content.versions] if widen else []
-    wider = (
-        await store.holders_at(org, namespace, missing, record_ns, user_id=user_id, scope=scope)
-        if missing
-        else {}
+        versions = await versions_of(ids.values())
+    else:
+        versions = await versions_of(ids.values())
+        missing = [k for k, key_id in ids.items() if key_id not in versions] if widen else []
+        wider = (
+            await store.holders_at(org, namespace, missing, record_ns, user_id=user_id, scope=scope)
+            if missing
+            else {}
+        )
+        if wider:
+            ids |= wider
+            versions |= await versions_of(wider.values())
+    bounds, heads = await store.bounds_and_heads(
+        org, namespace, list(ids.values()), record_ns, scope=scope
     )
-    if not wider:
-        return content
-    ids |= wider
-    more = await read(list(wider.values()))
-    return _Content(
-        ids,
-        content.versions | more.versions,
-        content.bounds | more.bounds,
-        content.heads | more.heads,
-    )
+    return _Content(ids, versions, bounds, heads)
 
 
 async def read_keys(
@@ -547,7 +544,9 @@ async def read_keys(
     await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW)
     with sequential_reads():
         content = await _content(org, namespace, identity, memory_keys, instants, widen=widen)
-        history = await _history_start(org, namespace, instants.record_ns)
+        history = await _history_start(
+            org, namespace, instants.record_ns, held=bool(content.versions)
+        )
         window = await _window(org, namespace, now)
     # After the content statements, so an erasure that started during them is seen.
     fence = await _fence(org, namespace, started_s)
@@ -626,11 +625,10 @@ async def history_guard(
         by_key.setdefault((r.agent, r.user_id, r.session_id, memory_key), []).append(r)
     ids = list(by_key)
     with sequential_reads():
-        bounds = await store.key_bounds(
+        bounds, heads = await store.bounds_and_heads(
             org, namespace, ids, max(r.version for r in rows), scope=scope
         )
         window = await _window(org, namespace, now)
-        heads = await store.heads(org, namespace, ids, scope=scope)
     fence = await _fence(org, namespace, started_s)
     hidden = frozenset(
         key

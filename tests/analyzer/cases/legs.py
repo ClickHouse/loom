@@ -338,8 +338,7 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     ids = [("bot", "u1", "s1", "k1"), ("bot", "u1", "s1", "k2")]
     record_ns = 1_700_000_000_000_000_000
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, ch=ch)
-    await past_time.key_bounds(ORG, NS, ids, record_ns, scope=scope, ch=ch)
-    await past_time.heads(ORG, NS, ids, scope=scope, ch=ch)
+    await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
     await past_time.holders_at(
         ORG, NS, ["k1"], record_ns, user_id="u1" if c["narrowed"] else None, scope=scope, ch=ch
     )
