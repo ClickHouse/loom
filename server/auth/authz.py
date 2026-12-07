@@ -248,7 +248,8 @@ async def check_authorized(
 ) -> None:
     """Authorize an actual request principal with the common claim and live-grant rules.
     `member_write`: the op is one a repository's member may call there
-    (`member_writes.CODE_MEMBER_WRITE_OPS`), so a refusal there names the join."""
+    (`member_writes.CODE_MEMBER_WRITE_OPS`), so a scoped token's refusal there can name the
+    join (`_scoped_refusal`)."""
     from server.auth.jwt import AuthInfo
 
     if auth is not None and not isinstance(auth, AuthInfo):
@@ -779,7 +780,7 @@ def _scoped_refusal(
             org,
             namespace,
         )
-    if cap is not None:
+    if cap is not None and own is not None:
         # Either the grant or the token's own role may be the lower one here, and
         # raising one alone admits nothing while the other stays below the role. A join
         # helps only with no live grant there and a token whose own role reaches the op.
@@ -788,25 +789,28 @@ def _scoped_refusal(
             f"there and the token's own role must both allow {required_role.name}.",
             org,
             namespace,
-            offer_join=rank_role(cap) is None
-            and own is not None
-            and own.value >= required_role.value,
+            offer_join=rank_role(cap) is None and own.value >= required_role.value,
         )
     # A grant never lifts a scoped token above its own role, and nor does a join, so the
     # refusal offers neither. A token whose write claim leaves the namespace out still reads
-    # there.
-    grants = (
-        own.name
-        if own
-        else "no write"
-        if _scoped_role(auth, Role.VIEWER, org, namespace, cap=None)
-        else "no access"
+    # there, and that claim refuses it whatever a grant there allows.
+    if own is not None:
+        held_there = own.name
+    elif _scoped_role(auth, Role.VIEWER, org, namespace, cap=None) is not None:
+        held_there = "no write"
+    else:
+        held_there = "no access"
+    live = rank_role(cap) if cap is not None else None
+    grant_too = (
+        f" The grant held there must allow {required_role.name} too."
+        if cap is not None and (live is None or live.value < required_role.value)
+        else ""
     )
     return PermissionError(
         f"scoped token: {required_role.name} required on {org}/{namespace}; "
-        f"token grants {grants} there. To hold it: a token "
+        f"token grants {held_there} there. To hold it: a token "
         f"minted with {required_role.name} on that namespace; a grant does not raise a "
-        f"scoped token."
+        f"scoped token.{grant_too}"
     )
 
 

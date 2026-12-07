@@ -27,7 +27,9 @@ JOIN = "This is a repository namespace: join it from the dashboard's Repositorie
 SCOPED_HOW = "To hold it: a token minted with {role} on that namespace; a grant does not raise a scoped token."
 
 
-def _scoped(ns: str = "clickgap-public", role: str = "writer") -> AuthInfo:
+def _scoped(
+    ns: str = "clickgap-public", role: str = "writer", write: tuple[str, ...] = ()
+) -> AuthInfo:
     return AuthInfo(
         subject="sa:clickgap",
         org=ORG,
@@ -35,6 +37,7 @@ def _scoped(ns: str = "clickgap-public", role: str = "writer") -> AuthInfo:
         roles=(),
         is_service_account=True,
         ns_roles=((ns, role),),
+        write_namespaces=write,
     )
 
 
@@ -314,6 +317,20 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
             "token's own role must both allow WRITER.",
             id="scoped_with_a_grant",
         ),
+        pytest.param(
+            _scoped(MEMORY_NS, "writer", write=("other",)),
+            "admin",
+            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no write there. "
+            f"{SCOPED_HOW.format(role='WRITER')}",
+            id="no_write_claim_with_a_grant",
+        ),
+        pytest.param(
+            _scoped(MEMORY_NS, "writer", write=("other",)),
+            "viewer",
+            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no write there. "
+            f"{SCOPED_HOW.format(role='WRITER')} The grant held there must allow WRITER too.",
+            id="no_write_claim_with_a_lower_grant",
+        ),
     ],
 )
 async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
@@ -322,7 +339,9 @@ async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
     """A refusal that ends at the role leaves the caller to find the remedy by failing
     again. A grant never lifts a scoped token above its own role, so offering one there
     would send the caller to ask for a change that admits nothing: where the subject
-    holds a grant, the scoped refusal names both limits, as either may be the lower."""
+    holds a grant, the scoped refusal names both limits, as either may be the lower. A
+    token whose write claim leaves the namespace out is refused by that claim, whatever the
+    grant allows, and told the grant must allow the role too where it does not."""
 
     async def _cap(auth: AuthInfo, org: str, namespace: str) -> int | None:
         return None if grant is None else grant_rank(grant)
