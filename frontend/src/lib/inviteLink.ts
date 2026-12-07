@@ -57,3 +57,12 @@ export function dropInviteLink(secret: string): void {
     /* no session storage: nothing was kept */
   }
 }
+
+/** At sign-out of `org`, forget a link kept for it (or for any org, when the org is not
+ *  known): the link admits whoever opens it, and the next account signed in on this tab is
+ *  not the person it was sent to. A link to another org stays for the sign-in there it asks
+ *  for. */
+export function dropInviteLinkAtSignOut(org: string | undefined): void {
+  const kept = keptInviteLink();
+  if (kept && (!org || kept.org === org)) dropInviteLink(kept.secret);
+}

@@ -4,6 +4,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
+import { dropInviteLinkAtSignOut } from "../lib/inviteLink";
 import { useStore } from "../lib/state";
 import { isProxyMode, signOut } from "../api";
 import { toast } from "../components/Toast";
@@ -71,8 +72,12 @@ export function Header() {
 
   const onLogout = () => {
     const out = signOut();
-    // The assistant's conversations saved in this browser go with the session.
-    if (out) forgetAssistantConversations();
+    // The assistant's conversations saved in this browser go with the session, and so does
+    // an invitation link kept for this org.
+    if (out) {
+      forgetAssistantConversations();
+      dropInviteLinkAtSignOut(identity?.org);
+    }
     toast(out ? "Signed out" : "Another account is signed in here", "info");
     setTimeout(() => location.reload(), 300);
   };

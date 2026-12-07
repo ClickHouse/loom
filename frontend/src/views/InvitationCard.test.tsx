@@ -3,7 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSavedNamespace, listMine } from "../api";
 import { acceptInvite } from "../api/invites";
-import { dropInviteLink, INVITE_LINK, keptInviteLink, takeInviteLink } from "../lib/inviteLink";
+import {
+  dropInviteLink,
+  dropInviteLinkAtSignOut,
+  INVITE_LINK,
+  keptInviteLink,
+  takeInviteLink,
+} from "../lib/inviteLink";
 import { ApiError } from "../lib/errors";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
@@ -48,6 +54,21 @@ describe("takeInviteLink", () => {
       refuse.mockRestore();
       history.replaceState(null, "", "/");
     }
+  });
+
+  it("is forgotten at sign-out of its org or of an org not known, and kept for another org's sign-in", () => {
+    const keep = (org: string) =>
+      sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org, namespace: "team" }));
+    keep("dev");
+    dropInviteLinkAtSignOut("dev");
+    expect(keptInviteLink()).toBeNull();
+    keep("dev");
+    dropInviteLinkAtSignOut(undefined);
+    expect(keptInviteLink()).toBeNull();
+    keep("acme");
+    dropInviteLinkAtSignOut("dev");
+    expect(keptInviteLink()).toEqual({ secret: "s3cret", org: "acme", namespace: "team" });
+    sessionStorage.removeItem(INVITE_LINK);
   });
 
   it("moves the link out of the address into the session", () => {

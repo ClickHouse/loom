@@ -5,6 +5,7 @@ import type { MyNamespaceEntry } from "../api";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useNewDialogs } from "../lib/newDialogs";
+import { INVITE_LINK, keptInviteLink } from "../lib/inviteLink";
 import { Header } from "./Header";
 
 // The header says what the role lets you do. A viewer on a claim-only namespace gets a
@@ -24,6 +25,7 @@ vi.mock("../api", async (importOriginal) => {
     browseNamespaces: vi.fn(async () => []),
     listGrants: vi.fn(async () => ({ rows: [] })),
     listPendingApprovals: vi.fn(async () => ({ rows: [] })),
+    signOut: vi.fn(() => true),
   };
 });
 
@@ -313,4 +315,20 @@ it("has no shortcuts button or key chip, and takes no Ctrl K, ⌘K or ?", async 
   await userEvent.keyboard("{Control>}k{/Control}{Meta>}k{/Meta}?");
   expect(screen.getByLabelText("Search Loom")).not.toHaveFocus();
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+describe("Sign out", () => {
+  it.each([
+    ["dev", null],
+    ["acme", { secret: "s3cret", org: "acme", namespace: "team" }],
+  ])("leaves no invitation link kept for its org; a link to %s is then %o", async (org, left) => {
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org, namespace: "team" }));
+    useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "dev", roles: [] } });
+    listMine.mockResolvedValue(jwtOnly);
+    const user = userEvent.setup();
+    render(<Header />);
+    await user.click(screen.getByRole("button", { name: "Account: ann" }));
+    await user.click(await screen.findByRole("menuitem", { name: /Sign out/ }));
+    expect(keptInviteLink()).toEqual(left);
+  });
 });
