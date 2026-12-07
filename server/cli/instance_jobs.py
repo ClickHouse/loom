@@ -282,7 +282,8 @@ async def _export(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     )
     await _hold_for_rollout()  # a rollback since the run began: it runs after the rollout
     # The bundle is kept for its retention from when it is stored, and the orgs are named
-    # first: an erasure of one, from now on, drops whatever parts are stored.
+    # again first, to that expiry (and for a queue-time write that failed): an erasure of
+    # one, from now on, drops whatever parts are stored.
     expires = naive_utc_now() + timedelta(hours=settings.instance_bundle_retention_hours)
     await store.index_orgs(row["id"], row["orgs"], expires)
     await in_thread(_pack, tmp / "bundle", tmp / "bundle.tar")

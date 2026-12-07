@@ -358,6 +358,26 @@ async def test_an_erasure_since_the_export_drops_its_bundle(
     assert "e1" in failed["error"] and ledger.parts == {} and ledger.orgs == {("acme", t.id)}
 
 
+async def test_an_export_refused_before_it_stores_is_named_by_its_orgs_from_its_queuing(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine refuses the export (an original it cannot read back) before the run
+    names its orgs: the refusal names the document, and an erasure finds the transfer
+    by the org index written when it was queued."""
+    from server.cli import instance_export
+
+    async def export(ch: Any, **_: Any) -> dict[str, Any]:
+        raise TransferRefused("acme/n document 's3://b/plan.pdf': its original cannot be read")
+
+    monkeypatch.setattr(instance_export, "export", export)
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    assert ledger.orgs == {("acme", t.id)}  # from its queuing
+    await _pass()
+    failed = ledger.rows[t.id]
+    assert failed["status"] == "failed" and "plan.pdf" in failed["error"]
+    assert ("acme", t.id) in ledger.orgs
+
+
 async def test_an_export_waits_out_an_erasure_requested_moments_ago(ledger: _Store) -> None:
     """An export queued within the clock margin of an erasure would fail at its end."""
     ledger.erase("e0", ago=timedelta(minutes=2))
@@ -1084,7 +1104,7 @@ def test_a_sweep_leaves_what_is_not_this_accounts_scratch_and_never_blocks(
     for d in (fifo, linked, elsewhere):
         d.mkdir()
     os.mkfifo(fifo / ".held")
-    (linked / ".held").symlink_to(elsewhere / "lock")
+    (linked / ".held").symlink_to(elsewhere / "kept")  # followed, it locks and goes
     (elsewhere / "kept").touch()
     (tmp_path / "loom-transfer-link").symlink_to(elsewhere, target_is_directory=True)
     old = time.time() - settings.instance_transfer_max_pass_seconds - 7200

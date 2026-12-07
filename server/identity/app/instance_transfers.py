@@ -142,7 +142,11 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
     row = _new_row(
         "export", "queued", actor, orgs=orgs, namespaces=sorted(set(inp.namespaces or ()))
     )
+    # The row, then its orgs: a refusal its run records can name their rows (a document's
+    # address, a memory's key), and an erasure of one finds the export, and blanks it, only
+    # through the org index.
     await store.write(row)
+    await store.index_orgs(row["id"], orgs, row["expires_at"])
     return transfer(row)
 
 
