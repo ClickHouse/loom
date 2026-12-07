@@ -437,7 +437,7 @@ carries its term and aliases, its `verdict` (`governed` or `lapsed`), the `lapse
 definition that holds it, as `name` and the `winner`'s key (the latest promotion wins, a
 tie settled by its promotion event). One past the ceiling is `capped`, and its source is
 not read. The dashboard's Review queue shows this list on its **Definitions** tab
-([the admin drawer](../features/dashboard.md#the-admin-drawer)).
+([the Review queue](../features/dashboard.md#the-review-queue)).
 
 ### Definitions that differ
 

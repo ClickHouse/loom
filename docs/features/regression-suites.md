@@ -406,7 +406,7 @@ through when those results are satisfied. `knowledge.suites.results` with the ha
 the full read answers the state the acceptance reads.
 
 In the dashboard the **Proposals** tab of the
-[Review queue](dashboard.md#the-admin-drawer) shows it in a **Suite checks** column,
+[Review queue](dashboard.md#the-review-queue) shows it in a **Suite checks** column,
 beside **Graded runs**. The column is drawn when a listed proposal has checks:
 
 | `checks`                        | The cell says        | Drawn as                             |
