@@ -731,8 +731,11 @@ def test_audit_subjects_carry_no_credential() -> None:
         "items": items,
         "include": ["docs"],
         "config": {"folder_ids": [FOLDER]},
+        "mine_decisions": True,
         "dry_run": False,
     }
+    unmined = add.audit_subject(_add(mine_decisions=False), response)  # type: ignore[misc]
+    assert unmined == {**subject, "mine_decisions": False}
     rotate = OPERATIONS_BY_NAME["knowledge.source.rotate"]
     body = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="design-decks", credential=SECRET)
     assert SECRET not in json.dumps(rotate.audit_subject(body, {"name": "design-decks"}))  # type: ignore[misc]
@@ -2972,7 +2975,9 @@ def test_a_folder_entry_and_a_drive_entry_of_one_id_remove_the_drive_once(
 
 def test_an_update_naming_nothing_says_what_to_name(fake: _Store, fleet: Any) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
-    with pytest.raises(BadConfigError, match="^name an item, a link or include to change"):
+    with pytest.raises(
+        BadConfigError, match="^name an item, a link, include or mine_decisions to change"
+    ):
         asyncio.run(app.handle_knowledge_source_update(_update()))
 
 

@@ -61,8 +61,10 @@ one pass; the item and walk bounds keep it there.
 
 After the sync, the extraction leg mines into decision rows in the same namespace
 (`decision_extract.extract_document`, as `loom decisions extract` does) each of a
-namespace source's documents (a mirror's are never mined) whose stored revision is not
-the one last mined for it. The mined revision is kept per document in the source's sync
+namespace source's documents (a mirror's, and those of a source with `mine_decisions`
+off, are never mined) whose stored revision is not the one last mined for it. The
+registration is read again before each document, so mining turned off during a pass
+stops before the next one. The mined revision is kept per document in the source's sync
 state and written only after that document's extraction settled, so a document a turn
 wrote is mined on a later pass whatever stopped this one. A native document is written
 with a hash of its title and text, which its mined key carries, so a copy written again
@@ -1534,8 +1536,9 @@ def ours(src: KnowledgeSource, doc: documents.DocumentRow) -> bool:
     return doc.actor == SYNC_WORKER_ACTOR and tag in doc.tags
 
 
-async def require_current(src: KnowledgeSource) -> None:
-    """Raise SourceGone before a write if the native registration is no longer active."""
+async def require_current(src: KnowledgeSource) -> KnowledgeSource:
+    """The native registration as it is now, read before a write; SourceGone when it is
+    no longer active."""
     with sequential_reads():
         fresh = await source_ops.current_native_source(src)
     if fresh is None:
@@ -1552,6 +1555,7 @@ async def require_current(src: KnowledgeSource) -> None:
         from server.knowledge.app import crawl_authority
 
         await crawl_authority.current(src).validate()
+    return fresh
 
 
 @contextlib.asynccontextmanager
@@ -2120,16 +2124,6 @@ async def _extract_all(
             return
 
 
-async def _still_mined(src: KnowledgeSource) -> bool:
-    """Whether the registration, read again before a document, is one the leg mines;
-    SourceGone when it is no longer active."""
-    with sequential_reads():
-        fresh = await source_ops.current_native_source(src)
-    if fresh is None:
-        raise SourceGone(_cursor_of(src))
-    return mines(fresh)
-
-
 def _counts_as_try(report: ExtractReport) -> bool:
     """Whether the run failed in a way a later run may not: it could not run, a window
     or a retire step was refused or lost, or a write was refused for a reason of the
@@ -2149,7 +2143,7 @@ async def _extract_one(
     """Mine one document; False when a hold, a lost lease or mining turned off stops
     the source's turn."""
     uri, revision = doc["source_uri"], _mined_revision(doc)
-    if not await _still_mined(src):
+    if not mines(await require_current(src)):
         return False  # turned off since the pass read the source: no later document
     pass_context.check_stop()  # a stopped pass or a lost worker's lease writes nothing
     run.left -= 1

@@ -1248,6 +1248,9 @@ async def _update_plan(
     if include == domain.include_in(src.config):
         include = None  # restated as it is: no change to check or store
     if not added and not removed and input.include is None:
+        # Only a source this build mines takes the switch with no item change.
+        if domain.served(src):
+            raise BadConfigError("name an item, a link, include or mine_decisions to change")
         raise BadConfigError("name an item, a link or include to change")
     await _require_source_namespace(src.org, src.namespace)
     await _require_no_erasure(src.org, src.namespace)
@@ -1812,6 +1815,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "items": response["items"],
         "include": response["include"],
         "config": response["config"],
+        "mine_decisions": input.mine_decisions,
         "dry_run": input.dry_run,
     }
 
