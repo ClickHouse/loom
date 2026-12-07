@@ -16,7 +16,6 @@ import sys
 import tomllib
 import uuid
 from collections.abc import Callable
-from fnmatch import fnmatchcase
 from hashlib import sha256
 from pathlib import Path
 from types import ModuleType
@@ -3051,12 +3050,9 @@ def test_every_example_module_is_in_the_source_distribution() -> None:
     assert "/examples" in build["targets"]["sdist"]["include"]
     modules = [EXAMPLE, *siblings()]
     assert len(modules) > 1
-    # An exclude has the form of an ignore file's line. `*` also matches `/` here, so the
-    # check errs toward a match.
-    for pattern in [*build.get("exclude", []), *build["targets"]["sdist"].get("exclude", [])]:
-        for path in modules:
-            names = ("examples", f"examples/{path.name}", path.name)
-            assert not any(fnmatchcase(name, pattern.strip("/")) for name in names), pattern
+    # No exclude at all: one is matched as an ignore file's line, which this test cannot
+    # reproduce. The build's own listing is the check once an exclude is needed.
+    assert "exclude" not in build and "exclude" not in build["targets"]["sdist"]
 
 
 def test_the_fixture_definition_has_no_null_field(kf: ModuleType) -> None:

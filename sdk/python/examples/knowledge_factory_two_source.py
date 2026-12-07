@@ -41,9 +41,9 @@ def field(holder: Any, name: str, kind: type, where: str) -> Any:
     return value
 
 
-def read_documents(case: Any, folder: Path) -> dict[str, tuple[str, str]]:
-    """Each document id with its collection's name and its text, which is also added to
-    the document's entry."""
+def read_documents(case: Any, folder: Path) -> tuple[set[str], dict[str, tuple[str, str]]]:
+    """The collection names, and each document id with its collection's name and its text,
+    which is also added to the document's entry."""
     names: set[str] = set()
     documents: dict[str, tuple[str, str]] = {}
     for collection in field(case, "collections", list, "the case"):
@@ -62,6 +62,12 @@ def read_documents(case: Any, folder: Path) -> dict[str, tuple[str, str]]:
         file = held[0]["file"]
         if doc_id in documents:
             raise CaseError(f"case.json: the document id {doc_id!r} is used twice")
+        # A second reader joins `file` to the case folder: a path would name another file.
+        if Path(file).name != file:
+            raise CaseError(
+                f"case.json: the document {doc_id!r} names the file {file!r}, "
+                "which is not a file name in the case folder"
+            )
         try:
             text = (folder / file).read_text(encoding="utf-8")
         except (OSError, ValueError) as error:
@@ -74,7 +80,7 @@ def read_documents(case: Any, folder: Path) -> dict[str, tuple[str, str]]:
             )
         held[0]["text"] = text
         documents[doc_id] = (name, text)
-    return documents
+    return names, documents
 
 
 def check_question(question: Any, names: set[str], documents: dict[str, tuple[str, str]]) -> None:
@@ -125,8 +131,7 @@ def load_case(folder: Path) -> dict[str, Any]:
         case: dict[str, Any] = json.loads((folder / "case.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise CaseError(f"case.json: cannot be read ({type(error).__name__})") from error
-    documents = read_documents(case, folder)
-    names = {name for name, _ in documents.values()}
+    names, documents = read_documents(case, folder)
     questions = field(case, "questions", list, "the case")
     for question in questions:
         check_question(question, names, documents)

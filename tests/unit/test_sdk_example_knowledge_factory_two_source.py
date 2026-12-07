@@ -128,6 +128,15 @@ def long_document(_: dict[str, Any], folder: Path) -> None:
     (folder / "reporting-procedures.md").write_text(text.ljust(2001, "."))
 
 
+def file_outside_the_folder(case: dict[str, Any], folder: Path) -> None:
+    (folder.parent / "data-dictionary.md").write_text("The report counts accounts.\n")
+    document(case, 1)["file"] = "../data-dictionary.md"
+
+
+def file_by_full_path(case: dict[str, Any], folder: Path) -> None:
+    document(case, 1)["file"] = str(folder / "reporting-procedures.md")
+
+
 def two_documents(case: dict[str, Any], _: Path) -> None:
     case["collections"][2]["documents"].append({**document(case, 2), "id": "second-note"})
 
@@ -146,11 +155,13 @@ def absent_quote(case: dict[str, Any], _: Path) -> None:
     [
         (name_twice, "collection name 'metrics-glossary'"),
         (id_twice, "document id 'active-account-definition'"),
-        (no_file, "reporting-procedures.md: the document 'weekly-report-rule'"),
-        (long_document, "reporting-procedures.md: the document 'weekly-report-rule'"),
+        (no_file, "the document 'weekly-report-rule' cannot be read"),
+        (long_document, "the document 'weekly-report-rule' is longer than 2000 characters"),
+        (file_outside_the_folder, "names the file '../data-dictionary.md'"),
+        (file_by_full_path, "the document 'weekly-report-rule' names the file"),
         (two_documents, "collection 'hr-private'"),
-        (long_quote, "part 'threshold' of the question 'weekly-report'"),
-        (absent_quote, "part 'threshold' of the question 'weekly-report'"),
+        (long_quote, "part 'threshold' of the question 'weekly-report' is longer than 300"),
+        (absent_quote, "part 'threshold' of the question 'weekly-report' is not in the document"),
     ],
     ids=lambda value: getattr(value, "__name__", None),
 )
@@ -197,6 +208,21 @@ def test_a_requirement_the_case_cannot_meet_is_refused_by_name(
     refused(two_source, tmp_path, change, named)
 
 
+def test_a_document_and_a_quote_at_their_bounds_load(
+    two_source: ModuleType, tmp_path: Path
+) -> None:
+    folder = tmp_path / "two-source"
+    shutil.copytree(two_source.CASE_FOLDER, folder)
+    case = json.loads((folder / "case.json").read_text())
+    quote = "The report counts accounts. ".ljust(two_source.QUOTE_CHARS, "x")
+    for question in case["questions"]:
+        question["parts"][1]["requires"]["quote"] = quote
+    (folder / "reporting-procedures.md").write_text(quote.ljust(two_source.DOCUMENT_CHARS, "."))
+    (folder / "case.json").write_text(json.dumps(case))
+    loaded = two_source.load_case(folder)
+    assert len(document(loaded, 1)["text"]) == 2000 and len(quote) == 300
+
+
 FIELDS: list[tuple[str, Holder]] = [
     *((name, lambda case: case) for name in ("collections", "questions")),
     *((name, lambda case: case["collections"][1]) for name in ("name", "documents")),
@@ -217,6 +243,29 @@ def test_a_case_that_lacks_a_field_is_refused_by_the_fields_name(
         del holder(case)[name]
 
     refused(two_source, tmp_path, without, f"lacks the field '{name}'")
+
+
+WRONG: list[tuple[str, Holder, Any]] = [
+    ("quote", requires, 5),
+    ("documents", lambda case: case["collections"][1], {"id": "weekly-report-rule"}),
+    ("documents", lambda case: case["collections"][1], []),
+    ("audience", lambda case: case["questions"][1], GLOSSARY),
+    ("audience", lambda case: case["questions"][1], []),
+    ("parts", lambda case: case["questions"][1], []),
+    ("requires", lambda case: case["questions"][1]["parts"][2], [GLOSSARY]),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "holder", "value"), WRONG, ids=[f"{i}-{n}" for i, (n, _, _) in enumerate(WRONG)]
+)
+def test_a_field_of_another_type_or_an_empty_list_is_refused_by_the_fields_name(
+    two_source: ModuleType, tmp_path: Path, name: str, holder: Holder, value: Any
+) -> None:
+    def replaced(case: dict[str, Any], _: Path) -> None:
+        holder(case)[name] = value
+
+    refused(two_source, tmp_path, replaced, f"lacks the field '{name}'")
 
 
 @pytest.mark.parametrize("text", [None, "{", "[]"], ids=["missing", "not JSON", "not an object"])
