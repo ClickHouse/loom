@@ -18,6 +18,7 @@ from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.search_cursor import Position
 from server.knowledge.store import source_candidates
 
 
@@ -64,6 +65,9 @@ class HybridSearchQuery:
     # The lexical leg orders by the document's date, newest first, one row per document
     # version, in place of BM25 (`order: "recent"`): it reads no statistics and no vector.
     recent: bool = False
+    # The position a later page of a search ordered by date continues from (its
+    # `cursor`): only documents that sort after it are read. None reads the first page.
+    after: Position | None = None
     # Only chunks of documents written for no one user (`user_id` is '-'). Set in
     # process, by a read made for the namespace and not for a caller; no operation
     # carries it.
@@ -326,9 +330,9 @@ async def lexical_search(
     Each hit also carries its cosine distance so fusion has both legs for every
     candidate. Returns [] when the query has no tokens or the corpus statistics are
     cold (no avgdl yet). With `q.recent` the leg orders by date instead
-    (`_recent_search`)."""
+    (`recent_page`)."""
     if q.recent:
-        return await _recent_search(q, ch=ch)
+        return (await recent_page(q, ch=ch)).hits
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return []
     ch = ch or _default_client()
@@ -398,22 +402,41 @@ async def lexical_search(
     ]
 
 
-async def _recent_search(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> list[ChunkHit]:
+@dataclass(frozen=True)
+class RecentPage:
+    """One read of the lexical leg ordered by date: its hits, and the position of the
+    last row the order statement returned when it returned as many as it was asked
+    for, so rows may follow it; None when the statement reached the end."""
+
+    hits: list[ChunkHit]
+    cut_at: Position | None = None
+
+
+async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> RecentPage:
     """The lexical leg of a search ordered by date: the chunks that hold a query word,
-    newest document first, one per document version, `q.top_k` of them. ClickHouse
-    orders, cuts and limits the page over the narrow columns
+    newest document first, one per document version, `q.top_k` of them, after the
+    position `q.after` when the request continues an earlier page. ClickHouse orders,
+    cuts and limits the page over the narrow columns
     (`source_candidates.recent_statement`); the hit columns are then read at the page's
     exact keys (`source_candidates.chunks`, 64 a batch), so a row retired between the
     two reads drops out and no other version stands in. No vector is read and no hit
-    is scored: its distance is 1 and its score 0. [] without tokens."""
+    is scored: its distance is 1 and its score 0. No hit without tokens."""
     if not q.tokens:
-        return []
+        return RecentPage([])
     ch = ch or _default_client()
     where, params = _common_where(q)
     sql, params = source_candidates.recent_statement(
-        where, {**params, "toks": q.tokens}, page_k=q.top_k
+        where, {**params, "toks": q.tokens}, page_k=q.top_k, after=q.after
     )
     page = await ch.query_all(sql, params=params)
+    cut_at = None
+    if page and len(page) >= q.top_k:
+        last = page[-1]
+        cut_at = (
+            parse_iso_dt(last["dated_at"]) or datetime.min,
+            last["namespace"],
+            last["source_uri"],
+        )
     keys = [source_candidates.chunk_key(r) for r in page]
     columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
     for start in range(0, len(keys), 64):
@@ -422,7 +445,7 @@ async def _recent_search(q: HybridSearchQuery, *, ch: _CHClient | None = None) -
             q.org, q.embedding_model, batch, ch=ch, mirrored=False
         ):
             columns.setdefault(source_candidates.chunk_key(read), read)
-    return [
+    hits = [
         ChunkHit(
             namespace=key[0],
             source_uri=key[1],
@@ -439,6 +462,36 @@ async def _recent_search(q: HybridSearchQuery, *, ch: _CHClient | None = None) -
         )
         for ordered, key in zip(page, keys, strict=True)
         if key in columns
+    ]
+    return RecentPage(hits, cut_at)
+
+
+async def answered_before(
+    q: HybridSearchQuery, addresses: list[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[ChunkHit]:
+    """For the documents of a later page (`addresses`): one live chunk of each that
+    matches the query at or before the position `q.after`, as a key with no text
+    (`source_candidates.answered_statement`). A document that holds one the head check
+    serves answered on an earlier page. Nothing without a position."""
+    if q.after is None or not addresses or not q.tokens:
+        return []
+    ch = ch or _default_client()
+    where, params = _common_where(q)
+    sql, params = source_candidates.answered_statement(
+        where, {**params, "toks": q.tokens}, after=q.after, addresses=addresses
+    )
+    return [
+        ChunkHit(
+            namespace=row["namespace"],
+            source_uri=row["source_uri"],
+            chunk_idx=int(row["chunk_idx"]),
+            content="",
+            tags=[],
+            distance=1.0,
+            doc_version=int(row["doc_version"]),
+            revision=int(row["revision"]),
+        )
+        for row in await ch.query_all(sql, params=params)
     ]
 
 

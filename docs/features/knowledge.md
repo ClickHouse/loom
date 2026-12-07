@@ -1569,7 +1569,8 @@ The order is one statement over the lexical leg's two lower-case text columns, t
 keys and `dated_at`: ClickHouse orders the matching chunks, keeps one row per document
 version and cuts the page at three times `top_k`. Each live version of a document
 takes a row of that page, so where documents hold several live versions an answer can
-hold fewer than `top_k` documents while more match; write with `knowledge.upsert`, or
+hold fewer than `top_k` documents while more match: the answer's `next_cursor` reads
+them ([paging](#paging-a-search-ordered-by-date)). Write with `knowledge.upsert`, or
 with `knowledge.bulk_add` and `replace: true`, to keep one live version per document.
 The statement reads no vector and not the `content` column, and the search embeds
 nothing and reads no BM25 statistics. Like the BM25 leg it reads the two text columns
@@ -1592,6 +1593,89 @@ Three requests are refused with 422, each message naming what to send:
 With a vector leg the date cannot be the sort key: ClickHouse pushes the top-k into the
 vector scan only when the distance is the one sort key
 ([query shape](../architecture/clickhouse.md#vector-storage)).
+
+### Paging a search ordered by date
+
+A search with `order: "recent"` answers `next_cursor`. Send it back as `cursor`, with the
+same query and filters, to read the next page; `null` means no document follows. Reading
+until it is `null` returns every matching document once, newest first. An answer in
+relevance order, which is not paged, carries no `next_cursor`.
+
+```bash
+loom call knowledge.search query="deploy window" search_mode=lexical order=recent top_k=50
+loom call knowledge.search query="deploy window" search_mode=lexical order=recent top_k=50 \
+  cursor=<next_cursor of the page before>
+```
+
+```python
+cursor = None
+while True:
+    page = await agent.knowledge.search_page(
+        "deploy window", search_mode="lexical", top_k=50, cursor=cursor
+    )
+    for hit in page.hits:
+        ...
+    cursor = page.next_cursor
+    if cursor is None:
+        break
+```
+
+- **What the cursor is.** URL-safe base64 of the position of the page's last hit (its
+  document's date, namespace and `source_uri`) and a SHA-256 digest of the request's
+  filters. It names no scope and is not signed: the namespaces a page reads come from the
+  token on every page, so a position in a namespace the caller cannot read bounds a
+  statement that reads none of that namespace's rows. Nothing is stored for a cursor, and
+  it does not expire.
+- **What must stay the same.** The query's words, `namespace`, `namespace_scope`,
+  `namespaces`, `tags`, `tags_every`, `since_seconds`, `since`, `until`, `uri_prefix`,
+  `session_ids`, `source_classes`, `formats` and `block_types`. `since_seconds` is
+  compared as sent, so its window moves with the clock between pages. `top_k` may change
+  from page to page.
+- **A short page.** A page can hold fewer than `top_k` hits, or none, and still carry a
+  `next_cursor`: the head check or a document's other live versions used up its rows.
+  Stop on `null`, not on a short page.
+- **Writes between pages.** A page holds the documents that sort after the position when
+  it is read. A document written or rewritten with a date newer than the position is not
+  on a later page; a deleted one is on none; a document rewritten with a date older than
+  the position is read again at its new date.
+- **Several live versions.** A document answers on one page, at its live version dated
+  latest. A later page reads, for its own documents only, whether one holds a matching
+  live version at or before the position, and leaves that document out.
+- **Live sources.** The `live` section is not paged. A request that sends `cursor` and
+  [`live_sources`](#searching-named-live-sources) searches the live sources again and
+  answers their section whole; leave `live_sources` out of the later pages to search
+  them once.
+- **Mirrored sources.** The pass over a [mirrored source's](#who-reads-a-sources-copies)
+  copies reads in the mirror's own namespace and address order. Where it stops with its
+  pool full, the page ends before the copies of that second, so a page can be short. A
+  copy and a document Loom stores at the same address are one hit while both are on one
+  page, and can answer on two pages otherwise.
+
+The order statement of a later page gains one comparison on the three columns it sorts
+by first, as its first `PREWHERE` condition:
+
+```sql
+PREWHERE (dated_at, namespace, source_uri) < ({c_at:DateTime}, {c_ns:String}, {c_uri:String})
+    AND <the words of the query>
+```
+
+ClickHouse returns no row at or before the position, and reads the two text columns only
+of the rows after it: `dated_at` is no key column, so the three compared columns are read
+for every live chunk of the namespaces, and a deeper page reads fewer bytes than the
+first, not more.
+
+A cursor is refused with 422, never read as a first page:
+
+| Code                        | The request                                                                    | Send instead                                        |
+| --------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------- |
+| `CURSOR_INVALID`            | `cursor` is empty, longer than 16,384 characters, or not a cursor Loom issued. | The search again without `cursor`.                  |
+| `CURSOR_VERSION_UNKNOWN`    | `cursor` is of a version this server does not read.                            | The search again without `cursor`.                  |
+| `CURSOR_FILTERS_CHANGED`    | The query or a filter differs from the request the cursor was made for.        | The filters the cursor was made with, or no cursor. |
+| `CURSOR_NEEDS_ORDER_RECENT` | `cursor` is sent without `order: "recent"`.                                    | `order: "recent"`; relevance order is not paged.    |
+
+A server that predates `cursor` names it in `ignored_args` and answers the first page
+again: stop reading there ([rolling upgrades](../architecture/rolling-upgrades.md), rule 118). The Python
+client's `search_page` raises `LoomError` on such an answer.
 
 **The hit's document.** Every hit also carries three fields of its document, so an agent
 cites where the passage came from and a person opens it:

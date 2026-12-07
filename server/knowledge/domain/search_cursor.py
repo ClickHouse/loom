@@ -1,0 +1,180 @@
+"""The cursor of a `knowledge.search` ordered by date: a position in the order and a
+digest of the request's filters, and where a page ends. Pure: no I/O.
+
+The cursor is URL-safe base64 of `{"v": 1, "at": <the document's date, in seconds>,
+"ns": <namespace>, "uri": <source_uri>, "f": <SHA-256 of the canonical filters>}`. It
+holds a position and a digest, never a scope: the namespaces a page reads come from the
+token, so a position in a namespace the caller cannot read bounds a statement that
+reads none of its rows. It carries no secret and no signature for the same reason.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from server.core.errors import (
+    CursorFiltersChangedError,
+    CursorInvalidError,
+    CursorNeedsOrderRecentError,
+    CursorVersionUnknownError,
+)
+
+CURSOR_VERSION = 1
+# The longest text read as a cursor. An issued one is its document's address and
+# namespace plus about 150 characters; a longer text is refused before it is decoded.
+MAX_CURSOR_CHARS = 16384  # not a setting: it bounds what is decoded, and tunes nothing
+# The seconds a `DateTime` column holds.
+_LAST_SECOND = 2**32 - 1
+_FIELDS = {"v", "at", "ns", "uri", "f"}
+
+# A document's place in the order: its date (naive UTC, a whole second), its namespace
+# and its address, compared as the statement's first three sort keys.
+Position = tuple[datetime, str, str]
+
+
+def filters_digest(filters: dict[str, Any]) -> str:
+    """The SHA-256 of `filters` in a canonical form: sorted keys, each list as a sorted
+    set (every list filter is a set to the statement), each time in UTC. A relative
+    filter (`since_seconds`) is digested as sent, not as a time, so a later page of the
+    same request matches."""
+
+    def canon(value: Any) -> Any:
+        if isinstance(value, datetime):
+            return value.astimezone(UTC).isoformat() if value.tzinfo else value.isoformat()
+        if isinstance(value, list | tuple | set | frozenset):
+            return sorted({json.dumps(canon(item), sort_keys=True) for item in value})
+        if isinstance(value, dict):
+            return {str(key): canon(item) for key, item in value.items()}
+        return value
+
+    text = json.dumps(canon(filters), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def encode(position: Position, digest: str) -> str:
+    at, namespace, uri = position
+    fields = {
+        "v": CURSOR_VERSION,
+        "at": max(0, int(at.replace(tzinfo=UTC).timestamp())),
+        "ns": namespace,
+        "uri": uri,
+        "f": digest,
+    }
+    raw = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def decode(cursor: str, digest: str) -> Position:
+    """The position `cursor` names, for a request whose filters digest to `digest`.
+    Refused, each with its own code and the fix first: a text that is too long or is not
+    a cursor this op issued, one of another version, and one made for other filters. A
+    refused cursor is never read as a first page."""
+    restart = "Start again without a cursor."
+    if not cursor or len(cursor) > MAX_CURSOR_CHARS:
+        raise CursorInvalidError(f"{restart} The cursor is empty or too long to be one.")
+    try:
+        raw = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
+        fields = json.loads(raw.decode())
+    except (binascii.Error, ValueError):  # not base64, not UTF-8 or not JSON
+        raise CursorInvalidError(f"{restart} The cursor cannot be decoded.") from None
+    if not isinstance(fields, dict):
+        raise CursorInvalidError(f"{restart} The cursor cannot be decoded.")
+    version = fields.get("v")
+    if isinstance(version, int) and not isinstance(version, bool) and version != CURSOR_VERSION:
+        raise CursorVersionUnknownError(
+            f"{restart} The cursor is of version {version}, which this server does not read."
+        )
+    at, namespace, uri, made_for = (fields.get(name) for name in ("at", "ns", "uri", "f"))
+    if (
+        set(fields) != _FIELDS
+        or version != CURSOR_VERSION
+        or not isinstance(at, int)
+        or isinstance(at, bool)
+        or not 0 <= at <= _LAST_SECOND
+        or not isinstance(namespace, str)
+        or not isinstance(uri, str)
+        or not isinstance(made_for, str)
+    ):
+        raise CursorInvalidError(f"{restart} The cursor does not name a position.")
+    if made_for != digest:
+        raise CursorFiltersChangedError(
+            "Send the filters the cursor was made with, or start again without it. The "
+            "cursor names a position in the result of another query or other filters."
+        )
+    return (datetime.fromtimestamp(at, UTC).replace(tzinfo=None), namespace, uri)
+
+
+def check_order(order: str) -> None:
+    """Refuse a cursor on a search that is not ordered by date: a ranked result has no
+    stable position to continue from."""
+    if order != "recent":
+        raise CursorNeedsOrderRecentError(
+            'Set order to "recent" to page a search. A search ranked by relevance has no '
+            "stable position to continue from."
+        )
+
+
+@dataclass(frozen=True)
+class PageEdge:
+    """Where the reads of one page stopped. `more`: a read ended at its limit, so
+    documents may follow what it returned. `resume`: the position to continue from when
+    the page serves no hit, at or before every row not yet read. `mirrored_through`: the
+    date of the last copy the pass over mirrored sources admitted before its pool
+    filled; that pass reads in the mirror's own namespace and address order, so its
+    copies of that second are not yet all read."""
+
+    more: bool = False
+    resume: Position | None = None
+    mirrored_through: datetime | None = None
+
+    def with_mirrored(self, through: datetime | None, *, cut: bool) -> PageEdge:
+        """This edge of the ordinary pass joined with the pass over mirrored sources:
+        `through` is where that pass's pool filled (None when it read to its end), and
+        `cut` says the list fused from both was cut at its width. The position to
+        resume from is the newer of the two passes' own, so neither skips a row."""
+        if through is None:
+            return PageEdge(self.more or cut, self.resume)
+        # Before every copy dated `through` or earlier.
+        mirrored: Position = (through + timedelta(seconds=1), "", "")
+        return PageEdge(True, max(self.resume or mirrored, mirrored), through)
+
+
+def cut_page[H](
+    hits: Sequence[H], top_k: int, edge: PageEdge, position: Callable[[H], Position]
+) -> tuple[list[H], Position | None]:
+    """The page of `hits` (one per document, newest first) and the position its next
+    page continues from; None when no document follows.
+
+    The page is the first `top_k` hits that no unread row can precede: every hit when
+    no mirrored pass was cut short, else the ones dated after `edge.mirrored_through`
+    (all of them when none is, so a page always moves on). The next position is the
+    last served hit's, so a row the head check dropped after it is read again, and the
+    edge's own when nothing is served."""
+    settled = list(hits)
+    if edge.mirrored_through is not None:
+        through = edge.mirrored_through
+        settled = [hit for hit in hits if position(hit)[0] > through] or settled
+    page = settled[:top_k]
+    if not edge.more and len(page) == len(hits):
+        return page, None
+    return page, position(page[-1]) if page else edge.resume
+
+
+__all__ = [
+    "CURSOR_VERSION",
+    "MAX_CURSOR_CHARS",
+    "PageEdge",
+    "Position",
+    "check_order",
+    "cut_page",
+    "decode",
+    "encode",
+    "filters_digest",
+]

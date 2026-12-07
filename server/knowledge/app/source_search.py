@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
 from server.core import pg, request_work
 from server.core.ch import sequential_reads, set_query_tag
+from server.core.datetimes import parse_iso_dt
 from server.core.diagnostics import private_work
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.app.source_access import Admitted, ReadPlan
@@ -33,8 +35,12 @@ async def collect_leg(
     *,
     limit: int,
     ordinary: set[tuple[str, str]] | None = None,
+    filled: dict[store.Leg, Admitted] | None = None,
 ) -> list[Admitted]:
-    """Close one ranked discovery stream when its admitted pool fills or it ends."""
+    """Close one ranked discovery stream when its admitted pool fills or it ends. A pool
+    that fills names its last copy in `filled`: the stream was closed there, so copies
+    may follow it. On a later page of a search ordered by date (`query.after`) a copy
+    counts only when the address it is served under sorts after the position."""
     sources = {
         key: original
         for key, original in plan.discovery_sources.items()
@@ -46,11 +52,14 @@ async def collect_leg(
     out: list[Admitted] = []
     seen: set[tuple[str, str, int]] = set()
     ordinary = ordinary or set()
+    after = query.after if leg == "recent" else None
 
     async def take(batch: list[dict[str, Any]]) -> None:
         for item in await plan.check(batch, chunks=True):
             family = _family(item)
             key = (*family, int(item.candidate["chunk_idx"]))
+            if after is not None and (_dated(item), *family) >= after:
+                continue  # answered on an earlier page, under its original address
             if family not in ordinary and key not in seen:
                 seen.add(key)
                 out.append(item)
@@ -77,7 +86,7 @@ async def collect_leg(
                     domains=reader.domains if reader else frozenset(),
                 )
             )
-            sql, params = store.statement(where, params, leg=leg, access_keys=coarse)
+            sql, params = store.statement(where, params, leg=leg, access_keys=coarse, after=after)
             # Open and consume in this coroutine: acquiring all streams first can
             # deadlock when selected legs exceed the available stream slots.
             async with store.candidates(sql, params) as stream:
@@ -95,7 +104,16 @@ async def collect_leg(
         degradations.partial("knowledge", "mirror_unread")
         plan.failed = plan.unread = True
         request_work.mark_mirrored()
-    return [] if plan.failed or plan.unread else out
+    if plan.failed or plan.unread:
+        return []
+    if filled is not None and len(out) >= limit:
+        filled[leg] = out[-1]
+    return out
+
+
+def _dated(item: Admitted) -> datetime:
+    """The date a candidate of the `recent` leg is ordered by."""
+    return parse_iso_dt(item.candidate.get("dated_at")) or datetime.min
 
 
 async def discover(
@@ -105,10 +123,14 @@ async def discover(
     legs: tuple[store.Leg, ...],
     limit: int,
     ordinary: set[tuple[str, str]] | None = None,
+    filled: dict[store.Leg, Admitted] | None = None,
 ) -> dict[store.Leg, list[Admitted]]:
     """Select all discovery queries from the request, independently of hidden matches."""
     pools = await asyncio.gather(
-        *(collect_leg(plan, query, leg, limit=limit, ordinary=ordinary) for leg in legs)
+        *(
+            collect_leg(plan, query, leg, limit=limit, ordinary=ordinary, filled=filled)
+            for leg in legs
+        )
     )
     if plan.failed or plan.unread:
         return {}

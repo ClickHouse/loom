@@ -1,7 +1,7 @@
 """The Python SDK's `knowledge.search` and `knowledge.list` send `since`, `until` and
-`tags_every`, and `knowledge.search` its `order`, when they are given and no key for one
-that is not, so a server that predates a field is not sent it by a call that does not
-use it."""
+`tags_every`, and `knowledge.search` its `order` and `cursor`, when they are given and no
+key for one that is not, so a server that predates a field is not sent it by a call that
+does not use it. `search_page` returns a page with the cursor of the next."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 from loom import Agent
+from loom.errors import LoomError
+from loom.knowledge import SearchPage
 
 
 def _sent(method: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -59,3 +61,55 @@ def test_search_sends_the_order_only_when_it_is_recent() -> None:
     assert payload["order"] == "recent" and payload["search_mode"] == "lexical"
     assert "order" not in _sent("search", "deploy")
     assert "order" not in _sent("search", "deploy", order="relevance")
+
+
+def _answered(answer: dict[str, Any], *args: Any, **kwargs: Any) -> tuple[Any, dict[str, Any]]:
+    """What `search_page` returns for the server's `answer`, and the body it sent."""
+    agent = Agent(org="o", namespace="n", agent="a", api_key="k", base_url="http://x")
+    sent: list[dict[str, Any]] = []
+
+    async def fake_post(op_path, payload, idempotency_key=None, *, timeout_s=None):
+        assert op_path == "/v1/knowledge.search"
+        sent.append(payload)
+        return answer
+
+    agent.transport.post = fake_post  # type: ignore[method-assign]
+    try:
+        return asyncio.run(agent.knowledge.search_page(*args, **kwargs)), sent[0]
+    finally:
+        asyncio.run(agent.close())
+
+
+_HIT = {"source_uri": "a", "chunk_idx": 0, "content": "c", "tags": [], "distance": 1.0}
+
+
+def test_search_page_returns_hits_and_the_next_cursor() -> None:
+    """Fails when the page drops the server's `next_cursor`, sends a cursor it was not
+    given, or leaves out the one it was."""
+    hit = {**_HIT, "similarity": 0.0}
+    page, sent = _answered({"results": [hit], "next_cursor": "abc"}, "deploy", top_k=1)
+    assert isinstance(page, SearchPage)
+    assert [h.source_uri for h in page.hits] == ["a"] and page.next_cursor == "abc"
+    assert sent["order"] == "recent" and "cursor" not in sent
+    last, sent = _answered({"results": []}, "deploy", cursor="abc", search_mode="lexical")
+    assert last == SearchPage(hits=[], next_cursor=None)
+    assert sent["cursor"] == "abc" and sent["search_mode"] == "lexical"
+
+
+def test_search_sends_the_cursor_only_when_it_is_given() -> None:
+    """Fails when `search` drops the cursor, or sends a null one to a server that
+    predates the field."""
+    payload = _sent("search", "deploy", order="recent", cursor="abc")
+    assert payload["cursor"] == "abc"
+    assert "cursor" not in _sent("search", "deploy", order="recent")
+
+
+def test_a_server_that_ignores_the_cursor_is_not_read_as_the_next_page() -> None:
+    """A server that predates `cursor` names it in `ignored_args` and answers the first
+    page: fails when the client hands that page back as the continuation."""
+    stale = {"results": [{**_HIT, "similarity": 0.0}], "ignored_args": ["cursor"]}
+    with pytest.raises(LoomError, match="does not page knowledge.search"):
+        _answered(stale, "deploy", cursor="abc")
+    # Without a cursor nothing was ignored that the page depends on.
+    page, _sent_body = _answered({**stale, "ignored_args": ["order"]}, "deploy")
+    assert len(page.hits) == 1

@@ -6239,6 +6239,7 @@ type KnowledgeSearchInput struct {
 	Namespaces       *[]string        `json:"namespaces,omitempty"`
 	SearchMode       *string          `json:"search_mode,omitempty"`
 	Order            *string          `json:"order,omitempty"`
+	Cursor           Optional[string] `json:"cursor,omitempty"`
 	LexicalWeight    *float64         `json:"lexical_weight,omitempty"`
 	NarrowSpans      *bool            `json:"narrow_spans,omitempty"`
 	CollapseSections *bool            `json:"collapse_sections,omitempty"`
@@ -6262,6 +6263,7 @@ type KnowledgeSearchOutput struct {
 	EmbeddingModel    string                         `json:"embedding_model"`
 	NamespacesSkipped *[]string                      `json:"namespaces_skipped,omitempty"`
 	StaleDropped      *int64                         `json:"stale_dropped,omitempty"`
+	NextCursor        Optional[string]               `json:"next_cursor,omitempty"`
 	Live              Optional[KnowledgeLiveResults] `json:"live,omitempty"`
 }
 

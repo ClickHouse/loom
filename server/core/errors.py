@@ -109,6 +109,38 @@ class OrderRecentNeedsAWordError(ValidationError):
     status_code = 422
 
 
+class CursorInvalidError(ValidationError):
+    """422 — the `cursor` of a `knowledge.search` cannot be read as one this op issued:
+    start again without a cursor."""
+
+    code = "CURSOR_INVALID"
+    status_code = 422
+
+
+class CursorVersionUnknownError(ValidationError):
+    """422 — the `cursor` of a `knowledge.search` was issued in a form this build does
+    not read: start again without a cursor."""
+
+    code = "CURSOR_VERSION_UNKNOWN"
+    status_code = 422
+
+
+class CursorFiltersChangedError(ValidationError):
+    """422 — the `cursor` of a `knowledge.search` was issued for another query or other
+    filters: send the ones it was made with, or start again without it."""
+
+    code = "CURSOR_FILTERS_CHANGED"
+    status_code = 422
+
+
+class CursorNeedsOrderRecentError(ValidationError):
+    """422 — a `knowledge.search` sends a `cursor` without `order: "recent"`: only a
+    search ordered by date is paged."""
+
+    code = "CURSOR_NEEDS_ORDER_RECENT"
+    status_code = 422
+
+
 class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 
