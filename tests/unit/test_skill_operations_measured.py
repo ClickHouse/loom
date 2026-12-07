@@ -31,8 +31,9 @@ Files = list[tuple[str, str]]
 
 GROUPS = frozenset(name.split(".")[0] for name in OPERATIONS_BY_NAME)
 # A tool name behind a host's prefix (`mcp__<server>__loom_search`): `sf._TOOL` needs a
-# word boundary before `loom_`, which an underscore is not.
-_PREFIXED = re.compile(r"(?<=__)loom_[a-z_]+\b")
+# word boundary before `loom_`, which an underscore is not. A letter follows `loom_`, so
+# a server named `loom` (`mcp__loom__loom_search`) gives the tool's name too.
+_PREFIXED = re.compile(r"(?<=__)loom_[a-z][a-z_]*\b")
 
 PAGE = ROOT / "docs" / "architecture" / "skills.md"
 HEADING = "### Measured on the repository's skills"
@@ -398,14 +399,23 @@ def test_counts_do_not_move_with_the_environment(monkeypatch: pytest.MonkeyPatch
 
 def test_the_patterns_are_the_reports_own() -> None:
     sentence = "Then memory.get reads it, not docs/memory.set or other.read."
+    prefixed = ("mcp__server__loom_search", "mcp__loom__loom_op")
     files = [
-        ("SKILL.md", f"Save with `memory.set`.\n{sentence}\nmcp__server__loom_search finds it.\n")
+        (
+            "SKILL.md",
+            f"Save with `memory.set`.\n{sentence}\n"
+            f"{prefixed[0]} finds it.\n{prefixed[1]} calls the rest.\n",
+        )
     ]
     assert set(_answered(files)) == {"memory.set"}
-    assert _outside(files) == {"memory.get", "loom_search"}
+    # A server named `loom` gives a prefix that ends in `loom__`: the name found is still
+    # the tool's, with no part of the prefix.
+    assert _outside(files) == {"memory.get", "loom_search", "loom_op"}
+    assert _PREFIXED.findall("mcp__loom__loom_search") == ["loom_search"]
     # The same sentence as a code span: the report answers the names the scan found in
     # it, so the scan cannot drift from the report's patterns.
     spanned = sf.operation_mentions(f"```\n{sentence}\n```", GROUPS)
-    assert {m.name for m in spanned} == _outside(files) - {"loom_search"}
+    assert {m.name for m in spanned} == _outside(files) - {"loom_search", "loom_op"}
     # Behind a host's prefix the report sees no tool, in a code span or outside one.
-    assert not sf.operation_mentions("`mcp__server__loom_search`", GROUPS)
+    for name in prefixed:
+        assert not sf.operation_mentions(f"`{name}`", GROUPS)

@@ -180,7 +180,7 @@ A tool name qualified by a host (a server prefix before `loom_`) is not matched,
 
 26 skill texts are measured; 12 of them name no operation and have no row. 9 more folders are copies that answer the same names as a text above and are counted once.
 
-The false matches are of the first two kinds: an example key, and a tool name written with a wildcard. A miss is looked for with the report's own two patterns, run over every line of the Markdown files, and one more pattern for a tool name behind a host's prefix. A name that also stands in a code span is answered and is no miss, and an operation a text describes without its name is not counted.
+A miss is looked for with the report's own two patterns, run over every line of the Markdown files, and one more pattern for a tool name behind a host's prefix. A name that also stands in a code span is answered and is no miss, and an operation a text describes without its name is not counted.
 
 The counts are those of a build with `mcp_code_upload_tools` off, the default. No repository skill names a tool that setting adds, so they are the same with it on.
 
