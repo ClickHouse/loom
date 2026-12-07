@@ -136,6 +136,7 @@ describe("NamespacePicker withdraw", () => {
     const rows: MyNamespaceEntry[] = [
       { ...pending, namespace: "team", role: "jwt", pending_role: null, status: "active" },
       { ...pending, namespace: "requested", role: "admin", pending_role: null, status: "pending" },
+      { ...pending, namespace: "owned", role: "admin", pending_role: null, status: "active" },
       { ...pending, namespace: "code-x", kind: "code", role: "admin", pending_role: null, status: "active" },
       { ...pending, namespace: "code-ask", kind: "code", role: "admin", pending_role: null, status: "pending" },
     ];
@@ -146,6 +147,7 @@ describe("NamespacePicker withdraw", () => {
     expect(await screen.findByLabelText("Your token's access")).toBeInTheDocument();
     // A request with no grant beside it gives no access: its row names the request.
     expect(await screen.findByLabelText("Your admin request")).toBeInTheDocument();
+    expect(await screen.findByLabelText("You're an admin")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: /Repositories/ }));
     expect(await screen.findByLabelText("You're a maintainer")).toBeInTheDocument();
     expect(await screen.findByLabelText("Your maintainer request")).toBeInTheDocument();
