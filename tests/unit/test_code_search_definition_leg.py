@@ -1633,6 +1633,7 @@ def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_nam
             "n",
             "m",
             query=f"`quota-exceeded` is raised under the limit\n\n{_REPORT}",
+            long_report=False,
             run=True,
             work=work,
             path_prefix="",
