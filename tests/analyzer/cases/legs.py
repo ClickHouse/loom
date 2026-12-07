@@ -474,7 +474,7 @@ _QUEUE_ROWS = rows_by_substring(
 
 async def _queue_for_embedding(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A writer's stub for a memory stored without its vector: the keys' live heads,
-    then the hash each key's live embedding rows carry."""
+    then the scope, model and hash of each key's live embedding rows."""
     from server.memory import store as M
 
     await M.queue_for_embedding([(ORG, NS, AGENT, "-", "-", "k1")], embedding_model=MODEL, ch=ch)
