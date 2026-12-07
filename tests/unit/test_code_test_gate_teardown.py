@@ -117,7 +117,8 @@ def _parser(sid: str, name: str, path: str, start: int, end: int, kind: str) -> 
 
 
 class _TeardownRepo(_Repo):
-    """`_Repo` with parser-tier rows of the test files, read with `source_only`."""
+    """`_Repo` with parser-tier rows of the test files, read with `source_only`, and the
+    nodes' own rows (`compiled`, then `parser`), read by id."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -126,9 +127,14 @@ class _TeardownRepo(_Repo):
         self.compiled: list[dict[str, Any]] = []
         self.parser_reads: list[list[str]] = []
 
+    def at(self, sid: str, start: int) -> None:
+        """Set node `sid`'s compiler-tier row to start on line `start`."""
+        self.compiled.append(_sym(sid, sid, "-", start, start))
+
+    async def symbols_by_ids(self, org, ns, symbol_ids):
+        return [r for r in [*self.compiled, *self.parser] if r["symbol_id"] in symbol_ids]
+
     async def functions_for_paths(self, org, ns, paths, *, kinds=(), source_only=False, **kw):
-        if not source_only and kw.get("with_revision"):
-            return [r for r in self.compiled if r["path"] in paths]
         if not source_only:
             return await super().functions_for_paths(org, ns, paths, kinds=kinds, **kw)
         self.parser_reads.append(sorted(paths))
@@ -171,6 +177,8 @@ async def test_a_call_the_compiler_gives_to_a_destructor_is_the_test_bodys(intel
         # a test named as a teardown hook is a test
         _parser("p5", "Pool::TearDown", "src/tests/gtest_pool.cpp", 3, 9, "test"),
     ]
+    for sid, start in (("d1", 12), ("d2", 31), ("d3", 7), ("d4", 3)):
+        repo.at(sid, start)
     out = await _gate(intel, repo, diff=_DIFF, depth=1)
     rows = {t["test_path"]: t for t in out.tests}
     assert rows["src/tests/gtest_parts.cpp"]["must_run"] is True
@@ -288,12 +296,14 @@ async def test_a_teardown_named_node_with_a_call_in_a_test_body_is_that_test(int
         _parser("p2", "Split::x", path, 10, 20, "test"),
         _parser("p3", "Split::x::check", path, 13, 15, "function"),
     ]
+    repo.at("d1", 10)
     out = await _gate(intel, repo, diff=_DIFF, depth=1)
     [row] = out.tests
     assert row["must_run"] is True
     assert row["evidence"] == "Split::x reaches the change in 1 hop(s)"
     nested = _TeardownRepo()
-    nested.callers = {"sA": [_at(_edge("d1", "sA", "Split_x_Test::~Split_x_Test", path), 4)]}
+    nested.callers = {"sA": [_at(_edge("d1", "sA", "Split::TearDown", path), 4)]}
+    nested.at("d1", 2)
     nested.parser = [
         _parser("p1", "Split::TearDown", path, 2, 8, "function"),
         _parser("p2", "Split::TearDown::release", path, 3, 5, "function"),
@@ -316,6 +326,7 @@ async def test_a_teardowns_call_of_a_helper_leaves_it_a_teardown(intel) -> None:
         "h": [_at(_edge("d1", "h", "Fx::TearDown", path), 9)],
     }
     repo.parser = [_parser("p1", "Fx::TearDown", path, 2, 6, "function")]
+    repo.at("d1", 2)
     out = await _gate(intel, repo, diff=_DIFF, depth=2)
     rows = {t["test_path"]: t for t in out.tests}
     assert rows[path]["must_run"] is False
@@ -379,23 +390,11 @@ async def test_a_teardown_named_node_with_a_use_no_parser_row_holds_stays_a_test
         ]
     }
     repo.parser = [_parser("p1", "Mixed::~Mixed", path, 2, 6, "function")]
+    repo.at("d1", 2)
     out = await _gate(intel, repo, diff=_DIFF, depth=1)
     [row] = out.tests
     assert row["must_run"] is True
     assert row["evidence"] == "Mixed_x_Test::~Mixed_x_Test reaches the change in 1 hop(s)"
-
-
-async def test_a_teardown_named_nodes_use_in_a_plain_function_is_that_functions(intel) -> None:
-    """A use the parser tier holds in a function that is neither a test nor a teardown (a
-    file-level helper the compiler tier gave to the destructor before it) is that
-    function's: the row says `must_run` and names it."""
-    repo = _TeardownRepo()
-    path = "src/tests/gtest_plain.cpp"
-    repo.callers = {"sA": [_at(_edge("d1", "sA", "Plain_x_Test::~Plain_x_Test", path), 22)]}
-    repo.parser = [_parser("p1", "makeFixture", path, 20, 25, "function")]
-    [row] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
-    assert row["must_run"] is True
-    assert row["evidence"] == "makeFixture reaches the change in 1 hop(s)"
 
 
 def test_of_two_parser_rows_of_one_span_holding_a_line_the_later_one_holds_it() -> None:
@@ -411,28 +410,27 @@ def test_of_two_parser_rows_of_one_span_holding_a_line_the_later_one_holds_it() 
     assert _owner_for_test(rows, 30) is None
 
 
-async def test_a_parse_at_another_revision_places_lines_only_where_the_tiers_agree(intel) -> None:
-    """A test file the parser tier holds at another revision than the compiler tier keeps
-    the compiler tier's attribution when a definition both tiers name starts elsewhere in
-    the parse (an edit since the compiler ran moved its lines), and is re-placed when every
-    shared definition starts inside its parser span."""
+async def test_a_parser_row_starting_off_the_nodes_line_decides_no_use(intel) -> None:
+    """The parser tier can hold a test file at a later revision than the compiler tier. A
+    fixture's `TearDown` grew since the compiler ran and now spans the line the compiler
+    gave to a test macro's destructor: the row starts off the destructor's line, so the
+    node keeps the compiler tier's attribution and stays a test under its own name. The
+    same holds for a plain function the compiler tier does not index. A test row that
+    starts on the macro's line names the test."""
     repo = _TeardownRepo()
-    path = "src/tests/gtest_moved.cpp"
-    repo.callers = {"sA": [_at(_edge("d1", "sA", "Moved_x_Test::~Moved_x_Test", path), 4)]}
+    path = "src/tests/gtest_fx.cpp"
+    repo.callers = {"sA": [_at(_edge("d1", "sA", "Fx_a_Test::~Fx_a_Test", path), 34)]}
+    repo.at("d1", 32)
     repo.parser = [
-        {**_parser("p1", "Moved::TearDown", path, 2, 6, "function"), "extent_commit": "c2"},
-        {**_parser("p2", "Moved::reset", path, 10, 14, "function"), "extent_commit": "c2"},
+        _parser("p1", "Fx::TearDown", path, 20, 36, "function"),
+        _parser("p2", "Fx::a", path, 38, 42, "test"),
     ]
-    dtor = {**_sym("d1", "Moved_x_Test::~Moved_x_Test", path, 4, 4), "extent_commit": "c1"}
-    shifted = {**_sym("c2", "DB::Moved::reset", path, 7, 7), "extent_commit": "c1"}
-    repo.compiled = [dtor, shifted]
     [row] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
     assert row["must_run"] is True
-    assert row["evidence"].startswith("Moved_x_Test::~Moved_x_Test ")
-    repo.compiled = [dtor, {**shifted, "start_line": 10, "end_line": 10}]
-    [same] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
-    assert same["must_run"] is False
-    # a file no shared definition anchors keeps the compiler tier's attribution
-    repo.compiled = [dtor]
-    [alone] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
-    assert alone["must_run"] is True
+    assert row["evidence"] == "Fx_a_Test::~Fx_a_Test reaches the change in 1 hop(s)"
+    repo.parser = [_parser("p1", "makeFixture", path, 33, 36, "function")]
+    [plain] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
+    assert plain["evidence"] == "Fx_a_Test::~Fx_a_Test reaches the change in 1 hop(s)"
+    repo.parser = [_parser("p2", "Fx::a", path, 32, 36, "test")]
+    [named] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
+    assert named["evidence"] == "Fx::a reaches the change in 1 hop(s)"

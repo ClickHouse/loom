@@ -8,7 +8,6 @@ consumer reads them here, so `code.test_gate`, `code.impact`, `code.edit_context
 from __future__ import annotations
 
 import asyncio
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -261,38 +260,31 @@ async def _teardowns(
     the innermost test or teardown that holds a use deciding (`_owner_for_test`: a function
     nested in a parser `test` definition, a C++ test macro's body, or in a teardown is that
     one's). A use the parser tier holds in a definition that is no teardown is that
-    definition's, which the node names in `caller`; a use no parser row read holds (a file
-    the parser tier lacks, or holds at another revision than the compiler tier where a
-    definition both name starts elsewhere or none anchors it (`_same_lines`), a read the
-    store cut, a file past the first 200) keeps the compiler tier's attribution, and the
-    node stays a test."""
+    definition's, which the node names in `caller`. The parse can be of another revision
+    than the compiler tier's, where an edit moved the lines, so a parser row decides a use
+    only when it starts on the line the node's own row starts on (`_anchored`); a use
+    no such row holds (a file the parser tier lacks or parsed after an edit above the use,
+    a read the store cut, a file past the first 200) keeps the compiler tier's attribution,
+    and the node stays a test."""
     if not lines:
         return
     paths = sorted({str(impacted[sid]["path"]) for sid in lines})
     kinds = (*FUNCTION_KINDS, "test")
-    rows, compiled = await asyncio.gather(
-        repo.functions_for_paths(
-            org, ns, paths, kinds=kinds, source_only=True, per_statement=200, with_revision=True
-        ),
-        repo.functions_for_paths(
-            org, ns, paths, kinds=kinds, per_statement=200, with_revision=True
-        ),
+    rows, own = await asyncio.gather(
+        repo.functions_for_paths(org, ns, paths, kinds=kinds, source_only=True, per_statement=200),
+        repo.symbols_by_ids(org, ns, list(lines)),
     )
-    # a parse of another revision than the compiler tier's can place the edges' lines in
-    # other definitions: such a file keeps the compiler tier's attribution unless the two
-    # tiers put the definitions they share at the same lines
-    parsed = _by_path(rows)
-    compiler = _by_path(r for r in compiled if not _parsed(r))
-    by_path = {
-        path: held
-        for path, held in parsed.items()
-        if path not in compiler
-        or _revisions(compiler[path]) == _revisions(held)
-        or _same_lines(held, compiler[path])
-    }
+    by_path = _by_path(rows)
+    # the node's own row: a compiler row where the file has one, else the parser's own
+    starts: dict[str, int] = {}
+    for r in sorted(own, key=_parsed):
+        starts.setdefault(str(r["symbol_id"]), int(r["start_line"] or 0))
     for sid, at in lines.items():
         node = impacted[sid]
-        held = [_owner_for_test(by_path.get(str(node["path"]), []), line) for line in sorted(at)]
+        held = [
+            _anchored(_owner_for_test(by_path.get(str(node["path"]), []), line), starts.get(sid))
+            for line in sorted(at)
+        ]
         if all(h is not None and _tears_down(h) for h in held):
             node["teardown"] = True
             continue
@@ -312,32 +304,13 @@ def _by_path(rows: Any) -> dict[str, list[dict[str, Any]]]:
     return out
 
 
-def _revisions(rows: list[dict[str, Any]]) -> set[str]:
-    return {str(r.get("extent_commit") or "").rstrip("\0") for r in rows}
-
-
-def _same_lines(parsed: list[dict[str, Any]], compiled: list[dict[str, Any]]) -> bool:
-    """Whether a file's compiler-tier rows sit where its parse puts the same definitions:
-    each compiler row whose bare name a parser row shares starts inside such a row's span,
-    and one at least does. A line shifted by an edit since the compiler ran fails it."""
-    spans: dict[str, list[tuple[int, int]]] = {}
-    for r in parsed:
-        spans.setdefault(_bare_name(r), []).append(
-            (int(r["start_line"] or 0), int(r["end_line"] or 0))
-        )
-    shared = 0
-    for r in compiled:
-        found = spans.get(_bare_name(r))
-        if found is None:
-            continue
-        if not any(start <= int(r["start_line"] or 0) <= end for start, end in found):
-            return False
-        shared += 1
-    return shared > 0
-
-
-def _bare_name(row: dict[str, Any]) -> str:
-    return str(row.get("name") or re.split(r"::|\.", str(row["qualified_name"]))[-1])
+def _anchored(row: dict[str, Any] | None, start: int | None) -> dict[str, Any] | None:
+    """`row` when it starts on `start`, the line the node's own row starts on: a C++ test
+    macro's line holds its destructor, a teardown's its own row. A parser row starting
+    elsewhere may be of a revision an edit moved, so it decides nothing."""
+    if row is None or start is None or int(row["start_line"] or 0) != start:
+        return None
+    return row
 
 
 def _tears_down(row: dict[str, Any]) -> bool:
