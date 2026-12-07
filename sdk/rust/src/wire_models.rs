@@ -3068,6 +3068,10 @@ pub struct KnowledgeGetOutput {
     pub coverage: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_get_output_content_sha256")]
     pub content_sha256: Option<String>,
+    #[serde(default = "default_knowledge_get_output_source_link")]
+    pub source_link: Option<String>,
+    #[serde(default = "default_knowledge_get_output_source_modified_at")]
+    pub source_modified_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26858,6 +26862,18 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_value"
     )]
     pub content_preview: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_link: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_modified_at: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68607,6 +68623,12 @@ fn default_knowledge_get_output_coverage() -> Option<std::collections::HashMap<S
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_content_sha256() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_source_link() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_source_modified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_hit_use_guidance() -> Option<UseGuidance> {

@@ -1812,7 +1812,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      A client that needs them during a rollout writes with `knowledge.add` or
      `knowledge.upsert` and reads `ignored_args`, or reads the document's `metadata`
      back with `knowledge.get`. A `metadata` that names the two keys is
-     stored as it is by both builds. The migration adds three `MATERIALIZED` columns,
+     stored as it is by both builds. N answers both on `knowledge.get` and on each
+     `knowledge.list` row; N-1 answers neither, and refuses (422) a `knowledge.list`
+     whose `fields` names one. So N sends a link or a date the document has with its
+     list row, named or not, and a client reading through a mixed fleet leaves them out
+     of `fields`. The dashboard does: in front of N-1 it shows no link and no source
+     date, and a replace it makes from such a read sends neither back.
+     The migration adds three `MATERIALIZED` columns,
      `loom.chunks.dated_at`, `loom.documents.source_link` and
      `loom.documents.dated_at`, computed from the metadata and the row's write time.
      Neither build names them in an insert, so ClickHouse computes them for N-1's rows

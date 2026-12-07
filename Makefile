@@ -273,13 +273,15 @@ bench-quality-gate:
 
 # Corrections and time: four harnesses on one generated corpus, the episodes of
 # bench/pi_llm.py. A real-provider run, never CI: the defaults write 400
-# namespaces and send 4,200 memory.ask calls.
+# namespaces and send 8,400 memory.ask calls, each question once right after
+# the last write and once after the store settled, and at least 2,000
+# memory.statuses reads.
 #   make bench-revision EPISODES=5        # what ran, before the full run
 #   make bench-revision OUT=/tmp/revision ORG=dev DEPTHS=1,2,5,10 REPEATS=3
 # The legs run in one shell that continues past a leg that exits non-zero,
 # prints each leg's exit code on its last line and exits 1 if any was not 0.
-# pi_llm.py exits 0 only when its gate reads pass: 1 for fail, 3 for
-# unresolved or withheld. pi_llm.py and fama_forgetting.py
+# pi_llm.py exits 0 only when the settled arm's gate reads pass: 1 for fail,
+# 3 for unresolved or withheld. pi_llm.py and fama_forgetting.py
 # call the server (LOOM_BASE_URL, and an org-admin LOOM_API_KEY for the
 # erasure); models_used, forget_switch_eval.py and the audit inside pi_llm.py
 # read the server's .env at the repository root. The audit's judge needs

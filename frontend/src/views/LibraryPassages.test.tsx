@@ -308,7 +308,7 @@ describe("LibraryPassages", () => {
     const current = within(row).getByRole("link", { name: "Current document: Tide tables (opens in a new tab)" });
     expect(current).toHaveAttribute("href", link);
     expect(current).toHaveAttribute("target", "_blank");
-    expect(current).toHaveAttribute("rel", "noreferrer");
+    expect(current).toHaveAttribute("rel", "noopener noreferrer");
     expect(open.contains(current)).toBe(false);
     // A passage of any other document keeps its address and gets no link.
     expect(plain).toHaveTextContent("repo://handbook/retention.pdf");
