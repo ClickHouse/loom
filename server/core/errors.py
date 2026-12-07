@@ -85,6 +85,39 @@ class DateRangeEmptyError(ValidationError):
     status_code = 422
 
 
+class PastTimeUnsupportedError(ValidationError):
+    """422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the
+    op cannot honour, or combines one with an argument that only today's state answers.
+    The message names the field and the op. Nothing was read at another time."""
+
+    code = "PAST_TIME_UNSUPPORTED"
+    status_code = 422
+
+
+class OrderRecentNeedsLexicalError(ValidationError):
+    """422 — a `knowledge.search` asks for `order: "recent"` in a mode with a vector
+    leg: set `search_mode` to `"lexical"`."""
+
+    code = "ORDER_RECENT_NEEDS_LEXICAL"
+    status_code = 422
+
+
+class OrderRecentNoRerankError(ValidationError):
+    """422 — a `knowledge.search` asks for `order: "recent"` with a reranker or with
+    `narrow_spans`: leave both out, or send `order: "relevance"`."""
+
+    code = "ORDER_RECENT_NO_RERANK"
+    status_code = 422
+
+
+class OrderRecentNeedsAWordError(ValidationError):
+    """422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no
+    word to match: add one, or read documents by date with `knowledge.list`."""
+
+    code = "ORDER_RECENT_NEEDS_A_WORD"
+    status_code = 422
+
+
 class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 

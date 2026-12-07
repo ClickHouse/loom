@@ -3029,6 +3029,11 @@ class MemorySettings(BaseModel):
     # memory.list rows per call for a token below writer on the namespace; it
     # pages with `offset` (wire cap stays 1000). 0 = no viewer cap.
     memory_list_viewer_limit: int = 100
+    # Whether an answer for another time reports where the namespace's retained history
+    # starts (`coverage.kinds[].retained_from`). On, each such read computes the oldest
+    # version of the namespace, which reads the namespace's whole version range; off, the
+    # read only checks that the history reaches the time asked.
+    past_time_retained_from: bool = False
     # Characters of complete source facts included in an extractive session digest;
     # 0 = the built-in 3000. Facts are never clipped to fit.
     memory_session_digest_max_input_chars: int = 3000
@@ -3188,8 +3193,8 @@ class MemorySettings(BaseModel):
     # Seconds a write's memory row and embedding row may land apart before a repair
     # takes one without the other for broken. Two workers read it: the orphan vector
     # reconcile leaves a younger unmatched embedding alone (not a deletion), and the
-    # embedding worker's orphan scan leaves a younger memory with no embedding row
-    # alone (not a failed write).
+    # embedding worker's orphan scan leaves alone a younger memory whose key holds no
+    # embedding row, or one of other text (not a failed write).
     orphan_vector_reconcile_grace_seconds: int = 600
 
     # ---- procedures ----
@@ -5661,12 +5666,17 @@ class ProviderSettings(ModelSettings):
     embedding_worker_idle_interval_seconds: int = 30
     # Seconds between orphan reconciliation's full memory × embedding anti-joins; other
     # passes check only memories of the last `embedding_worker_orphan_recent_seconds`.
-    # 0 = full join every pass. The full join alone repairs when that window is at or
-    # below `orphan_vector_reconcile_grace_seconds`.
+    # 0 = full join every pass. The full join queues only a key with no live embedding
+    # row. A key that holds a vector of other text is queued by the other passes alone:
+    # at 0 it keeps that vector until it is written again or `memory.reindex` runs with
+    # `force`.
     embedding_worker_orphan_full_scan_seconds: int = 1800
     # Age window, seconds, of the memories a non-full orphan pass checks. A memory is an
     # orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the
-    # window wider, or these passes find nothing and the full scan does the repair.
+    # window wider, or these passes find nothing. The full scan then queues a key with no
+    # live embedding row, and a key that holds a vector of other text, which these passes
+    # alone queue, keeps it until it is written again or `memory.reindex` runs with
+    # `force`. 0 = full join every pass, with the same result.
     embedding_worker_orphan_recent_seconds: int = 900
     # The table the LLM response cache reads and writes; an isolated server whose boot
     # migrations are off points this at its own scratch mirror.

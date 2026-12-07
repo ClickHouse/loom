@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MemoryDetail, MemoryHistoryEntry, MyNamespaceEntry, WhoAmI } from "../api";
+import type { Coverage, Identity, MemoryDetail, MemoryHistoryEntry, MyNamespaceEntry, WhoAmI } from "../api";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -352,5 +352,100 @@ describe("MemoryInspector history restore", () => {
       "This text contradicts a pinned memory, so nothing was restored. Unpin that memory or correct it first.",
     );
     expect(toast).not.toHaveBeenCalledWith("Restored v2 as a new version", "ok");
+  });
+});
+
+// With a time chosen in the address, the History section shows what the key held then,
+// read with the time fields. An answer without `coverage` is today's row from a server
+// that did not read them: the section shows an error, never that row's value.
+
+const COVERAGE: Coverage = {
+  clock: "record",
+  known_as_of: "2026-09-01T00:00:00Z",
+  as_of: null,
+  namespace: "team",
+  complete: true,
+  gaps: [],
+  summary: "Memory as recorded at 2026-09-01 00:00:00 UTC in team. Complete.",
+};
+const THEN: MemoryDetail = {
+  ...LIVE,
+  value: "text of then",
+  version: 1,
+  verdict: "value",
+  since: "changed",
+  recorded_at: "2026-08-30T10:00:00Z",
+  coverage: COVERAGE,
+};
+
+describe("MemoryInspector history at another time", () => {
+  /** The drawer on key `k` with the History section open, at the address `search`. */
+  const openHistory = async (search: string, then: MemoryDetail, filedUnder: Identity = identity) => {
+    window.history.replaceState({}, "", `/memories?${search}`);
+    vi.mocked(getMemory).mockImplementation(async (_id, _key, opts) =>
+      opts?.known_as_of || opts?.as_of ? then : LIVE,
+    );
+    useStore.setState({ identity: filedUnder, inspectedMemoryKey: "k" });
+    render(<MemoryInspector identity={filedUnder} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findAllByText("shared text");
+    await userEvent.click(screen.getByRole("button", { name: /History/ }));
+  };
+
+  afterEach(() => window.history.replaceState({}, "", "/"));
+
+  it("shows the value as recorded then, its since badge and what the answer covers", async () => {
+    await openHistory("known_as_of=2026-09-01T00%3A00%3A00Z", THEN);
+    expect(await screen.findByText("text of then")).toBeInTheDocument();
+    expect(screen.getByText("changed since")).toBeInTheDocument();
+    expect(screen.getByText(COVERAGE.summary)).toBeInTheDocument();
+    expect(screen.getByText("complete")).toBeInTheDocument();
+    expect(getMemory).toHaveBeenCalledWith(
+      expect.objectContaining({ namespace: "team" }),
+      "k",
+      expect.objectContaining({ known_as_of: "2026-09-01T00:00:00Z" }),
+    );
+    // Today's version list is not drawn under a chosen time.
+    expect(screen.queryByText("tags +owner:new −owner:old")).toBeNull();
+  });
+
+  it("reads then under the user and session the row is filed under", async () => {
+    const filedUnder: Identity = { ...identity, agent: "a", user_id: "u-7", session_id: "s-3" };
+    await openHistory("known_as_of=2026-09-01T00%3A00%3A00Z", THEN, filedUnder);
+    expect(await screen.findByText("text of then")).toBeInTheDocument();
+    // The server reads under (agent, user_id, session_id): a read that left the last two
+    // out would ask for the caller's own `-` row and find nothing.
+    expect(getMemory).toHaveBeenCalledWith(
+      filedUnder,
+      "k",
+      expect.objectContaining({ known_as_of: "2026-09-01T00:00:00Z" }),
+    );
+  });
+
+  it("shows an error, never today's value, when the answer carries no coverage", async () => {
+    const today: MemoryDetail = { ...LIVE, value: "today's text read as then" };
+    await openHistory("known_as_of=2026-09-01T00%3A00%3A00Z", today);
+    expect(await screen.findByRole("alert")).toHaveTextContent("its answer carries no coverage");
+    expect(screen.queryByText("today's text read as then")).toBeNull();
+    expect(screen.queryByTestId("past-time-coverage")).toBeNull();
+  });
+
+  it("says the verdict in words when nothing is found", async () => {
+    const nothing: MemoryDetail = {
+      ...LIVE,
+      found: false,
+      value: null,
+      verdict: "no_recorded_assertion",
+      coverage: COVERAGE,
+    };
+    await openHistory("as_of=2026-01-01", nothing);
+    expect(await screen.findByText("Nothing was recorded under this key at that time.")).toBeInTheDocument();
+    expect(screen.getByText(COVERAGE.summary)).toBeInTheDocument();
+  });
+
+  it("is today's version list with no time chosen", async () => {
+    await openHistory("memory=k", THEN);
+    expect(await screen.findByText("tags +owner:new −owner:old")).toBeInTheDocument();
+    expect(screen.queryByTestId("past-time-value")).toBeNull();
+    expect(screen.getByLabelText("As recorded at")).toHaveValue("");
   });
 });

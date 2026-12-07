@@ -8,12 +8,18 @@ Then it writes from each build and reads from the other, and checks:
 
 - memories, runs and conflict verdicts one build wrote read back whole on the
   other, and survive the other build's version writes;
+- a read at another time answers with a coverage block on N, and on a base build
+  that has no such field serves today's row and names the field in `ignored_args`;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
 - a request field only the newer build knows (`live_sources` on
   `knowledge.search`) is answered by a build that knows it and named in
   `ignored_args` by one that does not, and neither refuses the request;
+- a lexical `knowledge.search` with `order: "recent"` over one document is
+  answered with that document as one unscored hit by a build that knows the
+  field and named in `ignored_args` by one that does not, and neither refuses
+  the request;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -52,6 +58,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +70,7 @@ if str(ROOT) not in sys.path:  # run as a file: this checkout's server, not an i
 
 from server.core.sql_literal import sql_string  # noqa: E402
 from server.insights.domain import analysis as boundary  # noqa: E402
+from server.knowledge.domain.search_order import UNSCORED_SOURCE  # noqa: E402
 
 CH_IMAGE = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:26.10.4.207")
 CH_PASSWORD = "loomdev"
@@ -370,11 +378,13 @@ class Scenario:
         self.all_ready()
         ids = self.memories_read_across()
         self.absence_precondition_across()
+        self.past_time_get_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
         self.unknown_column_survives(ids)
         self.live_selection_across()
+        self.search_by_date_across()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -401,6 +411,31 @@ class Scenario:
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
 
+    def past_time_get_across(self) -> None:
+        """A read at another time on each build. N answers from the key's history with a
+        verdict and a `coverage` block. A base build that has no `known_as_of` serves
+        today's row, names the field in `ignored_args` and returns no `coverage`, which
+        is how a caller tells that the time asked was not answered."""
+        asked = datetime.now(UTC) - timedelta(seconds=1)
+        body = {**self.ident, "memory_key": "facts/N", "known_as_of": asked.isoformat()}
+        new = self.call("N", "memory.get", body)
+        self.check(
+            isinstance(new.get("coverage"), dict) and bool(new.get("verdict")),
+            "N answers a read at another time with a verdict and a coverage block",
+        )
+        old = self.call("N-1", "memory.get", body)
+        if "coverage" in old:
+            self.check(bool(old.get("verdict")), "N-1 answers a read at another time as N does")
+            return
+        self.check(
+            "known_as_of" in (old.get("ignored_args") or []),
+            "N-1 names the time field it did not apply in ignored_args",
+        )
+        self.check(
+            old.get("value") == "by N" and "verdict" not in old,
+            "N-1 serves today's row for a read at another time, with no coverage",
+        )
+
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field
         answers a `live` section with its one outcome, a build that does not names the
@@ -426,6 +461,39 @@ class Scenario:
             self.check(
                 answered or ignored,
                 f"{label} answers a live selection or names it in ignored_args",
+            )
+
+    def search_by_date_across(self) -> None:
+        """A lexical `knowledge.search` with `order: "recent"` over one document N wrote:
+        a build that knows the field answers the document as one unscored hit, a build
+        that does not names the field in `ignored_args`. Neither refuses, and neither
+        stays silent."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        uri = "gate://order-recent"
+        text = "The harbour pilot boards the vessel at the outer buoy."
+        search = {
+            **scope,
+            "query": "harbour",
+            "search_mode": "lexical",
+            "order": "recent",
+            "namespace_scope": "this",
+        }
+        try:
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+        for label in self.builds:
+            try:
+                out = self.call(label, "knowledge.search", search)
+            except AssertionError as e:
+                print(f"  {e}")
+                out = {}
+            hits = [hit for hit in out.get("results") or [] if hit.get("source_uri") == uri]
+            ordered = len(hits) == 1 and hits[0].get("source") == UNSCORED_SOURCE
+            ignored = "order" in (out.get("ignored_args") or [])
+            self.check(
+                ordered or ignored,
+                f"{label} orders a search by date or names order in ignored_args",
             )
 
     def absence_precondition_across(self) -> None:

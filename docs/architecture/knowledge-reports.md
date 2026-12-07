@@ -229,10 +229,48 @@ reports:
 draft or a recommendation: for a report about a memory claim or a document, the revision
 number readers are served now, which must be newer than the reported one. Memory versions
 come from the clock, so a number between the two may never have been published. An
-unchanged or gone target is not resolved (dismiss it with a reason). A report with no
-target has no revision to check, so its resolution is the maintainer's words, and
-`reason_by` names who wrote them as it does a reason. An action with words of its own (a
-reason, or that resolution) replaces the reason and `reason_by`. One without, such as
+unchanged or gone target is not resolved (dismiss it with a reason).
+
+A memory's revision must also be served as accepted
+(`server/memory/app/accepted_revision.py`). The head of the reported row awaits no review
+and has the status `active` or `conflicted`; a conflicted row is what readers are served,
+and its dispute has its own queue. When the namespace's shared layer holds a live copy
+under the same key that was promoted from the reported row, that copy holds the head's
+text: a corrected source row whose promoted copy still serves the reported text resolves
+nothing until `memory.promote` publishes the correction. The two are compared by the
+content hash `memory.get` serves, so neither a stored hash nor a version takes part. A
+demoted copy is no copy, a copy promoted from another row is not compared, and a row that
+was never promoted needs none. A copy promoted under another key (`target_key`) is not
+found and not compared: nothing scans the shared layer. A resolve of a memory report
+costs the point read of the head and one point read of the shared copy by its key; a
+shared copy that cannot be read or decoded fails the call and never counts as agreement.
+
+A refused resolution is a 422 `VALIDATION_FAILED` whose `detail` carries `reason`, one of
+seven codes. The message beside it is for people; a client acts on the code and shows the
+message for a code it does not know. The checks run in the table's order, and a refusal
+writes no version:
+
+| `reason`              | The resolve is refused when                                                                    |
+| --------------------- | ---------------------------------------------------------------------------------------------- |
+| `revision_missing`    | `resolution_revision` is empty; checked before the report is read                              |
+| `target_gone`         | the target is deleted or expired, or the caller cannot read it                                 |
+| `not_a_revision`      | `resolution_revision` is not a revision number                                                 |
+| `not_newer`           | the target has no revision newer than the reported one                                         |
+| `not_served_revision` | the revision named is not the one readers are served now                                       |
+| `not_accepted`        | memory only: the head awaits review, or its status is not `active` or `conflicted`             |
+| `awaits_promotion`    | memory only: the live shared copy at the key, promoted from the reported row, holds other text |
+
+A target the caller cannot read answers `target_gone` exactly as a deleted one does,
+before the shared copy is read, so `not_accepted` and `awaits_promotion` are only said
+about a head the caller reads. A refusal that is not about the resolution carries no
+`reason`: a resolve of a resolved or dismissed report is refused for the report's state,
+which is checked before the target is read, a stale `expected_version` is a 409 and a
+missing report a 404. This `reason` is not the op's `reason` field, which holds the
+maintainer's words.
+
+A report with no target has no revision to check, so its resolution is the maintainer's
+words, and `reason_by` names who wrote them as it does a reason. An action with words of
+its own (a reason, or that resolution) replaces the reason and `reason_by`. One without, such as
 `take`, `release` or the resolution of a report about a target, carries them forward, so
 a question asked with `request_evidence` stays after the report is released. `reopen`
 clears the assignee and the resolution. `expected_version` refuses an update made from a
@@ -312,6 +350,11 @@ replica one release behind ignores `assigned_to_me` and `filed_by_me` and names 
 identity, and refuses a caller below admin with 403. A client that sends a person filter
 reads `ignored_args`, and reads an absent `filed_by_me` or `truncated` as not known.
 
+The accepted check of a resolve stores nothing and reads no new field, so it needs no
+gate either. A replica one release behind resolves a memory report with any newer head
+revision and sends no `reason` with a refusal; a client reads a 422 without `reason` as
+not a refusal of the resolution.
+
 ## Dashboard
 
 The dashboard files a report from one place: a correction request in the
@@ -328,5 +371,37 @@ answers 404 with no error code: the dialog then says reports are unavailable and
 the review alone on the next press, while the op's own 404 `RESOURCE_NOT_FOUND` is shown
 as a refusal.
 
-No dashboard page lists reports: maintainers read and act on them through the API, the
-SDKs and `loom_op` (`NOT_IN_DASHBOARD` in `server/operations/dashboard.py`).
+The Reports tab of the Review queue lists reports with `knowledge.reports.list` and opens
+one, read only, with `knowledge.reports.get`. An admin sees the namespace's reports and
+anyone else the reports they filed: the server decides which, and the tab draws the rows
+it answers, in its order. The filters by state, by kind, to the caller's own assignments
+(`assigned_to_me`, offered to an admin) and to one item all run in the server's statement.
+The tab asks for 200 reports, and when the answer says more match (`truncated`) it says
+that the 200 changed most recently are shown. The caller's role chooses only words and
+whether the assignment filter is offered: a caller the dashboard knows is below admin
+reads the heading **Reports you filed**, and a caller whose role only the server knows
+reads no heading. A read the server refuses with 403 replaces the tab with the server's
+words. A refused read that carried the assignment filter is the exception, since the
+server resolves the caller's person only for that filter: the tab turns the filter off,
+shows the server's words beside the filters and reads the queue without it.
+
+`/admin/review_queue?tab=reports&report=<id>` opens one report, and
+`/admin/review_queue?tab=reports&key=<target key>`, the key percent-encoded, lists the
+reports about one item. A report that does not exist and one the caller may not read get
+one notice above the list and no dialog. A namespace switch drops both keys.
+
+The report dialog shows the item, the revision reported (a memory's as the time it was
+written, read from `target_version_text`), who filed and who took the report, the
+evidence references and the related reports, each of which opens in the same dialog. A
+banner says when the item changed after the report was filed, and another when it was
+deleted or the caller cannot read it. Where the server left out the reporter's words and
+the maintainer's reason, the dialog says why: the item cannot be read, or the document
+changed since the report was filed. A memory opens in the memory drawer under the
+identity tuple the read answered, and a document the caller reads opens in the Library.
+
+In front of a replica one release behind, the tab turns the assignment filter off and
+says it is not available until the upgrade finishes, shows no line about a cut list, and
+shows a memory's key without a link.
+
+The tab changes nothing: a maintainer acts on a report through the API, the SDKs and
+`loom call` ([work the report queue](../guides/without-the-dashboard.md#work-the-report-queue)).

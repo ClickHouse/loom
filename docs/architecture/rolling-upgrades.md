@@ -120,7 +120,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    position in N, after the org hash in its second string. N-1 reads that string whole
    as the queue's position, where it sorts as the hash does, so its page is the same; it
    writes the cursor back without the scan's position, and N's scan starts over
-   (rule 81). The re-extraction's progress record (the `extractor_stamp` row's detail in
+   (rule 81). The `adoption_telemetry` resume cursor appends the last processed snapshot
+   timestamp after the report window. The suffix preserves N-1's report window comparison.
+   If N-1 advances the report cursor, N can send a snapshot on its next pass.
+   The re-extraction's progress record (the `extractor_stamp` row's detail in
    `code_index_state`) names in N the last path healed (`through`) and the language families
    healed (`languages`). N writes both at once, an exception to this rule that is safe
    because N-1 ignores `through` and reads `languages` as the families it would compute
@@ -1996,7 +1999,73 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      check this rule: `tests/integration/test_embedding_worker.py` checks that N's scan
      embeds a head older than the grace and leaves a younger one alone.
 
-116. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
+116. **Row links at a row's current value** (`loom.entity_triple_rows`; no migration):
+     N links a triple a revision carries and a triple a follow keeps for its winner to
+     the row that holds it, at the row's current value. N-1 writes neither: a row it
+     revises, or a winner it follows to, holds such a triple only through the link at
+     the value it was revised from or through its text, which is how both builds judge
+     it, so both leave the same triples open. A link to a facet edge follows rule 3:
+     N's reads that decide a close leave out a triple stored only as a facet, and N
+     writes no such link, because N-1 reads one as the link of a stated triple and
+     would close the edge at the row's next revision. Only N+1 links a facet edge to
+     the rows that name it. After a rollback the links N wrote stay, and N-1 reads
+     them as it reads its own. `tests/integration/test_graph_links_at_current_value.py`
+     checks the links N writes and that N closes no facet edge a row is linked to; the
+     mixed-version gate does not check this rule.
+
+117. **A search ordered by date** (`order` on `knowledge.search`; no migration): N
+     answers `order: "recent"` with the documents that hold a word of the query, newest
+     first, one hit per document, unscored, and refuses it with 422 in a mode with a
+     vector leg, with a reranker or `narrow_spans`, or without a word to match. N-1 does
+     not know the field: it ranks by relevance, as it does without it, names `order` in
+     `ignored_args`, and refuses none of the three. A client that orders by date during
+     a rollout reads `ignored_args` on each answer and sends the call again until no
+     answer names the field; a page that names it is in relevance order with scored
+     hits. N's statement reads the `dated_at` column of rule 106, which N's schema holds
+     before N serves. The change adds no column and no stored shape, no gate holds the
+     rollout, and after a rollback N-1 ignores the field again.
+     `tests/unit/test_search_order_recent.py` checks N's side, and the mixed-version
+     gate sends the request to each build: neither refuses it, and a build that answers
+     no unscored hit names `order` in `ignored_args`.
+
+118. **A report about a memory is resolved only by a revision served as accepted**
+     (`knowledge.reports.update` with `action: "resolve"`; no migration): N refuses the
+     resolve while the head of the reported row awaits review or is not served, or while
+     the shared copy promoted from it under the same key holds other text, and each
+     refusal of a resolution carries `reason` in the error's detail
+     ([knowledge reports](knowledge-reports.md#maintainers-actions)). N-1 resolves the
+     report with any head revision newer than the reported one and sends no `reason`.
+     So a resolve an N-1 replica answers can close a report whose correction awaits
+     review or promotion; a maintainer who finds one reopens it. A client reads a 422
+     without `reason` as not a refusal of the resolution and shows its message. Both
+     builds store the same columns with the same meaning, so no gate holds the rollout
+     and a rollback leaves nothing behind. `tests/unit/test_knowledge_reports.py` checks
+     N's side; the mixed-version gate does not check this rule.
+
+119. **Reads of memory at another time** (`known_as_of`, `as_of`, `version` and
+     `stated_dates_only` on `memory.get`, `memory.get_by_id` and `memory.bulk_get`; no
+     migration, and one setting only N reads, `past_time_retained_from`): N answers such a request from `loom.memory_versions`,
+     which both builds fill, and stores nothing, so nothing a replica keeps differs
+     between the builds. N-1 does not know `known_as_of`, `version` or
+     `stated_dates_only`: it serves today's row and names the field in `ignored_args`.
+     It applies `as_of` on `memory.get` and `memory.get_by_id` as a date filter on
+     today's row and ignores it on `memory.bulk_get`. So while N-1 replicas serve, an
+     answer to a request with a time field may be today's: an answer for another time
+     always carries `coverage`, and every SDK raises on one without it
+     (`PastTimeNotAnswered`, retryable), so a caller sends the request again and never
+     reads today's row as the answer for the time asked. N refuses a time field on an op that
+     has none (`PAST_TIME_UNSUPPORTED`), where N-1 serves the call and names the field
+     in `ignored_args`. N's `memory.history` lists a revision, a delete aside, only
+     where N's read of that version serves it or answers with its marker
+     ([what a past-time read never returns](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns)),
+     and omits a text that matches a deletion; N-1 lists what N leaves out, so the two
+     builds can answer one key differently until every replica runs N. After a rollback N-1
+     answers as before; no row needs repair.
+     `tests/integration/test_past_time_get.py::test_two_servers_same_answer` checks
+     that two replicas of N answer alike; `past_time_get_across` in the mixed-version
+     gate checks what each build answers to a request with `known_as_of`.
+
+120. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
      `instance_transfer_orgs`, migration `145_instance_transfers.sql`): N-1's erasure
      saga has no step for a stored bundle, nor for an import's map and plan, which name
      subjects. So while any live replica, in every deployment sharing the database, has
@@ -2026,6 +2095,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   through the other build's version write read back whole across builds;
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
+- a lexical `knowledge.search` with `order: "recent"` over one document is answered with
+  that document as one unscored hit by a build that knows `order` and named in
+  `ignored_args` by one that does not, and neither refuses it (rule 117);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

@@ -243,10 +243,38 @@ class ArgumentRefused:
         return dict(self._detail)
 
 
+# The fields that ask for an answer at another time. An op without one of them would
+# serve today's state and only name the field in `ignored_args`.
+PAST_TIME_FIELDS: tuple[str, ...] = ("known_as_of", "as_of", "as_of_basis")
+
+
+def past_time_refusal(op: Any, args: Any) -> dict[str, Any] | None:
+    """The 422 detail for a call that carries a non-null time field the op's input has no
+    field for, else None. Read and write ops alike: a time the op cannot honour is
+    refused, never dropped."""
+    if not isinstance(args, dict):
+        return None
+    known = known_fields(op.input_model, include_forbidden=True)
+    if known is None:
+        return None
+    named = [k for k in PAST_TIME_FIELDS if args.get(k) is not None and k not in known]
+    if not named:
+        return None
+    return {
+        "code": "PAST_TIME_UNSUPPORTED",
+        "message": (
+            f"{op.name} cannot answer for another time: it has no argument "
+            f"{', '.join(repr(k) for k in named)}. Send the call without "
+            f"{'it' if len(named) == 1 else 'them'} to read today's state."
+        ),
+        "unsupported_args": named,
+    }
+
+
 def named_argument_error(op: Any, args: Any) -> Any:
-    """The 422 a call must answer before validation, or None: a write's
-    misspelled argument."""
-    refused = refusal(op, ignored_block(op, args))
+    """The 422 a call must answer before validation, or None: a time field the op
+    cannot honour, or a write's misspelled argument."""
+    refused = past_time_refusal(op, args) or refusal(op, ignored_block(op, args))
     return ArgumentRefused(refused) if refused is not None else None
 
 

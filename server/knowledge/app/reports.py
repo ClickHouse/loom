@@ -16,7 +16,7 @@ import hashlib
 import json
 import time
 from contextlib import AbstractAsyncContextManager
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import machines
 from server.core import ch, lease_writes, leases
@@ -50,6 +50,9 @@ from server.knowledge.domain import reports as rules
 from server.knowledge.store import reports as reports_store
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import source_class_for
+
+if TYPE_CHECKING:
+    from server.memory.app.handlers import ReadableRow
 
 # The migration that adds loom.knowledge_reports; an older replica's erasure saga has no
 # step for it, so no report is written while one serves in any deployment kind.
@@ -87,7 +90,9 @@ def _stamped(row: dict[str, Any], writer: str) -> dict[str, Any]:
 
 
 def _refusal(e: rules.ReportRefused) -> ValidationError:
-    return ValidationError(str(e))
+    """The 422 of a broken report rule; a refused resolution's code is the detail's
+    `reason`, and a refusal about anything else has no such key."""
+    return ValidationError(str(e), reason=e.reason) if e.reason else ValidationError(str(e))
 
 
 def _cited(evidence: list[str], run_id: str) -> list[str]:
@@ -150,13 +155,15 @@ async def _administers(org: str, namespace: str) -> bool:
 
 class _Target(NamedTuple):
     """A target as the caller reads it: its version or revision and `content_sha256`, a
-    memory target's row identity, and a document's copy (`document_copy`) and doc_id."""
+    memory target's row identity, a document's copy (`document_copy`) and doc_id, and
+    the memory row as `readable_version` found it."""
 
     version: int
     sha256: str
     identity: tuple[str, str, str] | None = None
     copy: str = ""
     doc_id: str = ""
+    row: ReadableRow | None = None
 
 
 async def _target_now(
@@ -191,7 +198,10 @@ async def _target_now(
         if found is None or found.user_id != row["user_id"]:
             return None
         return _Target(
-            found.version, found.content_sha256, (found.agent, found.user_id, found.session_id)
+            found.version,
+            found.content_sha256,
+            (found.agent, found.user_id, found.session_id),
+            row=found,
         )
     from server.knowledge.app.document_reads import document_copy
 
@@ -412,6 +422,30 @@ def _check_read(input: KnowledgeReportsSubmitInput, target: _Target) -> None:
 
 def _busy() -> OverloadedError:
     return OverloadedError("another change to this report is running; retry", retry_after_s=1)
+
+
+async def _resolve_columns(
+    row: dict[str, Any], input: KnowledgeReportsUpdateInput
+) -> dict[str, Any]:
+    """The columns a resolve writes, once the resolution passed its checks. A report about
+    a target names the revision readers are served now, newer than the reported one; a
+    memory's is also served as accepted (`accepted_revision.refusal`). A target the caller
+    cannot read is refused as a deleted one is, before anything is said about its head."""
+    revision = input.resolution_revision.strip()
+    if row["target_kind"]:
+        served = await _target_now(row)
+        rules.check_resolution(
+            revision, int(row["target_version"]), None if served is None else served.version
+        )
+        if served is not None and served.row is not None:
+            from server.memory.app import accepted_revision
+
+            rules.check_accepted(
+                await accepted_revision.refusal(
+                    row["org"], row["namespace"], served.row, row["target_key"]
+                )
+            )
+    return {"resolution_revision": revision}
 
 
 async def handle_knowledge_reports_submit(
@@ -640,22 +674,17 @@ async def handle_knowledge_reports_update(
         if input.action is not None:
             try:
                 next_row["state"] = rules.next_state(row["state"], input.action)
-                if input.action == "resolve" and row["target_kind"]:
-                    served = await _target_now(row)
-                    rules.check_resolution(
-                        input.resolution_revision.strip(),
-                        int(row["target_version"]),
-                        None if served is None else served.version,
-                    )
+                if input.action == "resolve":
+                    next_row.update(await _resolve_columns(row, input))
             except rules.ReportRefused as e:
                 raise _refusal(e) from e
             if input.action == "take":
                 next_row["assignee"] = maintainer
             elif input.action in ("release", "reopen"):
                 next_row["assignee"] = ""
-            reason, resolution = input.reason.strip(), input.resolution_revision.strip()
-            if input.action in ("resolve", "reopen"):  # reopen clears the resolution
-                next_row["resolution_revision"] = resolution
+            reason = input.reason.strip()
+            if input.action == "reopen":  # reopen clears the resolution
+                next_row["resolution_revision"] = ""
             # A reason, and a resolution with no target, are words `reason_by` wrote: an action
             # with words replaces them, one without carries them forward. Erasure clears both.
             if reason or (input.action == "resolve" and not row["target_kind"]):

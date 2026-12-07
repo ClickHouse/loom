@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -10,11 +11,12 @@ import socket
 import ssl
 import stat
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -35,7 +37,7 @@ from starlette.applications import Starlette
 from ._startup import StartupError, Strict, read_file, read_token, tls_roots, unique_pairs
 from ._syntax import https_origin, visible_ascii
 from .credential_store import VaultCredentialStore
-from .direct_backend import ApprovedProfile, DirectBackend
+from .direct_backend import ApprovedProfile, Authorization, DirectBackend
 from .enrollment import ENROLLMENT_CONCURRENT, EnrollmentService
 from .http_service import create_app
 from .mcp_client import (
@@ -53,6 +55,11 @@ _VERIFIER = Path("/etc/loom-source-worker/grant-verifier.pem")
 _VAULT_CA = Path("/etc/loom-source-worker/vault-ca.pem")
 _VAULT_TOKEN = Path("/run/loom-source-worker/credentials/vault-token")
 _ENROLLMENT_KEY = Path("/run/loom-source-worker/credentials/enrollment-key.pem")
+# The key every replica shares for a person's authorization. A profile's client secret
+# is a file beside it.
+_STATE_KEY = Path("/run/loom-source-worker/credentials/state-key")
+_STATE_KEY_MIN_BYTES = 32
+_STATE_KEY_MAX_BYTES = 4096
 _SOCKET = Path("/run/loom-source-worker/socket/worker.sock")
 _CONFIG_BYTES = 2 * 1024 * 1024
 _MAX_ADMITTED_WIRE_BYTES = 16 * 1024 * 1024
@@ -107,6 +114,8 @@ def _parse_settings(raw: bytes) -> _Settings:
                     _known_fields(source[name], model)
             if source.get("read") is not None:
                 _known_fields(source["read"], MCPToolMapping)
+            if "authorization" in profile:
+                _known_fields(profile["authorization"], Authorization)
         settings = _Settings.model_validate_json(json.dumps(document, allow_nan=False))
         if (
             settings.worker_id.int == 0
@@ -114,6 +123,10 @@ def _parse_settings(raw: bytes) -> _Settings:
             or not https_origin(settings.vault.origin)
         ):
             raise ValueError("invalid worker identity or Vault origin")
+        # Loom links a connection the worker wrote through the enrollment route.
+        blocks = any(profile.authorization is not None for profile in settings.profiles)
+        if blocks and not settings.enrollment:
+            raise ValueError("an authorization block needs enrollment")
         digests = set()
         for profile in settings.profiles:
             if (
@@ -171,6 +184,41 @@ def _vault_tls(path: Path) -> ssl.SSLContext:
         raise StartupError("invalid Vault CA file") from None
 
 
+@dataclass(frozen=True, repr=False)
+class AuthorizationSecrets:
+    """What the profiles' authorization blocks need from the credentials directory."""
+
+    state_key: bytes
+    # The first 16 hexadecimal characters of the key's SHA-256.
+    key_id: str
+    # Each named client secret, by its file name.
+    client_secrets: Mapping[str, SecretStr]
+
+
+def _authorization_secrets(settings: _Settings) -> AuthorizationSecrets | None:
+    """The state key and every client secret a profile names, each read once; None, with
+    no file read, when no profile has an authorization block."""
+    blocks = [p.authorization for p in settings.profiles if p.authorization is not None]
+    if not blocks:
+        return None
+    try:
+        state_key = read_file(_STATE_KEY, _STATE_KEY_MAX_BYTES, secret=True)
+    except OSError:
+        raise StartupError("invalid state key file") from None
+    if len(state_key) < _STATE_KEY_MIN_BYTES:
+        raise StartupError("invalid state key file")
+    names = sorted({b.client_secret_file for b in blocks if b.client_secret_file is not None})
+    try:
+        client_secrets = {name: SecretStr(read_token(_STATE_KEY.parent / name)) for name in names}
+    except OSError:
+        raise StartupError("invalid client secret file") from None
+    return AuthorizationSecrets(
+        state_key=state_key,
+        key_id=hashlib.sha256(state_key).hexdigest()[:16],
+        client_secrets=MappingProxyType(client_secrets),
+    )
+
+
 def _application(settings: _Settings) -> Starlette:
     verifier = _read_verifier(_VERIFIER)
     token = partial(_read_vault_token, _VAULT_TOKEN)
@@ -181,6 +229,8 @@ def _application(settings: _Settings) -> Starlette:
     signer = _read_enrollment_key(_ENROLLMENT_KEY) if settings.enrollment else None
     if signer is not None and signer.public_key().public_bytes_raw() == verifier.public_bytes_raw():
         raise StartupError("the enrollment key must not be the grant key")
+    # Before the store: a worker whose block lacks its key or client secret serves nothing.
+    _authorization_secrets(settings)
     store = VaultCredentialStore(
         origin=settings.vault.origin,
         mount=settings.vault.mount,

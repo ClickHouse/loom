@@ -62,6 +62,10 @@ async def collect(
 ) -> LegPools:
     """Preserve ordinary leg widths, cold-statistics behavior and fusion scales."""
     top_k = query.top_k
+    if query.recent:
+        # Ordered by date, not by BM25: the leg reads no corpus statistics.
+        recent = await search.lexical_search(query)
+        return LegPools(query, {"recent": recent}, top_k, lexical_weight)
     if mode == "semantic" or not query.tokens:
         if not query.keys:
             semantic = await search.hybrid_search(query)

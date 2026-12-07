@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -493,6 +493,7 @@ class KnowledgeClient:
         tags_every: bool = False,
         since: datetime | str | None = None,
         until: datetime | str | None = None,
+        order: Literal["relevance", "recent"] = "relevance",
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
@@ -502,7 +503,10 @@ class KnowledgeClient:
         `since_seconds` reads the time Loom wrote a chunk; `since` and `until`
         keep the documents dated inside them, both inclusive (a datetime with a
         zone, or ISO 8601 text with an offset): a document's date is its
-        `source_modified_at`, or its write time when it has none. `**extra` rides
+        `source_modified_at`, or its write time when it has none.
+        `order="recent"` returns the documents that hold a word of the query,
+        newest first by that date, one hit per document; it needs
+        `search_mode="lexical"` and its hits carry no score. `**extra` rides
         the body as-is: any field the server accepts is reachable without an
         SDK release; `loom.ops.KnowledgeSearchInput` names them."""
         payload: dict[str, Any] = self._scope()
@@ -514,6 +518,8 @@ class KnowledgeClient:
         if tags_every:
             payload["tags_every"] = True
         payload.update(_date_range(since, until))
+        if order != "relevance":
+            payload["order"] = order
         payload.update(extra)
         result = await self._agent.transport.post("/v1/knowledge.search", payload)
         return [_hit(r) for r in result.get("results", [])]

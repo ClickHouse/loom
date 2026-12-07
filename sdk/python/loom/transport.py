@@ -38,6 +38,7 @@ from loom.errors import (
     NETWORK_ERROR_CODE,
     BackendUnavailable,
     LoomError,
+    PastTimeNotAnswered,
     RateLimited,
     _set_sdk_class,
     from_response,
@@ -866,7 +867,9 @@ class Transport:
                 why = f"{resp.status_code} {err.code}"
                 slept_s += await self._backoff(op_path, policy, attempt, delay, why, echoed)
                 continue
-            return self._result(op_path, resp, echoed, call.sent, elapsed_ms)
+            result = self._result(op_path, resp, echoed, call.sent, elapsed_ms)
+            _require_coverage(op_path, payload, result.data, echoed)
+            return result
 
     def _result(
         self, op_path: str, resp: httpx.Response, echoed: str, attempt: int, elapsed_ms: float
@@ -1005,6 +1008,28 @@ def _json_object(op_path: str, resp: httpx.Response, request_id: str) -> dict[st
     err.status = resp.status_code
     err.request_id = request_id
     err.detail = {"message": resp.text[:200]}
+    raise err
+
+
+def _require_coverage(
+    op_path: str, payload: Mapping[str, Any], body: Mapping[str, Any], request_id: str
+) -> None:
+    """Raise `PastTimeNotAnswered` when the request asked the op for another time and
+    the answer has no coverage block: a server that did not read the time field served
+    today's state. An op whose answer never carries the block is not checked."""
+    from loom.ops import PAST_TIME_OPS  # generated; imported lazily to keep import time low
+
+    fields, block = PAST_TIME_OPS.get(op_path.rsplit("/", 1)[-1], ((), ""))
+    sent = tuple(f for f in fields if payload.get(f) is not None)
+    if not sent or body.get(block) is not None:
+        return
+    err = PastTimeNotAnswered(
+        f"{op_path} was sent {', '.join(sent)} and its answer carries no {block}: the "
+        "server that answered did not read the time field and served today's state. "
+        "Send the request again; during a rolling upgrade an older build answers this way.",
+        sent,
+    )
+    err.request_id = request_id
     raise err
 
 

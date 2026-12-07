@@ -1119,6 +1119,7 @@
  "otel_retention_census_s": 3600,
  "otel_service_name": "loom",
  "password_link_ttl_seconds": 86400,
+ "past_time_retained_from": false,
  "pg_admission_deadline_ms": 3000,
  "pg_admission_gap_rows": 200,
  "pg_admission_help_rows": 20,

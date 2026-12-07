@@ -613,7 +613,10 @@ that is a bare distance call. `ORDER BY 1 - cosineDistance(…) DESC`, a second 
 `LIMIT n BY`, a window function or a `JOIN` fall back to a full scan silently. Vector
 queries order by a bare distance alias and compute similarity in Python. The chunk leg
 reads candidates with no `FINAL` or `JOIN`, then looks them up by primary key under
-`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape.
+`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape. A
+`knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
+one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document
+version, over the two lower-case text columns, the chunk keys and `dated_at`.
 
 ### Why there is no vector index
 
@@ -955,6 +958,25 @@ errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
 
+The request pool is one of four gates in the client. Each of the other three keeps one
+kind of work from waiting behind requests, and requests from waiting behind it:
+
+| Gate         | Slots per process      | What waits on it                                                                           | When it is full                                 |
+| ------------ | ---------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| Request pool | `LOOM_CH_POOL_MAXSIZE` | every statement not named below, for as long as it runs                                    | 503 `OVERLOADED` after `LOOM_CH_POOL_WAIT_MS`   |
+| Streams      | 4 (`STREAM_SLOTS`)     | a read whose body the client pulls at its own pace (`raw_stream`), until the stream closes | the same 503                                    |
+| Heartbeats   | 1 (`HEARTBEAT_SLOTS`)  | the instance heartbeat's statements (`heartbeat_slot()`)                                   | the same 503                                    |
+| Proofs       | 4 (`PROOF_SLOTS`)      | a coordination session (`coordination_session`), from its entry to its exit                | the session waits, inside its caller's deadline |
+
+The pool, the streams and the heartbeat share one connector with room for the three. A
+coordination session, in which a
+[session-protection proof](document-sources.md#the-session-rule) runs, sends on a
+connection of its own, and a connection a session returns is kept for the next one, up
+to four. Its statements take no request-pool slot, so a proof finishes while the pool is
+full of slow reads, and a slow download holds no slot a proof needs. Requests that wait
+for a proof share one, so four is the most proofs a process runs at any request rate; a
+proof waits for its slot inside the deadlines of the requests that wait for it.
+
 Best-effort work a request adds beside its own reads, such as the code ops' `lead`
 block, runs in a lane of its own (`best_effort()`). Its statements hold at most their
 kind's share of the pool and never wait for a pool slot: a statement past the share, or
@@ -983,7 +1005,8 @@ best-effort work.
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for
 background work a filesystem-cache bypass. They apply only to `SELECT`/`WITH` and never
-change the rows returned.
+change the rows returned. A statement of a coordination session carries none of them: a
+proof a `bench` or `background` caller starts is not queued behind production reads.
 
 **Schema guard.** A server built from a branch can be migrations ahead of the database.
 A statement naming a table a pending migration would
@@ -1152,7 +1175,8 @@ rows. When any replica is older, every Loom session turns the cache off when it 
 - Vector statements order by a bare ascending distance with one sort key and no `JOIN`,
   window or `LIMIT BY`; every vector leg filters `embedding_dim > 0`.
 - Vector tables are written as new versions.
-- Every statement carries a `log_comment`, a class deadline and a pool slot.
+- Every statement carries a `log_comment` and a class deadline, and runs under a slot of
+  one of the client's four gates.
 - `memory_versions` receives every `memory` row, and the column lists match.
 - No table that holds memory content has a schema TTL.
 - Every `loom.*` table is in `_CENSUS`, `STEP_ONLY_TABLES`, `CANONICAL_OWNER_TABLES` or

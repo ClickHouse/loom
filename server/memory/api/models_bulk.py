@@ -5,9 +5,22 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+)
 
-from server.memory.api.models_common import MemorySetPeer, MemoryType, _Identity
+from server.core.past_time import Coverage
+from server.memory.api.models_common import (
+    AS_OF_HELP,
+    KNOWN_AS_OF_HELP,
+    MemorySetPeer,
+    MemoryType,
+    _Identity,
+)
 from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
@@ -493,15 +506,32 @@ class MemoryBulkGetInput(_Identity):
     # in `results` (each keeps `found`, and `resolved_from` when set). Empty = every field.
     # See MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
+    # Record time and world time, as on memory.get: every key is answered from its
+    # version history, each entry with its verdict, under one coverage block.
+    known_as_of: datetime | None = Field(default=None, description=KNOWN_AS_OF_HELP)
+    as_of: datetime | None = Field(default=None, description=AS_OF_HELP)
+    # With a time field: withhold a version whose world start its writer did not state.
+    stated_dates_only: bool = False
 
 
 class MemoryBulkGetOutput(BaseModel):
+    @model_serializer(mode="wrap")
+    def _omit_unset_coverage(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.coverage is None:
+            data.pop("coverage", None)
+        return data
+
     # Named `results` (not `found`) to avoid colliding with the per-row
     # `found: bool` inside MemoryGetOutput. Every value is a hit; `missing` is misses.
+    # With a time field it holds an entry for every key asked, each with its `verdict`.
     results: dict[str, MemoryGetOutput] = Field(default_factory=dict)
     # Asked keys with no live row under this identity. A row past `expires_at` is served
     # until the expiry sweep, as memory.list serves it, except a high one, which lands here.
+    # With a time field: the keys whose entry has `found: false`.
     missing: list[str] = Field(default_factory=list)
+    # What the answers for another time cover; only with a time field.
+    coverage: Coverage | None = None
 
 
 # memory.import_curated — turn a curated doc (e.g. AGENTS.md / CLAUDE.md) into

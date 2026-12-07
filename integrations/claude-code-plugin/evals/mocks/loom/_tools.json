@@ -44,8 +44,13 @@
           "include_recall_breakdown": {
             "type": "boolean"
           },
+          "known_as_of": {
+            "type": "string",
+            "description": "Record time: answer as a read at that instant would have."
+          },
           "as_of": {
-            "type": "string"
+            "type": "string",
+            "description": "World time: answer what held on that date."
           },
           "fields": {
             "items": {
