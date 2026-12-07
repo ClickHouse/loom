@@ -836,7 +836,8 @@ async def test_stream_and_response_background_cleanup_remain_counted(monkeypatch
     assert gate.active == 0
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("_request_clock")
 async def test_websocket_lifetime_and_shutdown_refusal_share_the_same_counter():
     import asyncio
 
