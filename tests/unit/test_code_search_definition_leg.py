@@ -1389,7 +1389,9 @@ def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> 
     text = "A `Quota` is wrong in limit()."
     assert _framed_leg(repo, text, long_report=True)[0] == ["Quota::limit"]
     assert sorted(_framed_leg(repo, text, long_report=False)[0]) == ["DB::Quota", "Quota::Quota"]
-    # a function named as the class keeps its place with no owner or with another one
+
+
+def test_a_long_report_places_a_function_named_as_a_class_under_no_owner_or_another() -> None:
     others = _Defined(
         ("src/Quota.h", "DB::Quota"),
         ("src/make.cpp", "Quota"),
