@@ -3988,6 +3988,84 @@ export interface KnowledgeCitationsCheckOutput {
   note: string;
 }
 
+export interface KnowledgeCorrectionsGetInput {
+  org: string;
+  namespace: string;
+  correction_id: string;
+}
+
+export interface Correction {
+  correction_id: string;
+  version: number;
+  namespace: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  opened_by: string;
+  attempt: number;
+  run_id?: string;
+  state: "open" | "closed" | "cancelled";
+  result?: string;
+  reason?: string;
+  cost_usd?: number;
+  limits: CorrectionLimits;
+  inputs?: CorrectionInput[];
+  /** True when the correction is open and has had no write for longer than its max_idle_s: its host stopped. Open the same inputs again to resume it. */
+  interrupted?: boolean;
+  /** The review calls you may make on this correction now, each named by its op's last word. */
+  actions?: string[];
+  /** For each review call not offered, one reason code. */
+  action_reasons?: Record<string, string>;
+  opened_at: string; // date-time
+  updated_at: string; // date-time
+}
+
+export interface CorrectionLimits {
+  /** Stages the host may record. */
+  max_stages?: number;
+  /** References the host's stages may cite in all. */
+  max_refs?: number;
+  /** The spend in US dollars the host may report. */
+  max_usd?: number;
+  /** Seconds without a write after which an open correction reads as interrupted. */
+  max_idle_s?: number;
+}
+
+export interface CorrectionInput {
+  /** The reference as it was opened; empty when you cannot read the input now. */
+  ref: string;
+  kind: "report" | "memory" | "document" | "gap" | "run" | "reflection";
+  /** The report or memory version, or the document revision, read at the open; 0 for a kind with no revision. */
+  revision?: number;
+  revision_text?: string;
+  /** The content_sha256 read at the open, where the kind has one. */
+  sha256?: string;
+}
+
+export interface KnowledgeCorrectionsGetOutput {
+  found: boolean;
+  correction?: Correction | null;
+}
+
+export interface KnowledgeCorrectionsOpenInput {
+  org: string;
+  namespace: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  /** References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> or reflection:<id>. */
+  inputs: string[];
+  limits?: CorrectionLimits;
+  /** The run that investigates; '-' and the empty string both mean no run. */
+  run_id?: string;
+}
+
+export interface KnowledgeCorrectionsOpenOutput {
+  correction: Correction;
+  /** True when this answer is the correction an earlier open stored. */
+  resumed: boolean;
+}
+
 export interface KnowledgeDatasetApproveInput {
   org: string;
   namespace: string;
@@ -4773,7 +4851,14 @@ export interface KnowledgeReportDetail {
   evidence?: string[];
   related?: string[];
   reason?: string;
+  /** The revision the report was resolved with: the target's, or the one the server read at the reference below. */
   resolution_revision?: string;
+  /** For a resolved report with no target: what holds the knowledge now, memory, shared or document; empty otherwise. */
+  resolution_kind?: "" | "memory" | "shared" | "document";
+  /** That memory's key or that document's source URI. */
+  resolution_key?: string;
+  /** For kind memory: the agent the row is stored under. */
+  resolution_agent?: string;
   target_readable?: boolean;
   /** True when the person behind your token filed this report. */
   filed_by_me?: boolean;
@@ -4867,7 +4952,14 @@ export interface KnowledgeReportsUpdateInput {
   report_id: string;
   action?: "take" | "release" | "request_evidence" | "resolve" | "dismiss" | "reopen" | null;
   reason?: string;
+  /** For a report about a memory or document: the revision that corrected it. Send none with resolution_kind: the server reads that revision. */
   resolution_revision?: string;
+  /** For a report with no target: what holds the knowledge now, memory (a row stored under no user), shared (the namespace's shared copy) or document. */
+  resolution_kind?: "" | "memory" | "shared" | "document";
+  /** With resolution_kind: the memory key, or the document's source URI. */
+  resolution_key?: string;
+  /** With resolution_kind memory: the agent the row is stored under. */
+  resolution_agent?: string;
   /** Report ids to link. */
   related?: string[];
   /** Refuse when the report changed since this version. */
@@ -12925,6 +13017,8 @@ export type OpName =
   | "knowledge.bulk_add"
   | "knowledge.bulk_delete"
   | "knowledge.citations.check"
+  | "knowledge.corrections.get"
+  | "knowledge.corrections.open"
   | "knowledge.dataset_approve"
   | "knowledge.dataset_get"
   | "knowledge.dedup_list"
@@ -13359,6 +13453,8 @@ export interface OpMap {
   "knowledge.bulk_add": { input: KnowledgeBulkAddInput; output: KnowledgeBulkAddOutput };
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
   "knowledge.citations.check": { input: KnowledgeCitationsCheckInput; output: KnowledgeCitationsCheckOutput };
+  "knowledge.corrections.get": { input: KnowledgeCorrectionsGetInput; output: KnowledgeCorrectionsGetOutput };
+  "knowledge.corrections.open": { input: KnowledgeCorrectionsOpenInput; output: KnowledgeCorrectionsOpenOutput };
   "knowledge.dataset_approve": { input: KnowledgeDatasetApproveInput; output: KnowledgeDatasetApproveOutput };
   "knowledge.dataset_get": { input: KnowledgeDatasetGetInput; output: KnowledgeDatasetGetOutput };
   "knowledge.dedup_list": { input: KnowledgeDedupListInput; output: KnowledgeDedupListOutput };
@@ -13793,6 +13889,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.corrections.get", group: "knowledge", method: "correctionsGet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
+  { name: "knowledge.corrections.open", group: "knowledge", method: "correctionsOpen", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.dataset_approve", group: "knowledge", method: "datasetApprove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.dataset_get", group: "knowledge", method: "datasetGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.dedup_list", group: "knowledge", method: "dedupList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
@@ -14091,4 +14189,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 431;
+export const GENERATED_OP_COUNT = 433;

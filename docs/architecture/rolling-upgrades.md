@@ -2084,7 +2084,45 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      checks that it reads as empty and is counted; the mixed-version gate does not check
      this rule.
 
-121. **A list of memory at another time** (`known_as_of`, `stated_dates_only` and
+121. **A report with no target is resolved by a reference** (`resolution_kind`,
+     `resolution_key` and `resolution_agent` on `knowledge.reports.update` and
+     `knowledge.reports.get`; migration `149_knowledge_report_resolution.sql` adds the
+     three columns to `loom.knowledge_reports`): a report's row is replaced whole and
+     each build names the columns it writes, so an N-1 write of a report that holds a
+     reference (a link, a reopen, added evidence) would store it without the three. So
+     while any live replica, in every deployment sharing the database, has a schema
+     version below 149, or no heartbeat has been read, N answers a resolve of a report
+     with no target with 503 and `retry_after_s` 30; a resolve of a report about a target
+     and every other action are not held
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)). N-1 has no field for
+     the three names. Sent a reference with a resolve, it serves the call without them
+     and its own rule refuses the resolve for its missing `resolution_revision` (422);
+     nothing is stored. Sent a reference beside another action, it applies the action
+     and names the three in `ignored_args`; N refuses that call. Until the last N-1
+     replica is gone a report with no target can still be resolved with words through
+     it, which N refuses; that row is served as stored. After a rollback N-1's
+     `knowledge.reports.get` serves a reference's revision without its kind, key and
+     agent, an N-1 write of a report that holds a reference drops the three and keeps
+     the revision's digits, which then read as a worded resolution, and N-1's erasure,
+     whose scrub has no `resolution_kind` condition, clears the revision of a reference
+     when it erases the maintainer who wrote the report's reason.
+     `test_an_older_replica_blocks_a_reference` and
+     `test_a_build_without_the_reference_fields_does_not_refuse_them` in
+     `tests/unit/test_knowledge_reports.py` check the gate and that N-1 answers no
+     `UNKNOWN_ARGUMENT` for the three names; the mixed-version gate does not check this
+     rule.
+
+122. **Corrections** (`loom.corrections`, migration `150_corrections.sql`): N-1 has no
+     op, no reader and no erasure step for the table. So while any live replica, in every
+     deployment sharing the database, has a schema version below 150, or no heartbeat has
+     been read, `knowledge.corrections.open` answers 503, as knowledge reports do under
+     rule 101; N-1 serves no `knowledge.corrections.*` op. Before a rollback, delete the
+     table's rows, then delete again after the first N-1 replica serves, or accept no
+     erasure request until N serves again: an erasure N-1 completes leaves the table
+     ([corrections](corrections.md#rolling-upgrades)). `tests/unit/test_corrections.py`
+     checks the refusal; the mixed-version gate does not.
+
+123. **A list of memory at another time** (`known_as_of`, `stated_dates_only` and
      `cursor` on `memory.list`, and `as_of` there; no migration and no setting): N
      answers such a request from `loom.memory_versions`, which both builds fill, and
      stores nothing: the cursor holds the whole state of a list, so any replica of N

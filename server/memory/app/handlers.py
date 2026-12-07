@@ -448,6 +448,36 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
     )
 
 
+async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRow | None:
+    """The live row `memory.get_by_id` would serve the caller for `memory_id` in
+    `namespace`, or None: a tombstoned or absent row, one outside the request's read
+    scope, or a `high` row past its retention. Nothing of the row is served, so no read
+    receipt and no sensitive-read audit is recorded."""
+    import server.memory.store as memory_repo
+
+    row = await memory_repo.get_by_id(
+        memory_id, org=org, namespace=namespace, fresh=True, scope=request_scope()
+    )
+    if row is None:
+        return None
+    expires_at = row.expires_at
+    if (
+        row.sensitivity == "high"
+        and expires_at
+        and expires_at.replace(tzinfo=None) <= naive_utc_now()
+    ):
+        return None
+    return ReadableRow(
+        int(row.version or 0),
+        served_content_sha256(row.value),
+        row.agent,
+        row.user_id,
+        row.session_id,
+        row.status,
+        row.requires_review,
+    )
+
+
 async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     from server.operations import read_projection
 

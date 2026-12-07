@@ -87,6 +87,7 @@ are on `agent.account` and `agent.deployment`.
 | Review a document you answer for  | `stewardship.list mine:=true`, `knowledge.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))   | `agent.client.stewardship.review(...)`, as a signed-in person                                                                           |
 | Ask for a correction in a review  | `knowledge.reports.submit`, then `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))                  | `agent.client.knowledge.reports_submit(...)`, then `agent.client.stewardship.review(...)`                                               |
 | Work the report queue             | `knowledge.reports.list`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.evidence` ([each call](#work-the-report-queue))    | `agent.client.knowledge.reports_list(...)`, `.reports_get(...)`, `.reports_update(...)`, `.reports_evidence(...)`                       |
+| Corrections                       | `knowledge.corrections.open --data @open.json`, `knowledge.corrections.get correction_id=<id>` ([corrections](../architecture/corrections.md))       | `agent.client.knowledge.corrections_open(...)`, `.corrections_get(...)`                                                                 |
 | Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))                                    | `agent.client.namespace.worklist(...)`                                                                                                  |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                               |
 | Review queue (proposals)          | `loom proposals list`, `show <key>`, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script))                | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                           |
@@ -149,12 +150,16 @@ $ loom call knowledge.reports.update report_id=<id> action=reopen reason="The pa
 $ loom call knowledge.reports.update report_id=<id> related:='["<other id>"]'
 $ loom call knowledge.reports.evidence report_id=<id> evidence:='["run:<run id>"]'
 $ loom call knowledge.reports.update report_id=<id> action=resolve resolution_revision=<revision>
+$ loom call knowledge.reports.update report_id=<id> action=resolve resolution_kind=memory resolution_key=<key> resolution_agent=<agent>
 ```
 
 In order: the open reports, the reports you took, the reports you filed, one report with
 its words, take it, release it, dismiss it, ask its reporter for evidence, reopen it, link
-a related report, add evidence as its reporter, and resolve it with the published revision
-that corrected the target. The states, the actions and who reads what are in
+a related report, add evidence as its reporter, resolve it with the published revision
+that corrected the target, and resolve a report with no target by naming the memory that
+now holds the knowledge (`resolution_kind=shared` with the key alone names the shared
+copy, `resolution_kind=document` with the source URI a document). The states, the
+actions and who reads what are in
 [knowledge reports](../architecture/knowledge-reports.md).
 
 ## What a namespace needs from a person

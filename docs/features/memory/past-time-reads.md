@@ -170,10 +170,10 @@ the scope, time fields and filters it was issued for; any other request with it 
 `VALIDATION_FAILED`. A list with `as_of` and no `known_as_of` reads the record time of
 its first page on every later page.
 
-With `known_as_of` alone a page holds `limit` entries while keys remain. With `as_of`
-the world time is judged after the page's keys are named, so a page may hold fewer
-entries than `limit`, or none, while `next_cursor` continues: follow the cursor until
-the answer has none.
+A page may hold fewer entries than `limit`, or none, while `next_cursor` continues:
+with `as_of` the world time is judged after the page's keys are named, and a key that
+[a read of the past never returns](#what-a-past-time-read-never-returns) is named and
+not listed. Follow the cursor until the answer has none.
 
 The list reads the scope's version history after the cursor to name a page's keys, so
 its cost grows with the versions the scope holds, not with `limit`. A scope with more
