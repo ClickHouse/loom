@@ -510,9 +510,11 @@ async def queue_for_embedding(
     """Queue the memories at `keys` for the embedding worker: one stub
     (`embedding_stub_row`) per key whose live head is embedded, so a 'high' row, a type
     with no vector, an empty value and a deleted key get none. A key that holds a live
-    embedding row of the head's content gets none either: that row is its vector, or the
-    stub already queued. For a writer that stores a memory without its vector, called
-    after its memory insert with the keys it wrote.
+    embedding row of the head's content in the stub's own slot (its scope, under
+    `embedding_model`) gets none either: that row is its vector, or the stub already
+    queued. A row of another model or scope is another row of the sort key: it does not
+    stand in for the served one. For a writer that stores a memory without its vector,
+    called after its memory insert with the keys it wrote.
 
     The insert admits a stub only under the hash of its head's value
     (`refusals.publication`), so it refuses the stub of a head replaced during this call
@@ -535,9 +537,13 @@ async def queue_for_embedding(
             ch,
             [identity_key(h) for h in heads],
             sequential=sequential,
-            columns=(*IDENTITY_COLUMNS, "content_sha256"),
+            columns=(*IDENTITY_COLUMNS, "scope", "embedding_model", "content_sha256"),
         )
-        mirrored = {(identity_key(e), hash_text(e.get("content_sha256"))) for e in held}
+        mirrored = {
+            (identity_key(e), hash_text(e.get("content_sha256")))
+            for e in held
+            if e.get("scope") == _STUB_SCOPE and e.get("embedding_model") == embedding_model
+        }
         stubs = [
             embedding_stub_row(h, embedding_model=embedding_model)
             for h in heads
@@ -556,8 +562,12 @@ async def queue_for_embedding(
     return queued
 
 
+# The scope `embedding_stub_row` writes: the row builder's default.
+_STUB_SCOPE = "private"
+
+
 def _mirrored(head: Mapping[str, Any], mirrored: set[tuple[IdentityKey, str]]) -> bool:
-    """A live embedding row of the head's key carries the head's content hash. A head
+    """A live embedding row in the stub's slot carries the head's content hash. A head
     stored without a hash is never taken as mirrored (two defaults prove no shared text):
     its stub is built, and the insert refuses it."""
     sha = hash_text(head.get("content_sha256"))

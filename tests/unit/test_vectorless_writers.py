@@ -174,6 +174,19 @@ def test_a_stub_is_the_memory_row_at_its_version_with_no_vector() -> None:
         assert stub[column] == mirror[column]
 
 
+def _vector(
+    key: str, sha: str, version: int, *, model: str = "fake-ngram-1024", scope: str = "private"
+) -> dict[str, Any]:
+    """A live embedding row as the keyed read answers it. The hash column is a
+    FixedString: the driver answers it as bytes."""
+    return {
+        **_mirror(key, sha, version),
+        "scope": scope,
+        "embedding_model": model,
+        "content_sha256": sha.encode().ljust(64, b"\x00"),
+    }
+
+
 class _Store:
     """The two reads and the insert `queue_for_embedding` makes, over rows in memory."""
 
@@ -222,11 +235,7 @@ async def test_a_key_with_no_embedding_row_is_queued_and_one_that_mirrors_its_te
         _mirror("same", "b" * 64, 300),
         _mirror("changed", "c" * 64, 300),
     ]
-    # The embeddings column is a FixedString: the driver answers its hash as bytes.
-    stored.vectors = [
-        {**_mirror("same", "b" * 64, 101), "content_sha256": b"b" * 64},
-        {**_mirror("changed", "d" * 64, 101), "content_sha256": b"d" * 64},
-    ]
+    stored.vectors = [_vector("same", "b" * 64, 101), _vector("changed", "d" * 64, 101)]
 
     queued = await _queue(["new", "same", "changed", "absent"])
 
@@ -236,13 +245,39 @@ async def test_a_key_with_no_embedding_row_is_queued_and_one_that_mirrors_its_te
 
 
 @pytest.mark.asyncio
+async def test_a_row_of_another_model_or_scope_does_not_stand_in_for_the_served_vector(
+    stored: _Store,
+) -> None:
+    """The stub is one row of the sort key (scope, model). A live row that holds the
+    head's text under another model, or as a shared copy, leaves the served slot without
+    it: the key is queued. With the served row holding the text as well, it is not."""
+    stored.heads = [
+        _mirror("other-model", "a" * 64, 300),
+        _mirror("shared-copy", "b" * 64, 300),
+        _mirror("served-too", "c" * 64, 300),
+    ]
+    stored.vectors = [
+        _vector("other-model", "a" * 64, 101, model="fake-ngram-256"),
+        _vector("other-model", "e" * 64, 100),
+        _vector("shared-copy", "b" * 64, 101, scope="shared"),
+        _vector("served-too", "c" * 64, 101, model="fake-ngram-256"),
+        _vector("served-too", "c" * 64, 102),
+    ]
+
+    queued = await _queue(["other-model", "shared-copy", "served-too"])
+
+    assert sorted(q["memory_key"] for q in queued) == ["other-model", "shared-copy"]
+    assert {(q["scope"], q["embedding_model"]) for q in queued} == {("private", "fake-ngram-1024")}
+
+
+@pytest.mark.asyncio
 async def test_a_head_stored_without_a_content_hash_is_not_taken_as_mirrored(
     stored: _Store,
 ) -> None:
     """Two rows that both hold the default hash do not prove they hold the same text: the
     head's stub is handed to the insert, which decides."""
     stored.heads = [_mirror("old", "0", 300)]
-    stored.vectors = [{**_mirror("old", "0", 101), "content_sha256": b"0".ljust(64, b"\x00")}]
+    stored.vectors = [_vector("old", "0", 101)]
 
     assert [q["memory_key"] for q in await _queue(["old"])] == ["old"]
     assert [s["memory_key"] for s in stored.inserted] == ["old"]
