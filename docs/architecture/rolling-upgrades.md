@@ -1952,7 +1952,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `source_worker/tests/test_sync_engine.py` runs the worker against a server that
      ignores the field.
 
-114. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
+114. **A date range and an every-tag switch on document reads** (`since` and `until` on
+     `knowledge.search` and `knowledge.list`, `tags_every` on `knowledge.search`; no
+     migration): N keeps the documents dated inside the range and, with the switch, the
+     chunks carrying every tag. N-1 does not know the fields: it answers as it does
+     without them and names each in `ignored_args`, so a page from an N-1 replica is
+     not filtered, and N-1 does not refuse `until` earlier than `since`. A client that
+     filters during a rollout reads `ignored_args` on each answer and sends the call
+     again, or filters the page itself by `source_modified_at`, until no answer names
+     the fields. N's terms read the `dated_at` columns of rule 106, which N's schema
+     holds before N serves. The change adds no column and no gate holds the rollout;
+     after a rollback N-1 ignores the fields again.
+     `tests/unit/test_knowledge_search_filters.py` and
+     `tests/unit/test_knowledge_list_filters.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+115. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
      `instance_transfer_orgs`, migration `145_instance_transfers.sql`): N-1's erasure
      saga has no step for a stored bundle, nor for an import's map and plan, which name
      subjects. So while any live replica, in every deployment sharing the database, has

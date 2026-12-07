@@ -29,6 +29,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain.chunking import embedding_text
+from server.knowledge.domain.date_range import date_range
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import guidance_for_row
@@ -254,6 +255,7 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     from server.auth.context import current_auth
     from server.auth.gateway import is_end_user
 
+    date_range(input.since, input.until)  # refuses `until` earlier than `since`
     input = input.model_copy(deep=True)
     if is_end_user(current_auth()) and "namespace_scope" not in input.model_fields_set:
         # An end user's search reads what it names (`namespaces`), not every
@@ -345,9 +347,12 @@ async def _attempt(
 
 
 # The fields that narrow a knowledge.search to part of the namespace's documents.
+# `tags_every` is not one: it narrows only a search that names `tags`.
 _HARD_FILTERS = (
     "tags",
     "since_seconds",
+    "since",
+    "until",
     "namespaces",
     "uri_prefix",
     "session_ids",
@@ -508,6 +513,7 @@ def _namespaces_search(
     # so the page still fills. `pool` is a reranker's head when one applies (0 when
     # none does): the legs fetch at least that many, not that many times three.
     page_k = max(input.top_k * 3 if input.collapse_sections else input.top_k, pool)
+    dated = date_range(input.since, input.until)
 
     async def _ranked(namespaces: list[str], top_k: int) -> LegPools:
         base = HybridSearchQuery(
@@ -517,7 +523,9 @@ def _namespaces_search(
             query_vec=query_vec,
             top_k=top_k,
             tags=list(input.tags or []),
+            tags_every=input.tags_every,
             since_seconds=input.since_seconds,
+            dated=dated,
             uri_prefixes=list(input.uri_prefix or []),
             session_ids=list(input.session_ids),
             source_classes=list(input.source_classes),

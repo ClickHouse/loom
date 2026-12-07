@@ -5967,6 +5967,8 @@ type KnowledgeListInput struct {
 	Namespaces        *[]string          `json:"namespaces,omitempty"`
 	Tags              *[]string          `json:"tags,omitempty"`
 	TagsEvery         *bool              `json:"tags_every,omitempty"`
+	Since             Optional[string]   `json:"since,omitempty"`
+	Until             Optional[string]   `json:"until,omitempty"`
 	URIPrefix         *[]string          `json:"uri_prefix,omitempty"`
 	IncludeSuperseded *bool              `json:"include_superseded,omitempty"`
 	Limit             *int64             `json:"limit,omitempty"`
@@ -6277,24 +6279,27 @@ type KnowledgeRestoreOutput struct {
 
 // KnowledgeSearchInput is the request to knowledge.search.
 type KnowledgeSearchInput struct {
-	Org              string          `json:"org"`
-	Namespace        string          `json:"namespace"`
-	Query            string          `json:"query"`
-	Tags             *[]string       `json:"tags,omitempty"`
-	SinceSeconds     Optional[int64] `json:"since_seconds,omitempty"`
-	TopK             *int64          `json:"top_k,omitempty"`
-	NamespaceScope   *string         `json:"namespace_scope,omitempty"`
-	Namespaces       *[]string       `json:"namespaces,omitempty"`
-	SearchMode       *string         `json:"search_mode,omitempty"`
-	LexicalWeight    *float64        `json:"lexical_weight,omitempty"`
-	NarrowSpans      *bool           `json:"narrow_spans,omitempty"`
-	CollapseSections *bool           `json:"collapse_sections,omitempty"`
-	URIPrefix        *[]string       `json:"uri_prefix,omitempty"`
-	SessionIds       *[]string       `json:"session_ids,omitempty"`
-	SourceClasses    *[]string       `json:"source_classes,omitempty"`
-	Formats          *[]string       `json:"formats,omitempty"`
-	BlockTypes       *[]string       `json:"block_types,omitempty"`
-	Rerank           *string         `json:"rerank,omitempty"`
+	Org              string           `json:"org"`
+	Namespace        string           `json:"namespace"`
+	Query            string           `json:"query"`
+	Tags             *[]string        `json:"tags,omitempty"`
+	TagsEvery        *bool            `json:"tags_every,omitempty"`
+	SinceSeconds     Optional[int64]  `json:"since_seconds,omitempty"`
+	Since            Optional[string] `json:"since,omitempty"`
+	Until            Optional[string] `json:"until,omitempty"`
+	TopK             *int64           `json:"top_k,omitempty"`
+	NamespaceScope   *string          `json:"namespace_scope,omitempty"`
+	Namespaces       *[]string        `json:"namespaces,omitempty"`
+	SearchMode       *string          `json:"search_mode,omitempty"`
+	LexicalWeight    *float64         `json:"lexical_weight,omitempty"`
+	NarrowSpans      *bool            `json:"narrow_spans,omitempty"`
+	CollapseSections *bool            `json:"collapse_sections,omitempty"`
+	URIPrefix        *[]string        `json:"uri_prefix,omitempty"`
+	SessionIds       *[]string        `json:"session_ids,omitempty"`
+	SourceClasses    *[]string        `json:"source_classes,omitempty"`
+	Formats          *[]string        `json:"formats,omitempty"`
+	BlockTypes       *[]string        `json:"block_types,omitempty"`
+	Rerank           *string          `json:"rerank,omitempty"`
 }
 
 // KnowledgeSearchOutput is the response from knowledge.search.
