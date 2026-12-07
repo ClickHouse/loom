@@ -554,6 +554,25 @@ end
     assert reference_sites(parse_ruby("a.rb", src)) == [(7, "total", "bare")]
 
 
+def test_a_singleton_class_body_is_a_scope_of_its_own() -> None:
+    # `class << x` reads x where the class stands, and its body sees no outer local
+    src = b"""def run
+  helper = 1
+  class << self
+    helper
+    made = 2
+  end
+  made
+  class << helper
+  end
+end
+"""
+    assert reference_sites(parse_ruby("a.rb", src)) == [
+        (4, "helper", "bare"),
+        (7, "made", "bare"),
+    ]
+
+
 def test_a_rescue_variable_is_a_local_from_its_clause_on() -> None:
     src = b"""def run
   recover

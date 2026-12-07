@@ -579,7 +579,11 @@ class _Sites:
                 owner = self._singleton_owner(node.child_by_field_name("object"), owner)
             return node.id, owner
         elif t == "singleton_class":
-            return scope, self._singleton_owner(node.child_by_field_name("value"), owner)
+            # its body is a scope of its own, like a class; the object is read outside it
+            value = node.child_by_field_name("value")
+            if value is not None:
+                self.outer[value.id] = scope
+            return node.id, self._singleton_owner(value, owner)
         return scope, owner
 
     def _singleton_owner(self, target: Any, owner: str) -> str:
