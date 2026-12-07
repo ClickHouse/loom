@@ -2715,6 +2715,7 @@ async def test_a_failed_read_of_the_lines_since_the_merge_keeps_the_brief_unstor
     assert "symbols:git_diff_since:GitError" in verdict[1]
 
 
+# "both": both commits hold it, and its change is cut at the hunk cap
 @pytest.mark.parametrize("held_at", ["merge", "head", "both"])
 @pytest.mark.asyncio
 async def test_a_drifted_file_is_placed_only_when_both_commits_hold_it_and_its_change_fits(
