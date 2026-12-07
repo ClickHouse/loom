@@ -7310,6 +7310,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.restore": {"undo": 130, "webhook": 130},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},
+    # "mailed": a new request emailed to the namespace's admins, the mail server's round trip.
+    "namespace.join": {"mailed": 3000},
     "session.brief_save": {
         "model": 90000,
     },

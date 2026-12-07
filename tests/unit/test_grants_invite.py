@@ -46,6 +46,7 @@ from server.identity.app import invites as mod
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
 from server.identity.store import invites as invites_repo
+from server.observability.budget_shape import current_budget_shape
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.schema_ddl import column_names
@@ -1342,6 +1343,30 @@ async def test_a_join_request_emails_each_admin_with_an_account_email(
         ("o", "pat", "ann@example.com"),
         ("o", "pat", "bea@example.com"),
     ]
+    # The join waited on the mail server, so it is held to that budget.
+    assert current_budget_shape() == "mailed"
+
+
+@pytest.mark.asyncio
+async def test_the_mail_limits_are_asked_one_address_at_a_time(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each limit counts one address's attempt before the next is asked, so admins of one
+    request do not race each other past a sender's limit."""
+    asking: list[str] = []
+    most = 0
+
+    async def may_mail(org: str, maker: str, to: str) -> bool:
+        nonlocal most
+        asking.append(to)
+        most = max(most, len(asking))
+        await asyncio.sleep(0)
+        asking.remove(to)
+        return True
+
+    monkeypatch.setattr(mod, "_may_mail", may_mail)
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann", "bea", "cy"])
+    assert most == 1 and len(admins) == 3
 
 
 @pytest.mark.asyncio
@@ -1362,6 +1387,7 @@ async def test_a_join_request_emails_no_admin_past_a_limit_or_with_no_mail(
     world.may_mail = False
     await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann"])
     assert admins == [] and world.mail_asked == [("o", "pat", "ann@example.com")]
+    assert current_budget_shape() == ""  # no mail server waited on
     # A server that sends no mail reads no admin's email, nor counts a limit.
     world.can_send, world.login_reads, world.mail_asked = False, [], []
     await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann"])
@@ -1381,18 +1407,26 @@ async def test_a_join_request_with_no_token_emails_no_admin(
 
 @pytest.mark.asyncio
 async def test_an_admin_whose_email_fails_leaves_the_others_told(
-    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    told = mod.invite_mail.send_request
+    """The mail server refuses one admin's email: reported not sent, the others go out."""
+    sent: list[str] = []
 
-    async def request(to: str, **kw: Any) -> bool:
-        if to.startswith("ann@"):
+    def send(msg: Any) -> None:
+        if msg["To"].startswith("ann@"):
             raise OSError("relay closed")
-        return await told(to, **kw)
+        sent.append(msg["To"])
 
-    monkeypatch.setattr(mod.invite_mail, "send_request", request)
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        return [f"{s}@example.com" for s in subjects]
+
+    monkeypatch.setattr(invite_mail, "_send", send)
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
+    signed_in("pat")
     await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann", "bea"])
-    assert [m["to"] for m in admins] == ["bea@example.com"]
+    assert sent == ["bea@example.com"]
 
 
 @pytest.mark.asyncio

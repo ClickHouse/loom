@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 
 
 def link_base() -> str:
-    """The configured URL an invitation link starts with; "" when the setting names none."""
+    """The configured URL every emailed link starts with; "" when the setting names none."""
     return settings.public_base_url.strip().rstrip("/")
 
 
@@ -151,12 +151,12 @@ async def _deliver(build: Callable[[], EmailMessage]) -> bool:
     try:
         # Inside: the email library refuses a header with a line break in it.
         msg = build()
-        # The whole exchange, not each step: the invite answers only after it. A send past
-        # it may still arrive, beside the link the inviter is shown.
+        # The whole exchange, not each step: the op answers only after it. A send past it
+        # may still arrive.
         sent = asyncio.get_running_loop().run_in_executor(_EXECUTOR, _send, msg)
         await asyncio.wait_for(sent, settings.smtp_timeout_seconds)
-    except Exception as e:  # noqa: BLE001 — a failed email leaves the link to copy
+    except Exception as e:  # noqa: BLE001 — a failed email must not fail the op that sends it
         # Not the address: the audit row leaves it out, and no erasure reaches the log.
-        log.warning("invite mail: not sent: %s", type(e).__name__)
+        log.warning("mail: not sent: %s", type(e).__name__)
         return False
     return True

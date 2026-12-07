@@ -127,6 +127,7 @@ async def test_an_account_email_is_read_for_each_owner_that_has_one(tmp_path: Pa
         " ('acme', 'ann', 'Ann', 'ann@corp.example', 'h', 1, now(), now()),"
         " ('acme', 'ann-notes', 'Ann', '', '', 1, now(), now()),"
         " ('acme', 'bea', 'bea', 'bea@idp.example', '', 1, now(), now()),"
+        " ('acme', 'bea-2', 'bea-2', 'bea@idp.example', '', 1, now(), now()),"
         " ('acme', 'old', 'old', 'old@corp.example', 'h', 0, now(), now()),"
         " ('acme', 'scout', 'scout', '', 'claim', 1, now(), now()),"
         " ('acme', 'u-dee', 'u-dee', 'dee@idp.example', '', 1, now(), now()),"
@@ -137,8 +138,9 @@ async def test_an_account_email_is_read_for_each_owner_that_has_one(tmp_path: Pa
         " VALUES ('fay@corp.example', 'acme', 'fay', 1, 'op', now(), 1)",
     )
     emails = namespaces_repo.login_emails
-    # One per account, in any case of the handle; a password account's or an SSO account's.
-    assert await emails("acme", ["ann", "BEA", "old", "scout", "cid"], ch=ch) == [  # type: ignore[arg-type]
+    # One per account, in any case of the handle; a password account's or an SSO account's;
+    # and one for two accounts that share a mailbox.
+    assert await emails("acme", ["ann", "BEA", "bea-2", "old", "scout", "cid"], ch=ch) == [  # type: ignore[arg-type]
         "ann@corp.example",
         "bea@idp.example",
     ]
@@ -146,10 +148,11 @@ async def test_an_account_email_is_read_for_each_owner_that_has_one(tmp_path: Pa
     # A grant written under an address before its person signed in names the account whose
     # email is verified (an SSO account's, a linked password account's), and one account
     # named twice is told once; a password account's own unverified address names nobody.
+    # One email per mailbox, ordered by address.
     named = ["Dee@idp.example", "fay@corp.example", "fay", "eve@corp.example"]
     assert await emails("acme", named, ch=ch) == [  # type: ignore[arg-type]
-        "fay@corp.example",
         "dee@idp.example",
+        "fay@corp.example",
     ]
 
 

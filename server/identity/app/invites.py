@@ -78,6 +78,7 @@ from server.identity.domain.join_policy import CODE_KIND, code_role_ceiling_viol
 from server.identity.store import grants as grants_repo
 from server.identity.store import invites as invites_repo
 from server.identity.store import namespaces as namespaces_repo
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import GRANT_ROLES, GrantRoleStr, Role, grant_rank
 from server.settings import settings
 
@@ -113,10 +114,10 @@ def _maker() -> str:
 
 
 def _inviter(maker: str) -> str:
-    """The maker as the email names them: a person's handle, else "" for a service
-    account acting as itself or an end user's `user:<id>`, who name nobody the reader
-    knows. A delegated token's creator, or the subject an on-behalf request acts for, is
-    a person."""
+    """The maker of an invitation, notice or join request as its email names them: a
+    person's handle, else "" for a service account acting as itself or an end user's
+    `user:<id>`, who name nobody the reader knows. A delegated token's creator, or the
+    subject an on-behalf request acts for, is a person."""
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -236,28 +237,25 @@ async def tell_admins(
     if not admins or not maker or not invite_mail.can_send():
         return
     url = invite_mail.link_base() + _opens(namespace, kind)
-
-    async def tell(to: str) -> None:
-        try:
-            if await _may_mail(org, maker, to):
-                await invite_mail.send_request(
-                    to,
-                    requester=_inviter(requester),
-                    namespace=namespace,
-                    role=role_word(kind, role),
-                    url=url,
-                )
-        except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
-            log.warning("join request mail: not sent: %s", type(e).__name__)
-
+    name, word = _inviter(requester), role_word(kind, role)
     try:
         emails = await namespaces_repo.login_emails(org, admins)
+        # One address at a time: each limit counts the last address's attempt first.
+        admitted = [to for to in emails if await _may_mail(org, maker, to)]
     except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
         log.warning("join request mail: not sent: %s", type(e).__name__)
         return
+    if not admitted:
+        return
+    note_budget_shape("mailed")
     # Side by side, up to the mail executor's four threads at a time: the join waits for
-    # the slowest send, not for each in turn.
-    await asyncio.gather(*(tell(to) for to in emails))
+    # the slowest send, not for each in turn. A failed send is logged in `_deliver`.
+    await asyncio.gather(
+        *(
+            invite_mail.send_request(to, requester=name, namespace=namespace, role=word, url=url)
+            for to in admitted
+        )
+    )
 
 
 def _opens(namespace: str, kind: str | None) -> str:
@@ -369,7 +367,7 @@ async def _may_mail(org: str, maker: str, email: str) -> bool:
     mail: neither the org, the sender (keyed by subject, not by the name the mail shows)
     nor the mailbox is past its limit."""
     mailbox = _mailbox(email)
-    # A mailbox or org at its limit is refused before the inviter's attempt is counted,
+    # A mailbox or org at its limit is refused before the sender's attempt is counted,
     # and each limit before the next one's is.
     if await _mail_by_address.blocked(mailbox) or await _mail_by_org.blocked(org):
         return False
