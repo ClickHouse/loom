@@ -1286,40 +1286,6 @@ async def assigned_held(
     return [str(r["source_uri"]) for r in rows]
 
 
-async def uploaded_copies(
-    org: str, addresses: list[tuple[str, str]], *, ch: _CHClient | None = None
-) -> list[dict[str, str]]:
-    """The live documents the sync wrote at these `(namespace, source_uri)` addresses,
-    each with its title and metadata, in one keyed read for a page of search hits. No
-    document text is read, and a document a member wrote at one of the addresses is
-    left out: only the sync's own row says where a copy came from."""
-    wanted = sorted(set(addresses))
-    if not wanted:
-        return []
-    rows = await (ch or _default_client()).query_all(
-        "SELECT namespace, source_uri, title, metadata FROM loom.documents FINAL "
-        "WHERE org = {org:String} "
-        "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
-        "AND actor = {actor:String} AND superseded_at IS NULL "
-        "LIMIT {limit:UInt32}",
-        params={
-            "org": org,
-            "addresses": wanted,
-            "actor": SYNC_WORKER_ACTOR,
-            "limit": len(wanted),
-        },
-    )
-    return [
-        {
-            "namespace": str(r["namespace"]),
-            "source_uri": str(r["source_uri"]),
-            "title": str(r.get("title") or ""),
-            "metadata": str(r.get("metadata") or ""),
-        }
-        for r in rows
-    ]
-
-
 async def count_assigned_copies(
     org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
 ) -> int:
@@ -1376,7 +1342,6 @@ __all__ = [
     "source_revisions",
     "sources_in",
     "trust_made",
-    "uploaded_copies",
     "worker_history_exists",
     "worker_history_owners",
     "write_state",

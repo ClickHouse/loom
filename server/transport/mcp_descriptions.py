@@ -2424,7 +2424,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
 def coding_search_description(core_text: str) -> str:
     """The coding tier's `loom_search` text, derived from the core text: the
     two store parentheticals the coding client never writes to go; every
-    call / one-call / paging / do-not-call sentence stays."""
+    call / one-call / citing / paging / do-not-call sentence stays."""
     return core_text.replace(
         "profile (always-loaded persona sections), knowledge (uploaded documents)",
         "profile, knowledge",
