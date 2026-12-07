@@ -306,6 +306,7 @@ def record(monkeypatch):
     monkeypatch.setattr(app.store, "document_sources", document_sources)
     monkeypatch.setattr(app.store, "put_documents", put_documents)
     monkeypatch.setattr(app.store, "document_count", document_count)
+    monkeypatch.setattr(app.store, "private_documents", AsyncMock(return_value=set()))
     return state
 
 
@@ -526,6 +527,24 @@ async def test_a_private_mark_reads_the_public_keys_and_writes_only_those_docume
     none = RecordingCH().on("SELECT number FROM feed_documents FINAL", [])
     await store.mark_documents_private(none, "team", "widgets/repo", NOW)
     assert len(none.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_read_of_the_private_documents_names_their_keys_and_no_body():
+    ch = RecordingCH().on("SELECT number FROM feed_documents FINAL", [{"number": 4}])
+    assert await store.private_documents(ch, "team", "widgets/repo", [4, 9]) == {4}
+    (read,) = ch.statements("SELECT number FROM feed_documents FINAL")
+    # Under FINAL the filter that narrows the read names the sort key alone.
+    assert (
+        "PREWHERE org = {org:String} AND repository = {repo:String} "
+        "AND number IN {numbers:Array(UInt64)} WHERE is_private = 1"
+    ) in read.sql
+    assert "body" not in read.sql and "*" not in read.sql
+    assert read.params == dict(org="team", repo="widgets/repo", numbers=[4, 9], limit=2)
+    # A batch that holds no issue reads nothing.
+    none = RecordingCH()
+    assert await store.private_documents(none, "team", "widgets/repo", []) == set()
+    assert none.calls == []
 
 
 # --- the statements, run on clickhouse-local ---------------------------------------------

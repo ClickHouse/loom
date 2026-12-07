@@ -274,8 +274,10 @@ the public documents, a read that names no body, and then writes those keys agai
 in one statement that reads the bodies of the granules holding them. With no public
 document left, which is every turn of a Linear team, the key read is the whole cost
 and nothing is written. After a repository becomes public, the replay of its streams
-composes each issue again; a document stays private until its issue row and its
-comments carry the public observation.
+composes each issue again. A document stays private until a publication composes it
+from an issue row and comments that all carry a public observation: only a
+publication, which writes under its turn's observation the issues its scan returned,
+makes a document public.
 
 The definer view `documents` serves `item_id`, `repository`, `title`, `body`, `link`,
 `tags` (the labels and `state:<state>`), `created_at`, `updated_at`, `changed_at` (the
@@ -291,10 +293,24 @@ key of the repository's `cursors`, beside the stream cursors, and leaves the row
 the last batch. A cut rebuild resumes after that number and repeats at most the batch
 whose cursor was not written; a repeated document replaces itself. A rebuild makes no
 request: it takes the repository's stored privacy and the time of its last
-observation. A private-to-public reset clears the stream cursors and keeps the rebuild
-cursor, so a rebuild that waits or was cut still finishes, including for an issue the
-replay does not return. A document it composes stays private until the issue's row
-and its stored comments carry the public observation.
+observation.
+
+A rebuild observes nothing, so it publishes nothing. Each batch reads which of its
+issues have a document stored private and writes those documents private again,
+whatever the issue rows and the comments carry. The read filters on the sort key in
+`PREWHERE` for the batch's numbers and names no body. An issue row keeps the
+classification of the turn that wrote it, so a row stored while the repository was
+public still says public after the repository was private; the mark of the private
+turn is on the document, and a rebuild keeps it. An issue that has no document yet
+takes the classification of its stored rows and of the repository.
+
+A private-to-public reset clears the stream cursors and keeps the rebuild cursor, so a
+rebuild that waits or was cut still finishes, including for an issue the replay does
+not return, and in the turn that first observes the repository public. The rebuild
+runs before the replay has returned most issues. Their documents take the text the
+current lists leave and stay private until the replay returns the issue and its
+publication composes the document again. The document of an issue the replay never
+returns stays private.
 
 A `sync` whose repository row holds a rebuild cursor after its streams goes on with
 that rebuild, batch by batch under the same lease. It starts no batch once the turn's
@@ -412,8 +428,8 @@ registered trackers are unchanged until an operator initializes and schedules a 
 - [Record store](../../server/tracker/store/github_feed.py): `statements` defines the
   contract views and `document_view` the `documents` view; `repository`,
   `put_repository` and `put_items` read publication state consistently;
-  `document_sources`, `put_documents` and `mark_documents_private` read and write the
-  issue documents; `filters`, `put_filters` and `hidden_counts` read and write the
+  `document_sources`, `put_documents`, `mark_documents_private` and
+  `private_documents` read and write the issue documents; `filters`, `put_filters` and `hidden_counts` read and write the
   ignore lists.
 - [API client](../../server/clients/github_feed.py): `pages` bounds upstream scans and
   `installation_token` mints a repository's token and refuses one that can write;
@@ -448,7 +464,8 @@ registered trackers are unchanged until an operator initializes and schedules a 
 - An issue is one document at one address, composed only from stored rows. Its privacy
   is the most restrictive of the repository, the issue and its comments, and a private
   observation gives every document of the repository still stored public a later
-  version.
+  version. A rebuild writes a document stored private as private: only a publication
+  under a public observation makes a document public.
 - The ignore lists reach the documents only: the issue rows, the comment rows and the
   tracker views keep everything. A list change and every composition share the writer
   lease, and the change sets every rebuild cursor before it writes the lists, so no

@@ -488,6 +488,23 @@ async def mark_documents_private(ch: _CHClient, org: str, repo: str, observed: d
         after = numbers[-1]
 
 
+async def private_documents(ch: _CHClient, org: str, repo: str, numbers: Sequence[int]) -> set[int]:
+    """The numbers among `numbers` whose stored document is private. The read names no
+    body."""
+    if not numbers:
+        return set()
+    # PREWHERE names sort key columns only, which every version of a row shares, so it
+    # is exact before the merge; `is_private` is read from the merged row.
+    rows = await ch.query_all(
+        "SELECT number FROM feed_documents FINAL "
+        "PREWHERE org = {org:String} AND repository = {repo:String} "
+        "AND number IN {numbers:Array(UInt64)} WHERE is_private = 1 "
+        "LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+        {"org": org, "repo": repo, "numbers": list(numbers), "limit": len(numbers)},
+    )
+    return {int(row["number"]) for row in rows}
+
+
 async def document_count(ch: _CHClient, org: str, repo: str) -> int:
     """How many documents of the repository are not deleted."""
     row = await ch.query_one(

@@ -387,9 +387,12 @@ async def _compose(
     private: bool,
     observed: datetime,
     ignored: domain.Filters,
+    keep_private: bool = False,
 ) -> None:
     """Write the documents of the issues among `numbers` again from the stored rows, under
-    the record writer's lease. A number that names a pull request writes nothing."""
+    the record writer's lease. A number that names a pull request writes nothing. With
+    `keep_private`, the caller observed none of these issues: a document stored private
+    is written private again, whatever its stored rows carry."""
     numbers = sorted(set(numbers))
     for start in range(0, len(numbers), DOCUMENT_BATCH):
         issues, comments = await store.document_sources(
@@ -398,11 +401,18 @@ async def _compose(
         by_issue: dict[int, list[dict[str, Any]]] = {}
         for comment in comments:
             by_issue.setdefault(comment["item_number"], []).append(comment)
+        held = (
+            await store.private_documents(
+                ch, row["org"], row["repository"], [int(issue["number"]) for issue in issues]
+            )
+            if keep_private
+            else set()
+        )
         rows = [
             domain.document_row(
                 issue,
                 by_issue.get(issue["number"], []),
-                private=private,
+                private=private or int(issue["number"]) in held,
                 observed=observed,
                 ignored=ignored,
             )
@@ -626,8 +636,9 @@ async def _rebuild(
     because it writes the row it reads under the lease. Each batch reads the cursor and
     the ignore lists under its lease, and a list change sets the cursor to the first
     issue under that lease, so the run goes back over every row it composed before the
-    change. With `resume_until`, a time of the monotonic clock, only a rebuild that has a
-    cursor goes on, and no batch starts at or after that time."""
+    change. A batch observes nothing, so it publishes nothing: a document stored private
+    stays private. With `resume_until`, a time of the monotonic clock, only a rebuild
+    that has a cursor goes on, and no batch starts at or after that time."""
     last = False
     while not last:
         if resume_until is not None and time.monotonic() >= resume_until:
@@ -660,6 +671,7 @@ async def _rebuild(
                 private=bool(current["is_private"]),
                 observed=observed,
                 ignored=ignored,
+                keep_private=True,
             )
             last = len(numbers) < DOCUMENT_BATCH
             if last:

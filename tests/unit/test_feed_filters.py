@@ -227,6 +227,12 @@ def memory(monkeypatch):
     async def document_count(ch, org, repo):
         return sum(not row["deleted"] for row in state.documents.values())
 
+    async def mark_documents_private(ch, org, repo, observed):
+        state.documents = {n: row | {"is_private": 1} for n, row in state.documents.items()}
+
+    async def private_documents(ch, org, repo, numbers):
+        return {n for n in numbers if state.documents.get(n, {}).get("is_private")}
+
     async def filters(ch, org):
         return [
             dict(kind=kind, value=value)
@@ -261,6 +267,8 @@ def memory(monkeypatch):
         document_sources=document_sources,
         put_documents=put_documents,
         document_count=document_count,
+        mark_documents_private=mark_documents_private,
+        private_documents=private_documents,
         filters=filters,
         put_filters=put_filters,
         put_items=put_items,
@@ -297,9 +305,9 @@ async def _rebuild(ch=None):
     return await app.documents(ch or object(), **options, rebuild=True)
 
 
-async def _sync():
+async def _sync(ch=None):
     options = dict(org="team", owner_uuid=OWNER, repo=REPO, allowed_repos={REPO})
-    return await app.sync(object(), **options)
+    return await app.sync(ch or object(), **options)
 
 
 def _cursors(memory, repo=REPO):
@@ -417,6 +425,68 @@ async def test_a_list_change_outlasts_a_private_repository_observed_public(
     assert memory.documents[1]["body"] == "" and memory.documents[2]["body"] != ""
     # A document stays private until its stored rows carry the public observation.
     assert [row["is_private"] for row in memory.documents.values()] == [1] * 5
+
+
+def _listed(number, login="octo"):
+    """An issue as the API lists it, updated a minute after the one before it."""
+    return dict(
+        number=number,
+        title="Saved",
+        body=f"Body {number}",
+        user={"login": login},
+        created_at=NOW.isoformat(),
+        updated_at=(NOW + timedelta(minutes=number)).isoformat(),
+    )
+
+
+async def test_a_rebuild_publishes_no_document_ahead_of_the_replay(memory, monkeypatch):
+    """Fails when the turn that observes a repository public again serves the document of
+    an issue its replay did not return. The issue rows were stored public before the
+    repository went private, so their own classification does not hold a document back."""
+    private = False
+    returned = [_listed(1), _listed(2), _listed(3, "release-bot")]
+    asked = []
+
+    async def metadata(repo, token):
+        return dict(id=7, full_name=REPO, private=private)
+
+    async def pages(repo, token, stream, since, *, max_pages):
+        asked.append(since)
+        # The page budget cuts the scan of the items: it is not complete.
+        return app.provider.Batch(returned if stream == "items" else [], stream != "items")
+
+    def documents():
+        return {
+            number: (row["is_private"], row["deleted"], bool(row["body"]))
+            for number, row in sorted(memory.documents.items())
+        }
+
+    monkeypatch.setattr(app.provider, "metadata", metadata)
+    monkeypatch.setattr(app.provider, "pages", pages)
+    await _sync()
+    assert documents() == {1: (0, 0, True), 2: (0, 0, True), 3: (0, 0, True)}
+    private, returned = True, []
+    await _sync()
+    assert documents() == {1: (1, 0, True), 2: (1, 0, True), 3: (1, 0, True)}
+    # The issue rows keep the classification of the turn that wrote them.
+    assert [issue["is_private"] for issue in memory.issues.values()] == [0, 0, 0]
+    await _ignore(login=["release-bot"])
+
+    private, returned = False, [_listed(1)]
+    del asked[:], memory.batches[:]
+    await _sync()
+    assert asked == [None] * len(app.provider.STREAMS)
+    # The turn published the issue its replay returned, then went on with the rebuild
+    # the list change asked for, which published nothing.
+    assert memory.batches == [[1], [1, 2, 3]] and set(_cursors(memory)) == {"items"}
+    assert documents() == {1: (0, 0, True), 2: (1, 0, True), 3: (1, 1, False)}
+    # The command's rebuild makes no request either.
+    await _rebuild()
+    assert documents() == {1: (0, 0, True), 2: (1, 0, True), 3: (1, 1, False)}
+    # A later turn's replay returns the second issue, which publishes its document.
+    returned = [_listed(2)]
+    await _sync()
+    assert documents() == {1: (0, 0, True), 2: (0, 0, True), 3: (1, 1, False)}
 
 
 async def test_a_turn_out_of_time_or_without_a_cursor_starts_no_batch(memory):
@@ -659,6 +729,53 @@ async def test_a_list_change_clears_every_repositorys_documents_cursor(
         REPO: True,
         "widgets/zeta": True,
     }
+
+
+@needs_clickhouse
+async def test_a_rebuild_writes_a_document_stored_private_as_private(local, on_local):
+    """Fails when a rebuild, which observes nothing, publishes a document that a private
+    observation marked: the issue rows are stored public and the repository is public."""
+    labelled = _issue(2, body="Body", labels=[{"name": "spam"}])
+    await local.insert("feed_issues", [_issue(1, body="Body") | IDENTITY, labelled | IDENTITY])
+    await _rebuild(local)
+    stored = (
+        "SELECT toUInt32(number) AS number, is_private, deleted, body != '' AS text "
+        "FROM feed_documents FINAL ORDER BY number"
+    )
+    assert await local.query_all(stored) == [
+        dict(number=1, is_private=0, deleted=0, text=1),
+        dict(number=2, is_private=0, deleted=0, text=1),
+    ]
+    await store.mark_documents_private(local, "team", REPO, NOW + timedelta(hours=1))
+    assert await store.private_documents(local, "team", REPO, [1, 2, 3]) == {1, 2}
+    # An issue with no document yet, and a list change that waits for its rebuild.
+    await local.insert("feed_issues", [_issue(3, body="Body") | IDENTITY])
+    await _ignore(local, label=["spam"])
+    before = await local.query_all(VIEW)
+    await _rebuild(local)
+    # The list reached the marked rows, and neither became public. The first document
+    # of an issue takes the classification of its stored rows.
+    assert await local.query_all(stored) == [
+        dict(number=1, is_private=1, deleted=0, text=1),
+        dict(number=2, is_private=1, deleted=1, text=0),
+        dict(number=3, is_private=0, deleted=0, text=1),
+    ]
+    after = await local.query_all(VIEW)
+    assert [row["is_private"] for row in after] == [1, 1, 0]
+    moved = [new["changed_at"] > old["changed_at"] for old, new in zip(before, after, strict=False)]
+    assert moved == [True, True]
+    # A publication composes under its turn's observation, and publishes.
+    await app._compose(
+        local,
+        app._PROVIDERS["github"],
+        IDENTITY,
+        [1],
+        private=False,
+        observed=NOW + timedelta(hours=2),
+        ignored=domain.Filters(),
+    )
+    assert await store.private_documents(local, "team", REPO, [1, 2, 3]) == {2}
+    assert [row["is_private"] for row in await local.query_all(VIEW)] == [0, 1, 0]
 
 
 @needs_clickhouse

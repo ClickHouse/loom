@@ -182,6 +182,26 @@ async def test_initialize_and_a_sync_write_documents_the_view_serves(feed_record
     )
     assert _aware(marked) == dict(is_private=1, visibility_checked_at=later)
 
+    # Public again, with a replay that returns nothing yet. The issue row was stored
+    # public, and a rebuild observes nothing: the reader still reads a private document.
+    metadata.return_value = dict(id=7, full_name=REPO, private=False)
+    assert await feed.sync(f.record, **options) == dict(items=0, comments=0, review_comments=0)
+    issue_row = await f.record.query_one("SELECT is_private FROM feed_issues FINAL")
+    assert issue_row == dict(is_private=0)
+    await feed.documents(f.record, **options, rebuild=True)
+    held = [_aware(row) for row in await f.readonly.query_all(view)]
+    assert held[0]["is_private"] == 1 and held[0]["changed_at"] > private[0]["changed_at"]
+    assert held[0]["body"] == text
+    # The replay returns the issue, and its publication makes the document public.
+    batches.update(
+        items=[issue, pull | {"pull_request": {}}],
+        comments=[*replies, on_pull],
+        review_comments=[review],
+    )
+    assert await feed.sync(f.record, **options) == dict(items=2, comments=71, review_comments=1)
+    public = [_aware(row) for row in await f.readonly.query_all(view)]
+    assert public[0]["is_private"] == 0 and public[0]["body"] == text
+
 
 async def test_initialize_upgrades_a_version_4_record_and_filters_apply(feed_record, monkeypatch):
     from clickhouse_connect.driver.exceptions import DatabaseError
