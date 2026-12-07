@@ -133,11 +133,12 @@ export interface ReportActionsProps {
  *
  * The report on screen is always one the server answered: after a write it is read again,
  * and nothing is drawn ahead of that read. It is also read again after a refusal that may
- * mean it is out of date: a version conflict, a report that was not found, and a refused
- * evidence call, which names no version, so only a read shows whether the report still
- * waits for evidence. Any other refused update reads nothing again: the next press still
- * names the version on screen, so a change made meanwhile is refused and shown, not
- * written over. An answer that comes after the dialog left the report shows nothing.
+ * mean it is out of date: a version conflict, a report that was not found, and an evidence
+ * call refused as invalid (422), which names no version, so only a read shows whether the
+ * report still waits for evidence. Any other refusal reads nothing again: the next update
+ * still names the version on screen, so a change made meanwhile is refused and shown, not
+ * written over, and the next evidence call is read again once it is written or refused as
+ * invalid. An answer that comes after the dialog left the report shows nothing.
  */
 export function ReportActions({ org, namespace, report, onChanged }: ReportActionsProps) {
   const updateReason = useOpReason("knowledge.reports.update", namespace);
@@ -245,7 +246,8 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
       } else {
         setLine(`${REFUSED[control]} ${errorLine(e)}`);
         // A report that was not found, which the read says in the dialog's own way; and
-        // refused evidence, a call with no version: the report may have stopped waiting for it.
+        // evidence refused as invalid (422), a call with no version: the report may have
+        // stopped waiting for it.
         if (status === 404 || (control === "evidence" && status === 422)) await onChanged();
       }
     } finally {
