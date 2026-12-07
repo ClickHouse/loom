@@ -526,6 +526,19 @@ async def test_a_notice_for_a_repository_opens_it_in_repositories(
     assert world.notices[0]["url"] == "https://loom.example/repositories?repo=ns"
 
 
+@pytest.mark.asyncio
+async def test_a_repositorys_emails_name_its_roles_as_it_does(world: World) -> None:
+    """A repository's viewer is a reader and its admin a maintainer, in the link's email and
+    in a notice, as the dashboard names them."""
+    world.kinds["ns"] = "code"
+    assert (await invite("robin@example.com", "admin")).emailed is True
+    assert (await invite("sso@example.com", "viewer")).emailed is True
+    assert (world.mail[0]["role"], world.notices[0]["role"]) == ("maintainer", "reader")
+    world.kinds["ns"] = "memory"
+    await invite("sso@example.com", "admin")
+    assert world.notices[1]["role"] == "admin"
+
+
 def test_a_notice_opens_each_kind_of_namespace_where_the_dashboard_shows_it() -> None:
     assert mod._opens("col-q3", "memory") == "/library?collection=col-q3"
     assert mod._opens("code-acme-api", "code") == "/repositories?repo=code-acme-api"

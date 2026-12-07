@@ -252,6 +252,8 @@ export function MembersDialog({
   const [invited, setInvited] = useState(0);
   // A code index has no writer role, so its default must be one the select offers.
   const defaultRole: GrantRole = isCode ? "viewer" : "writer";
+  // A role as this namespace names it: a repository's are reader and maintainer.
+  const roleWord = (role: string) => (isCode ? repoRoleWord(role) : role);
   const [newRole, setNewRole] = useState<GrantRole>(defaultRole);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -346,10 +348,10 @@ export function MembersDialog({
           return;
         }
         const told = out.emailed ? ", and emailed them" : "";
-        toast(`Added ${subjectLabel(out.subject, org)} as ${newRole}${told}`, "ok");
+        toast(`Added ${subjectLabel(out.subject, org)} as ${roleWord(newRole)}${told}`, "ok");
       } else {
         await createGrant({ org, namespace }, subj, newRole);
-        toast(`Added ${subjectLabel(subj, org)} as ${newRole}`, "ok");
+        toast(`Added ${subjectLabel(subj, org)} as ${roleWord(newRole)}`, "ok");
       }
       setNewSubject("");
       setNewRole(defaultRole);
@@ -369,7 +371,7 @@ export function MembersDialog({
       // The role Select is the one deliberate "lower this member" control;
       // it says so to the server. onAdd never does.
       await createGrant({ org, namespace }, subject, role, { replace: true });
-      toast(`${subjectLabel(subject, org)} → ${role}`, "ok");
+      toast(`${subjectLabel(subject, org)} → ${roleWord(role)}`, "ok");
       load();
       onChanged?.();
     } catch (e) {
@@ -536,7 +538,7 @@ export function MembersDialog({
             version={invited}
             onJoined={load}
             onClosed={(inviteId) => setSent((s) => s.filter((x) => x.result.invite_id !== inviteId))}
-            roleWord={isCode ? repoRoleWord : undefined}
+            roleWord={roleWord}
           />
         )}
         {pendingRows.length > 0 && (
@@ -561,12 +563,12 @@ export function MembersDialog({
                       <div className="text-xs text-text-muted">
                         {hasBase ? (
                           <>
-                            currently <span className="font-medium">{r.role}</span> · requesting{" "}
-                            <span className="font-medium">{r.requested_role}</span>
+                            currently <span className="font-medium">{roleWord(r.role)}</span> · requesting{" "}
+                            <span className="font-medium">{roleWord(r.requested_role)}</span>
                           </>
                         ) : (
                           <>
-                            requested <span className="font-medium">{r.requested_role}</span>
+                            requested <span className="font-medium">{roleWord(r.requested_role)}</span>
                           </>
                         )}{" "}
                         · <ListTime time={sinceDate} quiet />
@@ -589,7 +591,7 @@ export function MembersDialog({
                             onClick={() => onApprove(r.subject, "approve")}
                             disabled={busy === r.subject}
                           >
-                            {`Approve as ${isCode ? (r.requested_role === "admin" ? "maintainer" : "reader") : r.requested_role}${targets > 1 ? ` on ${targets} branches` : ""}`}
+                            {`Approve as ${roleWord(r.requested_role)}${targets > 1 ? ` on ${targets} branches` : ""}`}
                           </Button>
                         </Unavailable>
                         <Unavailable reason={manageReason}>
@@ -610,7 +612,7 @@ export function MembersDialog({
                         onClick={async () => {
                           if (
                             !(await confirmAction({
-                              title: `Withdraw your ${r.requested_role} request on ${name}?`,
+                              title: `Withdraw your ${roleWord(r.requested_role)} request on ${name}?`,
                               message: "Keeps any current access; the request just leaves the admin queue.",
                               confirmLabel: "Withdraw",
                             }))
@@ -619,7 +621,7 @@ export function MembersDialog({
                           setBusy(r.subject);
                           try {
                             await cancelNamespaceRequest(org, namespace);
-                            toast(`Withdrew ${r.requested_role} request`, "ok");
+                            toast(`Withdrew ${roleWord(r.requested_role)} request`, "ok");
                             // The shared list_mine read still holds the request, which the
                             // pending-request notice and the picker show.
                             invalidateShared("mine:");

@@ -226,7 +226,6 @@ export function CodeView() {
 
 /** The two roles a repository has: viewer = reader, admin = maintainer. */
 type RepoRole = "viewer" | "admin";
-const ROLE_WORD: Record<RepoRole, string> = { viewer: "reader", admin: "maintainer" };
 const REPO_ROLES: ReadonlyArray<{ value: RepoRole; label: string }> = [
   { value: "viewer", label: "reader (read-only)" },
   { value: "admin", label: "maintainer (approves readers, sets the rule)" },
@@ -3415,7 +3414,7 @@ export function AccessTab({
               >
                 <span className="font-mono flex-1 min-w-48 truncate">{g.subject}</span>
                 <span className="text-text-muted">
-                  asks to be a <span className="font-medium text-text">{ROLE_WORD[asked]}</span>
+                  asks to be a <span className="font-medium text-text">{repoRoleWord(asked)}</span>
                   {g.status !== "pending" && g.role === "viewer" && asked === "admin" ? " (reads today)" : ""}
                 </span>
                 <span className="text-text-muted tabular hidden md:inline">
@@ -3468,7 +3467,7 @@ export function AccessTab({
                       onClick={() => void decide(g, "approve")}
                       disabled={busy !== null}
                     >
-                      Approve as {ROLE_WORD[asked]}
+                      Approve as {repoRoleWord(asked)}
                     </Button>
                   </Unavailable>
                 </div>
