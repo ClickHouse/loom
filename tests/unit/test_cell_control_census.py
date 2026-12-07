@@ -278,7 +278,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("create_snapshot", "CREATE TABLE", "loom.{names.snapshot}"): 1,
         ("complete_snapshot", "ALTER TABLE", "loom.{names.snapshot}"): 1,
         ("discard_snapshot", "DROP TABLE", "loom.{names.snapshot}"): 1,
-        ("snapshot_query_running", "CREATE TABLE", "loom.{names.snapshot}"): 1,
+        ("create_snapshot", "INSERT INTO", "loom.{names.snapshot}"): 1,
     },
     "server/insights/store/provider_target.py": {
         ("ensure_target", "CREATE TABLE", "loom.{names.target}"): 1,
