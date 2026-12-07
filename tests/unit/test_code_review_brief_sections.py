@@ -2788,7 +2788,6 @@ async def test_a_drifted_file_is_placed_only_when_both_commits_hold_it_and_its_c
         )
     verdict = rb.brief_verdict({**payload["sections"], "rationale": {"verdict": "none"}})
     assert "symbols:drifted:1" in verdict[1] and payload.get("stored", True)
-    # both held, the change cut at the hunk cap
     assert read == ([_SHIFT] if held_at == "both" else [])
 
 
@@ -2890,7 +2889,8 @@ def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:
 
 def test_placed_old_side_moves_whole_files_only() -> None:
     """A file's hunks move together or not at all; a file with no hunks since passes
-    unchanged, as does one with no entry in `since`."""
+    unchanged, as does one with no entry in `since`. A file of `since` no header names
+    (git quotes a path with a quote or a backslash) is not placed."""
     from server.code.domain.lines_since import Hunk
 
     diff = (
@@ -2907,6 +2907,9 @@ def test_placed_old_side_moves_whole_files_only() -> None:
     # line 20 rewritten since: neither of a.py's hunks moves
     out, unplaced = rb.placed_old_side(diff, {"a.py": [Hunk(1, 0, 2, 4), Hunk(20, 1, 24, 1)]})
     assert unplaced == {"a.py"} and out == diff
+    quoted = diff + '--- "a/d\\"e.py"\n+++ "b/d\\"e.py"\n@@ -2 +2 @@\n-t\n+u\n'
+    out, unplaced = rb.placed_old_side(quoted, {'d"e.py': [Hunk(1, 0, 2, 4)]})
+    assert unplaced == {'d"e.py'} and out == quoted
 
 
 @pytest.mark.asyncio

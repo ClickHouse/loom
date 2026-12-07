@@ -477,11 +477,13 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
     holds a file's `-U0` hunks from the diff's old side to that later commit. A hunk is
     placed when the later commit changed none of its old lines, context lines included,
     and inserted no line between two of them; a file with a hunk that is not keeps its
-    line numbers. Other files pass unchanged."""
+    line numbers, as does one of `since` the diff names by no header (a path git quotes).
+    Other files pass unchanged."""
     out: list[str] = []
     moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
     indexed = {p: _Since(h) for p, h in since.items()}
     unplaced: set[str] = set()
+    seen: set[str] = set()
     old = path = ""
     cur = _Cursor()
     for line in diff.split("\n"):
@@ -496,6 +498,7 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
             old = line
         elif line.startswith("+++ "):
             path = _side_path(line, "b/") or _side_path(old, "a/")
+            seen.add(path)
         elif m and path in since and path not in unplaced:
             start = _moved(indexed[path], int(m.group(1)), int(m.group(2) or 1))
             if start is None:
@@ -505,6 +508,7 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
             new_len = f",{m.group(4)}" if m.group(4) is not None else ""
             header = f"@@ -{start}{old_len} +{m.group(3)}{new_len} @@{m.group(5)}"
             moved.append((len(out) - 1, path, header))
+    unplaced |= since.keys() - seen
     # a file is placed whole or not at all
     for i, p, header in moved:
         if p not in unplaced:
