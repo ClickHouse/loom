@@ -725,7 +725,10 @@ A maintainer takes, releases, asks for evidence on, resolves, dismisses or reope
 | `report_id` | `str` | required |  |
 | `action` | `Literal['take', 'release', 'request_evidence', 'resolve', 'dismiss', 'reopen'] \| None` | `None` |  |
 | `reason` | `str` | `''` |  |
-| `resolution_revision` | `str` | `''` |  |
+| `resolution_revision` | `str` | `''` | For a report about a memory or document: the revision that corrected it. |
+| `resolution_kind` | `Literal['', 'memory', 'shared', 'document']` | `''` | For a report with no target: what holds the knowledge now, memory (a row stored under no user), shared (the namespace's shared copy) or document. |
+| `resolution_key` | `str` | `''` | With resolution_kind: the memory key, or the document's source URI. |
+| `resolution_agent` | `str` | `''` | With resolution_kind memory: the agent the row is stored under. |
 | `related` | `list[str]` | *(computed)* | Report ids to link. |
 | `expected_version` | `int \| None` | `None` | Refuse when the report changed since this version. |
 

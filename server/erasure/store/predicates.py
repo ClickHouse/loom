@@ -204,8 +204,9 @@ REPORT_FILED = (
 )
 # A knowledge report the user maintained: took it, wrote a version (`written_by`, the person
 # its token stood for, folded as the reporter is: a service account's `actor` names the
-# account, not its creator) or gave its reason or the resolution of a report with no target
-# (`reason_by`). The report stays its reporter's.
+# account, not its creator) or gave its reason or the worded resolution of a report with
+# no target (`reason_by`); a reference is an address, no one's words. The report stays its
+# reporter's.
 REPORT_TAKEN = "has({spellings:Array(String)}, lowerUTF8(assignee))"
 REPORT_REASON_BY = "has({spellings:Array(String)}, lowerUTF8(reason_by))"
 REPORT_WRITER = "has({spellings:Array(String)}, lowerUTF8(written_by))"

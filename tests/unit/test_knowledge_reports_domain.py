@@ -9,15 +9,18 @@ import pytest
 
 from server.knowledge.domain.reports import (
     MAX_EVIDENCE,
+    REFERENCE_REASONS,
     RESOLVE_REASONS,
     ReportRefused,
     after_evidence,
     check_accepted,
     check_action,
     check_evidence,
+    check_reference,
     check_resolution,
     check_target,
     next_state,
+    reference_gone,
 )
 
 
@@ -101,7 +104,10 @@ def test_these_actions_say_why(action: str) -> None:
 
 def test_a_resolution_names_the_published_revision() -> None:
     with pytest.raises(ReportRefused, match="published revision"):
-        check_action("resolve", reason="", resolution_revision="")
+        check_reference("resolve", True, "", "", "", "")
+    check_reference("resolve", True, "", "", "", "7")
+    # Whether a resolve needs a revision depends on the report, which is not read yet.
+    check_action("resolve", reason="", resolution_revision="")
     check_action("resolve", reason="", resolution_revision="memory:deploy_config@7")
     with pytest.raises(ReportRefused, match="only for resolve"):
         check_action("take", reason="", resolution_revision="memory:deploy_config@7")
@@ -138,7 +144,7 @@ def test_every_resolve_refusal_has_a_reason() -> None:
     no check raises, breaks the contract. The words stay the ones a person reads."""
     refusals = [
         (
-            _refused(check_action, "resolve", reason="", resolution_revision=" "),
+            _refused(check_reference, "resolve", True, "", "", "", " "),
             "revision_missing",
             "resolve names the published revision that corrected the target",
         ),
@@ -170,7 +176,7 @@ def test_every_resolve_refusal_has_a_reason() -> None:
         (
             _refused(check_accepted, "awaits_promotion"),
             "awaits_promotion",
-            "the corrected revision is not promoted: the shared copy holds other text",
+            "the newest revision is not promoted: the shared copy holds other text",
         ),
     ]
     assert [(e.reason, str(e)) for e, _, _ in refusals] == [(r, m) for _, r, m in refusals]
@@ -191,3 +197,85 @@ def test_a_refusal_of_another_action_has_no_reason() -> None:
         _refused(after_evidence, "resolved", ""),
     ]
     assert [e.reason for e in others] == [""] * len(others)
+
+
+def test_every_reference_refusal_has_a_reason() -> None:
+    """A caller acts on the code: a rule that raises with none, or with one outside the
+    table, breaks the contract."""
+    refusals = [
+        (
+            _refused(check_reference, "take", False, "shared", "k", "", ""),
+            "reference_misplaced",
+            "a reference is taken only by a resolve of a report with no target",
+        ),
+        (
+            _refused(check_reference, "resolve", False, "", "", "", "See the FAQ."),
+            "reference_missing",
+            "a report with no target is resolved by naming the memory or document that now"
+            " holds the knowledge; words go in reason",
+        ),
+        (
+            _refused(check_reference, "resolve", False, "shared", "k", "", "7"),
+            "revision_with_reference",
+            "the server reads the revision of a reference: send no resolution_revision",
+        ),
+        (
+            _refused(check_reference, "resolve", False, "memory", "k", "", ""),
+            "reference_incomplete",
+            "a reference names a key, and an agent only for kind memory",
+        ),
+        (
+            reference_gone(),
+            "reference_gone",
+            "nothing at that key is served to the whole namespace: a user's private memory"
+            " and a mirrored document cannot be named",
+        ),
+    ]
+    assert [(e.reason, str(e)) for e, _, _ in refusals] == [(r, m) for _, r, m in refusals]
+    assert tuple(e.reason for e, _, _ in refusals) == REFERENCE_REASONS
+    assert not set(REFERENCE_REASONS) & set(RESOLVE_REASONS)
+
+
+@pytest.mark.parametrize(
+    ("args", "reason"),
+    [
+        # Any of the three fields beside another action, a link alone or a report about an item.
+        (("take", False, "shared", "k", "", ""), "reference_misplaced"),
+        (("dismiss", False, "", "k", "", ""), "reference_misplaced"),
+        ((None, False, "", "", "a", ""), "reference_misplaced"),
+        (("resolve", True, "document", "k", "", "7"), "reference_misplaced"),
+        (("resolve", True, "", "", "a", ""), "reference_misplaced"),
+        # A key or an agent with no kind on a report with no target.
+        (("resolve", False, "", "k", "", ""), "reference_missing"),
+        (("resolve", False, "", "", "a", "7"), "reference_missing"),
+        (("resolve", False, "", "", "", ""), "reference_missing"),
+        (("resolve", False, "memory", "", "", "7"), "revision_with_reference"),
+        (("resolve", False, "memory", " ", "a", ""), "reference_incomplete"),
+        (("resolve", False, "memory", "k", " ", ""), "reference_incomplete"),
+        (("resolve", False, "memory", "k", "*", ""), "reference_incomplete"),
+        (("resolve", False, "shared", "k", "a", ""), "reference_incomplete"),
+        (("resolve", False, "document", "k", "-", ""), "reference_incomplete"),
+    ],
+)
+def test_reference_refusals_come_in_one_order(args: tuple[Any, ...], reason: str) -> None:
+    """A request that breaks two rules gets the earlier one: misplaced, then a missing
+    revision for a report about an item, then for a report with no target a missing
+    reference, a revision beside one, an incomplete one."""
+    assert _refused(check_reference, *args).reason == reason
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("resolve", False, "memory", "k", "docs-bot", ""),
+        # An agent of '-' is an agent: rows are stored under it.
+        ("resolve", False, "memory", "k", "-", ""),
+        ("resolve", False, "shared", "k", "", ""),
+        ("resolve", False, "document", "docs/k.md", " ", " "),
+        ("resolve", True, "", "", "", "7"),
+        ("take", False, "", "", "", ""),
+        (None, True, "", " ", "", ""),
+    ],
+)
+def test_a_well_formed_update_passes_the_reference_rules(args: tuple[Any, ...]) -> None:
+    check_reference(*args)

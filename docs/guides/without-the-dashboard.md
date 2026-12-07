@@ -150,12 +150,16 @@ $ loom call knowledge.reports.update report_id=<id> action=reopen reason="The pa
 $ loom call knowledge.reports.update report_id=<id> related:='["<other id>"]'
 $ loom call knowledge.reports.evidence report_id=<id> evidence:='["run:<run id>"]'
 $ loom call knowledge.reports.update report_id=<id> action=resolve resolution_revision=<revision>
+$ loom call knowledge.reports.update report_id=<id> action=resolve resolution_kind=memory resolution_key=<key> resolution_agent=<agent>
 ```
 
 In order: the open reports, the reports you took, the reports you filed, one report with
 its words, take it, release it, dismiss it, ask its reporter for evidence, reopen it, link
-a related report, add evidence as its reporter, and resolve it with the published revision
-that corrected the target. The states, the actions and who reads what are in
+a related report, add evidence as its reporter, resolve it with the published revision
+that corrected the target, and resolve a report with no target by naming the memory that
+now holds the knowledge (`resolution_kind=shared` with the key alone names the shared
+copy, `resolution_kind=document` with the source URI a document). The states, the
+actions and who reads what are in
 [knowledge reports](../architecture/knowledge-reports.md).
 
 ## What a namespace needs from a person

@@ -2335,7 +2335,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports
     `written_by` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     `created_at` DateTime64(3, 'UTC'),
-    `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3)
+    `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `resolution_kind` LowCardinality(String) DEFAULT '',
+    `resolution_key` String DEFAULT '',
+    `resolution_agent` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, report_id)

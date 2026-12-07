@@ -2,8 +2,9 @@
 
 A reporter says a memory claim or a document is incorrect or outdated, or that knowledge
 is missing. Maintainers (namespace admins) take a report, ask for evidence, resolve it
-with the revision that corrected the target, or dismiss it with a reason. A report never
-edits its target. The reporter is the person the token stands for (`token_person`),
+with the revision that corrected the target, or dismiss it with a reason. A report with
+no target is resolved by naming the memory or document that holds the knowledge. A report
+never edits its target. The reporter is the person the token stands for (`token_person`),
 never a body field, so a user erasure finds their reports. Every get checks that the
 caller can read the target now; a report whose target the caller cannot read hides the
 words written about it. Rules live in `server.knowledge.domain.reports`, statements in
@@ -52,12 +53,29 @@ if TYPE_CHECKING:
 # The migration that adds loom.knowledge_reports; an older replica's erasure saga has no
 # step for it, so no report is written while one serves in any deployment kind.
 REPORTS_MIGRATION = 137  # tests/unit/test_knowledge_reports.py ties it to the file
+# The migration that adds a reference's columns. An older replica writes a report's next
+# version without them, so no reference is written while one serves.
+REFERENCE_MIGRATION = 149  # tests/unit/test_knowledge_reports.py ties it to the file
+
+# The columns of a resolution: the revision, and for a report with no target the reference.
+_RESOLUTION = ("resolution_revision", "resolution_kind", "resolution_key", "resolution_agent")
 
 
 async def every_replica_stores_reports() -> bool:
     """Whether every live replica of every deployment kind runs a build whose erasure
     knows loom.knowledge_reports. An unread fleet counts as no."""
     return await machines.fleet_at(ch.get_client(), REPORTS_MIGRATION)
+
+
+async def _require_fleet(migration: int) -> None:
+    """Refuse a write of columns that `migration` adds while a live replica of any
+    deployment kind is below it: that replica replaces the whole row without them. An
+    unread fleet refuses."""
+    if not await machines.fleet_at(ch.get_client(), migration):
+        raise OverloadedError(
+            f"not every replica runs migration {migration} yet; retry once the rollout is done",
+            retry_after_s=30,
+        )
 
 
 def _refusal(e: rules.ReportRefused) -> ValidationError:
@@ -336,6 +354,9 @@ def _first_version(
         "reason": "",
         "reason_by": "",
         "resolution_revision": "",
+        "resolution_kind": "",
+        "resolution_key": "",
+        "resolution_agent": "",
         "written_by": "",
         "created_at": now,
         "updated_at": now,
@@ -362,14 +383,62 @@ def _busy() -> OverloadedError:
     return OverloadedError("another change to this report is running; retry", retry_after_s=1)
 
 
+async def _reference_now(row: dict[str, Any], kind: str, key: str, agent: str) -> int:
+    """The revision of the item a reference names, read in the report's namespace where
+    every reader of the namespace is served it: a memory row stored under `agent` and no
+    user or session, whose head is served as accepted (`accepted_revision.refusal`), the
+    live shared copy at the key (`accepted_revision.shared_revision`), or the namespace's
+    own document, never a mirrored copy.
+    Anything else is refused as an absent key is. A read that fails is not caught: it
+    never counts as found."""
+    org, namespace = row["org"], row["namespace"]
+    if kind == "memory":
+        from server.memory.api.models_crud import MemoryGetInput
+        from server.memory.app import accepted_revision
+        from server.memory.app.handlers import readable_version
+
+        head = await readable_version(
+            MemoryGetInput(
+                org=org,
+                namespace=namespace,
+                agent=agent,
+                user_id="-",
+                session_id="-",
+                memory_key=key,
+            ),
+            exact=True,
+        )
+        # Compared with the tuple asked for, whatever the read's scope answered under.
+        if head is None or (head.agent, head.user_id, head.session_id) != (agent, "-", "-"):
+            raise rules.reference_gone()
+        rules.check_accepted(await accepted_revision.refusal(org, namespace, head, key))
+        return head.version
+    if kind == "shared":
+        from server.memory.app import accepted_revision
+
+        version = await accepted_revision.shared_revision(org, namespace, key)
+        if version is None:
+            raise rules.reference_gone()
+        return version
+    from server.knowledge.app.document_reads import document_copy
+
+    read = await document_copy(org, namespace, key, "", publish=False)
+    if read is None:
+        raise rules.reference_gone()
+    return read[0].revision
+
+
 async def _resolve_columns(
     row: dict[str, Any], input: KnowledgeReportsUpdateInput
 ) -> dict[str, Any]:
-    """The columns a resolve writes, once the resolution passed its checks. A report about
-    a target names the revision readers are served now, newer than the reported one; a
-    memory's is also served as accepted (`accepted_revision.refusal`). A target the caller
-    cannot read is refused as a deleted one is, before anything is said about its head."""
+    """The four columns a resolve writes, once the resolution passed its checks. A report
+    about a target names the revision readers are served now, newer than the reported one;
+    a memory's is also served as accepted (`accepted_revision.refusal`). A target the
+    caller cannot read is refused as a deleted one is, before anything is said about its
+    head. A report with no target names a reference, written only once every replica
+    stores its columns, with the revision this read found (`_reference_now`)."""
     revision = input.resolution_revision.strip()
+    kind, key, agent = "", "", ""
     if row["target_kind"]:
         served = await _target_now(row)
         rules.check_resolution(
@@ -383,7 +452,17 @@ async def _resolve_columns(
                     row["org"], row["namespace"], served.row, row["target_key"]
                 )
             )
-    return {"resolution_revision": revision}
+    else:
+        kind, key = input.resolution_kind, input.resolution_key
+        agent = input.resolution_agent if kind == "memory" else ""
+        await _require_fleet(REFERENCE_MIGRATION)
+        revision = str(await _reference_now(row, kind, key, agent))
+    return {
+        "resolution_revision": revision,
+        "resolution_kind": kind,
+        "resolution_key": key,
+        "resolution_agent": agent,
+    }
 
 
 async def handle_knowledge_reports_submit(
@@ -495,6 +574,9 @@ async def handle_knowledge_reports_get(
         related=[i for i in row["related"] if i in related],
         reason=row["reason"] if quotable else "",
         resolution_revision=row["resolution_revision"] if known else "",
+        resolution_kind=row["resolution_kind"] if known else "",
+        resolution_key=row["resolution_key"] if known else "",
+        resolution_agent=row["resolution_agent"] if known else "",
         target_readable=readable,
         filed_by_me=mine,
         target_agent=agent,
@@ -579,7 +661,9 @@ async def handle_knowledge_reports_update(
     input: KnowledgeReportsUpdateInput,
 ) -> KnowledgeReportsUpdateOutput:
     """A maintainer's action on a report, and links to related reports. A report about a
-    target that changed can still be resolved; one that is gone can be dismissed."""
+    target that changed can still be resolved; one that is gone can be dismissed. The
+    rules that depend on the report (`check_reference`) run under its claim once it is
+    read, so a missing report is not found whatever the request names."""
     await record_writes.require_rollout(every_replica_stores_reports, "knowledge reports")
     started_s = int(time.time())
     if input.action is None and not input.related:
@@ -611,6 +695,17 @@ async def handle_knowledge_reports_update(
                 f" not {input.expected_version}"
             )
         next_row = dict(row)
+        try:
+            rules.check_reference(
+                input.action,
+                bool(row["target_kind"]),
+                input.resolution_kind,
+                input.resolution_key,
+                input.resolution_agent,
+                input.resolution_revision,
+            )
+        except rules.ReportRefused as e:
+            raise _refusal(e) from e
         if input.action is not None:
             try:
                 next_row["state"] = rules.next_state(row["state"], input.action)
@@ -624,10 +719,10 @@ async def handle_knowledge_reports_update(
                 next_row["assignee"] = ""
             reason = input.reason.strip()
             if input.action == "reopen":  # reopen clears the resolution
-                next_row["resolution_revision"] = ""
-            # A reason, and a resolution with no target, are words `reason_by` wrote: an action
-            # with words replaces them, one without carries them forward. Erasure clears both.
-            if reason or (input.action == "resolve" and not row["target_kind"]):
+                next_row.update(dict.fromkeys(_RESOLUTION, ""))
+            # A reason is words `reason_by` wrote: an action with words replaces them, one
+            # without carries them forward. A resolution is a checked address, no one's words.
+            if reason:
                 next_row["reason"], next_row["reason_by"] = reason, maintainer
         if input.related:
             next_row["related"] = await _linked(

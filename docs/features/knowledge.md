@@ -2860,7 +2860,10 @@ An agent or client that finds a memory claim or a document wrong or outdated, or
 knowledge missing, files a report with `knowledge.reports.submit`. A report never edits
 its target. The namespace's admins read the queue with `knowledge.reports.list`, open a
 report with `knowledge.reports.get`, and take, resolve with the revision that fixed the
-target, or dismiss it with `knowledge.reports.update`. A reporter lists the reports they
+target, or dismiss it with `knowledge.reports.update`. A report with no target, about
+missing knowledge, is resolved by naming the memory or document that now holds it
+(`resolution_kind`, `resolution_key` and, for a memory row, `resolution_agent`), and the
+server stores the revision it read there. A reporter lists the reports they
 filed with the same `knowledge.reports.list`, which serves anyone below admin their own
 reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
 
@@ -2873,8 +2876,9 @@ report with the acts its state allows. An admin takes or releases it, asks its r
 for evidence, dismisses or reopens it, each of the three with a reason, and links a
 related report by its id; a link is added to the report's links and merges nothing. The
 person who filed a report that waits for evidence adds a run's id as evidence, which
-sends the report back to the admin who took it, or to the queue. Resolving a report with
-the revision that fixed its target is done through the API, the SDKs or `loom call`.
+sends the report back to the admin who took it, or to the queue. Resolving a report, with
+the revision that fixed its target or with a reference, is done through the API, the SDKs
+or `loom call`.
 
 ```bash
 curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \

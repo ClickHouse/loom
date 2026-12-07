@@ -4851,7 +4851,14 @@ export interface KnowledgeReportDetail {
   evidence?: string[];
   related?: string[];
   reason?: string;
+  /** The revision the report was resolved with: the target's, or the one the server read at the reference below. */
   resolution_revision?: string;
+  /** For a resolved report with no target: what holds the knowledge now, memory, shared or document; empty otherwise. */
+  resolution_kind?: "" | "memory" | "shared" | "document";
+  /** That memory's key or that document's source URI. */
+  resolution_key?: string;
+  /** For kind memory: the agent the row is stored under. */
+  resolution_agent?: string;
   target_readable?: boolean;
   /** True when the person behind your token filed this report. */
   filed_by_me?: boolean;
@@ -4945,7 +4952,14 @@ export interface KnowledgeReportsUpdateInput {
   report_id: string;
   action?: "take" | "release" | "request_evidence" | "resolve" | "dismiss" | "reopen" | null;
   reason?: string;
+  /** For a report about a memory or document: the revision that corrected it. Send none with resolution_kind: the server reads that revision. */
   resolution_revision?: string;
+  /** For a report with no target: what holds the knowledge now, memory (a row stored under no user), shared (the namespace's shared copy) or document. */
+  resolution_kind?: "" | "memory" | "shared" | "document";
+  /** With resolution_kind: the memory key, or the document's source URI. */
+  resolution_key?: string;
+  /** With resolution_kind memory: the agent the row is stored under. */
+  resolution_agent?: string;
   /** Report ids to link. */
   related?: string[];
   /** Refuse when the report changed since this version. */

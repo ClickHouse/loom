@@ -6192,6 +6192,9 @@ type KnowledgeReportDetail struct {
 	Related             *[]string `json:"related,omitempty"`
 	Reason              *string   `json:"reason,omitempty"`
 	ResolutionRevision  *string   `json:"resolution_revision,omitempty"`
+	ResolutionKind      *string   `json:"resolution_kind,omitempty"`
+	ResolutionKey       *string   `json:"resolution_key,omitempty"`
+	ResolutionAgent     *string   `json:"resolution_agent,omitempty"`
 	TargetReadable      *bool     `json:"target_readable,omitempty"`
 	FiledByMe           *bool     `json:"filed_by_me,omitempty"`
 	TargetAgent         *string   `json:"target_agent,omitempty"`
@@ -6299,6 +6302,9 @@ type KnowledgeReportsUpdateInput struct {
 	Action             Optional[string] `json:"action,omitempty"`
 	Reason             *string          `json:"reason,omitempty"`
 	ResolutionRevision *string          `json:"resolution_revision,omitempty"`
+	ResolutionKind     *string          `json:"resolution_kind,omitempty"`
+	ResolutionKey      *string          `json:"resolution_key,omitempty"`
+	ResolutionAgent    *string          `json:"resolution_agent,omitempty"`
 	Related            *[]string        `json:"related,omitempty"`
 	ExpectedVersion    Optional[int64]  `json:"expected_version,omitempty"`
 }
