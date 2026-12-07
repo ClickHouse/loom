@@ -201,7 +201,13 @@ def test_a_missing_key_file_refuses_the_profile_at_start_up(
         _application(settings)
     _secret_file(credentials / "client-docs", _CLIENT_SECRET.encode() + b"\n")
     routes = {route.path for route in _application(settings).routes}  # type: ignore[attr-defined]
-    assert routes == {"/v1/live", "/v1/check-access", "/v1/enroll"}
+    assert routes == {
+        "/v1/live",
+        "/v1/check-access",
+        "/v1/enroll",
+        "/v1/authorize/start",
+        "/v1/authorize/finish",
+    }
 
 
 def test_a_short_key_or_a_missing_client_secret_refuses_start_up_without_echo(

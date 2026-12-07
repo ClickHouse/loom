@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import re
+import time
 from dataclasses import asdict, dataclass
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -14,7 +15,7 @@ from uuid import UUID
 import httpx
 
 from ._syntax import MAX_METADATA_BYTES, https_origin, visible_ascii
-from .credential_store import CredentialRecord, _realm
+from .credential_store import CredentialRecord, TokenRecord, _realm
 from .mcp_client import (
     ErrorCode,
     MCPBearer,
@@ -157,13 +158,37 @@ def _link_origin(value: str) -> str | None:
 class CredentialStore(Protocol):
     async def get(self, connection_id: UUID) -> CredentialRecord: ...
 
+    async def get_token(self, connection_id: UUID) -> tuple[TokenRecord | None, int] | None: ...
 
-def _bearer(record: CredentialRecord, profile: ApprovedProfile) -> MCPBearer | None:
-    """The record's credential for this profile, refused unless the two agree."""
+
+def _authorized_audience(record: CredentialRecord, profile: ApprovedProfile) -> str:
+    """The audience of an account a person authorized, which reads only through a
+    profile that carries an authorization block and has the record's own audience."""
+    audience = record.audience
+    if (
+        profile.authorization is None
+        or audience is None
+        or audience != profile.config.bearer_audience
+    ):
+        raise ReadFailure("denied")
+    return audience
+
+
+def _bearer(
+    record: CredentialRecord, profile: ApprovedProfile, token: TokenRecord | None = None
+) -> MCPBearer | None:
+    """The record's credential for this profile, refused unless the two agree. `token`
+    is the token record beside an `oauth` record."""
     if record.auth == "anonymous":
         if profile.config.bearer_audience is not None:
             raise ReadFailure("denied")
         return None
+    if record.auth == "oauth":
+        authorized = _authorized_audience(record, profile)
+        # The person authorizes again once the token record is gone or past its expiry.
+        if token is None or token.expires_at <= time.time():
+            raise ReadFailure("reconnect")
+        return MCPBearer(token.access_token.get_secret_value(), authorized)
     audience = record.audience
     # A bearer record needs a token and the profile's own, present audience.
     if record.token is None or audience is None or audience != profile.config.bearer_audience:
@@ -175,6 +200,8 @@ def _bearer(record: CredentialRecord, profile: ApprovedProfile) -> MCPBearer | N
 class _MCPReader:
     record: CredentialRecord
     profile: ApprovedProfile
+    # The token record of an `oauth` record, loaded when the read was resolved.
+    token: TokenRecord | None = None
 
     @property
     def binding(self) -> ConnectionBinding:
@@ -183,7 +210,7 @@ class _MCPReader:
     async def read_exact(
         self, resource_id: str, *, authorize: CurrentAccess, deadline: float
     ) -> Document:
-        bearer = _bearer(self.record, self.profile)
+        bearer = _bearer(self.record, self.profile, self.token)
         if bearer is not None and bearer.token in resource_id:
             raise ReadFailure("denied")
 
@@ -232,13 +259,26 @@ class DirectBackend:
         record = await self._store.get(connection_id)
         return record, profile
 
+    async def _token(
+        self, record: CredentialRecord, profile: ApprovedProfile
+    ) -> TokenRecord | None:
+        """The token record beside an `oauth` record, read only for a profile that suits
+        the record; None for any other record and for a token record that is gone."""
+        if record.auth != "oauth":
+            return None
+        _authorized_audience(record, profile)
+        found = await self._store.get_token(record.binding.connection_id)
+        return None if found is None else found[0]
+
     async def resolve(self, binding: ReadBinding) -> BoundReader:
         record, profile = await self._resolve(
             binding.org, binding.profile_digest, binding.connection_id
         )
-        return _MCPReader(record, profile)
+        return _MCPReader(record, profile, await self._token(record, profile))
 
     async def current(self, binding: ReadBinding) -> ConnectionBinding:
+        """The binding record alone: the recheck before each upstream request reads no
+        token record."""
         record, _ = await self._resolve(binding.org, binding.profile_digest, binding.connection_id)
         return record.binding
 
@@ -248,5 +288,5 @@ class DirectBackend:
         """The current record's binding and resource realm, once its credential suits the
         profile a read uses."""
         record, profile = await self._resolve(org, profile_digest, connection_id)
-        _bearer(record, profile)
+        _bearer(record, profile, await self._token(record, profile))
         return record.binding, record.resource_realm

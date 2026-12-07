@@ -94,6 +94,22 @@ class _Reply[Record: BaseModel](BaseModel):
     data: _Data[Record]
 
 
+class _Removed(BaseModel):
+    """What the mount answers, with a 404, for a path whose current version is deleted
+    or destroyed: no record, and the version's metadata."""
+
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+
+    data: None
+    metadata: _Metadata
+
+
+class _RemovedReply(BaseModel):
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+
+    data: _Removed
+
+
 def _deleted(deletion_time: str) -> bool:
     """Whether a KV v2 version's deletion time has passed. Automatic version deletion
     gives every live version a future time. A time without a zone, or one that cannot be
@@ -162,7 +178,7 @@ class VaultCredentialStore:
         self, method: str, url: httpx.URL, body: bytes | None = None
     ) -> tuple[int, bytearray]:
         """One request with the worker's own token: its status, and the body of a read
-        that answered 200. No redirect is followed."""
+        that answered 200 or 404. No redirect is followed."""
         try:
             token = self._token().get_secret_value()
         except OSError:
@@ -184,15 +200,22 @@ class VaultCredentialStore:
                 self._client.stream(method, url, headers=headers, content=body) as response,
             ):
                 status = response.status_code
-                # Only a read's 200 has a body the worker uses.
-                if method != "GET" or status != 200:
+                # Only a read's 200, and its 404 for a removed version, have a body the
+                # worker uses.
+                if method != "GET" or status not in {200, 404}:
                     return status, output
-                if response.headers.get("content-encoding", "identity") != "identity":
+                readable = response.headers.get("content-encoding", "identity") == "identity"
+                if readable:
+                    async for chunk in response.aiter_raw():
+                        if len(output) + len(chunk) > _RESPONSE_BYTES:
+                            readable = False
+                            break
+                        output.extend(chunk)
+                if not readable:
+                    # A 404 whose body cannot be read still says the path holds no record.
+                    if status == 404:
+                        return status, bytearray()
                     raise ReadFailure("unavailable")
-                async for chunk in response.aiter_raw():
-                    if len(output) + len(chunk) > _RESPONSE_BYTES:
-                        raise ReadFailure("unavailable")
-                    output.extend(chunk)
         except (httpx.TimeoutException, TimeoutError):
             raise ReadFailure("timeout") from None
         except httpx.HTTPError:
@@ -201,11 +224,16 @@ class VaultCredentialStore:
 
     async def _read[Record: BaseModel](
         self, url: httpx.URL, reply: type[_Reply[Record]]
-    ) -> tuple[Record, _Metadata] | None:
-        """The record at a path and its version's metadata; None for a missing path."""
+    ) -> tuple[Record | None, _Metadata] | None:
+        """The record at a path and its version's metadata, with no record for a version
+        the mount no longer serves; None for a missing path."""
         status, payload = await self._request("GET", url)
         if status == 404:
-            return None
+            try:
+                return None, _RemovedReply.model_validate_json(payload).data.metadata
+            except ValidationError:
+                # A 404 that names no version: the path holds none.
+                return None
         # A 401 or 403 refuses the worker's own Vault token or policy: a
         # worker-wide fault, never a decision about this connection.
         if status != 200:
@@ -234,9 +262,9 @@ class VaultCredentialStore:
 
     async def get(self, connection_id: UUID) -> CredentialRecord:
         found = await self._read(self._record_url(connection_id), _Reply[CredentialRecord])
-        if found is None:
+        record, metadata = found or (None, None)
+        if record is None or metadata is None:
             raise ReadFailure("reconnect")
-        record, metadata = found
         if (
             record.binding.worker_id != self._worker_id
             or record.binding.connection_id != connection_id
@@ -281,25 +309,27 @@ class VaultCredentialStore:
             raise ValueError("not a first oauth binding of this worker")
         return await self._write(self._record_url(binding.connection_id), record, version=0)
 
-    async def get_token(self, connection_id: UUID) -> tuple[TokenRecord, int] | None:
-        """A connection's token record and its version; None for a missing path and for a
-        deleted or destroyed version. None does not tell the two apart, so after None a
-        caller tries `put_token(version=0)`. When that answers False and `get_token` still
-        answers None, the path may keep a deleted or destroyed version: `delete_token`, then
-        `put_token(version=0)` again. That delete carries no check: it removes a record
-        another caller wrote after this caller's last read, and that caller is not told."""
+    async def get_token(self, connection_id: UUID) -> tuple[TokenRecord | None, int] | None:
+        """A connection's token record and its version. None for a path that holds no
+        version. No record, with the version's number, for a deleted or destroyed version:
+        a caller replaces it with `put_token(version=<that number>)`, a check-and-set, so
+        of two callers recovering it at once one is refused. It never recovers with
+        `delete_token`, whose delete carries no check and removes a record another caller
+        wrote since."""
         found = await self._read(self._record_url(connection_id, token=True), _Reply[TokenRecord])
-        if found is None or found[1].destroyed or _deleted(found[1].deletion_time):
+        if found is None:
             return None
-        return found[0], found[1].version
+        record, metadata = found
+        if record is None or metadata.destroyed or _deleted(metadata.deletion_time):
+            return None, metadata.version
+        return record, metadata.version
 
     async def put_token(self, connection_id: UUID, token: TokenRecord, *, version: int) -> bool:
-        """Write a token record over the version the caller read, 0 for the first. False
-        when another write or a `delete_token` came first: the stored record, if any, is
-        not this call's. After an attempt that timed out or got no answer it may be that
-        attempt's. False for version 0 while `get_token` still answers None: the path may
-        keep a deleted or destroyed version, and only then does a caller remove it with
-        `delete_token`."""
+        """Write a token record over the version the caller read: 0 for a path that holds
+        none, and the number `get_token` named for a live, deleted or destroyed version.
+        False when another write or a `delete_token` came first: the stored record, if
+        any, is not this call's. After an attempt that timed out or got no answer it may
+        be that attempt's."""
         if type(version) is not int or version < 0:
             raise ValueError("invalid token record version")
         url = self._record_url(connection_id, token=True)
@@ -321,7 +351,12 @@ class VaultCredentialStore:
             if found is None:
                 return False
             record, metadata = found
-            if metadata.destroyed or _deleted(metadata.deletion_time) or record.auth != "oauth":
+            if (
+                record is None
+                or metadata.destroyed
+                or _deleted(metadata.deletion_time)
+                or record.auth != "oauth"
+            ):
                 return False
             if record.state == "revoked":
                 return True

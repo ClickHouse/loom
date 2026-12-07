@@ -3,6 +3,7 @@ token record beside it."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -183,26 +184,80 @@ async def test_put_token_is_check_and_set(
     assert mount.stored(path) == newer
 
 
-async def test_get_token_is_none_for_a_missing_deleted_or_destroyed_record(
+async def test_get_token_names_the_version_of_a_deleted_or_destroyed_record(
     mount: ScriptedMount, store: VaultCredentialStore
 ) -> None:
     connection = uuid4()
     path = _path(connection, token=True)
     assert await store.get_token(connection) is None
-    for remove in (mount.delete_version, mount.destroy_version):
-        assert await store.put_token(connection, _token(), version=0) is True
-        assert await store.get_token(connection) is not None
+    assert await store.put_token(connection, _token("first"), version=0) is True
+    for version, remove in enumerate((mount.delete_version, mount.destroy_version), start=1):
+        found = await store.get_token(connection)
+        assert found is not None and found[0] is not None and found[1] == version
         remove(path)
-        assert await store.get_token(connection) is None
-        # The path keeps the version that None hides, so a first write is refused
-        # until every version is removed.
-        assert await store.put_token(connection, _token(), version=0) is False
-        # A refused first write that lost a race reads the winner's record here; None
-        # is the removed version, the one case a delete is for.
-        assert await store.get_token(connection) is None
-        await store.delete_token(connection)
+        assert await store.get_token(connection) == (None, version)
+        # The path keeps the removed version, so a first write is refused.
+        assert await store.put_token(connection, _token("late"), version=0) is False
+        assert await store.get_token(connection) == (None, version)
+        # The record that replaces it is a check-and-set over its number, with no delete.
+        before = len(mount.requests)
+        assert await store.put_token(connection, _token("recovered"), version=version) is True
+        assert [request.method for request in mount.requests[before:]] == ["POST"]
+    found = await store.get_token(connection)
+    assert found is not None and found[0] is not None
+    assert (found[0].access_token.get_secret_value(), found[1]) == ("recovered", 3)
+    assert all(request.method != "DELETE" for request in mount.requests)
+
+
+@pytest.mark.parametrize("remove", ["delete_version", "destroy_version"])
+@pytest.mark.parametrize("winner", [0, 1])
+async def test_two_callers_recovering_one_removed_version_write_one_record(
+    mount: ScriptedMount, store: VaultCredentialStore, remove: str, winner: int
+) -> None:
+    connection = uuid4()
+    path = _path(connection, token=True)
+    tokens = ("first-caller", "second-caller")
+    assert await store.put_token(connection, _token("removed"), version=0) is True
+    getattr(mount, remove)(path)
+    # Both callers read the removed version before either writes.
+    assert [await store.get_token(connection) for _ in tokens] == [(None, 1), (None, 1)]
+    answers = {
+        caller: await store.put_token(connection, _token(tokens[caller]), version=1)
+        for caller in (winner, 1 - winner)
+    }
+    # One write lands, and the record stored is the one that was answered True.
+    assert answers == {winner: True, 1 - winner: False}
+    found = await store.get_token(connection)
+    assert found is not None and found[0] is not None
+    assert (found[0].access_token.get_secret_value(), found[1]) == (tokens[winner], 2)
+
+    # The same two writes sent at once, whichever the mount takes first.
+    getattr(mount, remove)(path)
+    assert await store.get_token(connection) == (None, 2)
+    raced = await asyncio.gather(
+        *(store.put_token(connection, _token(token), version=2) for token in tokens)
+    )
+    assert sorted(raced) == [False, True]
+    found = await store.get_token(connection)
+    assert found is not None and found[0] is not None
+    assert found[0].access_token.get_secret_value() == tokens[raced.index(True)]
+    assert mount.version(path) == 3
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"", b"not json", b"[]", b'{"errors": []}', b'{"data": {"data": null}}', b"x" * 40_000],
+)
+async def test_a_not_found_reply_that_names_no_version_is_a_missing_path(
+    mount: ScriptedMount, store: VaultCredentialStore, body: bytes
+) -> None:
+    connection = uuid4()
+    mount.not_found = body
+    assert await store.get_token(connection) is None
+    with pytest.raises(ReadFailure, match="^reconnect$"):
+        await store.get(connection)
+    # A first write is still the caller's next step.
     assert await store.put_token(connection, _token(), version=0) is True
-    assert await store.get_token(connection) is not None
 
 
 async def test_a_removed_version_the_mount_still_serves_is_gone(
@@ -217,7 +272,7 @@ async def test_a_removed_version_the_mount_still_serves_is_gone(
         remove(_path(connection))
         before = mount.snapshot()
         mount.requests.clear()
-        assert await store.get_token(connection) is None
+        assert await store.get_token(connection) == (None, 1)
         # A removed binding is not rewritten: the revocation sends no write.
         assert await store.mark_revoked(connection) is False
         assert [request.method for request in mount.requests] == ["GET", "GET"]
