@@ -126,15 +126,15 @@ apply a change ([configuration reference](../reference/configuration.md)).
 
 When a code answer leaves out a block it usually carries (recent PRs, usage examples, a
 symbol's linked memories, a result's lessons) because `LOOM_CODE_ENRICH_TIMEOUT_S` cut it,
-its `degraded` names `code_index: enrichment_skipped (TimeoutError)`, and for lessons also
-`code_lessons: file_lessons_dropped (TimeoutError)`. Another reason in the parentheses is a
-failed read, which a larger bound does not fix. The read sources of `code.edit_context`, and
-the lessons beside a verified caller there and in `code.symbol`, are left out under the same
-bound with no note. A lesson read cut by what is left of the call's own budget is not named:
-a `code.grep` lead gets more time from `LOOM_LATENCY_BUDGET_MULTIPLIER`, a call with
-`deadline_ms` from a larger `deadline_ms`. Across a WAN, raise the bound to a few seconds
-once the multiplier is raised: a `code.grep` holds the bound back from its `lead` budget (1
-s, scaled by the multiplier and overrides).
+its `degraded` names `code_index: enrichment_skipped (TimeoutError)`, or, for a result's
+lessons cut while their files are read, `code_lessons: file_lessons_dropped (TimeoutError)`.
+Another reason in the parentheses is a failed read, which a larger bound does not fix. The
+read sources of `code.edit_context`, and the lessons beside a verified caller there and in
+`code.symbol`, are left out under the same bound with no note. A lesson read cut by what is
+left of the call's own budget is not named: a `code.grep` lead gets more time from
+`LOOM_LATENCY_BUDGET_MULTIPLIER`, a call with `deadline_ms` from a larger `deadline_ms`.
+Across a WAN, raise the bound to a few seconds once the multiplier is raised: a `code.grep`
+holds the bound back from its `lead` budget (1 s, scaled by the multiplier and overrides).
 
 ## Providers
 
