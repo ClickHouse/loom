@@ -1691,8 +1691,8 @@ their paired bootstrap interval (`bench/bootstrap.py`, `paired_bootstrap`), narr
 its nominal 95% with four pairs. `latency_verdict` is `fail` when the lower bound is above
 10 ms, `pass` when the upper bound is at most 10 ms, and `unresolved` otherwise, which does
 not fail the gate. A run's p99 moves by tens of milliseconds from one run to the next, so
-a rise has to exceed 10 ms by about that spread before the gate fails; the statement
-timings above bound the triggers' own cost. The throughput gate is
+one gate run fails a rise reliably only once it exceeds 10 ms by about that spread; the
+statement timings above bound the triggers' own cost. The throughput gate is
 `1 - median(rows_per_second_on) / median(rows_per_second_off) <= 0.10`.
 The driver retains every run and raw outcome; it does not substitute statement timings.
 
