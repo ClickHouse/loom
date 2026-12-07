@@ -524,8 +524,8 @@ async def write_entity_triples(
                     "adapter_name": _adapter,
                 }
             )
-            # A facet edge is linked as a stated triple is, to every row that names it.
-            if _mid:
+            # A facet edge is the agent's, shared by every row that names it: no row's.
+            if _mid and provenance != _tp.FACET:
                 triple_rows.append(
                     triple_row_link(
                         input.org, input.namespace, _mid, _sha, (s, v, o), user_id=input.user_id

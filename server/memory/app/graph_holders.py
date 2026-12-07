@@ -6,6 +6,7 @@ other row is read as ClickHouse holds it, as on a write whose publication is pen
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -201,6 +202,16 @@ class Holder(NamedTuple):
     updated_at: datetime
 
 
+class LiveHolders(NamedTuple):
+    """What `live_holders` answers. `owed`: the links its caller may write, one at the
+    row's current value for each triple a row carries from a value it was revised from
+    and does not link at that value, with the writer and kind (`inferred`) of the link
+    it carries."""
+
+    holders: dict[tfr.Triple, set[Holder]]
+    owed: list[tfr.RowLink]
+
+
 async def stated_by_live_rows(
     org: str,
     namespace: str,
@@ -208,14 +219,12 @@ async def stated_by_live_rows(
     *,
     ch: Any,
     rows: list[str] | None = None,
-    carried: list[tfr.RowLink] | None = None,
 ) -> frozenset[tfr.Triple]:
     """Of `triples`, those a row that may hold graph facts (`GRAPH_HOLDER_SQL`) holds:
     stated for its current value, or carried from a value it was revised from
     (`tfr.carried`). `rows` (ids) limits the rows asked; without it, rows with no
-    row links of their own count too (`held_by_unlinked_rows`). `carried` as
-    `live_holders`."""
-    return frozenset(await live_holders(org, namespace, triples, ch=ch, rows=rows, carried=carried))
+    row links of their own count too (`held_by_unlinked_rows`)."""
+    return frozenset((await live_holders(org, namespace, triples, ch=ch, rows=rows)).holders)
 
 
 async def live_holders(
@@ -225,18 +234,15 @@ async def live_holders(
     *,
     ch: Any,
     rows: list[str] | None = None,
-    carried: list[tfr.RowLink] | None = None,
-) -> dict[tfr.Triple, set[Holder]]:
-    """`stated_by_live_rows`, with the rows holding each triple. `carried` is filled
-    with the links the caller owes: one at the row's current value for each triple a
-    row carries from a value it was revised from and does not link at that value, with
-    the writer and kind (`inferred`) of the link it carries."""
+) -> LiveHolders:
+    """`stated_by_live_rows`, with the rows holding each triple and the links owed for
+    what they carry (`LiveHolders`)."""
     if not triples:
-        return {}
+        return LiveHolders({}, [])
     await own_write_published()
     only_rows = "AND memory_id IN {rows:Array(UUID)}" if rows is not None else ""
     # A parameter's worth of triples at a time: long names make a long list.
-    found = await query_all_sliced(
+    links = query_all_sliced(
         ch,
         f"""
         WITH links AS (
@@ -263,6 +269,15 @@ async def live_holders(
         {"org": org, "ns": namespace, "triples": triples, "rows": rows or []},
         "triples",
     )
+    # The rows with no link of their own are read beside the links: neither read
+    # waits on the other.
+    unlinked: dict[tfr.Triple, set[Holder]] = {}
+    if rows is None:
+        found, unlinked = await asyncio.gather(
+            links, _unlinked_holders(org, namespace, triples, ch=ch)
+        )
+    else:
+        found = await links
     # A link to the row's current value holds; one to a value the row was revised
     # from is judged against the value it has now.
     held: dict[tfr.Triple, set[Holder]] = {}
@@ -281,11 +296,10 @@ async def live_holders(
                 "updated_at": f["updated_at"],
             }
             hashes.setdefault(mid, {}).setdefault(triple, set()).add(str(f["sha"]))
-    if rows is None:
-        for triple, holders in (await _unlinked_holders(org, namespace, triples, ch=ch)).items():
-            held.setdefault(triple, set()).update(holders)
+    for triple, holders in unlinked.items():
+        held.setdefault(triple, set()).update(holders)
     if not heads:
-        return held
+        return LiveHolders(held, [])
     stated_now = await _stated_links(org, namespace, list(heads.values()), ch=ch)
     holds = await carried_by(org, namespace, list(heads.values()), stated_now, hashes, ch=ch)
     for mid, kept in holds.items():
@@ -293,9 +307,7 @@ async def live_holders(
         for triple in kept:
             holder = Holder(mid, str(head["content_sha256"]), head["updated_at"])
             held.setdefault(triple, set()).add(holder)
-    if carried is not None:
-        carried.extend(_carried_links(found, holds))
-    return held
+    return LiveHolders(held, _carried_links(found, holds))
 
 
 def _carried_links(

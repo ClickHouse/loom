@@ -3,6 +3,7 @@ follow changes what a row holds."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Mapping, Sequence
@@ -169,6 +170,8 @@ async def reconcile_row_facts(
 
 # The triples the rows {ids} link that are stored only as facet edges. A revision or a
 # retirement closes no facet edge, so the reads that decide a close leave them out.
+# This build writes no such link (`write_entity_triples`): the build before it would
+# close the edge by one, so the readers ship first (rolling-upgrade rule 115).
 FACET_LINKS_SQL = """
     SELECT subject, relation, object
     FROM loom.entity_triples
@@ -218,19 +221,30 @@ async def link_rows(input: Any, links: Sequence[tfr.RowLink], *, ch: Any) -> Non
         await ch.insert("loom.entity_triple_rows", [_link_row(input, link) for link in links])
 
 
+async def link_carried_facts(input: Any, ids: list[str], *, ch: Any) -> None:
+    """Link the facts the rows `ids` carry from a value they were revised from to the
+    value each holds now, for a write that gives a row a new value and reconciles
+    nothing. It closes nothing."""
+    linked = await linked_triples(input, ids, ch=ch)
+    found = await graph_holders.live_holders(input.org, input.namespace, linked, ch=ch, rows=ids)
+    await link_rows(input, found.owed, ch=ch)
+
+
 async def close_dropped_facts(input: Any, ids: list[str], *, ch: Any) -> None:
     """Close the facts linked to the rows `ids` that no row holds any longer: a
     revision that no longer states them (`tfr.carried`), or that made its row one
-    that holds none. One still valid later ends now. A fact a row carries from a value
-    it was revised from is linked to the value the row holds now, before any close."""
+    that holds none. One still valid later ends now. A fact one of the rows `ids`
+    carries from a value it was revised from is linked to the value the row holds
+    now, before any close; another row's carry is left to its own revision."""
     linked = await linked_triples(input, ids, ch=ch)
-    carried: list[tfr.RowLink] = []
-    held = await graph_holders.stated_by_live_rows(
-        input.org, input.namespace, linked, ch=ch, carried=carried
-    )
-    await link_rows(input, carried, ch=ch)
+    found = await graph_holders.live_holders(input.org, input.namespace, linked, ch=ch)
+    held = frozenset(found.holders)
     gone = [t for t in linked if t not in held]
-    opened = await open_triples_among(ch, org=input.org, namespace=input.namespace, triples=gone)
+    # The links go in beside the read of what is open, and both land before a close.
+    _, opened = await asyncio.gather(
+        link_rows(input, [link for link in found.owed if link.memory_id in ids], ch=ch),
+        open_triples_among(ch, org=input.org, namespace=input.namespace, triples=gone),
+    )
     if opened:
         await write_follow_plan(input, tfr.FollowPlan(closes=sorted(opened), inserts=[]), ch=ch)
     await end_triples_now(ch, org=input.org, namespace=input.namespace, triples=gone)
@@ -338,12 +352,13 @@ async def _keep_one_current(input: Any, rows: list[Mapping[str, Any]], *, ch: An
     ]
     if not closed:
         return
-    held = await graph_holders.live_holders(
+    found = await graph_holders.live_holders(
         input.org,
         input.namespace,
         sorted({(r["subject"], r["relation"], r["object"]) for r in closed}),
         ch=ch,
     )
+    held = found.holders
     # Oldest first, so each relation ends up with its newest held row.
     newest: dict[tuple[str, str], Mapping[str, Any]] = {}
     for r in sorted(

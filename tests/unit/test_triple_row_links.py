@@ -1,5 +1,5 @@
-"""The triple writer links each triple a row's value stated to that row, and each
-facet edge to every row that names it."""
+"""The triple writer links each triple a row's value stated to that row, and no
+facet edge, which is the agent's and shared by every row that names it."""
 
 from __future__ import annotations
 
@@ -31,8 +31,7 @@ class _CH:
         return []
 
 
-async def test_a_row_links_its_stated_triples_and_its_facets() -> None:
-    # Fails when a facet edge is written with no link to the row that names it.
+async def test_a_row_links_its_stated_triples_and_no_facet() -> None:
     value = "My favourite city is Paris"
     write = MemoryBulkSetInput(
         org="o",
@@ -53,12 +52,8 @@ async def test_a_row_links_its_stated_triples_and_its_facets() -> None:
     triples = {(t["subject"], t["object"]) for t in ch.inserts["loom.entity_triples"]}
     assert ("bot", "travel") in triples  # the facet edge is written
     links = ch.inserts["loom.entity_triple_rows"]
-    assert [(r["memory_id"], r["subject"], r["relation"], r["object"]) for r in links] == [
-        ("m1", "user", "favourit_city", "paris"),
-        ("m1", "bot", "about", "travel"),
-    ]
-    assert {r["content_sha256"] for r in links} == {sha256_value(value)}
-    assert not any(r["inferred"] for r in links)
+    assert [(r["memory_id"], r["subject"], r["object"]) for r in links] == [("m1", "user", "paris")]
+    assert links[0]["content_sha256"] == sha256_value(value)
 
 
 async def test_an_entry_that_wrote_no_row_links_nothing() -> None:
@@ -400,7 +395,7 @@ async def test_an_undo_weighs_what_is_open_with_pending_closes_applied(
         return []
 
     monkeypatch.setattr(graph_undo, "linked_triples", held)
-    monkeypatch.setattr(graph_holders, "stated_by_live_rows", _as_set(held))
+    monkeypatch.setattr(graph_holders, "live_holders", _as_holders(held))
     monkeypatch.setattr(graph_holders, "held_by_unlinked_rows", _none_held)
     monkeypatch.setattr(graph_undo, "repair_intervals", repair)
     ch = _WeighingCH()
@@ -618,7 +613,7 @@ async def test_an_undo_refused_on_the_fly_writes_nothing_and_is_recorded(monkeyp
 
     restored = datetime(2026, 10, 15, 9, 0, 0, 5)
     monkeypatch.setattr(graph_undo, "linked_triples", held)
-    monkeypatch.setattr(graph_holders, "stated_by_live_rows", _as_set(held))
+    monkeypatch.setattr(graph_holders, "live_holders", _as_holders(held))
     monkeypatch.setattr(graph_holders, "held_by_unlinked_rows", _none_held)
     monkeypatch.setattr(edge_links, "record_input_projection_failure", record)
     monkeypatch.setattr(triple_projections, "record_input_projection_failure", record)
@@ -703,7 +698,7 @@ async def _undo_of_rome_and(
         return []
 
     monkeypatch.setattr(graph_undo, "linked_triples", linked)
-    monkeypatch.setattr(graph_holders, "stated_by_live_rows", _as_set(stated))
+    monkeypatch.setattr(graph_holders, "live_holders", _as_holders(stated))
     monkeypatch.setattr(graph_holders, "held_by_unlinked_rows", _none_held)
     monkeypatch.setattr(graph_undo, "repair_intervals", repair)
     monkeypatch.setattr(onto, "load_relation_cardinality", declared)
@@ -899,11 +894,12 @@ def test_the_row_links_migrations_the_legacy_checks_name_exist() -> None:
     assert (MIGRATIONS_DIR / EDGE_ROW_LINKS_MIGRATION).exists()
 
 
-def _as_set(stub: Any) -> Any:
-    """A stub of `stated_by_live_rows`, which answers a frozenset."""
+def _as_holders(stub: Any) -> Any:
+    """A stub of `live_holders` that holds the triples `stub` answers and owes no link."""
+    from server.memory.app.graph_holders import LiveHolders
 
-    async def answer(*a: Any, **k: Any) -> frozenset:
-        return frozenset(await stub(*a, **k))
+    async def answer(*a: Any, **k: Any) -> LiveHolders:
+        return LiveHolders({t: set() for t in await stub(*a, **k)}, [])
 
     return answer
 
@@ -931,7 +927,7 @@ async def test_an_undo_reads_legacy_rows_whatever_links_its_rows_have(monkeypatc
         return frozenset()
 
     monkeypatch.setattr(graph_undo, "linked_triples", linked)
-    monkeypatch.setattr(graph_holders, "stated_by_live_rows", _none_held)
+    monkeypatch.setattr(graph_holders, "live_holders", _as_holders(_none_held))
     monkeypatch.setattr(graph_holders, "held_by_unlinked_rows", legacy)
     scope = SimpleNamespace(org="o", namespace="ns")
     await graph_undo.reopen_held_facts(

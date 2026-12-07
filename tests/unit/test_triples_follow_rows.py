@@ -478,7 +478,32 @@ def test_the_plan_names_the_winner_link_for_each_kept_triple() -> None:
     plan = tfr.plan_follow(_open(("user", "live_in", "london"), work, near), [pair])
     assert plan.closes == [("user", "live_in", "london")]
     assert plan.links == sorted(tfr.RowLink("w", "h", "u", t, True) for t in (work, near, until))
-    assert {link.triple for link in plan.links} <= plan.kept | {near}
+    assert {link.triple for link in plan.links} <= plan.kept
+
+
+def test_a_triple_another_pairs_winner_keeps_is_linked_to_that_winner() -> None:
+    # Fails when a triple one pair would close stays open on another pair's winner
+    # and is left linked to the retired row alone.
+    near = ("alice", "near", "acme")
+    closing = tfr.RowSupersession(
+        loser_text="Alice is near Acme",
+        winner_text="Bob is far away",
+        winner_id="w1",
+        winner_sha256="h1",
+        winner_user_id="u",
+        loser_triples=frozenset({near}),
+    )
+    keeping = tfr.RowSupersession(
+        loser_text="The office moved",
+        winner_text="Alice still sits near Acme",
+        winner_id="w2",
+        winner_sha256="h2",
+        winner_user_id="v",
+        loser_triples=frozenset({("office", "located_in", "york")}),
+    )
+    plan = tfr.plan_follow(_open(near), [closing, keeping])
+    assert plan.closes == [] and near in plan.kept
+    assert plan.links == [tfr.RowLink("w2", "h2", "v", near, True)]
 
 
 def test_the_plan_links_nothing_the_winner_stated_or_that_no_live_row_holds() -> None:

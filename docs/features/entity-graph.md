@@ -54,8 +54,8 @@ edges of the entities its writer declared, never its text.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
    cardinality. Names outside the set produce `ontology_warnings`; nothing is rejected. A bulk entry's `files`,
-   `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is held by
-   the rows that name it: each is linked to it at its value, as it is to the triples it states.
+   `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
+   agent's, shared by the rows that name it: no revision or retirement of a row closes it.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
    not attest get `invalid_at`. For a `one` relation (employer, location), the newer value stays current and the older
    one closes when the newer starts. A write that states the older value again while that close runs keeps it open.

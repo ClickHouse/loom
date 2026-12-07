@@ -635,8 +635,8 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
     closed triple's object or subject — the relation name and direction are the
     predecessor's. A successor already open is
     listed too, for the winner's links to it; the writer does not write it again.
-    A triple the loser attests or links and the winner keeps is linked to the winner
-    (`links`). No retirement closes a facet edge."""
+    A triple the loser attests or links and a winner keeps, its own pair's or another's,
+    is linked to that winner (`links`). No retirement closes a facet edge."""
     have_open = {
         (str(t.get("subject", "")), str(t.get("relation", "")), str(t.get("object", "")))
         for t in open_triples
@@ -703,6 +703,10 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
                     user_id=pair.winner_user_id,
                 )
             )
+    # One pair would close it and another pair's winner attests it: that winner's.
+    for close in closes:
+        if close in kept:
+            links += [k for p in pairs if _winner_attests(p, close) for k in _kept_link(p, close)]
     closes = [t for t in closes if t not in kept]
     closed_at = {t: at for t, at in closed_at.items() if t not in kept}
     ends = _linked_ends(pairs, kept, links)

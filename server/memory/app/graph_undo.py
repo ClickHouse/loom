@@ -35,22 +35,20 @@ async def rows_still_holding(
 
 
 async def _held_now(
-    input: Any, ids: list[str], *, ch: Any, carried: list[tfr.RowLink]
-) -> frozenset[Any]:
-    """What the rows `ids` hold now. Only their own values: another row's claim keeps a
-    fact from closing, but never reopens one. `carried` is set to the links those
-    values lack for what they carry (`live_holders`)."""
+    input: Any, ids: list[str], *, ch: Any
+) -> tuple[frozenset[Any], list[tfr.RowLink]]:
+    """What the rows `ids` hold now, and the links those values lack for what they
+    carry (`LiveHolders.owed`). Only their own values: another row's claim keeps a
+    fact from closing, but never reopens one."""
     linked = await linked_triples(input, ids, ch=ch)
-    carried.clear()
-    held = await graph_holders.stated_by_live_rows(
-        input.org, input.namespace, linked, ch=ch, rows=ids, carried=carried
-    )
+    found = await graph_holders.live_holders(input.org, input.namespace, linked, ch=ch, rows=ids)
+    held = frozenset(found.holders)
     # A row with no links of its value's own (written before row links, or by a build
     # without them): read what its value names of its key's facts.
     held |= await graph_holders.held_by_unlinked_rows(
         input.org, input.namespace, None, ch=ch, rows=ids
     )
-    return held
+    return held, found.owed
 
 
 async def reopen_held_facts(
@@ -75,7 +73,7 @@ async def reopen_held_facts(
     held: frozenset[Any] = frozenset()
     carried: list[tfr.RowLink] = []
     while ids:
-        held = await _held_now(input, ids, ch=ch, carried=carried)
+        held, carried = await _held_now(input, ids, ch=ch)
         if facts is not None:
             held &= facts
         if not hashes:

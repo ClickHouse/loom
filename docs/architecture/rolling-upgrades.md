@@ -1968,17 +1968,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      does not check this rule.
 
 115. **Row links at a row's current value** (`loom.entity_triple_rows`; no migration):
-     N links a triple a revision carries, a triple a follow keeps for its winner and a
-     facet edge to the row that holds it, at the row's current value. N-1 writes none
-     of the three: a row it revises, or a winner it follows to, holds such a triple
-     only through the link at the value it was revised from or through its text, which
-     is how both builds judge it, so both leave the same triples open. N-1 reads a
-     facet link as the link of a stated triple: when it revises a row that N linked to
-     a facet edge, it closes that edge unless another row links it at its current
-     value, and the edge opens again with the next write that names the facet. N never
-     closes a facet edge. After a rollback the links N wrote stay, and N-1 reads them
-     the same way. `tests/integration/test_graph_links_at_current_value.py` checks the
-     links N writes; the mixed-version gate does not check this rule.
+     N links a triple a revision carries and a triple a follow keeps for its winner to
+     the row that holds it, at the row's current value. N-1 writes neither: a row it
+     revises, or a winner it follows to, holds such a triple only through the link at
+     the value it was revised from or through its text, which is how both builds judge
+     it, so both leave the same triples open. A link to a facet edge follows rule 3:
+     N's reads that decide a close leave out a triple stored only as a facet, and N
+     writes no such link, because N-1 reads one as the link of a stated triple and
+     would close the edge at the row's next revision. Only N+1 links a facet edge to
+     the rows that name it. After a rollback the links N wrote stay, and N-1 reads
+     them as it reads its own. `tests/integration/test_graph_links_at_current_value.py`
+     checks the links N writes and that N closes no facet edge a row is linked to; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

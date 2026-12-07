@@ -10,7 +10,10 @@ from typing import Any
 
 import pytest
 
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
 from server.core.hashing import sha256_value
+from server.operations.base import Role
 from tests.integration._resources import unique_org
 from tests.integration.same_key._rows import (
     KEY,
@@ -248,9 +251,11 @@ async def _facet_rows(ch: Any, org: str) -> dict[str, dict[str, Any]]:
     return {r["memory_key"]: r for r in rows}
 
 
-async def test_a_facet_is_linked_to_each_row_that_names_it(ch, org) -> None:
-    # Fails when a facet edge has no link to a row that names it, or when a row that
-    # stops naming it closes the edge another row still names.
+async def test_a_facet_link_closes_no_facet_edge(ch, org) -> None:
+    # Fails when this build links a facet edge to a row, or when a row linked to one
+    # (as a later build links it) closes the edge by a revision that stops naming it.
+    from server.memory.app.projections import triple_row_link
+
     facet = ("bot", "about", "travel")
     await _bulk_in(
         org, "s1", {"memory_key": "trip", "value": "Notes on the spring trip", "topics": ["travel"]}
@@ -262,26 +267,38 @@ async def test_a_facet_is_linked_to_each_row_that_names_it(ch, org) -> None:
     )
     rows = await _facet_rows(ch, org)
     for key in ("trip", "visa"):
-        assert await _links(ch, org, rows[key]["id"]) == [
-            {
-                "org": org,
-                "namespace": NS,
-                "memory_id": rows[key]["id"],
-                "user_id": USER,
-                "content_sha256": rows[key]["sha"],
-                "subject": facet[0],
-                "relation": facet[1],
-                "object": facet[2],
-                "inferred": False,
-            }
-        ]
-    # The first row is revised to a value that names no topic.
+        assert await _links(ch, org, rows[key]["id"]) == []
+    trip = rows["trip"]
+    link = triple_row_link(org, NS, trip["id"], trip["sha"], facet, user_id=USER)
+    await ch.insert("loom.entity_triple_rows", [link])
+    assert await _linked_at(ch, org, trip["id"], "Notes on the spring trip") == {(facet, False)}
+    # The linked row is revised to a value that names no topic.
     revised = "Notes on the spring budget"
     await _bulk_in(org, "s1", {"memory_key": "trip", "value": revised})
     await _mutations_done(ch, org)
     assert (await _facet_rows(ch, org))["trip"]["sha"] == sha256_value(revised)
-    assert await _linked_at(ch, org, rows["trip"]["id"], revised) == set()
+    assert await _linked_at(ch, org, trip["id"], revised) == set()
     assert await _open_cities(ch, org, {"travel"}) == {"travel"}
+
+
+async def test_a_revision_links_only_the_rows_it_revised(ch, org, monkeypatch) -> None:
+    # Fails when the reconcile of one row's revision writes the link another row lacks
+    # for a relation both hold.
+    from server.memory.app import triple_projections
+
+    async def no_links(*a: Any, **k: Any) -> None:
+        return None
+
+    other = await _stated(ch, org, "s1", SAID)
+    row = await _stated(ch, org, "s2", SAID)
+    with monkeypatch.context() as unlinked:
+        unlinked.setattr(triple_projections, "link_rows", no_links)
+        await _revised_to("memory.update_by_id", org, other, SAID_AGAIN)
+    await _revised_to("memory.update_by_id", org, row, SAID_AGAIN)
+    assert await _linked_at(ch, org, row["memory_id"], SAID_AGAIN) == {(PARIS, False)}
+    assert await _linked_at(ch, org, other["memory_id"], SAID_AGAIN) == set()
+    # The other row still holds the relation, by its link at the value it replaced.
+    assert PARIS in await _held_by(ch, org, other["memory_id"])
 
 
 async def _restored(org: str, session: str, superseded_by: Any) -> Any:
@@ -358,14 +375,19 @@ async def _held_by(ch: Any, org: str, memory_id: Any) -> set[tuple]:
     )
 
 
+def _sign_in(org: str, subject: str = "row-links", role: Role = Role.ADMIN) -> None:
+    set_current_auth(
+        AuthInfo(
+            subject=subject, org=org, namespaces=(NS,), roles=(role,), is_service_account=False
+        )
+    )
+
+
 async def _rolled_back(ch: Any, org: str) -> str:
     """A row that states `PARIS`, revised to a value that drops it, then rolled back by
     `namespace.rollback` to the value that states it. Returns its id."""
-    from server.auth.context import set_current_auth
-    from server.auth.jwt import AuthInfo
     from server.identity.api.models import NamespaceRollbackInput
     from server.identity.app.namespace_rollback import handle_namespace_rollback
-    from server.operations.base import Role
 
     await _revise("memory.set", org, {"session_id": "s1"}, SAID, (PARIS,))
     (row,) = await ch.query_all(
@@ -379,15 +401,7 @@ async def _rolled_back(ch: Any, org: str) -> str:
     await asyncio.sleep(1.1)
     await _revised_to("memory.update_by_id", org, row, "My favourite city is Rome now")
     assert await _linked_at(ch, org, row["memory_id"], "My favourite city is Rome now") == set()
-    set_current_auth(  # the rollback names its caller in the audit row
-        AuthInfo(
-            subject="row-links",
-            org=org,
-            namespaces=(NS,),
-            roles=(Role.ADMIN,),
-            is_service_account=False,
-        )
-    )
+    _sign_in(org)  # the rollback names its caller in the audit row
     try:
         await handle_namespace_rollback(
             NamespaceRollbackInput(
@@ -399,7 +413,94 @@ async def _rolled_back(ch: Any, org: str) -> str:
     return row["memory_id"]
 
 
-@pytest.mark.parametrize("op", [*_REVISIONS, "memory.restore", "namespace.rollback"])
+async def _consolidated(ch: Any, org: str) -> str:
+    """A row at the canonical session that states `JAZZ`, merged with another row into a
+    summary written over it that still says so. Returns its id."""
+    from server.embedding import get_embedder
+    from server.memory.api.models_admin import MemoryConsolidateInput
+    from server.memory.app import consolidate
+
+    member = await _stated(ch, org, "-", "Alice likes jazz", JAZZ)
+    await _stated(ch, org, "s2", "Alice likes jazz a lot", extracted=False)
+    cluster = await ch.query_all(
+        "SELECT * REPLACE (toString(memory_id) AS memory_id) FROM loom.memory FINAL"
+        " WHERE org = {org:String} ORDER BY created_at, session_id"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org},
+    )
+    written = await consolidate._write_canonical(
+        ch,
+        MemoryConsolidateInput(org=org, namespace=NS, agent="bot", user_id=USER),
+        get_embedder(),
+        cluster,
+        canonical_key=KEY,
+        canonical_value="Alice likes jazz.",
+        now_naive=datetime.now(UTC).replace(tzinfo=None),
+        claimed=set(),
+    )
+    assert str(written["memory_id"]) == str(member["memory_id"])
+    return str(member["memory_id"])
+
+
+async def _accepted_proposal(ch: Any, org: str) -> str:
+    """A proposal that names `PARIS`, accepted as it was read. Returns its id."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.api.models_proposals import MemoryProposalDecideInput
+    from server.memory.app import after_write
+    from server.memory.app.proposals_ops import handle_memory_proposal_decide
+    from server.memory.app.write import handle_memory_set
+
+    _sign_in(org, "row-links-proposer", Role.WRITER)  # a proposal names its proposer
+    try:
+        await handle_memory_set(
+            MemorySetInput(
+                org=org,
+                namespace=NS,
+                agent="bot",
+                user_id=USER,
+                session_id="s1",
+                memory_key=KEY,
+                value=SAID,
+                relations=[PARIS],
+                proposed=True,
+            )
+        )
+    finally:
+        set_current_auth(None)
+    await after_write.drain()
+    (row,) = await ch.query_all(
+        "SELECT toString(memory_id) AS memory_id FROM loom.memory FINAL"
+        " WHERE org = {org:String} SETTINGS select_sequential_consistency = 1",
+        params={"org": org},
+    )
+    _sign_in(org)  # a person administering the namespace accepts
+    try:
+        out = await handle_memory_proposal_decide(
+            MemoryProposalDecideInput(
+                org=org,
+                namespace=NS,
+                memory_keys=[KEY],
+                decision="accept",
+                approved_sha256={KEY: sha256_value(SAID)},
+            )
+        )
+    finally:
+        set_current_auth(None)
+    assert out.decided == 1, out.results
+    await after_write.drain()
+    return row["memory_id"]
+
+
+_VALUE_CHANGES = [
+    *_REVISIONS,
+    "memory.restore",
+    "namespace.rollback",
+    "memory.proposal_decide",
+    "memory.consolidate",
+]
+
+
+@pytest.mark.parametrize("op", _VALUE_CHANGES)
 async def test_every_value_changing_op_links_the_relations_its_new_value_states(
     ch, org, op, monkeypatch
 ) -> None:
@@ -411,6 +512,11 @@ async def test_every_value_changing_op_links_the_relations_its_new_value_states(
         value, holds = "Alice likes jazz.", JAZZ
     elif op == "namespace.rollback":
         memory_id, value, holds = await _rolled_back(ch, org), SAID, PARIS
+    elif op == "memory.consolidate":
+        memory_id, value, holds = await _consolidated(ch, org), "Alice likes jazz.", JAZZ
+    elif op == "memory.proposal_decide":
+        # Accepting keeps the value and states nothing: the row holds no relation.
+        memory_id, value, holds = await _accepted_proposal(ch, org), SAID, None
     else:
         row = await _stated(ch, org, "s1", SAID)
         await _revised_to(op, org, row, SAID_AGAIN)
@@ -418,7 +524,7 @@ async def test_every_value_changing_op_links_the_relations_its_new_value_states(
     head = await _head(ch, org, memory_id)
     assert head == {"sha": sha256_value(value), "status": "active"}
     held = await _held_by(ch, org, memory_id)
-    assert holds in held
+    assert held == ({holds} if holds else set())
     assert {t for t, _ in await _linked_at(ch, org, memory_id, value)} == held
 
 
@@ -428,18 +534,18 @@ async def test_a_replayed_reconcile_writes_the_same_links(ch, org, monkeypatch) 
     from server.memory.app import graph_holders
 
     row = await _stated(ch, org, "s1", SAID)
-    read = graph_holders.stated_by_live_rows
+    read = graph_holders.live_holders
 
     async def down(*a: Any, **k: Any) -> Any:
         raise ConnectionError("transient")
 
-    monkeypatch.setattr(graph_holders, "stated_by_live_rows", down)
+    monkeypatch.setattr(graph_holders, "live_holders", down)
     await _revised_to("memory.update_by_id", org, row, SAID_AGAIN)
     # The row is written, and its reconcile is owed.
     assert (await _head(ch, org, row["memory_id"]))["sha"] == sha256_value(SAID_AGAIN)
     assert await _linked_at(ch, org, row["memory_id"], SAID_AGAIN) == set()
     failure = await _recorded_reconcile(ch, org)
-    monkeypatch.setattr(graph_holders, "stated_by_live_rows", read)
+    monkeypatch.setattr(graph_holders, "live_holders", read)
     assert (await _retry_one(failure, ch)).resolved
     once = await _links(ch, org, row["memory_id"])
     assert {r["content_sha256"] for r in once} == {sha256_value(SAID), sha256_value(SAID_AGAIN)}

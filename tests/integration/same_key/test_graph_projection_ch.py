@@ -1284,10 +1284,16 @@ async def test_a_replay_that_inserted_never_inserts_again_after_a_failed_repair(
     assert await list_projection_failures(org=org, ch=ch) == []
 
 
-@pytest.mark.parametrize(("copies", "want"), [(1, {"rome"}), (2, {"london", "rome"})])
+@pytest.mark.parametrize(
+    ("copies", "linked", "want"),
+    [(1, False, {"rome"}), (2, False, {"london", "rome"}), (1, True, {"london", "rome"})],
+)
 async def test_a_successor_is_judged_by_an_unredacted_copy_of_its_value(
-    ch, org, copies, want, monkeypatch
+    ch, org, copies, linked, want, monkeypatch
 ) -> None:
+    # `linked`: the revision links the successor it carries at its new value, as this
+    # build does, so the row holds it whatever is redacted since. Without the link (a
+    # revision by a build that writes none) the replaced value's text judges the carry.
     from server.memory import store as M
     from server.memory.api.models_crud import MemoryUpdateByIdInput
     from server.memory.app import triple_projections
@@ -1304,10 +1310,9 @@ async def test_a_successor_is_judged_by_an_unredacted_copy_of_its_value(
     versions = [london] + [{**london, "version": M.next_version()} for _ in range(copies - 1)]
     await M.insert_memory_versions(versions[1:], ch=ch)
     value = "I currently live in London."
-    # Revised as a build that links no carried triple revises it: the successor's only
-    # link is at the value it was written for, so that value's text judges the carry.
     with monkeypatch.context() as unlinked:
-        unlinked.setattr(triple_projections, "link_rows", no_links)
+        if not linked:
+            unlinked.setattr(triple_projections, "link_rows", no_links)
         updated = await handle_memory_update_by_id(
             MemoryUpdateByIdInput(org=org, memory_id=str(london["memory_id"]), value=value)
         )
@@ -3466,7 +3471,7 @@ async def test_triple_closes_of_long_names_go_a_parameter_at_a_time(ch, org) -> 
         ch, org=org, namespace=NS, closes=[c[:4] for c in closes], closed_at=closed_at
     )
     await projections.end_triples_now(ch, org=org, namespace=NS, triples=triples)
-    assert await graph_holders.live_holders(org, NS, triples, ch=ch) == {}
+    assert (await graph_holders.live_holders(org, NS, triples, ch=ch)).holders == {}
     await _mutations_done(ch, org)
     reopened = await ch.query_all(
         "SELECT count() AS n FROM loom.entity_triples WHERE org = {org:String}"
