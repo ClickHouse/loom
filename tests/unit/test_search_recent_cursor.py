@@ -47,15 +47,42 @@ from tests.unit.test_search_order_recent import (
     needs_clickhouse,
 )
 
-KEYSET = "(dated_at, namespace, source_uri) < ({c_at:DateTime}, {c_ns:String}, {c_uri:String})"
-ANSWERED = "(dated_at, namespace, source_uri) >= ({c_at:DateTime}, {c_ns:String}, {c_uri:String})"
+_BOUND = "({c_at:DateTime}, {c_ns:String}, {c_uri:String}, {c_version:UInt64})"
+KEYSET = f"(dated_at, namespace, source_uri, doc_version) < {_BOUND}"
+ANSWERED = f"(dated_at, namespace, source_uri, doc_version) >= {_BOUND}"
+# The read of answered documents, by the line that bounds it to the page's addresses.
+ADDRESSES = "(namespace, source_uri) IN {addresses:Array(Tuple(String, String))}"
 DIGEST = "f" * 64
+_BOUND_OF = {
+    "dated_at": "c_at",
+    "namespace": "c_ns",
+    "source_uri": "c_uri",
+    "doc_version": "c_version",
+}
 
 
-def _place(row: dict[str, Any]) -> tuple[datetime, str, str]:
+def _place(row: dict[str, Any]) -> tuple[datetime, str, str, int]:
     at = parse_iso_dt(row["dated_at"])
     assert at is not None
-    return (at, row["namespace"], row["source_uri"])
+    return (at, row["namespace"], row["source_uri"], row["doc_version"])
+
+
+def _compared(sql: str, params: dict[str, Any], sign: str) -> Any:
+    """Whether the statement keeps a row, as a function of the row: the columns it
+    compares and the position it binds are read from its own text, so the corpus keeps
+    what ClickHouse would. None when the statement holds no such comparison."""
+    found = re.search(r"\(([a-z_, ]+)\) " + re.escape(sign) + r" \(\{c_at:DateTime\}", sql)
+    if found is None:
+        return None
+    columns = found.group(1).split(", ")
+    bound = tuple(params[_BOUND_OF[column]] for column in columns)
+
+    def keeps(row: dict[str, Any]) -> bool:
+        place = dict(zip(_BOUND_OF, _place(row), strict=True))
+        key = tuple(place[column] for column in columns)
+        return key < bound if sign == "<" else key >= bound
+
+    return keeps
 
 
 class _Corpus:
@@ -67,16 +94,16 @@ class _Corpus:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
 
-    def order(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    def order(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         rows = [r for r in self.rows if r["namespace"] in params["nss"]]
-        if "c_uri" in params:
-            after = (params["c_at"], params["c_ns"], params["c_uri"])
-            rows = [r for r in rows if _place(r) < after]
-        rows.sort(key=lambda r: (_place(r), r["doc_version"], -r["chunk_idx"]), reverse=True)
+        if (after := _compared(sql, params, "<")) is not None:
+            rows = [r for r in rows if after(r)]
+        rows.sort(key=lambda r: (_place(r), -r["chunk_idx"]), reverse=True)
         return rows[: params["page_k"]]
 
     def answered(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        after = (params["c_at"], params["c_ns"], params["c_uri"])
+        at_or_before = _compared(sql, params, ">=")
+        assert at_or_before is not None
         wanted = {tuple(address) for address in params["addresses"]}
         cut = re.search(r"LIMIT 1 BY ([a-z_, ]+)\n", sql)
         assert cut is not None
@@ -84,7 +111,7 @@ class _Corpus:
         first: dict[tuple[Any, ...], dict[str, Any]] = {}
         for row in self.rows:
             address = (row["namespace"], row["source_uri"])
-            if address in wanted and _place(row) >= after:
+            if address in wanted and at_or_before(row):
                 first.setdefault(tuple(row[column] for column in columns), row)
         return list(first.values())[: params["limit"]]
 
@@ -101,7 +128,7 @@ def _paged(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> tuple
     corpus = _Corpus(rows)
     ch = RecordingCH(strict=False)
     ch.on(CUT, corpus.order)
-    ch.on(ANSWERED, corpus.answered)
+    ch.on(ADDRESSES, corpus.answered)
     ch.on("IN {keys:Array(Tuple(String, String, UInt32, UInt64, UInt64))}", _keyed)
     ch.install(monkeypatch)
     monkeypatch.setattr(search_app, "_default_client", lambda: ch)
@@ -152,6 +179,7 @@ async def test_pages_cover_the_result_once_with_equal_dates(
     # Each later page's statement starts after the hit that ended the page before.
     later = ch.statements(CUT)[1:]
     assert [(s.params["c_ns"], s.params["c_uri"]) for s in later] == [p[-1] for p in pages[:-1]]
+    assert {s.params["c_version"] for s in later} == {1}
     assert all(KEYSET in s.sql for s in later) and KEYSET not in ch.statements(CUT)[0].sql
 
 
@@ -215,11 +243,13 @@ async def test_an_undecodable_cursor_is_refused_not_served_as_a_first_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Text that is no cursor, a cursor with a field missing, added or of another type,
-    an empty one and one past the size bound are each refused with CURSOR_INVALID, and
-    a cursor of another version with CURSOR_VERSION_UNKNOWN, before any read: fails
-    when one is answered with the first page."""
+    one whose document version is absent, negative, not a whole number or past what the
+    column holds, an empty one and one past the size bound are each refused with
+    CURSOR_INVALID, and a cursor of another version with CURSOR_VERSION_UNKNOWN, before
+    any read: fails when one is answered with the first page, or when a position that
+    names no row is read as the document's."""
     ch, _corpus = _paged(monkeypatch, [_page_row("a", 9)])
-    good = {"v": 1, "at": 1710000000, "ns": "n", "uri": "a", "f": DIGEST}
+    good = {"v": 1, "at": 1710000000, "ns": "n", "uri": "a", "dv": 1, "f": DIGEST}
     invalid = [
         "",
         "not base64 !",
@@ -227,6 +257,13 @@ async def test_an_undecodable_cursor_is_refused_not_served_as_a_first_page(
         _cursor(),
         base64.urlsafe_b64encode(b"[1]").decode(),
         _cursor(**{k: v for k, v in good.items() if k != "uri"}),
+        _cursor(**{k: v for k, v in good.items() if k != "dv"}),
+        _cursor(**{**good, "dv": -1}),
+        _cursor(**{**good, "dv": 1.5}),
+        _cursor(**{**good, "dv": "1"}),
+        _cursor(**{**good, "dv": True}),
+        _cursor(**{**good, "dv": None}),
+        _cursor(**{**good, "dv": 2**64}),
         _cursor(**good, scope=["n", "m"]),
         _cursor(**{**good, "at": "2024-03-09"}),
         _cursor(**{**good, "at": True}),
@@ -251,6 +288,9 @@ async def test_an_undecodable_cursor_is_refused_not_served_as_a_first_page(
     # The size bound is checked before the text is decoded.
     with pytest.raises(errors.CursorInvalidError):
         search_cursor.decode("A" * (search_cursor.MAX_CURSOR_CHARS + 1), DIGEST)
+    # The largest version the column holds is a position.
+    last = (datetime(2024, 3, 9, 9), "n", "a", 2**64 - 1)
+    assert search_cursor.decode(search_cursor.encode(last, DIGEST), DIGEST) == last
 
 
 async def test_the_cursor_holds_no_namespace_list(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -268,8 +308,8 @@ async def test_the_cursor_holds_no_namespace_list(monkeypatch: pytest.MonkeyPatc
     first = await ks.handle_knowledge_search(_input(namespaces=[], top_k=1))
     assert first.next_cursor is not None
     fields = _fields(first.next_cursor)
-    assert set(fields) == {"v", "at", "ns", "uri", "f"}
-    assert (fields["v"], fields["ns"], fields["uri"]) == (1, "m", "b")
+    assert set(fields) == {"v", "at", "ns", "uri", "dv", "f"}
+    assert (fields["v"], fields["ns"], fields["uri"], fields["dv"]) == (1, "m", "b", 1)
     assert fields["at"] == int(datetime(2024, 3, 9, 9, tzinfo=UTC).timestamp())
     assert len(fields["f"]) == 64
     # A forged position inside a namespace the caller does not read.
@@ -304,7 +344,7 @@ async def test_a_short_page_has_no_next_cursor(monkeypatch: pytest.MonkeyPatch) 
     assert [h.source_uri for h in two.results] == ["doc-0", "doc-1"] and two.next_cursor
     last = await ks.handle_knowledge_search(_input(namespaces=[], top_k=2, cursor=two.next_cursor))
     assert [h.source_uri for h in last.results] == ["doc-2"] and last.next_cursor is None
-    past = search_cursor.encode((datetime(2000, 1, 1), "", ""), _fields(two.next_cursor)["f"])
+    past = search_cursor.encode((datetime(2000, 1, 1), "", "", 0), _fields(two.next_cursor)["f"])
     empty = await ks.handle_knowledge_search(_input(namespaces=[], top_k=2, cursor=past))
     assert empty.results == [] and empty.next_cursor is None
     assert missed == []
@@ -330,7 +370,7 @@ async def test_a_page_cut_short_by_the_head_check_still_has_a_next_cursor(
     first = await ks.handle_knowledge_search(_input(namespaces=[], top_k=2))
     assert first.results == [] and first.next_cursor is not None
     # The twelve rows read were all dropped: the position is the last row read.
-    assert _fields(first.next_cursor)["uri"] == "doc-11"
+    assert (_fields(first.next_cursor)["uri"], _fields(first.next_cursor)["dv"]) == ("doc-11", 1)
     pages = await _pages(2)
     served = [uri for page in pages for _ns, uri in page]
     assert served == [f"doc-{n:02d}" for n in range(12, 20)]
@@ -410,6 +450,96 @@ async def test_a_document_answered_before_is_left_out_beside_a_version_its_head_
     ]
 
 
+async def test_a_version_past_the_limit_of_a_page_with_no_hit_is_read_on_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the head serves none of five newer documents and, of
+    `twice`, only the older of two live versions that share one date. A page of one is
+    read six rows deep and stops at its limit on the refused version of `twice`: it
+    holds no hit and continues from that row. The next page reads the served version,
+    which sorts after the row, and answers `twice`; the read of answered documents
+    returns the refused version alone. Fails when the position names the document and
+    not the row, so the next page starts past the served version, or when the read of
+    answered documents returns the unread version and the page drops `twice` as
+    answered: either way `twice` is on no page."""
+    rows = [
+        *(_page_row(f"gone-{n}", 20 - n) for n in range(5)),
+        _page_row("twice", 10, version=2),
+        _page_row("twice", 10, version=1),
+        _page_row("e", 5),
+    ]
+
+    async def stale(org: str, chunks: list[Any]) -> list[bool]:
+        return [
+            c.source_uri.startswith("gone") or (c.source_uri, c.doc_version) == ("twice", 2)
+            for c in chunks
+        ]
+
+    ch, _corpus = _paged(monkeypatch, rows)
+    monkeypatch.setattr(pg_serving.pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_serving, "stale", stale)
+    assert await _pages(1) == [[], [("n", "twice")], [("n", "e")]]
+    first = await ks.handle_knowledge_search(_input(namespaces=[], top_k=1))
+    assert first.next_cursor is not None
+    fields = _fields(first.next_cursor)
+    assert (fields["uri"], fields["dv"]) == ("twice", 2)
+    assert [s.params["c_version"] for s in ch.statements(ANSWERED)] == [2, 1]
+
+
+async def test_a_document_served_at_a_page_edge_is_left_out_at_its_other_version_of_that_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`twice` holds two live versions of one date. The order statement of the first
+    page stops at its limit between them, and the page's last hit is `twice` at the
+    newer one. The next page reads the older version, which sorts after the position,
+    and leaves `twice` out: the read of answered documents returns the version served.
+    Fails when `twice` answers on both pages."""
+    rows = [
+        *(_page_row("a", 16 + version, version=version) for version in (4, 3, 2, 1)),
+        *(_page_row("b", 11 + version, version=version) for version in (4, 3, 2, 1)),
+        _page_row("twice", 10, version=2),
+        _page_row("twice", 10, version=1),
+        _page_row("e", 5),
+    ]
+    ch, _corpus = _paged(monkeypatch, rows)
+    assert await _pages(3) == [[("n", "a"), ("n", "b"), ("n", "twice")], [("n", "e")]]
+    # The next page starts after the row served, not after its document.
+    [second] = ch.statements(CUT)[1:]
+    assert (second.params["c_uri"], second.params["c_version"]) == ("twice", 2)
+    [check] = ch.statements(ANSWERED)
+    assert sorted(map(tuple, check.params["addresses"])) == [("n", "e"), ("n", "twice")]
+    assert check.params["c_version"] == 2
+
+
+async def test_more_refused_versions_of_one_date_than_a_page_reads_do_not_stop_the_paging(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority `many` holds fourteen live versions of one date and
+    its head serves none. A page of one reads six rows, so two pages hold no hit, each
+    continuing from the last version it read, and the third serves the document behind
+    them and ends the result. Fails when a page with no hit answers the cursor it was
+    read with, so a client reads the same page for ever, or skips the document behind
+    the versions."""
+    rows = [*(_page_row("many", 10, version=v) for v in range(14, 0, -1)), _page_row("e", 5)]
+
+    async def stale(org: str, chunks: list[Any]) -> list[bool]:
+        return [c.source_uri == "many" for c in chunks]
+
+    _ch, _corpus = _paged(monkeypatch, rows)
+    monkeypatch.setattr(pg_serving.pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_serving, "stale", stale)
+    pages, versions, cursor = [], [], None
+    for _ in range(5):
+        out = await ks.handle_knowledge_search(_input(namespaces=[], top_k=1, cursor=cursor))
+        pages.append([h.source_uri for h in out.results])
+        cursor = out.next_cursor
+        if cursor is None:
+            break
+        versions.append((_fields(cursor)["uri"], _fields(cursor)["dv"]))
+    assert pages == [[], [], ["e"]]
+    assert versions == [("many", 9), ("many", 3)]
+
+
 async def test_a_document_rewritten_or_deleted_between_two_pages_is_not_served_twice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -437,14 +567,15 @@ async def test_a_document_rewritten_or_deleted_between_two_pages_is_not_served_t
 
 
 async def test_the_order_statement_gains_one_comparison_on_its_sort_keys() -> None:
-    """A later page's order statement holds one tuple comparison on the three columns it
-    orders by first, with the position bound, and the first page's holds none; the read
-    of answered documents is bounded by the page's addresses and keeps one row per
-    version and revision, eight for each address at most. Fails when the position is
-    applied after the statement or formatted into its text, or when the read keeps one
-    row per document, so a version the head refuses can stand for a document it serves.
-    """
-    after = (datetime(2024, 3, 9, 9), "ns", "it's")
+    """A later page's order statement holds one tuple comparison on the four columns it
+    orders its rows by, with the position bound, and the first page's holds none; the
+    read of answered documents compares the same four columns, is bounded by the page's
+    addresses and keeps one row per version and revision, eight for each address at
+    most. Fails when the position is applied after the statement or formatted into its
+    text, when either statement compares the document and not the row, or when the read
+    keeps one row per document, so a version the head refuses can stand for a document
+    it serves."""
+    after = (datetime(2024, 3, 9, 9), "ns", "it's", 4)
     ch = RecordingCH().on(CUT, [])
     assert (await recent_page(_q(after=after), ch=ch)).cut_at is None
     assert (await recent_page(_q(), ch=ch)).hits == []
@@ -453,15 +584,17 @@ async def test_the_order_statement_gains_one_comparison_on_its_sort_keys() -> No
     # The position is the first PREWHERE condition, ahead of the text columns.
     assert later.sql.index("PREWHERE") < later.sql.index(KEYSET) < later.sql.index("hasAnyTokens")
     assert later.sql.replace(KEYSET + " AND ", "") == first.sql
-    assert (later.params["c_at"], later.params["c_ns"], later.params["c_uri"]) == after
-    assert "it's" not in later.sql and "c_at" not in first.params
+    bound = ("c_at", "c_ns", "c_uri", "c_version")
+    assert tuple(later.params[name] for name in bound) == after
+    assert "it's" not in later.sql and not set(bound) & set(first.params)
     answered = RecordingCH().on(ANSWERED, [])
     assert (
         await answered_before(_q(after=after), [("ns", "b"), ("ns", "a"), ("ns", "b")], ch=answered)
         == []
     )
     [check] = answered.calls
-    assert "(namespace, source_uri) IN {addresses:Array(Tuple(String, String))}" in check.sql
+    assert ADDRESSES in check.sql and check.sql.count(ANSWERED) == 1
+    assert tuple(check.params[name] for name in bound) == after
     assert check.params["addresses"] == [("ns", "a"), ("ns", "b")] and check.params["limit"] == 16
     assert "LIMIT 1 BY namespace, source_uri, doc_version, revision\n" in check.sql
     assert await answered_before(_q(), [("ns", "a")], ch=RecordingCH()) == []  # no position
@@ -476,20 +609,27 @@ def test_a_page_serves_only_what_no_unread_copy_can_precede() -> None:
     def at(day: int) -> datetime:
         return datetime(2024, 3, day, 9)
 
-    hits = [(at(20), "n", "e"), (at(15), "n", "d"), (at(10), "n", "c"), (at(5), "n", "b")]
-    ordinary = PageEdge(more=True, resume=(at(5), "n", "b"))
+    hits = [
+        (at(20), "n", "e", 1),
+        (at(15), "n", "d", 1),
+        (at(10), "n", "c", 7),
+        (at(5), "n", "b", 1),
+    ]
+    ordinary = PageEdge(more=True, resume=(at(5), "n", "b", 1))
     edge = ordinary.with_mirrored(at(10), cut=False)
-    assert edge == PageEdge(True, (at(10).replace(second=1), "", ""), at(10))
+    # Before every copy of the 10th, whatever its namespace, address and version.
+    before_the_10th = (at(10).replace(second=1), "", "", 0)
+    assert edge == PageEdge(True, before_the_10th, at(10))
     assert cut_page(hits, 3, edge, lambda h: h) == (hits[:2], hits[1])
     assert cut_page(hits[2:], 3, edge, lambda h: h) == (hits[2:], hits[3])
-    assert cut_page([], 3, edge, lambda h: h) == ([], (at(10).replace(second=1), "", ""))
+    assert cut_page([], 3, edge, lambda h: h) == ([], before_the_10th)
     # No pass was cut: the page is the first three, and the list's end ends the paging.
     whole = PageEdge().with_mirrored(None, cut=False)
     assert cut_page(hits, 3, whole, lambda h: h) == (hits[:3], hits[2])
     assert cut_page(hits, 4, whole, lambda h: h) == (hits, None)
     assert cut_page(hits, 4, PageEdge().with_mirrored(None, cut=True), lambda h: h)[1] == hits[3]
     # The ordinary pass was cut and served nothing: its last row read is the position.
-    assert cut_page([], 3, ordinary, lambda h: h) == ([], (at(5), "n", "b"))
+    assert cut_page([], 3, ordinary, lambda h: h) == ([], (at(5), "n", "b", 1))
 
 
 def test_a_copy_older_than_the_ordinary_stop_waits_for_its_page() -> None:
@@ -497,23 +637,31 @@ def test_a_copy_older_than_the_ordinary_stop_waits_for_its_page() -> None:
     the 3rd matches: the documents between them are unread, so the page holds the hit of
     the 20th alone, and a page with nothing at or after the stop is empty and continues
     from the stop. The same holds when the mirrored pass filled its pool on the 5th and
-    a copy of the 7th is older than the stop. Fails when a hit older than the stop is
+    a copy of the 7th is older than the stop. A copy dated in the stop's own second, at
+    the stop's address, is placed by its version: one of an older version waits, as the
+    statement's own rows of that version do. Fails when a hit older than the stop is
     served and the cursor moves past documents that were never read."""
 
     def at(day: int) -> datetime:
         return datetime(2024, 3, day, 9)
 
-    newer, copy = (at(20), "n", "e"), (at(3), "docs", "copy")
-    stop = (at(10), "n", "c")
+    newer, copy = (at(20), "n", "e", 1), (at(3), "docs", "copy", 1)
+    stop = (at(10), "n", "c", 2)
     ordinary = PageEdge(more=True, resume=stop)
     edge = ordinary.with_mirrored(None, cut=False)
     assert cut_page([newer, copy], 3, edge, lambda h: h) == ([newer], newer)
     assert cut_page([copy], 3, edge, lambda h: h) == ([], stop)
     # The row the statement stopped at was read: its hit is served.
     assert cut_page([newer, stop, copy], 3, edge, lambda h: h) == ([newer, stop], stop)
+    older_version, newer_version = (at(10), "n", "c", 1), (at(10), "n", "c", 3)
+    assert cut_page([newer, older_version], 3, edge, lambda h: h) == ([newer], newer)
+    assert cut_page([newer, newer_version], 3, edge, lambda h: h) == (
+        [newer, newer_version],
+        newer_version,
+    )
     both = ordinary.with_mirrored(at(5), cut=False)
     assert both == PageEdge(True, stop, at(5))
-    between = (at(7), "docs", "copy")
+    between = (at(7), "docs", "copy", 1)
     assert cut_page([newer, between], 3, both, lambda h: h) == ([newer], newer)
     assert cut_page([between], 3, both, lambda h: h) == ([], stop)
 
@@ -523,18 +671,30 @@ async def test_the_mirrored_pass_continues_after_the_position(
 ) -> None:
     """On a later page the stream over a mirror's copies is bounded by the position's
     date in its statement, and a copy of that second counts only when the address it
-    is served under sorts after the position; a pool that fills names its last copy.
-    Fails when a copy answered on an earlier page fills the pool again, a copy after
-    the position is dropped, or a filled pool reads as the end."""
+    is served under and its version sort after the position; a pool that fills names
+    its last copy. `pier` holds three copies dated in the position's second: the ones
+    at the position's version and newer are left out, and the older one counts. Fails
+    when a copy answered on an earlier page fills the pool again, a copy after the
+    position is dropped, as an older version at the position's own address is when the
+    position is compared without its version, or a filled pool reads as the end."""
     opened: list[tuple[str, dict[str, Any]]] = []
+    copies = (
+        ("zeta", 9, 1),
+        ("pier", 9, 3),
+        ("pier", 9, 2),
+        ("pier", 9, 1),
+        ("alpha", 9, 1),
+        ("older", 8, 1),
+        ("oldest", 7, 1),
+    )
     stream = [
         {
-            **_page_row(f"{uri}#{SID}", day, ns=MIRROR),
+            **_page_row(f"{uri}#{SID}", day, version=version, ns=MIRROR),
             "distance": 1.0,
             "lexical": 0.0,
             "matched": [],
         }
-        for uri, day in (("zeta", 9), ("pier", 9), ("alpha", 9), ("older", 8), ("oldest", 7))
+        for uri, day, version in copies
     ]
 
     @asynccontextmanager
@@ -560,11 +720,13 @@ async def test_the_mirrored_pass_continues_after_the_position(
         unread=False,
         check=check,
     )
-    # The page before ended at `docs`/`pier`, dated the 9th.
-    after = (datetime(2024, 3, 9, 9), "docs", "pier")
+    # The page before ended at version 2 of `docs`/`pier`, dated the 9th.
+    after = (datetime(2024, 3, 9, 9), "docs", "pier", 2)
     filled: dict[Any, Admitted] = {}
-    pool = await source_search.collect_leg(plan, _q(after=after), "recent", limit=2, filled=filled)
-    assert [item.candidate["source_uri"].split("#")[0] for item in pool] == ["alpha", "older"]
+    pool = await source_search.collect_leg(plan, _q(after=after), "recent", limit=3, filled=filled)
+    assert [
+        (item.candidate["source_uri"].split("#")[0], item.candidate["doc_version"]) for item in pool
+    ] == [("pier", 1), ("alpha", 1), ("older", 1)]
     assert filled["recent"] is pool[-1]
     [(sql, bound)] = opened
     assert "dated_at <= {c_at:DateTime}" in sql and bound["c_at"] == after[0]
@@ -595,25 +757,29 @@ def test_the_digest_is_of_the_filters_in_a_canonical_form() -> None:
     assert ks._cursor_digest(base) != ks._cursor_digest(_input(tags=["a", "b"], since_seconds=60))
     assert search_cursor.filters_digest({"a": [1, 2]}) != search_cursor.filters_digest({"a": [12]})
     # A position round-trips through the text, whatever its address holds.
-    position = (datetime(2024, 3, 9, 9), "n", "docs/é|  #1")
+    position = (datetime(2024, 3, 9, 9), "n", "docs/é|  #1", 3)
     assert search_cursor.decode(search_cursor.encode(position, DIGEST), DIGEST) == position
 
 
 @needs_clickhouse
 def test_the_position_bounds_the_statement_on_the_real_table() -> None:
     """The two statements run on clickhouse-local: a later page returns the rows that
-    sort after the position, by date, then namespace, then address, and none at or
-    before it; the read of answered documents returns, for the page's documents, one
-    row for each matching live version at or before the position, whatever its chunks
-    number. Fails when the comparison orders the three keys otherwise than the
-    statement's ORDER BY, or when the read returns one version of a document that holds
-    two there."""
+    sort after the position, by date, then namespace, then address, then version, and
+    none at or before it; the read of answered documents returns, for the page's
+    documents, one row for each matching live version at or before the position,
+    whatever its chunks number. `ns`/`b` holds two live versions dated in the position's
+    second and the position is its newer one: the later page returns the older, and the
+    read of answered documents the newer alone. Fails when the comparison orders the
+    four keys otherwise than the statement's ORDER BY, when either statement places a
+    document's versions of one date together, or when the read returns one version of a
+    document that holds two there."""
     setup = [
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
         ddl("chunk_supersessions"),
         _chunk("a", 9),
         _chunk("b", 9),
+        _chunk("b", 9, version=2),
         _chunk("c", 9),
         _chunk("b", 9, namespace="aa"),
         _chunk("newer", 12),
@@ -625,9 +791,10 @@ def test_the_position_bounds_the_statement_on_the_real_table() -> None:
         _chunk("off-topic", 4, content="The keeper trims the lamp."),
     ]
     nss = ("aa", "ns")
-    after = (datetime(2024, 3, 9, 9), "ns", "b")
+    after = (datetime(2024, 3, 9, 9), "ns", "b", 2)
     page = asyncio.run(recent_page(_q(namespaces=nss, after=after), ch=LocalCH(*setup)))
     assert [(h.namespace, h.source_uri, h.doc_version) for h in page.hits] == [
+        ("ns", "b", 1),
         ("ns", "a", 1),
         ("aa", "b", 1),
         ("ns", "twice", 1),
@@ -635,12 +802,13 @@ def test_the_position_bounds_the_statement_on_the_real_table() -> None:
     ]
     assert page.cut_at is None
     cut = asyncio.run(recent_page(_q(namespaces=nss, after=after, top_k=2), ch=LocalCH(*setup)))
-    assert cut.cut_at == (datetime(2024, 3, 9, 9), "aa", "b")
+    assert cut.cut_at == (datetime(2024, 3, 9, 9), "ns", "a", 1)
     addresses = [(h.namespace, h.source_uri) for h in page.hits]
     answered = asyncio.run(
         answered_before(_q(namespaces=nss, after=after), addresses, ch=LocalCH(*setup))
     )
     assert sorted((h.namespace, h.source_uri, h.doc_version, h.revision) for h in answered) == [
+        ("ns", "b", 2, 2),
         ("ns", "twice", 2, 2),
         ("ns", "twice", 3, 3),
     ]

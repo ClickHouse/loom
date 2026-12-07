@@ -60,7 +60,7 @@ async def _candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
     if c["leg"] == "recent":
         # A later page of a search ordered by date continues from its cursor's position.
         sql, bound = source_candidates.statement(
-            where, params, leg="recent", access_keys=coarse, after=(_DATED, NS, _PUBLIC_URI)
+            where, params, leg="recent", access_keys=coarse, after=(_DATED, NS, _PUBLIC_URI, 1)
         )
         await ch.query_all(sql, bound)
 

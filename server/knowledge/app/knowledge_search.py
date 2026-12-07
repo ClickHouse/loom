@@ -672,9 +672,9 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
 
 
 def _position(hit: _SearchHit) -> Position:
-    """A served hit's place in a search ordered by date, under the namespace and address
-    it is served at."""
-    return newest_first(hit._dated_at, hit.namespace, hit.source_uri)
+    """A served hit's place in a search ordered by date: the row of the chunk it serves,
+    under the namespace and address it is served at."""
+    return newest_first(hit._dated_at, hit.namespace, hit.source_uri, hit._doc_version)
 
 
 def _page(
@@ -911,6 +911,7 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
             hit._context = h.context  # per hit: two versions of one chunk carry their own
             hit._stored_at = h.stored_at
             hit._dated_at = h.dated_at
+            hit._doc_version = h.doc_version
             all_hits.append(hit)
     return all_hits
 
@@ -926,9 +927,7 @@ def _newest_first(pages: list[list[_SearchHit]]) -> list[_SearchHit]:
     (`UNSCORED_SOURCE`)."""
     seen: set[tuple[str, str]] = set()
     out: list[_SearchHit] = []
-    for hit in heapq.merge(
-        *pages, key=lambda h: newest_first(h._dated_at, h.namespace, h.source_uri), reverse=True
-    ):
+    for hit in heapq.merge(*pages, key=_position, reverse=True):
         if (address := (hit.namespace, hit.source_uri)) not in seen:
             seen.add(address)
             hit.source = UNSCORED_SOURCE

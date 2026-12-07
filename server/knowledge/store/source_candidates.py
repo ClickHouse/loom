@@ -112,9 +112,12 @@ _TOKEN_MATCH = (
     "(hasAnyTokens(content_lc, {toks:Array(String)}) "
     "OR hasAnyTokens(context_lc, {toks:Array(String)})) AND content_lc != ''"
 )
-# A document's place in a search ordered by date, and the bound position of a cursor.
-_POSITION = "(dated_at, namespace, source_uri)"
-_AFTER = "({c_at:DateTime}, {c_ns:String}, {c_uri:String})"
+# A row's place in a search ordered by date, and the bound position of a cursor: the
+# columns the order statement sorts by first and keeps one row of. The document version
+# is one of them, so a position between two live versions of one document and one date
+# stands for the rows read and no others.
+_POSITION = "(dated_at, namespace, source_uri, doc_version)"
+_AFTER = "({c_at:DateTime}, {c_ns:String}, {c_uri:String}, {c_version:UInt64})"
 # The live versions of one document the read of answered documents returns, as an
 # average over a page's documents (`answered_statement`). A document holds one live
 # version, and others only while a retirement is owed or a write did not commit.
@@ -126,7 +129,7 @@ def recent_statement(
     params: dict[str, Any],
     *,
     page_k: int | None,
-    after: tuple[datetime, str, str] | None = None,
+    after: tuple[datetime, str, str, int] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The order statement of a search by date: the chunks under `where` whose text or
     context holds one of `params["toks"]`, newest document first by `dated_at`, one row
@@ -137,14 +140,16 @@ def recent_statement(
     kept. `page_k` rows for the ordinary pass; None streams every row, with the constant
     columns a mirrored candidate carries, for the pass over a mirror's copies.
 
-    `after` is the position a later page continues from. The ordinary pass keeps the
-    rows that sort after it, in one comparison on the statement's first three sort
-    keys. It is the first PREWHERE condition, so ClickHouse reads the text columns only
-    of the rows after the position: a deeper page reads fewer bytes, not more. A copy
-    is served under its original namespace and address, which its row does not hold, so
-    the pass over a mirror's copies keeps the rows dated at or before the position's
-    second, and its caller compares the copies of that second once they are
-    admitted."""
+    `after` is the position a later page continues from: one row of this statement, as
+    its date, namespace, address and document version. The ordinary pass keeps the rows
+    that sort after it, in one comparison on the statement's first four sort keys, the
+    ones it keeps one row of, so the page reads every row the page before did not, the
+    older versions of the position's own document among them. It is the first PREWHERE
+    condition, so ClickHouse reads the text columns only of the rows after the
+    position: a deeper page reads fewer bytes, not more. A copy is served under its
+    original namespace and address, which its row does not hold, so the pass over a
+    mirror's copies keeps the rows dated at or before the position's second, and its
+    caller compares the copies of that second once they are admitted."""
     params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
     position = ""
     constants, limit, tail = "", "LIMIT {page_k:UInt32}", ""
@@ -158,7 +163,7 @@ def recent_statement(
         params["c_at"] = after[0]
     elif after is not None:
         position = f"{_POSITION} < {_AFTER} AND "
-        params.update(c_at=after[0], c_ns=after[1], c_uri=after[2])
+        params.update(c_at=after[0], c_ns=after[1], c_uri=after[2], c_version=after[3])
     # Direct read is off, as every text-index leg sets it: it can drop rows under
     # ORDER BY ... LIMIT.
     return (
@@ -181,7 +186,7 @@ def answered_statement(
     where: list[str],
     params: dict[str, Any],
     *,
-    after: tuple[datetime, str, str],
+    after: tuple[datetime, str, str, int],
     addresses: list[tuple[str, str]],
 ) -> tuple[str, dict[str, Any]]:
     """For a later page's documents (`addresses`): one matching live chunk of each
@@ -195,6 +200,12 @@ def answered_statement(
     ranges of the page's own addresses, and the text columns only of their rows at or
     before the position.
 
+    The comparison is on the order statement's four keys, version included: the rows at
+    or before the position are the rows the pages before read, and no others. Compared
+    without the version, a version of the position's document that shares its date and
+    was not read would be returned; where the head serves that one alone, the page
+    would leave out a document no page answered.
+
     The statement returns at most `_ANSWERED_VERSIONS` rows times the number of
     addresses. Where the page's documents hold more live versions than that at or
     before the position, it returns some and not the others, and a document whose
@@ -206,6 +217,7 @@ def answered_statement(
         c_at=after[0],
         c_ns=after[1],
         c_uri=after[2],
+        c_version=after[3],
         addresses=addresses,
         limit=len(addresses) * _ANSWERED_VERSIONS,
     )
@@ -230,7 +242,7 @@ def statement(
     *,
     leg: Leg,
     access_keys: list[str] | None,
-    after: tuple[datetime, str, str] | None = None,
+    after: tuple[datetime, str, str, int] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Use trusted shared chunk filters; a Postgres head never depends on CH ACL keys.
     `after` is the position a later page of the `recent` leg continues from."""

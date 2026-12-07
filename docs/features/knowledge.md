@@ -1620,12 +1620,13 @@ while True:
         break
 ```
 
-- **What the cursor is.** URL-safe base64 of the position of the page's last hit (its
-  document's date, namespace and `source_uri`) and a SHA-256 digest of the request's
-  filters. It names no scope and is not signed: the namespaces a page reads come from the
-  token on every page, so a position in a namespace the caller cannot read bounds a
-  statement that reads none of that namespace's rows. Nothing is stored for a cursor, and
-  it does not expire.
+- **What the cursor is.** URL-safe base64 of the position of the page's last hit and a
+  SHA-256 digest of the request's filters. The position is one row of the order
+  statement: the document's date, namespace and `source_uri`, and the document version
+  of the chunk served. It names no scope and is not signed: the namespaces a page reads
+  come from the token on every page, so a position in a namespace the caller cannot read
+  bounds a statement that reads none of that namespace's rows. Nothing is stored for a
+  cursor, and it does not expire.
 - **What must stay the same.** The query's words, `namespace`, `namespace_scope`,
   `namespaces`, `tags`, `tags_every`, `since_seconds`, `since`, `until`, `uri_prefix`,
   `session_ids`, `source_classes`, `formats` and `block_types`. `since_seconds` is
@@ -1643,7 +1644,10 @@ while True:
   at or before the position, and leaves out a document that holds one; under the
   Postgres memory authority, one its head serves. The read returns eight versions for
   each document of the page at most. Where the page's documents hold more than that
-  between them, a document can answer on a second page; none is left out.
+  between them, a document can answer on a second page; none is left out. Live versions
+  of one document that share a date are separate rows of the order, newest version
+  first, and a page can end between two of them: the next page reads the older ones,
+  so a document whose head serves only an older version of that date still answers.
 - **Live sources.** The `live` section is not paged. A request that sends `cursor` and
   [`live_sources`](#searching-named-live-sources) searches the live sources again and
   answers their section whole; leave `live_sources` out of the later pages to search
@@ -1657,16 +1661,17 @@ while True:
   be left out; a larger `top_k` avoids it. A copy and a document Loom stores at the same
   address are one hit while both are on one page, and can answer on two pages otherwise.
 
-The order statement of a later page gains one comparison on the three columns it sorts
-by first, as its first `PREWHERE` condition:
+The order statement of a later page gains one comparison on the four columns it sorts
+by first, the ones it keeps one row of, as its first `PREWHERE` condition:
 
 ```sql
-PREWHERE (dated_at, namespace, source_uri) < ({c_at:DateTime}, {c_ns:String}, {c_uri:String})
+PREWHERE (dated_at, namespace, source_uri, doc_version)
+        < ({c_at:DateTime}, {c_ns:String}, {c_uri:String}, {c_version:UInt64})
     AND <the words of the query>
 ```
 
 ClickHouse returns no row at or before the position, and reads the two text columns only
-of the rows after it: `dated_at` is no key column, so the three compared columns are read
+of the rows after it: `dated_at` is no key column, so the four compared columns are read
 for every live chunk of the namespaces, and a deeper page reads fewer bytes than the
 first, not more.
 

@@ -1483,7 +1483,7 @@ async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         dated=DateRange(at, at) if f else None,
         tokens=["refund"],
         recent=True,
-        after=(at, NS, "policies/refunds.md") if c["paged"] else None,
+        after=(at, NS, "policies/refunds.md", 2) if c["paged"] else None,
     )
     await recent_page(query, ch=ch)
     if c["paged"]:

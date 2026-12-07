@@ -403,8 +403,9 @@ async def lexical_search(
 @dataclass(frozen=True)
 class RecentPage:
     """One read of the lexical leg ordered by date: its hits, and the position of the
-    last row the order statement returned when it returned as many as it was asked
-    for, so rows may follow it; None when the statement reached the end."""
+    last row the order statement returned, its document version included, when it
+    returned as many as it was asked for, so rows may follow it; None when the
+    statement reached the end."""
 
     hits: list[ChunkHit]
     cut_at: Position | None = None
@@ -430,7 +431,12 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     cut_at = None
     if page and len(page) >= q.top_k:
         last = page[-1]
-        cut_at = newest_first(parse_iso_dt(last["dated_at"]), last["namespace"], last["source_uri"])
+        cut_at = newest_first(
+            parse_iso_dt(last["dated_at"]),
+            last["namespace"],
+            last["source_uri"],
+            int(last["doc_version"]),
+        )
     keys = [source_candidates.chunk_key(r) for r in page]
     columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
     for start in range(0, len(keys), 64):

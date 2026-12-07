@@ -324,6 +324,55 @@ async def test_pages_follow_the_cursor_across_namespaces_and_live_versions(
 
 
 @pytest.mark.asyncio
+async def test_two_live_versions_of_one_date_are_two_positions_and_one_answer(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """`pair` is written twice with one date and both versions stay live, between a
+    newer and an older document, and the result is read in pages of one. The cursor
+    after `pair` names its newer version; a cursor that names a position before both
+    versions reads `pair` again, and one that names the older version reads past it.
+    Fails when the position leaves out the version, so a page that starts between the
+    two versions cannot be told from one that starts after both, or when `pair`
+    answers on two pages."""
+    org = unique_org("order-recent-same-date")
+
+    def fields(cursor: str) -> dict[str, Any]:
+        return dict(json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))))
+
+    def cursor(**position: Any) -> str:
+        return base64.urlsafe_b64encode(json.dumps(position).encode()).decode().rstrip("=")
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await _write(c, org, [_entry("newest", _day(12)), _entry("old", _day(5))])
+        for _ in range(2):
+            await _op(c, "knowledge.add", org, **_entry("pair", _day(10)))
+        pages = await _all_pages(c, org, top_k=1)
+        assert [[h["source_uri"] for h in page] for page in pages] == [
+            ["newest"],
+            ["pair"],
+            ["old"],
+        ]
+        first = await _page(c, org, top_k=1)
+        second = await _page(c, org, top_k=1, cursor=first["next_cursor"])
+        position = fields(second["next_cursor"])
+        versions = sorted(
+            int(row[0])
+            for row in ch_client.query(
+                "SELECT DISTINCT doc_version FROM loom.chunks WHERE org = {org:String}"
+                " AND namespace = {ns:String} AND source_uri = 'pair'",
+                parameters={"org": org, "ns": NS},
+            ).result_rows
+        )
+        assert len(versions) == 2 and (position["uri"], position["dv"]) == ("pair", versions[1])
+        # Before both versions: `pair` is unread and answers.
+        before = await _page(c, org, top_k=1, cursor=cursor(**{**position, "dv": versions[1] + 1}))
+        assert [h["source_uri"] for h in before["results"]] == ["pair"]
+        # At the older version: both are read, and the page holds the next document.
+        after = await _page(c, org, top_k=1, cursor=cursor(**{**position, "dv": versions[0]}))
+        assert [h["source_uri"] for h in after["results"]] == ["old"]
+
+
+@pytest.mark.asyncio
 async def test_cursor_refusals_carry_their_codes_and_serve_no_first_page(
     control_plane_url: str,
 ) -> None:
@@ -340,7 +389,8 @@ async def test_cursor_refusals_carry_their_codes_and_serve_no_first_page(
         good = first["next_cursor"]
         assert good
         position = json.loads(base64.urlsafe_b64decode(good + "=" * (-len(good) % 4)))
-        assert set(position) == {"v", "at", "ns", "uri", "f"}
+        assert set(position) == {"v", "at", "ns", "uri", "dv", "f"}
+        versionless = {name: value for name, value in position.items() if name != "dv"}
         scoped = {
             "query": "harbour",
             "search_mode": "lexical",
@@ -353,6 +403,13 @@ async def test_cursor_refusals_carry_their_codes_and_serve_no_first_page(
             ("CURSOR_INVALID", "Start again", {**scoped, "cursor": "not a cursor"}),
             ("CURSOR_INVALID", "Start again", {**scoped, "cursor": ""}),
             ("CURSOR_INVALID", "Start again", {**scoped, "cursor": "A" * 20000}),
+            # A position names a row: its document version is a whole number.
+            ("CURSOR_INVALID", "Start again", {**scoped, "cursor": cursor(**versionless)}),
+            (
+                "CURSOR_INVALID",
+                "Start again",
+                {**scoped, "cursor": cursor(**{**position, "dv": -1})},
+            ),
             (
                 "CURSOR_VERSION_UNKNOWN",
                 "Start again",

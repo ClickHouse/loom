@@ -2,10 +2,17 @@
 digest of the request's filters, and where a page ends. Pure: no I/O.
 
 The cursor is URL-safe base64 of `{"v": 1, "at": <the document's date, in seconds>,
-"ns": <namespace>, "uri": <source_uri>, "f": <SHA-256 of the canonical filters>}`. It
-holds a position and a digest, never a scope: the namespaces a page reads come from the
-token, so a position in a namespace the caller cannot read bounds a statement that
-reads none of its rows. It carries no secret and no signature for the same reason.
+"ns": <namespace>, "uri": <source_uri>, "dv": <doc_version>, "f": <SHA-256 of the
+canonical filters>}`. It holds a position and a digest, never a scope: the namespaces a
+page reads come from the token, so a position in a namespace the caller cannot read
+bounds a statement that reads none of its rows. It carries no secret and no signature
+for the same reason.
+
+A position is one row of the order statement, named by the four columns the statement
+sorts by first and keeps one row of: the date, the namespace, the address and the
+document version. A document can hold several live versions of one date and a page can
+stop between two of them, so a position without the version would stand for rows the
+page did not read.
 """
 
 from __future__ import annotations
@@ -17,7 +24,7 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard
 
 from server.core.errors import (
     CursorFiltersChangedError,
@@ -32,11 +39,14 @@ CURSOR_VERSION = 1
 MAX_CURSOR_CHARS = 16384  # not a setting: it bounds what is decoded, and tunes nothing
 # The seconds a `DateTime` column holds.
 _LAST_SECOND = 2**32 - 1
-_FIELDS = {"v", "at", "ns", "uri", "f"}
+# The largest `doc_version` its `UInt64` column holds.
+_LAST_VERSION = 2**64 - 1
+_FIELDS = {"v", "at", "ns", "uri", "dv", "f"}
 
-# A document's place in the order: its date (naive UTC, a whole second), its namespace
-# and its address, compared as the statement's first three sort keys.
-Position = tuple[datetime, str, str]
+# A row's place in the order: its document's date (naive UTC, a whole second), namespace
+# and address, and its document version, compared as the statement's first four sort
+# keys.
+Position = tuple[datetime, str, str, int]
 
 
 def filters_digest(filters: dict[str, Any]) -> str:
@@ -59,12 +69,13 @@ def filters_digest(filters: dict[str, Any]) -> str:
 
 
 def encode(position: Position, digest: str) -> str:
-    at, namespace, uri = position
+    at, namespace, uri, doc_version = position
     fields = {
         "v": CURSOR_VERSION,
         "at": max(0, int(at.replace(tzinfo=UTC).timestamp())),
         "ns": namespace,
         "uri": uri,
+        "dv": doc_version,
         "f": digest,
     }
     raw = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -91,24 +102,33 @@ def decode(cursor: str, digest: str) -> Position:
         raise CursorVersionUnknownError(
             f"{restart} The cursor is of version {version}, which this server does not read."
         )
-    at, namespace, uri, made_for = (fields.get(name) for name in ("at", "ns", "uri", "f"))
+    at, namespace, uri, doc_version, made_for = (
+        fields.get(name) for name in ("at", "ns", "uri", "dv", "f")
+    )
     if (
         set(fields) != _FIELDS
         or version != CURSOR_VERSION
-        or not isinstance(at, int)
-        or isinstance(at, bool)
-        or not 0 <= at <= _LAST_SECOND
+        or not _whole(at, _LAST_SECOND)
         or not isinstance(namespace, str)
         or not isinstance(uri, str)
+        or not _whole(doc_version, _LAST_VERSION)
         or not isinstance(made_for, str)
     ):
-        raise CursorInvalidError(f"{restart} The cursor does not name a position.")
+        raise CursorInvalidError(
+            f"{restart} The cursor does not name a position: a date, a namespace, an "
+            "address and a document version."
+        )
     if made_for != digest:
         raise CursorFiltersChangedError(
             "Send the filters the cursor was made with, or start again without it. The "
             "cursor names a position in the result of another query or other filters."
         )
-    return (datetime.fromtimestamp(at, UTC).replace(tzinfo=None), namespace, uri)
+    return (datetime.fromtimestamp(at, UTC).replace(tzinfo=None), namespace, uri, doc_version)
+
+
+def _whole(value: object, last: int) -> TypeGuard[int]:
+    """Whether `value` is an integer from 0 to `last`; a JSON boolean is none."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= last
 
 
 def check_order(order: str) -> None:
@@ -125,10 +145,12 @@ def check_order(order: str) -> None:
 class PageEdge:
     """Where the reads of one page stopped. `more`: a read ended at its limit, so
     documents may follow what it returned. `resume`: the position to continue from when
-    the page serves no hit, at or before every row not yet read. `mirrored_through`: the
-    date of the last copy the pass over mirrored sources admitted before its pool
-    filled; that pass reads in the mirror's own namespace and address order, so its
-    copies of that second are not yet all read."""
+    the page serves no hit, at or before every row not yet read. It is the last row the
+    order statement returned, version included, so the rows not yet read hold that
+    row's document at its older versions of the same date. `mirrored_through`: the date
+    of the last copy the pass over mirrored sources admitted before its pool filled;
+    that pass reads in the mirror's own namespace and address order, so its copies of
+    that second are not yet all read."""
 
     more: bool = False
     resume: Position | None = None
@@ -146,8 +168,9 @@ class PageEdge:
 
 
 def _before_copies_of(through: datetime) -> Position:
-    """The position before every copy dated `through` or earlier."""
-    return (through + timedelta(seconds=1), "", "")
+    """The position before every copy dated `through` or earlier, whatever its
+    namespace, address and version."""
+    return (through + timedelta(seconds=1), "", "", 0)
 
 
 def cut_page[H](
@@ -163,7 +186,9 @@ def cut_page[H](
     mirrored pass alone holds every hit back, as when more copies than its pool holds
     share one second, every hit is served so that paging moves on. The next position is
     the last served hit's, so a row the head check dropped after it is read again, and
-    the edge's own when nothing is served."""
+    the edge's own when nothing is served. Either names one row, version included: the
+    next page reads the older versions of that row's document, and its caller leaves
+    the document out only when a version at or before the position is served."""
     settled = list(hits)
     if edge.resume is not None:
         settled = [hit for hit in hits if position(hit) >= edge.resume]

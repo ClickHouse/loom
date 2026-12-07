@@ -40,12 +40,12 @@ def check_recent(*, search_mode: str, rerank: str, narrow_spans: bool, tokens: l
 
 
 def newest_first(
-    dated_at: datetime | None, namespace: str, source_uri: str
-) -> tuple[datetime, str, str]:
-    """The key the order statement sorts by, for a merge of the pages it ordered and
-    for a position in the order (`search_cursor.Position`): largest first is newest
-    first, then namespace and address descending."""
-    return (dated_at or datetime.min, namespace, source_uri)
+    dated_at: datetime | None, namespace: str, source_uri: str, doc_version: int
+) -> tuple[datetime, str, str, int]:
+    """The key the order statement sorts its rows by, for a merge of the pages it
+    ordered and for a position in the order (`search_cursor.Position`): largest first
+    is newest first, then namespace, address and document version descending."""
+    return (dated_at or datetime.min, namespace, source_uri, doc_version)
 
 
 __all__ = ["UNSCORED_SOURCE", "check_recent", "newest_first"]

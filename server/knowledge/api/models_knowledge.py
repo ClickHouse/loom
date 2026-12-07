@@ -234,6 +234,9 @@ class _SearchHit(BaseModel):
     _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
     # The document's date a search ordered by date sorted this hit by; not served.
     _dated_at: datetime | None = PrivateAttr(default=None)
+    # The document version of the chunk the hit serves: with the date and the address,
+    # the hit's row in a search ordered by date; not served.
+    _doc_version: int = PrivateAttr(default=0)
 
 
 class KnowledgeSearchInput(BaseModel):
