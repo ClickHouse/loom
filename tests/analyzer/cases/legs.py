@@ -328,7 +328,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a read of memory at another time, whole-namespace and narrowed."""
     from server.identity.domain.read_scope import ReadFilters
-    from server.memory.store import history, past_time
+    from server.memory.store import history, past_time, refusals
 
     scope = (
         ReadFilters(scope="own_session", user_id="u1", session_id="s1")
@@ -339,6 +339,15 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     record_ns = 1_700_000_000_000_000_000
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, ch=ch)
     await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
+    # with no key asked, the directory leg alone
+    await past_time.bounds_and_heads(ORG, NS, [], record_ns, scope=scope, ch=ch)
+    # the erasure ledger alone, and with the size legs of a probe in each refusal scope
+    await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, [], ch=ch)
+    probes = [
+        refusals.read_probe((ORG, NS, "u1"), ["a removed passage"], erasure_only=erasure_only)
+        for erasure_only in (False, True)
+    ]
+    await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, probes, ch=ch)
     await past_time.holders_at(
         ORG, NS, ["k1"], record_ns, user_id="u1" if c["narrowed"] else None, scope=scope, ch=ch
     )

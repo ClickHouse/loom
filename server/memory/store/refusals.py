@@ -7,6 +7,7 @@ import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC
 from functools import partial
 from typing import Any
@@ -340,6 +341,41 @@ def _check_groups(
     yield from ((key, values, True) for key, values in _live_groups(dead).items())
 
 
+def _in_scope(scope: str) -> str:
+    return "FROM loom.memory_refusals WHERE org={org:String} AND " + scope
+
+
+def _probe_params(key: tuple[str, str, str], inspected: list[Any]) -> dict[str, Any]:
+    return {
+        "org": key[0],
+        "ns": key[1],
+        "uid": key[2],
+        "max": _max_units(inspected),
+        "anchor": refusals.ANCHOR,
+    }
+
+
+def _size_legs(in_scope: str, lead: str = "") -> str:
+    """The two legs that read a scope's sizes: each literal length it holds, and 0 when it
+    holds an anchor. `lead` goes before each leg's columns: a statement that carries the
+    legs of several probes tags them with it."""
+    # A literal too long to look for everywhere is found through its anchor once it
+    # carries the `anchored` mark (`refusals.literal`). The filter names the table's
+    # `units`: the bare name is the Int64 output alias.
+    return (
+        # Named apart from the table's columns: an alias would shadow `scope_value` in WHERE.
+        f"SELECT DISTINCT {lead}toInt64(units) AS units, '' AS erasure_type, "
+        f"'' AS erasure_value {in_scope} AND kind='literal' "
+        "AND memory_refusals.units <= {max:UInt32} AND (memory_refusals.units <= "
+        "{anchor:UInt32} OR (scope_kind, scope_value, user_id, memory_refusals.units, "
+        "digest) NOT IN (SELECT scope_kind, "
+        f"scope_value, user_id, units, digest {in_scope} AND kind='anchored' "
+        "AND units <= {max:UInt32})) "
+        f"UNION ALL SELECT {lead}toInt64(0) AS units, '' AS erasure_type, '' AS erasure_value "
+        f"FROM (SELECT 1 {in_scope} AND kind='anchor' AND units <= {{max:UInt32}} LIMIT 1) "
+    )
+
+
 async def _matches_clickhouse(
     ch: _CHClient,
     key: tuple[str, str, str],
@@ -348,30 +384,10 @@ async def _matches_clickhouse(
     erasure_only: bool = False,
     wait: bool = True,
 ) -> bool:
-    scope = _CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE
-    params = {
-        "org": key[0],
-        "ns": key[1],
-        "uid": key[2],
-        "max": _max_units(inspected),
-        "anchor": refusals.ANCHOR,
-    }
-    in_scope = "FROM loom.memory_refusals WHERE org={org:String} AND " + scope
-    # A literal too long to look for everywhere is found through its anchor once it
-    # carries the `anchored` mark (`refusals.literal`). The filter names the table's
-    # `units`: the bare name is the Int64 output alias.
+    params = _probe_params(key, inspected)
+    in_scope = _in_scope(_CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE)
     lengths = await ch.query_all(
-        # Named apart from the table's columns: an alias would shadow `scope_value` in WHERE.
-        f"SELECT DISTINCT toInt64(units) AS units, '' AS erasure_type, '' AS erasure_value "
-        f"{in_scope} AND kind='literal' "
-        "AND memory_refusals.units <= {max:UInt32} AND (memory_refusals.units <= "
-        "{anchor:UInt32} OR (scope_kind, scope_value, user_id, memory_refusals.units, "
-        "digest) NOT IN (SELECT scope_kind, "
-        f"scope_value, user_id, units, digest {in_scope} AND kind='anchored' "
-        "AND units <= {max:UInt32})) "
-        "UNION ALL SELECT toInt64(0) AS units, '' AS erasure_type, '' AS erasure_value "
-        f"FROM (SELECT 1 {in_scope} AND kind='anchor' AND units <= {{max:UInt32}} LIMIT 1) "
-        "UNION ALL SELECT toInt64(-1) AS units, scope_type, scope_value "
+        _size_legs(in_scope) + "UNION ALL SELECT toInt64(-1) AS units, scope_type, scope_value "
         "FROM loom.erasure_requests FINAL "
         "WHERE org={org:String} AND status IN ('queued', 'in_progress', 'failed') "
         "AND NOT startsWith(failure_reason, 'max_attempts (') "
@@ -380,7 +396,15 @@ async def _matches_clickhouse(
     )
     if wait:
         _wait_for_erasures(lengths, key[1])
-    scans = _scans(inspected, _sizes(lengths))
+    return await _matches_sizes(ch, in_scope, params, inspected, _sizes(lengths))
+
+
+async def _matches_sizes(
+    ch: _CHClient, in_scope: str, params: dict[str, Any], inspected: list[Any], sizes: list[int]
+) -> bool:
+    """The digest match over a scope whose `sizes` are read: the candidates of each
+    literal length, then the passages its anchors point at."""
+    scans = _scans(inspected, sizes)
     if await _found_clickhouse(ch, in_scope, params, _candidates(scans)):
         return True
     hits: set[tuple[int, str]] = set()
@@ -659,6 +683,57 @@ async def refused_values(
             )
     with sequential_reads():
         return await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only, wait=False)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadProbe:
+    """The values a read would serve for one user of a namespace, as the policy inspects
+    them, and the scope they are looked for in."""
+
+    # (org, namespace, user_id)
+    key: tuple[str, str, str]
+    # Refusals an erasure recorded only, leaving out those of a point deletion.
+    erasure_only: bool
+    inspected: tuple[Any, ...]
+
+
+def read_probe(
+    key: tuple[str, str, str], values: Sequence[Any], *, erasure_only: bool
+) -> ReadProbe:
+    return ReadProbe(key, erasure_only, tuple(refusals.inspect(v) for v in values))
+
+
+def read_size_legs(probes: Sequence[ReadProbe], params: dict[str, Any]) -> str:
+    """The size legs of each of `probes` as ` UNION ALL` legs for a statement of four
+    columns (`probe`, `units` and two strings), each leg tagged with its probe's
+    position; what they bind is added to `params`. Every probe keeps its own scope
+    clause and its own bound on `units`. `params` already binds `org` and `ns` to the
+    probes' own: every probe of one read is of one namespace."""
+    legs = ""
+    for at, probe in enumerate(probes):
+        own = _probe_params(probe.key, list(probe.inspected))
+        if (params.get("org"), params.get("ns")) != (own["org"], own["ns"]):
+            raise ValueError("a read's refusal probes are of the namespace it reads")
+        params |= {f"uid_{at}": own["uid"], f"max_{at}": own["max"], "anchor": own["anchor"]}
+        scope = _CH_ERASURE_SCOPE if probe.erasure_only else _CH_SCOPE
+        legs += " UNION ALL " + _size_legs(_in_scope(scope), f"toInt32({at}) AS probe, ").replace(
+            "{uid:String}", f"{{uid_{at}:String}}"
+        ).replace("{max:UInt32}", f"{{max_{at}:UInt32}}")
+    return legs
+
+
+async def refused_sized(ch: _CHClient, probe: ReadProbe, sizes: Sequence[int]) -> bool:
+    """Whether the policy matches any value of `probe`, for a caller that has read the
+    sizes of the probe's scope with `read_size_legs`: the rest of the digest match
+    `refused_values` runs."""
+    if not probe.inspected:
+        return False
+    inspected = list(probe.inspected)
+    scope = _CH_ERASURE_SCOPE if probe.erasure_only else _CH_SCOPE
+    with sequential_reads():
+        return await _matches_sizes(
+            ch, _in_scope(scope), _probe_params(probe.key, inspected), inspected, list(sizes)
+        )
 
 
 async def without_forgotten[T](

@@ -3,8 +3,10 @@
 Content comes from `loom.memory_versions` alone: the versions of a key at or below a
 record bound (`versions_at`) and one aggregate row over the key's whole range. The head
 of the key is read only to decide whether its history may be served, in the statement
-that reads the aggregate (`bounds_and_heads`). Every statement is bounded to the caller's
-read scope and binds every value.
+that reads the aggregate (`bounds_and_heads`), which also reads the namespace's
+directory row for the retention window. One more statement reads the erasure ledger and
+the sizes of the refusal probe (`ledger_and_sizes`). Every statement is bounded to the
+caller's read scope and binds every value.
 """
 
 from __future__ import annotations
@@ -15,9 +17,12 @@ from datetime import datetime
 from typing import Any
 
 from server.core import pg
+from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.erasure.domain.ledger_sql import UNFINISHED_REACHING, unfinished_reaching_params
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.store import pg_memory
+from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION
 
@@ -92,6 +97,39 @@ _HEADS_LEG_SQL = """
           AND (agent, user_id, session_id, memory_key)
               IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
         """
+
+# The namespace's directory row, which sets the retention window, in the columns of the
+# bounds leg: `newest` is its `retention_days` and `first_write` its `created_at`. The
+# row is read by its whole sort key. The LIMIT is this leg's alone.
+_DIRECTORY_LEG_SQL = """
+        SELECT 2 AS head, '' AS agent, '' AS user_id, '' AS session_id, '' AS memory_key,
+               retention_days AS newest, 0 AS last_delete, 0 AS next_above, 0 AS high,
+               0 AS anonymized_through, created_at AS first_write,
+               ('', '') AS newest_state, NULL AS head_tombstoned_at, NULL AS head_expires_at
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+        LIMIT 1
+        """
+
+# The erasures that may reach the namespace, in the four columns of the refusal store's
+# size legs (`refusal_store.read_size_legs`): `probe` -1 marks a row of this leg.
+_LEDGER_LEG_SQL = f"""
+        SELECT toInt32(-1) AS probe, toInt64(-1) AS units, scope_type, scope_value
+        FROM loom.erasure_requests FINAL
+        WHERE {UNFINISHED_REACHING}
+        """
+
+# not a setting: the most refusal probes whose size legs ride the statement that reads
+# the erasure ledger; a read with more groups of users sends the rest one at a time
+PROBES_PER_STATEMENT = 8
+
+
+@dataclass(frozen=True, slots=True)
+class Registration:
+    """The namespace's directory row, as the retention window reads it."""
+
+    retention_days: int
+    created_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,28 +256,75 @@ async def bounds_and_heads(
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
-) -> tuple[dict[KeyId, KeyBounds], dict[KeyId, Head]]:
-    """`KeyBounds` of each key the history holds a version of, and the head of each key,
-    a deleted one too; a key with no head row has no head. One statement reads both.
-    Under the Postgres authority the heads are the authority's, read apart."""
-    if not ids:
-        return {}, {}
+) -> tuple[dict[KeyId, KeyBounds], dict[KeyId, Head], Registration | None]:
+    """`KeyBounds` of each key the history holds a version of, the head of each key, a
+    deleted one too, and the namespace's directory row; a key with no head row has no
+    head, and a namespace that was never registered no row. One statement reads the
+    three, each leg by its own key; with no key asked it is the directory leg alone.
+    Under the Postgres authority the heads are the authority's, read apart, and the
+    directory is not read: no memory window applies there."""
     ch = ch or _default_client()
     if pg.enabled():
+        if not ids:
+            return {}, {}, None
         return (
             await _bounds(ch, org, namespace, ids, record_ns, scope),
             await _authority_heads(org, namespace, ids, scope),
+            None,
         )
-    params = {**_base(org, namespace, ids), "k": int(record_ns)}
-    sql = (_BOUNDS_SQL + _HEADS_LEG_SQL).replace(_SCOPE, scope_and(scope, params))
+    if not ids:
+        rows = await ch.query_all(_DIRECTORY_LEG_SQL, {"org": org, "ns": namespace})
+    else:
+        params = {**_base(org, namespace, ids), "k": int(record_ns)}
+        sql = (_BOUNDS_SQL + _HEADS_LEG_SQL + "UNION ALL" + _DIRECTORY_LEG_SQL).replace(
+            _SCOPE, scope_and(scope, params)
+        )
+        rows = await query_all_sliced(ch, sql, params, "ids")
     bounds: dict[KeyId, KeyBounds] = {}
     heads: dict[KeyId, Head] = {}
-    for r in await query_all_sliced(ch, sql, params, "ids"):
-        if int(r["head"]):
+    registration: Registration | None = None
+    for r in rows:
+        leg = int(r["head"])
+        if leg == 2:
+            registration = Registration(int(r["newest"]), r["first_write"])
+        elif leg:
             heads[_key_id(r)] = _head(r)
         else:
             bounds[_key_id(r)] = _key_bounds(r)
-    return bounds, heads
+    return bounds, heads, registration
+
+
+async def ledger_and_sizes(
+    org: str,
+    namespace: str,
+    since_s: int,
+    margin_s: int,
+    probes: Sequence[refusal_store.ReadProbe],
+    *,
+    ch: _CHClient | None = None,
+) -> tuple[list[tuple[str, str]], list[list[int]]]:
+    """The erasures unfinished since `since_s` that may reach `namespace`, as
+    `(scope_type, scope_value)`, and the sizes the refusal scope of each of `probes`
+    holds (`refusal_store.refused_sized` takes them), in one statement: the ledger leg
+    is the erasure fence's own predicate, and each probe's legs keep their scope clause.
+    At most `PROBES_PER_STATEMENT` probes. Read with sequential consistency, as the
+    fence and the probe each are when read apart; a leg that fails fails the statement."""
+    if len(probes) > PROBES_PER_STATEMENT:
+        raise ValueError(f"at most {PROBES_PER_STATEMENT} refusal probes ride one statement")
+    ch = ch or _default_client()
+    params = unfinished_reaching_params(org, namespace, None, since_s, margin_s)
+    sql = _LEDGER_LEG_SQL + refusal_store.read_size_legs(probes, params)
+    with sequential_reads():
+        rows = await ch.query_all(sql, params)
+    erasures: list[tuple[str, str]] = []
+    sizes: list[list[int]] = [[] for _ in probes]
+    for r in rows:
+        at = int(r["probe"])
+        if at < 0:
+            erasures.append((str(r["scope_type"]), str(r["scope_value"])))
+        else:
+            sizes[at].append(int(r["units"]))
+    return erasures, sizes
 
 
 async def holders_at(

@@ -9,6 +9,10 @@ the erasure fence (an erasure still running, or just finished), the refusal prob
 text its writer deleted) and the label check (a key that is `high` in any version is
 `high` in every one).
 
+A read that serves a key under the identity asked sends four statements: the versions,
+the bounds with the heads and the namespace's directory row, the erasure ledger with
+the sizes of the refusal probe, and the probe's digest match.
+
 A read of the past writes nothing: no touch, no recall count, no usage event.
 """
 
@@ -42,7 +46,8 @@ from server.memory.store import history as history_store
 from server.memory.store import past_time as store
 from server.memory.store import refusals as refusal_store
 from server.memory.store.history import HistoryVersion
-from server.memory.store.past_time import Head, KeyBounds, KeyId
+from server.memory.store.past_time import Head, KeyBounds, KeyId, Registration
+from server.memory.store.refusals import ReadProbe
 from server.memory.store.rows import MemoryRow, parse_memory_value, version_time
 from server.settings import settings
 
@@ -290,35 +295,30 @@ def judge(
     )
 
 
-async def _window(org: str, namespace: str, now: datetime) -> Window | None:
+def _window(registration: Registration | None, now: datetime) -> Window | None:
     """The retention window in force: the namespace's `retention_days` when above zero,
     else `retention_memory_days` when above zero, else none; none under the Postgres
-    authority, where no memory window is applied."""
+    authority, where no memory window is applied. `registration` is the namespace's
+    directory row, which the statement that reads the bounds and the heads carries."""
     if pg.enabled():
         return None
-    from server.identity.app.registration import namespace_row
-
-    row = await namespace_row(org, namespace)
-    days = int((row or {}).get("retention_days") or 0) or int(settings.retention_memory_days)
+    days = (registration.retention_days if registration else 0) or int(
+        settings.retention_memory_days
+    )
     if days <= 0:
         return None
     # A namespace with no directory row has no registration time: it is taken as older
     # than the window, so the answer says keys may have left.
-    return Window(days, row is None or _passed(row.get("created_at"), days, now))
+    return Window(days, registration is None or _passed(registration.created_at, days, now))
 
 
-async def _fence(org: str, namespace: str, started_s: int) -> Fence:
-    """The erasures that were unfinished when the read started, or have finished since.
-    A failed read of the ledger fails the request."""
-    from server.erasure.app import ledger_reads
+def _fence_of(erasures: Iterable[tuple[str, str]], namespace: str) -> Fence:
+    """The fence of the ledger's rows that may reach `namespace`, each a
+    `(scope_type, scope_value)`."""
     from server.erasure.domain.scopes import may_cover
 
-    rows = await ledger_reads.unfinished_reaching(
-        org, namespace, None, started_s, ledger_reads.LEDGER_CLOCK_MARGIN_S
-    )
     users: set[str] = set()
-    for r in rows:
-        scope_type, value = str(r["scope_type"]), str(r["scope_value"])
+    for scope_type, value in erasures:
         if scope_type == "user_id":
             users.add(value.lower())
         elif may_cover(scope_type, value, namespace):
@@ -326,17 +326,84 @@ async def _fence(org: str, namespace: str, started_s: int) -> Fence:
     return Fence(users=frozenset(users))
 
 
-async def _refused(org: str, namespace: str, answers: dict[str, KeyAnswer]) -> set[str]:
-    """The keys whose served text matches a refusal. A version at or below its key's
-    newest delete is probed with the erasure-only scope, as retained history of a
-    deleted key is: a point deletion refuses its own value from being written again,
-    which must not hide the history that deletion kept."""
-    groups: dict[tuple[str, bool], list[str]] = {}
+async def _fence(org: str, namespace: str, started_s: int) -> Fence:
+    """The erasures that were unfinished when the read started, or have finished since.
+    A failed read of the ledger fails the request."""
+    from server.erasure.app import ledger_reads
+
+    rows = await ledger_reads.unfinished_reaching(
+        org, namespace, None, started_s, ledger_reads.LEDGER_CLOCK_MARGIN_S
+    )
+    return _fence_of(((str(r["scope_type"]), str(r["scope_value"])) for r in rows), namespace)
+
+
+# (user_id, erasure_only): the served rows of one user that one refusal scope is probed for.
+_ProbeGroup = tuple[str, bool]
+
+
+def _probe_groups(answers: dict[str, KeyAnswer]) -> dict[_ProbeGroup, list[str]]:
+    """The keys whose text would be served, by the refusal scope each is probed in. A
+    version at or below its key's newest delete is probed with the erasure-only scope,
+    as retained history of a deleted key is: a point deletion refuses its own value from
+    being written again, which must not hide the history that deletion kept."""
+    groups: dict[_ProbeGroup, list[str]] = {}
     for key, answer in answers.items():
         row = answer.row
         if answer.verdict != "value" or row is None:
             continue
         groups.setdefault((row.user_id or "-", answer.since == "deleted"), []).append(key)
+    return groups
+
+
+@dataclass(frozen=True, slots=True)
+class _Sized:
+    """A probe group whose scope's sizes were read with the erasure ledger."""
+
+    keys: tuple[str, ...]
+    probe: ReadProbe
+    sizes: tuple[int, ...]
+
+
+async def _fence_and_sizes(
+    org: str, namespace: str, started_s: int, answers: dict[str, KeyAnswer]
+) -> tuple[Fence, dict[_ProbeGroup, _Sized]]:
+    """The fence, and the sizes of the refusal scope of each group of `answers`, which
+    are the answers under no fence: one statement reads the ledger and the sizes, so a
+    served read sends one statement for the two. The ledger is still read after the
+    content statements, and its failure fails the request. Under the Postgres authority
+    the refusal policy is the authority's, so the ledger is read alone."""
+    from server.erasure.app import ledger_reads
+
+    if pg.enabled():
+        return await _fence(org, namespace, started_s), {}
+    groups = list(_probe_groups(answers).items())[: store.PROBES_PER_STATEMENT]
+    probes = [
+        refusal_store.read_probe(
+            (org, namespace, user_id),
+            [row.value for k in keys if (row := answers[k].row) is not None],
+            erasure_only=erasure_only,
+        )
+        for (user_id, erasure_only), keys in groups
+    ]
+    erasures, sizes = await store.ledger_and_sizes(
+        org, namespace, started_s, ledger_reads.LEDGER_CLOCK_MARGIN_S, probes
+    )
+    sized = {
+        group: _Sized(tuple(keys), probe, tuple(read))
+        for (group, keys), probe, read in zip(groups, probes, sizes, strict=True)
+    }
+    return _fence_of(erasures, namespace), sized
+
+
+async def _refused(
+    org: str,
+    namespace: str,
+    answers: dict[str, KeyAnswer],
+    sized: dict[_ProbeGroup, _Sized],
+) -> set[str]:
+    """The keys whose served text matches a refusal. A group whose sizes were read with
+    the ledger, for the keys it still holds, is matched against them; any other group,
+    and each key of a group that matched, is probed whole."""
     ch = get_client()
     refused: set[str] = set()
 
@@ -346,14 +413,19 @@ async def _refused(org: str, namespace: str, answers: dict[str, KeyAnswer]) -> s
             ch, (org, namespace, user_id), values, erasure_only=erasure_only
         )
 
-    for (user_id, erasure_only), keys in groups.items():
-        if not await matches(user_id, erasure_only, keys):
+    for group, keys in _probe_groups(answers).items():
+        read = sized.get(group)
+        if read is not None and read.keys == tuple(keys):
+            matched = await refusal_store.refused_sized(ch, read.probe, read.sizes)
+        else:
+            matched = await matches(*group, keys)
+        if not matched:
             continue
         if len(keys) == 1:
             refused.add(keys[0])
             continue
         for key in keys:
-            if await matches(user_id, erasure_only, [key]):
+            if await matches(*group, [key]):
                 refused.add(key)
     return refused
 
@@ -470,6 +542,8 @@ class _Content:
     versions: dict[KeyId, list[MemoryRow]]
     bounds: dict[KeyId, KeyBounds]
     heads: dict[KeyId, Head]
+    # The namespace's directory row; None when it was never registered.
+    registration: Registration | None
 
 
 async def _content(
@@ -482,12 +556,13 @@ async def _content(
     widen: bool,
 ) -> _Content:
     """The identity each asked key is read under, with its versions, its bounds and its
-    head. The exact identity answers when it holds a version of the key at or below the
-    record bound; otherwise, with `widen`, the identity of the same user that holds the
-    key's newest version then, as a read with no time field widens. The `*` agent takes
-    the newest holder in the caller's scope at once. The bounds and the heads are read
-    once, for the identities settled on. The statements run one after another: a read
-    holds one ClickHouse connection at a time, as a read with no time field does."""
+    head, and the namespace's directory row. The exact identity answers when it holds a
+    version of the key at or below the record bound; otherwise, with `widen`, the identity
+    of the same user that holds the key's newest version then, as a read with no time
+    field widens. The `*` agent takes the newest holder in the caller's scope at once.
+    The bounds and the heads are read once, for the identities settled on. The statements
+    run one after another: a read holds one ClickHouse connection at a time, as a read
+    with no time field does."""
     scope = request_scope()
     agent, user_id, session_id = identity
     ids = {k: (agent, user_id, session_id, k) for k in memory_keys}
@@ -513,10 +588,10 @@ async def _content(
         if wider:
             ids |= wider
             versions |= await versions_of(wider.values())
-    bounds, heads = await store.bounds_and_heads(
+    bounds, heads, registration = await store.bounds_and_heads(
         org, namespace, list(ids.values()), record_ns, scope=scope
     )
-    return _Content(ids, versions, bounds, heads)
+    return _Content(ids, versions, bounds, heads, registration)
 
 
 async def read_keys(
@@ -547,24 +622,33 @@ async def read_keys(
         history = await _history_start(
             org, namespace, instants.record_ns, held=bool(content.versions)
         )
-        window = await _window(org, namespace, now)
-    # After the content statements, so an erasure that started during them is seen.
-    fence = await _fence(org, namespace, started_s)
-    answers = {
-        key: judge(
-            key_id,
-            content.versions.get(key_id, []),
-            content.bounds.get(key_id),
-            content.heads.get(key_id),
-            instants,
-            window=window,
-            fence=fence,
-            stated_dates_only=stated_dates_only,
-            now=now,
-        )
-        for key, key_id in content.ids.items()
-    }
-    for key in await _refused(org, namespace, answers):
+    window = _window(content.registration, now)
+
+    def judged(fence: Fence) -> dict[str, KeyAnswer]:
+        return {
+            key: judge(
+                key_id,
+                content.versions.get(key_id, []),
+                content.bounds.get(key_id),
+                content.heads.get(key_id),
+                instants,
+                window=window,
+                fence=fence,
+                stated_dates_only=stated_dates_only,
+                now=now,
+            )
+            for key, key_id in content.ids.items()
+        }
+
+    # The fence only drops keys, so the answers under no fence name every text the read
+    # could serve: the statement that reads the ledger reads the refusal sizes for them.
+    # It runs after the content statements, so an erasure that started during them is
+    # seen, and the answers are judged under the fence it read before any is returned.
+    answers = judged(Fence())
+    fence, sized = await _fence_and_sizes(org, namespace, started_s, answers)
+    if fence.whole or fence.users:
+        answers = judged(fence)
+    for key in await _refused(org, namespace, answers, sized):
         answers[key] = replace(answers[key], refused=True)
     coverage = _coverage(
         instants, namespace, list(answers.values()), history=history, window=window
@@ -625,10 +709,10 @@ async def history_guard(
         by_key.setdefault((r.agent, r.user_id, r.session_id, memory_key), []).append(r)
     ids = list(by_key)
     with sequential_reads():
-        bounds, heads = await store.bounds_and_heads(
+        bounds, heads, registration = await store.bounds_and_heads(
             org, namespace, ids, max(r.version for r in rows), scope=scope
         )
-        window = await _window(org, namespace, now)
+    window = _window(registration, now)
     fence = await _fence(org, namespace, started_s)
     hidden = frozenset(
         key

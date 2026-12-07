@@ -207,21 +207,17 @@ def _empty_history(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _not_before(*_a: Any, **_k: Any) -> bool:
         return False
 
-    async def _no_window(*_a: Any, **_k: Any) -> None:
-        return None
+    async def _no_fence(*_a: Any, **_k: Any) -> tuple[past_time.Fence, dict[Any, Any]]:
+        return past_time.Fence(), {}
 
-    async def _no_fence(*_a: Any, **_k: Any) -> past_time.Fence:
-        return past_time.Fence()
-
-    async def _neither(*_a: Any, **_k: Any) -> tuple[dict[Any, Any], dict[Any, Any]]:
-        return {}, {}
+    async def _neither(*_a: Any, **_k: Any) -> tuple[dict[Any, Any], dict[Any, Any], None]:
+        return {}, {}, None
 
     for name in ("versions_at", "holders_at"):
         monkeypatch.setattr(past_time.store, name, _none)
     monkeypatch.setattr(past_time.store, "bounds_and_heads", _neither)
     monkeypatch.setattr(past_time.store, "before_retained_history", _not_before)
-    monkeypatch.setattr(past_time, "_window", _no_window)
-    monkeypatch.setattr(past_time, "_fence", _no_fence)
+    monkeypatch.setattr(past_time, "_fence_and_sizes", _no_fence)
 
 
 @pytest.mark.parametrize("as_of", [None, datetime(2026, 9, 19, 11, 0, 0)])

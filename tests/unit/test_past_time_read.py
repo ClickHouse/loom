@@ -11,7 +11,7 @@ import pytest
 
 from server.core.past_time import Instants
 from server.memory.app import past_time
-from server.memory.store.past_time import Head, KeyBounds
+from server.memory.store.past_time import Head, KeyBounds, Registration
 from server.memory.store.rows import MemoryRow
 
 NOW = datetime(2030, 5, 1, 12, 0, tzinfo=UTC)
@@ -224,24 +224,18 @@ def test_a_namespace_older_than_its_window_lists_the_window() -> None:
     ("row", "may_have_removed"),
     [
         (None, True),  # never registered: no registration time to compare
-        ({"retention_days": 0, "created_at": NOW - timedelta(days=400)}, True),
-        ({"retention_days": 0, "created_at": NOW - timedelta(days=3)}, False),
+        (Registration(0, NOW - timedelta(days=400)), True),
+        (Registration(0, NOW - timedelta(days=3)), False),
     ],
 )
-async def test_a_namespace_with_no_directory_row_is_taken_as_older_than_the_window(
-    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None, may_have_removed: bool
+def test_a_namespace_with_no_directory_row_is_taken_as_older_than_the_window(
+    monkeypatch: pytest.MonkeyPatch, row: Registration | None, may_have_removed: bool
 ) -> None:
     """Under a global window a namespace that was never registered has no registration
     time, so the answer lists the window: the TTL may have removed keys of it."""
-    from server.identity.app import registration
-
-    async def _namespace_row(_org: str, _namespace: str) -> dict[str, Any] | None:
-        return row
-
-    monkeypatch.setattr(registration, "namespace_row", _namespace_row)
     monkeypatch.setattr(past_time.pg, "enabled", lambda: False)
     monkeypatch.setattr(past_time.settings, "retention_memory_days", 30)
-    window = await past_time._window("o", "ns", NOW)
+    window = past_time._window(row, NOW)
     assert window == past_time.Window(days=30, may_have_removed=may_have_removed)
     coverage = past_time._coverage(
         INSTANTS, "ns", [], history=past_time.HistoryStart(), window=window
@@ -260,7 +254,6 @@ class _Down(RuntimeError):
 def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False) -> None:
     """Every statement of the read answers, except `failing`, which raises. With
     `served` the history holds one version of the key, so the read serves a value."""
-    from server.erasure.app import ledger_reads
     from server.memory.app.search import pg_validation
 
     async def _fail(*_a: Any, **_k: Any) -> Any:
@@ -273,11 +266,11 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False
         return _answer
 
     version = INSTANTS.record_ns - 1
-    held: dict[str, Any] = {"versions_at": {}, "bounds_and_heads": ({}, {})}
+    held: dict[str, Any] = {"versions_at": {}, "bounds_and_heads": ({}, {}, None)}
     if served:
         held = {
             "versions_at": {KEY: [_row(version)]},
-            "bounds_and_heads": ({KEY: _bounds(version)}, {KEY: _head(version)}),
+            "bounds_and_heads": ({KEY: _bounds(version)}, {KEY: _head(version)}, None),
         }
     stubs: dict[str, tuple[Any, str, Any]] = {
         "admit": (pg_validation, "admit", False),
@@ -286,12 +279,20 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False
         "holders_at": (past_time.store, "holders_at", {}),
         "history_start": (past_time.store, "before_retained_history", False),
         "earliest": (past_time.history_store, "earliest_version_in_namespace", 0),
-        "window": (past_time, "_window", None),
-        "ledger": (ledger_reads, "unfinished_reaching", []),
-        "refusals": (past_time.refusal_store, "refused_values", False),
+        "refusals": (past_time.refusal_store, "refused_sized", False),
+        "whole_probe": (past_time.refusal_store, "refused_values", False),
     }
     for name, (owner, attr, value) in stubs.items():
         monkeypatch.setattr(owner, attr, _fail if name == failing else _ok(value))
+
+    async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
+        # One statement reads the erasure ledger and the sizes of each refusal probe:
+        # no erasure, and no size in any probe's scope.
+        return [], [[] for _ in probes]
+
+    monkeypatch.setattr(
+        past_time.store, "ledger_and_sizes", _fail if failing == "ledger" else _ledger
+    )
 
 
 @pytest.mark.parametrize(
@@ -302,7 +303,6 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False
         ("bounds_and_heads", False),
         ("holders_at", False),  # the wider lookup runs when the exact identity holds none
         ("history_start", False),
-        ("window", False),
         ("ledger", False),
         ("ledger", True),
         ("refusals", True),  # the probe runs on a served value
@@ -383,7 +383,7 @@ async def test_a_widened_read_reads_bounds_and_heads_once_for_the_identity_it_se
 
     async def _bounds_heads(_o: str, _n: str, ids: list[Any], *_a: Any, **_k: Any) -> Any:
         sent.append(("bounds_and_heads", list(ids)))
-        return {wider: _bounds(version)}, {wider: _head(version)}
+        return {wider: _bounds(version)}, {wider: _head(version)}, None
 
     monkeypatch.setattr(past_time.store, "versions_at", _versions)
     monkeypatch.setattr(past_time.store, "holders_at", _holders)
@@ -399,8 +399,9 @@ async def test_a_widened_read_reads_bounds_and_heads_once_for_the_identity_it_se
 
 
 async def test_bounds_and_heads_are_one_statement() -> None:
-    """One statement answers both: a row of the history's leg is a key's bounds, a row
-    of the head's leg its head. A key with a head and no history has a head only."""
+    """One statement answers the three: a row of the history's leg is a key's bounds, a
+    row of the head's leg its head, and the row of the directory's leg the namespace's
+    registration. A key with a head and no history has a head only."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
 
@@ -417,6 +418,9 @@ async def test_bounds_and_heads_are_one_statement() -> None:
         {**key_cols, "memory_key": "lagging", "head": 1, "newest": 4, **blank,
          "first_write": created, "newest_state": ("", ""), "head_tombstoned_at": None,
          "head_expires_at": NOW},
+        {**dict.fromkeys(key_cols, ""), "head": 2, "newest": 45, **blank,
+         "first_write": created, "newest_state": ("", ""), "head_tombstoned_at": None,
+         "head_expires_at": None},
     ]  # fmt: skip
     sent: list[str] = []
 
@@ -426,11 +430,15 @@ async def test_bounds_and_heads_are_one_statement() -> None:
             assert params["k"] == 8 and params["ids"] == [KEY, lagging]
             return rows
 
-    bounds, heads = await store.bounds_and_heads(
+    bounds, heads, registration = await store.bounds_and_heads(
         "o", "ns", [KEY, lagging], 8, scope=WHOLE_NAMESPACE, ch=_CH()  # type: ignore[arg-type]
     )  # fmt: skip
     assert len(sent) == 1
     assert "FROM loom.memory_versions" in sent[0] and "FROM loom.memory FINAL" in sent[0]
+    # The directory leg reads the namespace's row by its whole sort key.
+    directory = sent[0].split("FROM loom.namespaces FINAL")[1]
+    assert "WHERE org = {org:String} AND namespace = {ns:String}" in directory
+    assert registration == Registration(retention_days=45, created_at=created)
     # A select alias shadows the column of its name: one named `tombstoned_at` would
     # make the history leg's `maxIf(version, tombstoned_at IS NOT NULL)` count nothing.
     assert "AS tombstoned_at" not in sent[0] and "AS expires_at" not in sent[0]
@@ -451,10 +459,114 @@ async def test_a_served_value_passes_the_probe_and_a_refused_one_is_withheld(
     async def _refused(*_a: Any, **_k: Any) -> bool:
         return True
 
-    monkeypatch.setattr(past_time.refusal_store, "refused_values", _refused)
+    monkeypatch.setattr(past_time.refusal_store, "refused_sized", _refused)
     read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
     answer = read.answers["k"]
     assert answer.refused is True and answer.serves_value is False and answer.found is True
+
+
+async def test_a_served_read_sends_four_statements(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read that serves a key under the identity asked sends four statements: the
+    versions; the bounds, the heads and the namespace's directory row; the erasure
+    ledger with the sizes of the refusal probe; and the probe's digest match."""
+    from server.memory.app.search import pg_validation
+    from server.memory.store import past_time as store
+    from tests.unit.ch_fake import RecordingCH
+
+    version = INSTANTS.record_ns - 1
+    created = NOW - timedelta(days=1)
+    key_cols = dict(zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True))
+    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0,
+             "first_write": created, "head_tombstoned_at": None, "head_expires_at": None}  # fmt: skip
+    legs = [
+        {**key_cols, "head": 0, "newest": version, **blank, "newest_state": ("abc", "active")},
+        {**key_cols, "head": 1, "newest": version, **blank, "newest_state": ("", "")},
+        {**dict.fromkeys(key_cols, ""), "head": 2, "newest": 0, **blank,
+         "newest_state": ("", "")},
+    ]  # fmt: skip
+
+    def _answer(sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "FROM loom.memory_versions FINAL" in sql:
+            return [key_cols]
+        # No erasure, no refusal size and no digest matches.
+        return legs if "FROM loom.memory FINAL" in sql else []
+
+    async def _admitted(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    ch = RecordingCH().on("", _answer).install(monkeypatch, "server.memory.app.past_time")
+    monkeypatch.setattr(store, "_hydrate", lambda _r: _row(version))
+    monkeypatch.setattr(pg_validation, "admit", _admitted)
+    read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+    assert read.answers["k"].serves_value is True
+    sent = [" ".join(s.sql.split()) for s in ch.calls]
+    assert len(sent) == 4, sent
+    versions, bounds, ledger, match = sent
+    assert "FROM loom.memory_versions FINAL" in versions
+    for table in ("loom.memory_versions", "loom.memory FINAL", "loom.namespaces FINAL"):
+        assert f"FROM {table}" in bounds
+    # The ledger leg is the erasure fence's own predicate, and the probe's legs keep
+    # the probe's scope clause and its bound on the length.
+    assert "FROM loom.erasure_requests FINAL WHERE org = {org:String} AND (status !=" in ledger
+    assert "scope_type NOT IN ('namespace', 'user_id')" in ledger
+    assert "FROM loom.memory_refusals WHERE org={org:String} AND ((scope_kind IN" in ledger
+    assert "user_id={uid_0:String}" in ledger and "units <= {max_0:UInt32}" in ledger
+    assert "{uid:String}" not in ledger.split("FROM loom.memory_refusals", 1)[1]
+    assert "FROM loom.memory_refusals" in match and "{candidates:" in match
+
+
+async def test_an_erasure_read_with_the_sizes_drops_the_key_before_any_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answers are judged first under no fence, to name the texts the statement
+    that reads the ledger reads the sizes for. An erasure that statement finds still
+    decides: the key answers as one that never existed, and nothing is matched."""
+    _stub(monkeypatch, "refusals", served=True)  # a digest match would fail the request
+
+    async def _ledger(*_a: Any, **_k: Any) -> Any:
+        return [("namespace", "ns")], [[]]
+
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger)
+    read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+    answer = read.answers["k"]
+    assert answer.dropped is True and answer.found is False and answer.serves_value is False
+
+
+async def test_a_group_that_lost_a_key_to_the_fence_is_probed_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sizes read with the ledger are those of the texts judged under no fence. A
+    group the fence then took a key from is probed again, for the texts it still
+    serves, so no size read for a dropped text decides a served one."""
+    _stub(monkeypatch, "refusals", served=True)  # the sized match must not run
+    version = INSTANTS.record_ns - 1
+    other = ("a", "-", "-", "merged")
+    probed: list[list[Any]] = []
+
+    async def _versions(*_a: Any, **_k: Any) -> Any:
+        merged = _row(version, memory_key="merged", value="w", tags=["consolidated"])
+        return {KEY: [_row(version)], other: [merged]}
+
+    async def _bounds_heads(*_a: Any, **_k: Any) -> Any:
+        keys = (KEY, other)
+        return dict.fromkeys(keys, _bounds(version)), dict.fromkeys(keys, _head(version)), None
+
+    async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
+        assert [len(p.inspected) for p in probes] == [2]  # both texts, under no fence
+        return [("user_id", "bob")], [[]]
+
+    async def _whole(_ch: Any, _key: Any, values: list[Any], *, erasure_only: bool) -> bool:
+        probed.append(list(values))
+        return False
+
+    monkeypatch.setattr(past_time.store, "versions_at", _versions)
+    monkeypatch.setattr(past_time.store, "bounds_and_heads", _bounds_heads)
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values", _whole)
+    read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k", "merged"], INSTANTS)
+    assert read.answers["merged"].dropped is True
+    assert read.answers["k"].serves_value is True
+    assert probed == [["v"]]
 
 
 async def test_the_read_answers_when_every_statement_does(
@@ -571,7 +683,8 @@ async def test_under_the_postgres_authority_the_heads_are_cut_to_the_callers_sco
     )
     ids = [("a", user, session, key) for key, (user, session) in owners.items()]
     monkeypatch.setattr(store, "_bounds", _no_bounds)
-    _, heads = await store.bounds_and_heads("o", "ns", ids, 8, scope=scope)
+    _, heads, registration = await store.bounds_and_heads("o", "ns", ids, 8, scope=scope)
+    assert registration is None  # no memory window applies under the authority
     assert sorted(key[3] for key in heads) == sorted(kept)
     assert asked == [([("o", "ns", *i) for i in ids], {"include_tombstoned": True})]
     assert heads[("a", "u-1", "s-1", "mine")] == Head(7, NOW, None, NOW - timedelta(days=1))
