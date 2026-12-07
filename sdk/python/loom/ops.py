@@ -8812,7 +8812,7 @@ class CodeSymbolHistoryOutput(TypedDict, total=False):
 
 
 class CodeTestGateInput(TypedDict, total=False):
-    "The pre-PR question in one call: for THIS change, which tests must run, and which touched"
+    "The pre-PR question in one call: for THIS change, which tests must run, and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8827,7 +8827,7 @@ class CodeTestGateInput(TypedDict, total=False):
 
 
 class CodeTestGateBody(TypedDict, total=False):
-    "The pre-PR question in one call: for THIS change, which tests must run, and which touched"
+    "The pre-PR question in one call: for THIS change, which tests must run, and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

@@ -364,10 +364,10 @@ def static_test_files(
     impacted: dict[str, dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """(per test file a call chain reaches the change from: its surest test node, whether
-    that node uses the change itself (`must`: `direct`, at one hop) and
-    whether it uses it only through a helper (`helped`, `use_nodes`), the touched symbol ids
-    its tests link to and how many of its definitions the walk reaches; the touched symbol
-    ids any test links to)."""
+    that node uses the change itself (`must`: `direct`, at one hop) and whether it uses it
+    only through a helper (`helped`, `use_nodes`), the touched symbol ids its tests link to
+    and how many of its definitions the walk reaches; the touched symbol ids any test links
+    to)."""
     files: dict[str, dict[str, Any]] = {}
     linked: set[str] = set()
     uses = use_nodes(impacted)
