@@ -505,15 +505,11 @@ def test_chatgpt_missing_current_node_picks_latest_single_branch(
     assert set(server.rows) == {("gpt-conv-1", "g-m1"), ("gpt-conv-1", "g-m2")}
 
 
-@pytest.mark.asyncio
-async def test_future_ts_is_clamped_to_now(monkeypatch: pytest.MonkeyPatch) -> None:
+def _import_server(monkeypatch: pytest.MonkeyPatch, written_rows: list[Any]) -> Any:
     from contextlib import asynccontextmanager
 
-    from server.knowledge.api.models_conversations import ConversationImportInput
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
-
-    written_rows: list[Any] = []
 
     async def enabled(org: str, ns: str, **k: Any) -> bool:
         return True
@@ -536,24 +532,63 @@ async def test_future_ts_is_clamped_to_now(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
+    return h
 
-    future = datetime.now(UTC) + timedelta(days=365)
-    out = await h.handle_conversation_import(
-        ConversationImportInput(
-            org="dev",
-            namespace="x",
-            agent="ingest-cli",
-            thread_id="t1",
-            msg_id="m_future",
-            role="system",
-            content="future",
-            ts=future,
-            source_class="imported",
-        )
+
+def _system_turn(msg_id: str, ts: datetime) -> Any:
+    from server.knowledge.api.models_conversations import ConversationImportInput
+
+    return ConversationImportInput(
+        org="dev",
+        namespace="x",
+        agent="ingest-cli",
+        thread_id="t1",
+        msg_id=msg_id,
+        role="system",
+        content=msg_id,
+        ts=ts,
+        source_class="imported",
     )
-    assert out.stored is True
-    assert out.ts <= datetime.now(UTC).replace(tzinfo=None)
-    assert written_rows[0].ts == out.ts
+
+
+@pytest.mark.asyncio
+async def test_an_import_stamped_after_the_server_clock_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.errors import ValidationError
+
+    written_rows: list[Any] = []
+    h = _import_server(monkeypatch, written_rows)
+    monkeypatch.setattr(h, "naive_utc_now", lambda: datetime(2026, 7, 1, 12, 0, 0))
+
+    with pytest.raises(ValidationError, match="later than the server's clock"):
+        await h.handle_conversation_import(
+            _system_turn("m_future", datetime(2026, 7, 1, 12, 5, 0, tzinfo=UTC))
+        )
+    assert written_rows == []
+
+
+@pytest.mark.asyncio
+async def test_imported_turns_keep_their_order_across_replica_clocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The first turn reaches a replica whose clock is ahead, the next one a replica
+    # 1.5 s behind; both stamps are kept, so the stored order is the transcript's.
+    written_rows: list[Any] = []
+    h = _import_server(monkeypatch, written_rows)
+    first = datetime(2026, 7, 1, 11, 59, 59, 0, tzinfo=UTC)
+    second = first + timedelta(milliseconds=1)
+    for replica_now, msg_id, ts in (
+        (datetime(2026, 7, 1, 12, 0, 0), "m1", first),
+        (datetime(2026, 7, 1, 11, 59, 58, 500000), "m2", second),
+    ):
+        monkeypatch.setattr(h, "naive_utc_now", lambda now=replica_now: now)
+        out = await h.handle_conversation_import(_system_turn(msg_id, ts))
+        assert out.stored is True
+
+    stored = {r.msg_id: r.ts for r in written_rows}
+    assert stored == {"m1": first.replace(tzinfo=None), "m2": second.replace(tzinfo=None)}
+    assert stored["m1"] < stored["m2"]
 
 
 def test_listing_and_dry_run_sanitize_multiline_and_control_titles(
@@ -1688,26 +1723,6 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
         await h.handle_conversation_save_message(save_req.model_copy(update={"user_id": "alice"}))
     assert save_exc.value.status_code == 409
     assert conv_writes == []
-
-    # _append_turn clamps extreme UTC-overflowing timestamps without raising OverflowError.
-    from datetime import timezone
-
-    async def no_other_emb(*_a: Any, **_kw: Any) -> StoredEmbedding:
-        return StoredEmbedding(current=0, unsaved=0, foreign=0)
-
-    async def not_exists(*_a: Any, **kw: Any) -> bool:
-        return bool(kw.get("live_only"))
-
-    async def noop_append(*_a: Any, **_kw: Any) -> None:
-        return None
-
-    monkeypatch.setattr(conversation_repo, "embedding_state", no_other_emb)
-    monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
-    monkeypatch.setattr(conversation_repo, "append", noop_append)
-    overflow_ts = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone(timedelta(hours=-2)))
-    out_overflow = await h._append_turn(req, ts=overflow_ts, source_class="imported")
-    assert out_overflow.stored is True
-    assert out_overflow.ts <= datetime.now(UTC).replace(tzinfo=None)
 
 
 @pytest.mark.parametrize("sep", ["\r\n", "\n", "\r"], ids=["crlf", "lf", "cr"])

@@ -155,7 +155,7 @@ Historical turn import payload (keeps `conversation.append` wire-unchanged).
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored on the message; read back by `get` and `list`. |
 | `tokens` | `int` | `0` | Token count the caller reports for the message, stored as given; 0 = not reported. |
-| `ts` | `datetime \| None` | `None` | Optional message timestamp (UTC); when omitted, the server stamps now. |
+| `ts` | `datetime \| None` | `None` | Message time (UTC), stored as sent; refused over a minute ahead of the server's clock. |
 | `source_class` | `Literal['imported']` | `'imported'` | Provenance class for imported turns (always "imported"). |
 
 | Output field | Type | Meaning |

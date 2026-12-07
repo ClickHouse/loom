@@ -66,7 +66,8 @@ class ConversationAppendInput(BaseModel):
 class ConversationImportInput(ConversationAppendInput):
     """Historical turn import payload (keeps `conversation.append` wire-unchanged)."""
 
-    # Optional message timestamp (UTC); when omitted, the server stamps now.
+    # Message time (UTC), stored as sent; refused over a minute ahead of the server's
+    # clock. When omitted, the server stamps now.
     ts: datetime | None = None
     # Provenance class for imported turns (always "imported").
     source_class: Literal["imported"] = "imported"
