@@ -484,9 +484,9 @@ before repository admission; a repository read does not expose its document mirr
 internal data.
 
 The member-write fallback checks the ordinary read rules without the platform read
-exception, and the token's own write ceiling (`delegation.ceiling_role`): a scoped
-token's role map names the repository, a delegated token's claim covers it, and the
-write claim of any token that has one holds it. A live viewer grant alone cannot widen a
+exception, the token's own write ceiling (`delegation.ceiling_role`: a scoped token's
+role map names the repository, a delegated token's claim covers it), and its write
+claim: `ns_write`, on any token that has one, holds the repository. A live viewer grant alone cannot widen a
 token's restricted write scope.
 
 Classification must remain available, `restricted_serve=false` refuses restricted reads

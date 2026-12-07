@@ -172,6 +172,10 @@ def _token(**claims: Any) -> AuthInfo:
             id="scoped-write-claim-leaves-it-out",
         ),
         pytest.param(
+            _token(namespaces=("team-notes",), roles=(Role.WRITER,), creator="bob"),
+            id="delegated-claim-leaves-it-out",
+        ),
+        pytest.param(
             _token(
                 namespaces=("code-clickhouse", "team-notes"),
                 roles=(Role.WRITER,),
@@ -191,7 +195,7 @@ def _token(**claims: Any) -> AuthInfo:
         ),
     ],
 )
-async def test_a_member_writes_only_where_the_token_may_write(auth: AuthInfo) -> None:
+async def test_a_member_writes_only_where_the_tokens_claim_reaches(auth: AuthInfo) -> None:
     set_current_auth(auth)
     with pytest.raises(PermissionError):
         await cmw.authorize_op(
@@ -212,9 +216,20 @@ async def test_a_member_writes_only_where_the_token_may_write(auth: AuthInfo) ->
             _token(namespaces=("code-clickhouse",), roles=(Role.WRITER,), creator="bob"),
             id="delegated-claim-covers-it",
         ),
+        pytest.param(
+            _token(
+                namespaces=("code-clickhouse", "team-notes"),
+                roles=(Role.WRITER,),
+                write_namespaces=("code-clickhouse",),
+                is_service_account=False,
+            ),
+            id="primary-write-claim-holds-it",
+        ),
     ],
 )
-async def test_a_token_that_may_write_the_repository_writes_as_a_member(auth: AuthInfo) -> None:
+async def test_a_token_whose_claim_reaches_the_repository_writes_as_a_member(
+    auth: AuthInfo,
+) -> None:
     set_current_auth(auth)
     await cmw.authorize_op(
         auth, OPERATIONS_BY_NAME["memory.set"], org=ORG, namespace="code-clickhouse"

@@ -48,14 +48,15 @@ async def code_member_may_write(
     """True when `auth` is a MEMBER of the code namespace `(org, namespace)` and
     `op_name` is one a member may call there.
 
-    Member = a live grant on the namespace (the subject's own, or a service
-    account's creator's — a join writes one; an org-readable read alone is not
-    membership) AND the ordinary read gate passes (a restricted namespace also
-    needs a token that names it). The token's own claim must also reach it for a write
-    (`ceiling_role`): a scoped token's role map names the namespace, a delegated token's
-    claim covers it, and a write claim (`ns_write`), on any token that has one, holds
-    it. Any other namespace kind, op, or a missing identity is False. No widening for
-    reads: this is asked only after the ordinary gate refused a write."""
+    Member = a live grant on the namespace (the subject's own, or a service account's
+    creator's — a join writes one; an org-readable read alone is not membership) AND the
+    ordinary read gate passes (a restricted namespace also needs a token that names it). The
+    token's own claim must also reach it for a write: its write ceiling (`ceiling_role`: a
+    scoped token's role map names the namespace, a delegated token's claim covers it) and
+    its write claim (`ns_write`, on any token that has one, holds it; `ceiling_role` does
+    not read it for a primary token). Any other namespace kind, op, or a missing identity is
+    False. No widening for reads: this is asked only after the ordinary gate refused a
+    write."""
     from server.auth.authz import _is_code_namespace, _lookup_grant, check_authorized
     from server.auth.delegation import ceiling_role
     from server.core.errors import IdentityIncompleteError
