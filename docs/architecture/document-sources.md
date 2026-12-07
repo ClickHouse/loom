@@ -1567,14 +1567,14 @@ those slots: streamed reads, which keep theirs for as long as their clients read
 request pool and the heartbeat each have a gate of their own
 ([the client's gates](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
 Each statement of the session goes out on the session's own connection, with no
-request-pool slot and without its caller's traffic-class settings, so a proof waits
-neither for a pool full of slow reads nor behind reads of a class above its caller's.
-One read is the exception: the first statement of the process to find the
-pending-migration set a minute old, which may be a proof's, first reads the migration
-ledger through the request pool, under its caller's traffic class. It waits up to
-`LOOM_CH_POOL_WAIT_MS` for a slot, inside the proof's deadline, and goes on without the
-read when it gets none. A connection a proof returns is kept for the next, up to four,
-and a process that never runs a proof opens none.
+request-pool slot and no traffic-class settings, so a proof waits neither for a pool
+full of slow reads nor behind reads of a higher traffic class. One read is the
+exception: the first statement of the process to find the pending-migration set a
+minute old, which may be a proof's, first reads the migration ledger through the
+request pool. When that statement is a proof's, the read runs under no traffic class.
+It waits up to `LOOM_CH_POOL_WAIT_MS` for a slot, inside the proof's deadline, and goes
+on without the read when it gets none. A connection a proof returns is kept for the
+next, up to four, and a process that never runs a proof opens none.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant

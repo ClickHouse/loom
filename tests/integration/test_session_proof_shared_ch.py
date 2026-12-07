@@ -31,8 +31,13 @@ from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.migrate_lease import LOCK_DDL
 from server.knowledge.store import mirror_latch
 from server.settings import settings
+from tests.integration._eventually import eventually
 from tests.integration._redact import redact
-from tests.integration._resources import unique_org
+from tests.integration._resources import ch_target, unique_org
+
+# Every case reaches ClickHouse itself, by the driver, by a child or over HTTP: none runs
+# without a named store.
+pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 # The proof's deadline and a request's: both are fixed at five seconds.
 DEADLINE = 5.0
@@ -136,12 +141,34 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
     which is the store's limit and not the gate's."""
     org = unique_org("proof-shared")
     token = mint_test_token(org=org, namespaces=["*"])
+    probes = 0
+
+    async def a_lone_search_is_admitted_in_a_second() -> bool:
+        # On the namespaces the load below does not use: it sends to the first 300.
+        nonlocal probes
+        probes += 1
+        began = time.monotonic()
+        first = 10 * SECONDS + probes % (NAMESPACES - 10 * SECONDS)
+        (answer,) = await _searches(control_plane_url, token, org, 1, 1, first=first)
+        return answer.status == 200 and time.monotonic() - began < 1.0
+
+    # A store still busy with what ran before, such as the saturating reads of the case
+    # below, is not what this case measures: the load starts on a store that answers.
+    await eventually(
+        a_lone_search_is_admitted_in_a_second,
+        max_wait=60,
+        interval=0.5,
+        description="an undeclared search admitted in under a second",
+    )
     since = ch_client.query("SELECT now()").first_row[0]
     began = time.monotonic()
     answers = await _searches(control_plane_url, token, org, 10, SECONDS)
     window = time.monotonic() - began
     proofs, statement_seconds = _proofs(ch_client, since)
     refused = [answer for answer in answers if answer.refused_by_the_gate]
+    # What one proof's statements took: above about 2.5 s a request can wait out its
+    # five seconds behind two proofs, which is the store's speed and not the gate's.
+    proof_seconds = round(statement_seconds / proofs, 2) if proofs else None
     _say(
         "ten_a_second",
         calls=len(answers),
@@ -149,10 +176,12 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
         refused_by_the_gate=len(refused),
         proofs=proofs,
         statement_seconds=round(statement_seconds, 2),
+        proof_seconds=proof_seconds,
         window_seconds=round(window, 1),
     )
-    assert not refused, refused[:3]
-    assert [answer.status for answer in answers] == [200] * (10 * SECONDS)
+    measured = f"{len(refused)} refused; {proofs} proofs of {proof_seconds} s each"
+    assert not refused, (measured, refused[:3])
+    assert [answer.status for answer in answers] == [200] * (10 * SECONDS), measured
     # The statements of every proof together take at most `PROOF_SLOTS` seconds a second.
     assert 1 <= proofs <= len(answers) and statement_seconds <= PROOF_SLOTS * window
 
@@ -169,12 +198,12 @@ _SATURATING = (
 )
 
 
-async def _saturate(stop: asyncio.Event, busy: list[float]) -> None:
-    """One reader that keeps every core of the store hashing until `stop`; each read
-    ends by itself within four seconds."""
-    scheme = "https" if ch_secure() else "http"
-    url = f"{scheme}://{settings.ch_host}:{settings.ch_port}/"
-    auth = (str(settings.ch_user), str(settings.ch_password))
+async def _saturate(target: dict[str, Any], stop: asyncio.Event, busy: list[float]) -> None:
+    """One reader that keeps every core of the store `target` names hashing until
+    `stop`; each read ends by itself within four seconds."""
+    scheme = "https" if target["secure"] else "http"
+    url = f"{scheme}://{target['host']}:{target['port']}/"
+    auth = (str(target["username"]), str(target["password"]))
     async with httpx.AsyncClient(timeout=60, auth=auth) as client:
         while not stop.is_set():
             began = time.monotonic()
@@ -195,7 +224,9 @@ async def test_a_saturated_store_refuses_with_503_and_recovers(
     token = mint_test_token(org=org, namespaces=["*"])
     stop = asyncio.Event()
     busy: list[float] = []
-    readers = [asyncio.create_task(_saturate(stop, busy)) for _ in range(8)]
+    # The store the suite was given by name, never the settings' default of localhost.
+    target = ch_target()
+    readers = [asyncio.create_task(_saturate(target, stop, busy)) for _ in range(8)]
     try:
         during = await _searches(control_plane_url, token, org, 10, 15)
     finally:
@@ -259,7 +290,6 @@ def _child(ch_client: Any, mode: str) -> dict[str, Any]:
 
 
 @pytest.mark.slow
-@pytest.mark.usefixtures("ch_target_required")
 def test_a_latch_set_mid_run_refuses_every_later_call(ch_client: Any) -> None:
     """Fails when a call that arrived after the latch write was acknowledged is admitted:
     a proof that started before the write answered it, or an absence was kept."""
@@ -268,7 +298,6 @@ def test_a_latch_set_mid_run_refuses_every_later_call(ch_client: Any) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.usefixtures("ch_target_required")
 def test_a_black_holed_coordination_connection_refuses_one_deadline_of_arrivals_and_recovers(
     ch_client: Any,
 ) -> None:
@@ -280,7 +309,6 @@ def test_a_black_holed_coordination_connection_refuses_one_deadline_of_arrivals_
 
 
 @pytest.mark.slow
-@pytest.mark.usefixtures("ch_target_required")
 def test_a_slow_keeper_refuses_and_recovers(ch_client: Any) -> None:
     """Fails when proofs whose KeeperMap statements take longer than the deadline allows
     admit a call or refuse with anything but the retryable refusal, or when calls are

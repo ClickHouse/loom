@@ -378,7 +378,8 @@ async def test_the_proof_histograms_have_units_and_buckets_that_tell_proofs_apar
     assert dict(answered.attributes) == {"outcome": "absent", "proof": "enabled"}
     assert (answered.count, answered.sum) == (1, 1)
     assert tuple(answered.explicit_bounds) == store._PROOF_MEMBERS_BOUNDS
-    assert store._PROOF_MEMBERS_BOUNDS[:2] == (1, 2)
+    # Nobody, one request and two each have a bucket: a bound is inclusive.
+    assert store._PROOF_MEMBERS_BOUNDS[:3] == (0, 1, 2)
     points = exported[0].data.data_points
     assert sorted(tuple(sorted(point.attributes.items())) for point in points) == [
         (("outcome", "absent"), ("proof", "enabled"), ("stage", stage))

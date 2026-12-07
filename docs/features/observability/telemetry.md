@@ -481,10 +481,11 @@ runs are the count of this histogram; its sum over that count is the requests a 
 serves.
 
 The 5-second deadline bounds a proof's `channel_open` and `statements`, the cleanup
-aside. `gate_wait` is outside it: a group of requests waits for a slot for as long as one
-of them has time left, so a high `gate_wait` is a process whose four slots are held by
-slow proofs. A high `channel_open` or `statements` is a busy ClickHouse, since a proof's
-statements go
+aside. The wait for a proof's first slot is outside it: a group of requests waits for a
+slot for as long as one of them has time left, so a high `gate_wait` is a process whose
+four slots are held by slow proofs. One wait counts inside the deadline and in
+`gate_wait`: an `ensure` proof's wait for the slot of its second session. A high
+`channel_open` or `statements` is a busy ClickHouse, since a proof's statements go
 out on its session's own connection and wait for no pooled one. At most once a minute
 per process, either stage also counts one read of the migration ledger, which waits up
 to `LOOM_CH_POOL_WAIT_MS` for a pooled connection: the first statement to find the

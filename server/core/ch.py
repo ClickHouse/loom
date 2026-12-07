@@ -1098,7 +1098,9 @@ class CHClient:
         no pool slot and no traffic-class settings.
         `stage` is told `gate`, `channel` and `ready` as the wait for a slot, the channel
         open and the ready check each begin: a session refused while it is entered never
-        reaches its caller, so the caller times the entry by these names.
+        reaches its caller, so the caller times the entry by these names. `channel` stays
+        ahead of the session's first statement: a shared proof closes its group and
+        starts its deadline there.
         """
         report = stage or _unreported
         if self.coordination_refused():
@@ -1106,7 +1108,9 @@ class CHClient:
         session = _CoordinationSession(self, self.client, self.generation, uuid.uuid4().hex)
         configuration = dict(self._connection_config)
         report("gate")
-        # Lifetime capacity shares the caller's proof deadline, not a statement's wait.
+        # No statement's wait bounds this one. A proof's first session waits for as long
+        # as a request waits for the proof, each inside its own deadline; a later
+        # session of the same proof waits inside the proof's deadline.
         await self._proof_slots.acquire()
         token = _coordination_session.set(session)
         failed = True

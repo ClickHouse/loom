@@ -56,7 +56,7 @@ _NONCE = (
 
 
 _PROOF_SECONDS_BOUNDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0)
-_PROOF_MEMBERS_BOUNDS = (1, 2, 5, 10, 25, 50, 100, 250, 500, 1000)
+_PROOF_MEMBERS_BOUNDS = (0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000)
 
 
 class LatchUnavailable(RuntimeError):
@@ -157,7 +157,9 @@ def _record(proof: str, outcome: str, progress: _ProofProgress, members: int) ->
                 "(absent|set|unreadable|unavailable) and proof (enabled|ensure)",
                 unit="{request}",
                 # The default boundaries start at 0 and 5: a proof for one request and a
-                # proof for four would share a bucket.
+                # proof for four would share a bucket. A bound is inclusive, so 0 has
+                # one of its own: a proof that answered nobody is not counted with a
+                # proof that answered one request.
                 explicit_bucket_boundaries_advisory=_PROOF_MEMBERS_BOUNDS,
             )
         if _PROOF_SECONDS is None:
@@ -297,14 +299,22 @@ async def _member(ch: CHClient, proof: str) -> str:
         # for it: an analyst identity or an open coordination session runs no proof.
         _log_unavailable(_ProofProgress(proof + ".join"), CoordinationSessionLost(), None)
         raise LatchUnavailable()
+    # A proof logs its own refusal without a request id, and none when its task is lost:
+    # a request refused while it waited logs once, in its own context.
+    waited = _ProofProgress(proof + ".wait")
+    deadline: asyncio.Timeout | None = None
     try:
         # not a setting: a request's wait and its proof share the fixed security deadline.
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(5) as deadline:
             outcome = await _answer(ch, proof)
             if outcome in ("unreadable", "unavailable"):
                 outcome = await _answer(ch, proof)
-    except TimeoutError:
+    except TimeoutError as error:
+        _log_unavailable(waited, error, deadline)
         raise LatchUnreadable() from None
+    if outcome == "lost":
+        waited.enter(proof + ".lost")
+        _log_unavailable(waited, LatchUnreadable(), deadline)
     if outcome in ("unreadable", "lost"):
         raise LatchUnreadable()
     if outcome == "unavailable":

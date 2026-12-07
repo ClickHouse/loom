@@ -80,13 +80,81 @@ async def test_ten_a_second_with_a_half_second_proof_admits_every_call(clock):
 
 
 async def test_one_a_second_with_a_three_and_a_half_second_proof_admits_every_call(clock):
-    """Fails when a proof slower than two seconds, on the four slots such a proof keeps,
-    refuses a call: a call that waited for a slot would get a proof with only the rest
-    of the group's time, or a proof that started before it arrived."""
+    """Fails when a call that arrives while a slot is free does not start its proof at
+    once, or when a proof slower than two seconds is refused on the four slots such a
+    proof keeps. At one call a second no call waits for a slot: the next test has one
+    that does."""
     world = TimedWorld(3.5, slots=4)
     answers = await asyncio.gather(*(_at(call, world) for call in range(20)))
     assert answers == [False] * 20
     assert world.peak <= 4 and not world.leases
+
+
+async def test_a_proof_that_waited_for_a_slot_has_its_whole_deadline(clock):
+    """Fails when the wait for a slot counts inside the shared proof's deadline: the
+    proof would expire with the call that began its group, and the one more proof of the
+    call that joined later would end after that call's own deadline. Fails also when
+    each call that waited runs a proof of its own (six sessions)."""
+    world = TimedWorld(3.5, slots=4)
+    began = clock.monotonic()
+    ended = {}
+
+    async def call(at):
+        answer = await _at(at, world)
+        ended[at] = clock.monotonic() - began
+        return answer
+
+    # Four proofs hold every slot until 3.5 s. The calls of 1.0 s and 3.0 s wait in one
+    # group, whose proof runs from 3.5 s to 7.0 s.
+    answers = await asyncio.gather(*(call(at) for at in (0, 0.1, 0.2, 0.3, 1.0, 3.0)))
+    assert answers == [False] * 4 + [store.LatchUnreadable, False]
+    # The call of 1.0 s is refused at its own deadline; the proof goes on for the other.
+    assert ended[1.0] == pytest.approx(6.0) and ended[3.0] == pytest.approx(7.0)
+    assert world.sessions == world.counts["barrier"] == 5
+    assert world.peak == 4 and not world.leases
+    await _settled(world)
+
+
+async def test_a_call_refused_while_it_waited_logs_its_own_request(clock, caplog):
+    """Fails when a call refused at its own deadline, or by a proof task that ended
+    without a decision, leaves no line under its request id: the proof's own line is
+    written in a context that has none."""
+
+    async def call(world, request):
+        request_id_var.set(request)
+        return await _at(0, world)
+
+    def lines(request):
+        return [
+            (record.args[1], record.args[2], record.args[6])
+            for record in caplog.records
+            if record.msg.startswith("Session protection proof refused")
+            and record.args[0] == request
+        ]
+
+    world = TimedWorld(9.0)
+    with caplog.at_level("WARNING", logger=store.__name__):
+        answers = await asyncio.gather(call(world, "waited-a"), call(world, "waited-b"))
+        assert answers == [store.LatchUnreadable] * 2
+        # One line a call, with the stage, the exception and whether its deadline expired.
+        assert lines("waited-a") == lines("waited-b") == [("enabled.wait", "TimeoutError", True)]
+        await asyncio.sleep(5)
+        await _settled(world)
+
+        world = TimedWorld()
+        world.hold = asyncio.Event()
+        lost = asyncio.create_task(call(world, "lost-a"))
+        await world.held.wait()
+        (proof,) = world.proof_tasks
+        proof.cancel()
+        assert await lost is store.LatchUnreadable
+        assert lines("lost-a") == [("enabled.lost", "LatchUnreadable", False)]
+        await _settled(world)
+
+        # An admitted call adds no line.
+        world = TimedWorld()
+        assert await call(world, "admitted") is False
+        assert lines("admitted") == []
 
 
 async def test_no_call_is_admitted_by_a_proof_that_began_before_it_arrived(clock, monkeypatch):
@@ -311,9 +379,12 @@ async def test_a_cancelled_proof_task_answers_503_to_its_members(clock, caplog):
     with caplog.at_level("WARNING", logger=store.__name__):
         answers = await asyncio.gather(*(_at(0, world) for _ in range(2)))
     assert answers == [store.LatchUnreadable] * 2 and world.sessions == 1
-    assert [record.getMessage() for record in caplog.records] == [
-        "Session protection proof was lost: Lost"
-    ]
+    lost = [record for record in caplog.records if record.msg.endswith("was lost: %s")]
+    assert [record.getMessage() for record in lost] == ["Session protection proof was lost: Lost"]
+    # Each of the five calls of this test logged its own refusal, and nothing else did.
+    refused = [record for record in caplog.records if record not in lost]
+    assert [record.args[1:3] for record in refused] == [("enabled.lost", "LatchUnreadable")] * 5
+    assert "private detail" not in caplog.text
     await _settled(world)
 
 
