@@ -79,6 +79,7 @@ from server.code.domain.index.verdicts import (
     impact_reason,
     impact_verdict,
     is_abstain,
+    is_graphed_path,
     verdict_is_exact,
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
