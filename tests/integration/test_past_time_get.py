@@ -769,6 +769,28 @@ async def test_refused_value_withheld(client, me, ch_client) -> None:
     own = await _get(client, me, "original", version=original_version)
     assert (own["value"], own["since"], own["withheld"]) == (secret, "deleted", None)
 
+    # A field whitelist still says why the answer has no text, and that the key whose
+    # text it serves was deleted since: on memory.get and on a memory.bulk_get entry.
+    cut = await _get(client, me, "copy", version=copy_version, fields=["value"])
+    assert set(cut) == {"found", "unchanged", "verdict", "coverage", "value", "withheld", "since"}
+    assert (cut["verdict"], cut["value"], cut["withheld"]) == ("value", None, "refused"), cut
+    own = await _get(client, me, "original", version=original_version, fields=["value"])
+    assert (own["value"], own["since"], own["withheld"]) == (secret, "deleted", None), own
+    entries: dict[str, dict[str, Any]] = {}
+    for key, version in (("copy", copy_version), ("original", original_version)):
+        # the first microsecond at which the key holds that version
+        held_at = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=version // 1000 + 1)
+        r = await _post(
+            client,
+            "memory.bulk_get",
+            {**body, "memory_keys": [key], "known_as_of": held_at.isoformat(), "fields": ["value"]},
+        )
+        assert r.status_code == 200, r.text
+        entries[key] = r.json()["results"][key]
+    shape = {"found": True, "unchanged": False, "verdict": "value"}
+    assert entries["copy"] == {**shape, "value": None, "withheld": "refused", "since": "changed"}
+    assert entries["original"] == {**shape, "value": secret, "withheld": None, "since": "deleted"}
+
 
 @pytest.mark.parametrize(
     "passage",

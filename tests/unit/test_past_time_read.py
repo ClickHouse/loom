@@ -342,6 +342,63 @@ async def test_a_read_of_a_version_of_a_high_key_is_labelled_and_its_receipt_hol
     assert notes == {(MEMORY, "ns", "k"): {version: Noted(version, "", withheld=True)}}
 
 
+# ------------------------------------------------------------------ a field whitelist
+
+
+@pytest.mark.parametrize("op", ["memory.get", "memory.bulk_get"])
+async def test_a_field_whitelist_keeps_why_a_past_answer_reads_as_it_does(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """`fields` cuts an answer for another time to the names asked, and still says why
+    a `value` answer has no text (`withheld`) and that a served text's key was deleted
+    since (`since`): without them a refused version reads as one that held null, and a
+    deleted key's text as live."""
+    from dataclasses import replace
+
+    from server.memory.api.models_bulk import MemoryBulkGetInput
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers, query
+
+    version = INSTANTS.record_ns - 1
+    held = _judge(_bounds(version), _head(version), rows=[_row(version, value="the vault code")])
+    deleted = _judge(
+        _bounds(version + 5, last_delete=version + 5),
+        _head(version + 5, tombstoned_at=NOW),
+        rows=[_row(version, value="kept in history")],
+    )
+    answers = {"copy": replace(held, refused=True), "original": deleted}
+    assert (deleted.verdict, deleted.since, deleted.serves_value) == ("value", "deleted", True)
+    coverage = past_time._coverage(
+        INSTANTS, "ns", list(answers.values()), history=past_time.HistoryStart(), window=None
+    )
+
+    async def _read(*_a: Any, **_k: Any) -> past_time.PastRead:
+        return past_time.PastRead(answers, coverage)
+
+    monkeypatch.setattr(past_time, "read_keys", _read)
+    monkeypatch.setattr(query, "_record_read_exposure", lambda *_a, **_k: None)
+    asked = {"org": "o", "namespace": "ns", "agent": "a", "known_as_of": _ASKED}
+    dumps: dict[str, dict[str, Any]] = {}
+    if op == "memory.get":
+        for key in answers:
+            one = MemoryGetInput(**asked, memory_key=key, fields=["value"])
+            dumps[key] = (await handlers.handle_memory_get(one)).model_dump(mode="json")
+            assert dumps[key].pop("coverage")["namespace"] == "ns"
+    else:
+        many = MemoryBulkGetInput(**asked, memory_keys=list(answers), fields=["value"])
+        out = (await query.handle_memory_bulk_get(many)).model_dump(mode="json")
+        assert out["coverage"]["namespace"] == "ns"
+        dumps = out["results"]
+    shape = {"found": True, "unchanged": False, "verdict": "value"}
+    assert dumps["copy"] == {**shape, "value": None, "withheld": "refused", "since": "current"}
+    assert dumps["original"] == {
+        **shape,
+        "value": "kept in history",
+        "withheld": None,
+        "since": "deleted",
+    }
+
+
 # ------------------------------------------------------------------ failing stores
 
 

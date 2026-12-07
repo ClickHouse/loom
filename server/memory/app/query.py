@@ -885,9 +885,7 @@ async def handle_memory_bulk_get(
     keep = read_projection.resolve(
         MemoryGetOutput,
         list(input.fields or []),
-        always=read_projection.GET_ALWAYS
-        if instants is None
-        else read_projection.GET_ALWAYS | {"verdict"},
+        always=read_projection.GET_ALWAYS if instants is None else read_projection.GET_AT_ALWAYS,
     )
     if instants is not None:
         # Before the empty-keys answer: an answer for another time always carries coverage.

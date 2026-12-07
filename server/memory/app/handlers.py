@@ -467,9 +467,7 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     keep = read_projection.resolve(
         MemoryGetOutput,
         list(input.fields or []),
-        always=read_projection.GET_ALWAYS
-        if instants is None
-        else read_projection.GET_ALWAYS | PAST_TIME_ALWAYS,
+        always=read_projection.GET_ALWAYS if instants is None else read_projection.GET_AT_ALWAYS,
     )
     if instants is not None:
         out = await _memory_get_at(input, instants)
@@ -485,10 +483,6 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
 
         _record_read_exposure("memory.get", input, [input.memory_key])
     return out
-
-
-# An answer for another time keeps these whatever `fields` names.
-PAST_TIME_ALWAYS: frozenset[str] = frozenset({"verdict", "coverage"})
 
 
 async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGetOutput:

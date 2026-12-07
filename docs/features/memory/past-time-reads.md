@@ -62,6 +62,10 @@ A `value` answer also carries:
 | `valid_basis`   | Where `valid_from` comes from: `stated`, `anchor` (the event date) or `first_write`.                                        |
 | `withheld`      | `refused` when the text matches a deletion: the answer names the version and omits its text.                                |
 
+With `fields` on `memory.get` or `memory.bulk_get`, an answer for another time keeps
+`verdict`, `since`, `withheld` and `coverage` beside the fields named, so a text that is
+withheld, or whose key was deleted since, still says so.
+
 ## Coverage
 
 `coverage` says what the answer rests on. `memory.bulk_get` returns one block for the whole

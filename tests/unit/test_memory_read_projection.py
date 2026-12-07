@@ -85,6 +85,40 @@ def test_get_projection_keeps_found_and_requested_only() -> None:
     assert json.loads(json.dumps(dumped)) == dumped
 
 
+def test_a_projection_of_an_answer_for_another_time_keeps_what_says_how_to_read_it() -> None:
+    """With a time field the whitelist also keeps the verdict, the coverage, `withheld`
+    (why a `value` answer has no text) and `since` (the key was deleted after the
+    version served), for a memory.get answer and a memory.bulk_get entry alike."""
+    always = read_projection.GET_AT_ALWAYS
+    assert always == read_projection.GET_ALWAYS | {"verdict", "coverage", "withheld", "since"}
+    keep = read_projection.resolve(MemoryGetOutput, ["value"], always=always)
+    refused = MemoryGetOutput(found=True, verdict="value", withheld="refused", since="changed")
+    refused._projection = keep
+    # a bulk entry carries no coverage of its own: the serializer drops the unset block
+    assert refused.model_dump(mode="json") == {
+        "found": True,
+        "unchanged": False,
+        "verdict": "value",
+        "value": None,
+        "withheld": "refused",
+        "since": "changed",
+    }
+    served = _get_out(verdict="value", since="deleted")
+    served._projection = keep
+    dumped = served.model_dump(mode="json")
+    assert (dumped["value"], dumped["since"], dumped["withheld"]) == ({"a": 1}, "deleted", None)
+    absent = MemoryGetOutput(found=False, verdict="no_recorded_assertion")
+    absent._projection = keep
+    assert absent.model_dump(mode="json") == {
+        "found": False,
+        "unchanged": False,
+        "verdict": "no_recorded_assertion",
+        "value": None,
+        "withheld": None,
+        "since": None,
+    }
+
+
 def test_unknown_field_is_a_422_not_a_silent_drop() -> None:
     with pytest.raises(ValidationError) as ei:
         read_projection.resolve(
