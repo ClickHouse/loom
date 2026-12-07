@@ -45,6 +45,11 @@ module ClickHouse
       CODE = "ASSISTANT_UPSTREAM_FAILED"
     end
 
+    # `AS_OF_AMBIGUOUS`: HTTP 422. 422 — a read of the past names its record time twice: `known_as_of` with `as_of_basis="knowledge_time"`, or `version` with `known_as_of` or `as_of`.
+    class AsOfAmbiguous < Error
+      CODE = "AS_OF_AMBIGUOUS"
+    end
+
     # `AUTH_INSUFFICIENT`: HTTP 403. A public 403 that remains catchable as ``PermissionError`` internally.
     class AuthInsufficient < Error
       CODE = "AUTH_INSUFFICIENT"
@@ -65,7 +70,7 @@ module ClickHouse
       CODE = "BACKEND_TIMEOUT"
     end
 
-    # `BACKEND_UNAVAILABLE`: HTTP 503. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the router's directory failed, or the git mirror an `at_commit` read needs is not ready yet or git did not answer.
+    # `BACKEND_UNAVAILABLE`: HTTP 503. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the router's directory or git failed, an `at_commit` read's mirror is not ready, or a session-protection proof was not read.
     class BackendUnavailable < Error
       CODE = "BACKEND_UNAVAILABLE"
     end
@@ -485,6 +490,11 @@ module ClickHouse
       CODE = "KEY_HOLDS_FACT"
     end
 
+    # `KNOWN_AS_OF_IN_FUTURE`: HTTP 422. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field.
+    class KnownAsOfInFuture < Error
+      CODE = "KNOWN_AS_OF_IN_FUTURE"
+    end
+
     # `LOCKED`: Server code
     class Locked < Error
       CODE = "LOCKED"
@@ -835,7 +845,7 @@ module ClickHouse
       CODE = "SENSITIVE_DEFINITION_REFUSED"
     end
 
-    # `SESSION_PROTECTION_REQUIRED`: HTTP 409. 409 — session-content operations need the client's protection promise.
+    # `SESSION_PROTECTION_REQUIRED`: HTTP 409. 409 — session-content operations need the client's protection promise; a protection proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead.
     class SessionProtectionRequired < Error
       CODE = "SESSION_PROTECTION_REQUIRED"
     end
@@ -1035,7 +1045,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (206 codes); a code not
+    # The Error subclass for each server code (208 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1046,6 +1056,7 @@ module ClickHouse
       "ASSISTANT_SELF_CALL" => AssistantSelfCall,
       "ASSISTANT_UNAVAILABLE" => AssistantUnavailable,
       "ASSISTANT_UPSTREAM_FAILED" => AssistantUpstreamFailed,
+      "AS_OF_AMBIGUOUS" => AsOfAmbiguous,
       "AUTH_INSUFFICIENT" => AuthInsufficient,
       "AUTH_INVALID" => AuthInvalid,
       "AUTH_UNAVAILABLE" => AuthUnavailable,
@@ -1134,6 +1145,7 @@ module ClickHouse
       "INVALID_IDENTIFIER" => InvalidIdentifier,
       "INVALID_SCOPE" => InvalidScope,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
+      "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
       "LOCKED" => Locked,
       "MAPPING_FAILED" => MappingFailed,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,

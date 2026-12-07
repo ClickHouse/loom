@@ -777,6 +777,7 @@ export interface CodeEditContextInput {
   names?: string[];
   /** Set false after reading extra bodies. */
   include_related_source?: boolean;
+  at_commit?: string;
 }
 
 export interface CodeUnit {
@@ -864,6 +865,7 @@ export interface CodeSymbolOutput {
   presence?: Array<Record<string, unknown>>;
   summary?: Record<string, string[]>;
   edit_targets?: CodeEditContextTarget[];
+  at_commit?: Record<string, unknown>;
   read_sources?: CodeEditReadSource[] | null;
 }
 
@@ -2285,6 +2287,8 @@ export interface ConflictsResolveInput {
   peer_id?: string | null;
   reason?: string;
   resolved_by?: string;
+  approved_sha256?: string;
+  peer_approved_sha256?: string;
 }
 
 export interface ConflictsResolveOutput {
@@ -2293,6 +2297,7 @@ export interface ConflictsResolveOutput {
   affected_memory_ids: string[];
   resolved_at?: string | null;
   total?: number | null;
+  ignored_args?: string[];
 }
 
 export interface ConnectionDisconnectInput {
@@ -3751,6 +3756,8 @@ export interface KnowledgeAddInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   original_bytes_b64?: string | null;
   original_filename?: string;
   blob_content_type?: string;
@@ -3775,6 +3782,8 @@ export interface KnowledgeBulkEntry {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
 }
 
 export interface KnowledgeBulkAddInput {
@@ -4082,6 +4091,8 @@ export interface KnowledgeIngestInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   expected_revision?: number | null;
   allow_partial?: boolean;
   options?: KnowledgeIngestOptions;
@@ -4992,6 +5003,7 @@ export interface KnowledgeSourceInspectOutput {
   reader?: string;
   managed_by?: string;
   max_documents?: number;
+  uri_prefix?: string;
   worker?: KnowledgeSourceWorker | null;
 }
 
@@ -5021,6 +5033,7 @@ export interface KnowledgeSourceEntry {
   reader?: string;
   managed_by?: string;
   max_documents?: number;
+  uri_prefix?: string;
   worker?: KnowledgeSourceWorker | null;
 }
 
@@ -5927,6 +5940,8 @@ export interface KnowledgeUpsertInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   original_bytes_b64?: string | null;
   original_filename?: string;
   blob_content_type?: string;
@@ -6901,7 +6916,8 @@ export interface MemoryDefinitionsDisputesInput {
 export interface DefinitionDispute {
   names: string[];
   claims: DefinitionClaim[];
-  state?: "suspected" | "alternatives";
+  state?: "suspected" | "alternatives" | "allowed";
+  exceptions?: DefinitionException[];
 }
 
 export interface DefinitionClaim {
@@ -6913,6 +6929,15 @@ export interface DefinitionClaim {
   aliases?: string[];
   body?: string | null;
   applies_to?: Record<string, string>;
+}
+
+export interface DefinitionException {
+  memory_key_a: string;
+  memory_key_b: string;
+  allowed_at: string; // date-time
+  allowed_by: string;
+  reason: string;
+  current: boolean;
 }
 
 export interface MemoryDefinitionsDisputesOutput {
@@ -13338,7 +13363,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.coverage.unwatch", group: "code", method: "coverageUnwatch", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: false },
   { name: "code.coverage.watch", group: "code", method: "coverageWatch", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "code.coverage_claim", group: "code", method: "coverageClaim", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1200, audit: false, readOnly: true },
-  { name: "code.edit_context", group: "code", method: "editContext", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
+  { name: "code.edit_context", group: "code", method: "editContext", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "code.enclosing", group: "code", method: "enclosing", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.examples", group: "code", method: "examples", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "code.files", group: "code", method: "files", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },

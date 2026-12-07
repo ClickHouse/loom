@@ -83,6 +83,34 @@ document quotation spans to `memory.evidence`.
 A fixed window can cut a procedure in half and embed the second half without its heading. Chunking on headings keeps
 a section the unit of retrieval, and the breadcrumb tells a hit where it came from. Chunk sizes are uneven as a result.
 
+### Source link and source date
+
+`knowledge.add`, `knowledge.upsert`, each `knowledge.bulk_add` entry and
+`knowledge.ingest` take two optional fields that say where a document came from:
+
+| Field                | Value                                                                                   | Stored as                             |
+| -------------------- | --------------------------------------------------------------------------------------- | ------------------------------------- |
+| `source_link`        | An https link with a host and no user name, at most 2,048 characters                    | `metadata.source_link`                |
+| `source_modified_at` | When the source last changed: ISO 8601 with an offset, from 1970-01-01 up to 2100-01-01 | `metadata.source_modified_at`, in UTC |
+
+Loom stores the link and never fetches it. Both values are kept in the document's
+`metadata`, which `knowledge.get` returns, and on each of its chunks. A link that is not
+https, a time with no offset or outside the range, or a `metadata` that names either key
+with another value than its field is refused (422) and nothing is written.
+
+A write replaces a document's metadata whole, so an upsert that omits a field stores a
+document without it: send the link and the date with every upsert of a document that
+has them. `knowledge.update_metadata` has no field for either and keeps both, as do its
+`reindex=true`, `loom rechunk`, `knowledge.move` and `knowledge.restore`.
+
+A document a [source](#document-sources) syncs carries the same two keys: the item's
+link at the store, when the store reports one a reader may open, and the time the item
+last changed. They are `source_*` keys, so on a synced document they stay the sync's
+(`SOURCE_METADATA_LOCKED`).
+
+[The `dated_at` column](../architecture/clickhouse.md#the-final-write-rule) holds a
+document's date: its `source_modified_at`, or its write time when it has none.
+
 ## Operations
 
 All operations are in the [knowledge group](../reference/operations.md#knowledge) of
@@ -568,7 +596,9 @@ likes; a changed `generation`, `profile_digest`, `selection`, item list,
 
 `knowledge.source.list` and `inspect` show an assigned source to every reader of the
 namespace with its items, `worker_subject`, `reader`, `max_documents`, `managed_by` (the
-subject that assigned it) and its `sync`. The dashboard lists it with "Synced by",
+subject that assigned it), its `sync` and its `uri_prefix`
+([the start of its copies' addresses](#searching-one-source-and-reading-a-copy-by-its-id)).
+The dashboard lists it with "Synced by",
 "Managed by" and its status, and offers a writer of the namespace one action, Sync now:
 it is changed where it was assigned. `knowledge.source.sync_now` records a request, and
 the worker subject's next turn runs at once. The other source operations refuse the
@@ -617,6 +647,8 @@ was changed, paused or removed since the claim, answers `CLAIM_LOST` (409): clai
 The worker package runs these turns for an agent beside an account host, through the
 host's tool channel alone:
 [a document worker beside an account host](../guides/document-worker-beside-a-host.md).
+It runs them for a service account as a process an operator deploys, over `POST /v1/{op}`:
+[a document worker as a service](../guides/document-worker-as-a-service.md).
 
 Inside a turn the worker subject uploads each document with
 `knowledge.source.worker.put` (experimental) and reads what Loom holds with
@@ -654,6 +686,37 @@ An assigned source's `sync.status` says who acts next:
 `sync.verified_at` is when the worker subject last read the source without an error, and
 `sync.next_due_at` when its next turn is due, empty while the source waits for a person
 or is paused.
+
+#### Searching one source and reading a copy by its id
+
+A copy's `source_uri` is `source-doc:<source id>:<sha256 hex of the document id>`: the
+source's id, then the SHA-256 of the host's document id, taken over its UTF-8 bytes and
+written as 64 lower-case hex digits. `knowledge.source.list` and `inspect` answer the
+part before the hash as the source's `uri_prefix`, and `loom knowledge source list`
+prints it with the rest of the entry. Every other source answers `""`: its documents
+keep their own addresses.
+
+| Example                   | Value                                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| The source's `uri_prefix` | `source-doc:11111111-2222-4333-8444-555555555555:`                                                                 |
+| The host's document id    | `page-1`                                                                                                           |
+| The copy's `source_uri`   | `source-doc:11111111-2222-4333-8444-555555555555:0eb236e50de35c59c03b63629624351af778cc33fbc55a92254e3c29e58e6255` |
+
+A caller that stored a host's document id reads its copy with `knowledge.get` at that
+address, with no search and no listing. Passing the prefix as `uri_prefix` filters
+`knowledge.search` or `knowledge.list` to the source:
+
+```bash
+loom call knowledge.get --namespace fleet-scout \
+  source_uri=source-doc:11111111-2222-4333-8444-555555555555:0eb236e50de35c59c03b63629624351af778cc33fbc55a92254e3c29e58e6255
+loom call knowledge.search --namespace fleet-scout query="high water" \
+  uri_prefix:='["source-doc:11111111-2222-4333-8444-555555555555:"]'
+```
+
+The filter is a primary-key range, as every `uri_prefix` is ([searching](#searching)).
+The range holds the source's copies and none of another source's: a source assigned
+again under the same name takes a new id, so a new prefix. A document a member wrote at
+an address of that form is in the range too, and its hit's `synced_from` is `null`.
 
 #### How long an unverified source's copies are served
 
@@ -1366,7 +1429,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `search_mode`       | `hybrid`   | `semantic` (vector only) or `lexical` (BM25 only) pins one leg.                                                                                                                                                                                  |
 | `lexical_weight`    | `1.0`      | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
 | `namespace_scope`   | `all_mine` | `this` searches only `namespace`; `all_mine` fans out over the caller's namespaces.                                                                                                                                                              |
-| `uri_prefix`        | `[]`       | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter.                                                                                                                                                      |
+| `uri_prefix`        | `[]`       | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
 | `tags`              | `[]`       | Keep chunks carrying any of these tags.                                                                                                                                                                                                          |
 | `since_seconds`     | unset      | Only chunks ingested in the window.                                                                                                                                                                                                              |
 | `formats`           | `[]`       | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or `""` for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |

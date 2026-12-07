@@ -666,6 +666,12 @@ def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads
 
 _STATES = ("returned", "reported", "reported_and_served", "not_recorded")
 _DOMAIN = "server/tasks/domain/reliance.py"
+# The two names no other code has a reason to write as a whole string, and the files
+# that may: `not_recorded` is also a reason a read of the past gives for a gap.
+_SPELLED_IN = {
+    "reported_and_served": {_DOMAIN},
+    "not_recorded": {_DOMAIN, "server/core/past_time.py"},
+}
 
 
 def test_only_the_domain_module_spells_a_state() -> None:
@@ -676,14 +682,12 @@ def test_only_the_domain_module_spells_a_state() -> None:
     from server.tasks.domain.reliance import RelianceState
 
     assert get_args(RelianceState) == _STATES
-    # The two names no other code has a reason to write as a whole string.
-    marks = {"reported_and_served", "not_recorded"}
-    spelled: set[str] = set()
+    spelled: dict[str, set[str]] = {mark: set() for mark in _SPELLED_IN}
     for path in [*sorted((ROOT / "server").rglob("*.py")), ROOT / "sdk/python/loom/run.py"]:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Constant) and node.value in marks:
-                spelled.add(path.relative_to(ROOT).as_posix())
-    assert spelled == {_DOMAIN}
+            if isinstance(node, ast.Constant) and node.value in spelled:
+                spelled[node.value].add(path.relative_to(ROOT).as_posix())
+    assert spelled == _SPELLED_IN
 
 
 def test_the_op_is_viewer_read_only_experimental_and_unlisted() -> None:

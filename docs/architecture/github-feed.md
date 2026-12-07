@@ -21,20 +21,59 @@ registered endpoint and its repository allowlist. A separately supplied writer
 credential can write only the team's feed database; the reader credential is never
 upgraded or reused for writes.
 
-The source credential is a read-only fine-grained GitHub token or App installation
-token restricted to the configured repositories: Metadata, Issues and Pull requests,
+The source credential of a GitHub repository is a sealed read-only fine-grained token,
+or an [application key](#application-key) from which every run mints its own token.
+Either is restricted to the configured repositories: Metadata, Issues and Pull requests,
 all read-only. For Linear it is a shared read-only API key restricted to the configured
 teams, sealed under its own purpose; a connected Linear account is not used, since its
-credential is bound to one knowledge source and its owner. Token permissions are
-operator-attested configuration: a successful GET, token prefix or endpoint-permission
-header cannot certify absence of write grants.
+credential is bound to one knowledge source and its owner. A sealed token's permissions
+are operator-attested configuration: a successful GET, token prefix or
+endpoint-permission header cannot certify absence of write grants.
 An unidentified host token is not eligible for a read-only live probe. The token is
 sealed with the existing secret-root mechanism in the team's
 feed configuration table. No token appears in arguments, output or contract views.
 The CLI receives the database writer password through a named environment variable;
-it does not persist that password. GitHub requests use GET on the fixed
-`https://api.github.com` origin, refuse redirects and construct paths from validated
-repository names and numeric item ids. They never follow response URLs.
+it does not persist that password. GitHub requests use GET, and one POST that mints an
+installation token, on the fixed `https://api.github.com` origin. They refuse redirects,
+construct paths from validated repository names and numeric ids, and never follow
+response URLs.
+
+### Application key
+
+`configure` and `sync` take an application's id, the id of its installation and the
+path of its private key file, each as a flag or an environment value. The CLI reads the
+key file before it connects to anything. A missing value or a key file that is missing,
+unreadable or empty therefore refuses the run with nothing read and nothing written.
+Before the first read the run signs an RS256 assertion that lasts ten minutes and asks
+the API for an installation token restricted to the configured repository.
+
+What is stored: nothing. The key, the assertion and the token live in the job's memory
+for one run and reach no record row, ClickHouse statement, log line, error message or
+output. The record holds nothing about the application, and a repository configured
+this way has an empty `token_enc`. The job keeps no state on its disk: the key file is
+the operator's secret mount, read at each run.
+
+The feed asks for no narrower permissions than the application has. A token whose
+stated permissions hold anything but read, or that states none, is refused before any
+read, so a mounted key that could mint a write token never runs.
+
+A run that fails before its first read hides nothing: a key that cannot sign, a mint
+the API refuses and a token that can write have observed nothing about the repository,
+whose visibility then expires after its bounded interval as for any feed that stops.
+After the first read, a failure hides the repository as any rejected scan does.
+
+When the API answers 401 during a run, the token expired or was revoked. The run mints
+one more token and publishes nothing from the refused token's observation: it observes
+the repository again and scans the stream again from its stored cursor. If the mint or
+the second observation fails, the refused token's observation still counts for hiding,
+as for any rejected scan: a private observation hides a public record even when another
+turn replaced it. Streams the run already published are not read again. A second 401
+fails the run.
+
+Given both a sealed token and the application values, a run uses the application key,
+leaves the sealed token in the record unread and says so in one line. Configuring the
+repository with the application values removes the sealed token. A Linear team given
+the application values is refused before any request.
 
 The team owns the copied record, its backup retention and erasure. To erase copied
 content, the team stops its scheduled writer and removes the affected feed rows,
@@ -123,7 +162,8 @@ Incremental API lists do not report a hard deletion, a GitHub issue's transfer t
 repository or a Linear issue's move to another team. The team handles those erasures
 explicitly; the feed does not claim deletion detection, beyond the Linear trash and
 archive it sees in a scan ([Providers](#providers)). Configuration, sealed credentials and
-cursors stay with the team's record, so CLI restarts do not depend on local files.
+cursors stay with the team's record, so CLI restarts depend on no local state; an
+application key file is the operator's mount and is read at each run.
 Initialization binds the record to one Loom deployment's database UUID; configuration and
 sync refuse any other deployment. Concurrent jobs in that deployment use one publication
 lease keyed by the record database UUID, independent of source aliases and repository
@@ -142,9 +182,8 @@ actor (`process:tracker-github-feed`, `process:tracker-linear-feed`).
 
 The `feed_providers` table names each repository's provider. A repository without a row
 is a GitHub one, which covers every repository configured before the table existed.
-Schema version 2 marks a record that has the table. Rerunning `init` on a version-1
-record creates the table first and then writes the version-2 owner row, so a build that
-reads only version 1 refuses the record from then on rather than misreading a Linear
+Schema version 2 marks a record that has the table ([Record version](#record-version)),
+so a build that reads only version 1 refuses the record rather than misreading a Linear
 row. Serving reads only the views and is unaffected. Configuration refuses a provider
 other than the stored one before any provider request, and writes the marker before the
 repository row under the writer lease. Sync reads the marker and has no provider choice.
@@ -182,10 +221,30 @@ skips the comments already rewritten. A comment archived on its own, or before i
 was, is taken as deleted and written the same way; one archived with its issue keeps its
 text.
 
+## Record version
+
+The owner row carries the record's schema version. Version 2 marks a record that has
+`feed_providers`. Version 3 marks a record that may hold a repository with no sealed
+token, which an [application key](#application-key) syncs. A build reads every version
+from 1 to its own and refuses a record ahead of it.
+
+Rerunning `init` upgrades an older record: it creates every missing table first and
+then writes the owner row of the current version, 3. Configuration writes a repository
+with no sealed token only into a version-3 record.
+
+A feed job one version behind refuses a version-3 record at its first read, before any
+request and any write. It therefore never takes a repository with no sealed token for
+one whose token was revoked, which it would hide. Its repositories' visibility expires
+after the bounded interval until the job runs the current build, so every scheduled
+feed job is upgraded before `init` is rerun. A version-2 record keeps working with
+sealed tokens under either build.
+
 ## Validation and rollout
 
 Fakes cover pagination ties, partial responses, rate limits, retries, visibility changes,
-redirects and credential redaction. A private ClickHouse verifies the contract, current
+redirects and credential redaction. A scripted API and a key generated in the test cover
+the token mint, a token that can write, a missing key file and a token refused in the
+middle of a scan. A private ClickHouse verifies the contract, current
 views, replay and interrupted cursor publication. A read-only token, when available,
 checks a bounded public-repository slice; a write-capable CLI token is never substituted.
 The feed adds no Loom wire operation or automatic worker. Existing deployments and
@@ -195,13 +254,16 @@ registered trackers are unchanged until an operator initializes and schedules a 
 
 - [CLI](../../server/cli/tracker_feed.py): `register_tracker_feed` and `_run` select the
   owned record and its separate writer credential; `_validate_writer` checks grants
-  and supported table engines.
+  and supported table engines; `_application` reads the application values and the key
+  file.
 - [Feed application](../../server/tracker/app/github_feed.py): `initialize`, `configure`,
-  `sync` and `_publish` enforce ownership, stamp publication privacy and fence writes.
+  `sync` and `_publish` enforce ownership, stamp publication privacy and fence writes;
+  `_scan` observes and scans one stream and mints the run's one further token.
 - [Record store](../../server/tracker/store/github_feed.py): `statements` defines the
   contract views; `repository`, `put_repository` and `put_items` read publication
   state consistently.
-- [API client](../../server/clients/github_feed.py): `pages` bounds upstream scans;
+- [API client](../../server/clients/github_feed.py): `pages` bounds upstream scans and
+  `installation_token` mints a repository's token and refuses one that can write;
   [domain rules](../../server/tracker/domain/github_feed.py) validate identities and
   choose replay boundaries through `next_cursor`.
 - [Linear provider](../../server/tracker/app/linear_feed.py): `observe` and `fetch`, over
@@ -223,5 +285,8 @@ registered trackers are unchanged until an operator initializes and schedules a 
   send retains its claim until it settles; a cursor advances only after acknowledged writes.
 - A repository keeps the provider its marker names; the marker lands before the
   repository's configuration, and a version-1 record holds only GitHub repositories.
+- An application key, its assertion and the token it mints are never stored or logged.
+  A token that can write reads nothing, and a repository with no sealed token exists
+  only in a version-3 record, which a build one version behind refuses.
 - Whole-millisecond content versions increase across every repository in the record,
   so combined item/comment bodies remain visible to existing tracker cursors.

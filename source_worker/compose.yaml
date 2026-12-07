@@ -90,6 +90,43 @@ services:
         volume:
           nocopy: true
 
+  # The sync worker: it claims the sources assigned to its service account and
+  # uploads their documents to Loom. It has no port, no socket and no proxy.
+  source-sync:
+    profiles: [source-sync]
+    build:
+      context: ..
+      dockerfile: source_worker/Dockerfile
+    entrypoint: [python, -IBu, -m, loom_source_worker.sync_main]
+    environment:
+      LOOM_SOURCE_SYNC_CONFIG: /etc/loom-source-sync/settings/config.json
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # Above the worker's wait for one op's answer: a stop ends after the op in flight.
+    stop_grace_period: 150s
+    networks: [worker-egress]
+    volumes:
+      - type: bind
+        source: ./operator/sync/settings
+        target: /etc/loom-source-sync/settings
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./operator/sync/profiles
+        target: /etc/loom-source-sync/profiles
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./operator/sync/credentials
+        target: /run/loom-source-sync/credentials
+        read_only: true
+        bind:
+          create_host_path: false
+
 networks:
   worker-ingress:
     driver: bridge

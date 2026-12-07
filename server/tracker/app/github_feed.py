@@ -6,8 +6,9 @@ import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 from server.clients import github_feed as provider
@@ -23,7 +24,8 @@ from server.tracker.store import github_feed as store
 VISIBILITY_TTL_S = 900  # not a setting: fixed freshness ceiling for stored access observations
 TURN_TIMEOUT_S = 120  # not a setting: execution ceiling for one operator CLI turn
 # Version 2 adds feed_providers; a version-1 record holds only GitHub repositories.
-SCHEMA_VERSION = 2
+# Version 3 allows a repository with no sealed token, which an application key syncs.
+SCHEMA_VERSION = 3
 _GITHUB_ACTOR = "process:tracker-github-feed"
 
 
@@ -47,6 +49,17 @@ class _Provider:
     # (repository id, private, context) from one visibility check.
     observe: Callable[[str, str], Awaitable[tuple[int, bool, str]]]
     fetch: Callable[[dict[str, Any], str, Any, str, str], Awaitable[domain.Scan]]
+    # A token for one repository from an application key; None where the provider has none.
+    mint: Callable[[provider.Application, str], Awaitable[str]] | None = None
+
+
+@dataclass
+class _Access:
+    """One run's token, in memory only."""
+
+    token: str = field(repr=False)
+    # Mints the run's one further token; None for a sealed token and once it is spent.
+    renew: Callable[[], Awaitable[str]] | None = None
 
 
 def _restricts(current: dict[str, Any], proof: _Observation | None) -> bool:
@@ -96,7 +109,8 @@ async def require_owner(ch: _CHClient, org: str, owner_uuid: str) -> int:
         not row
         or row["org"] != org
         or str(row["owner_uuid"]) != owner_uuid
-        or row["schema_version"] not in (1, SCHEMA_VERSION)
+        # Every version `initialize` upgrades; a record ahead of this build is refused.
+        or row["schema_version"] not in range(1, SCHEMA_VERSION + 1)
     ):
         raise domain.FeedInputError("record belongs to another deployment or schema")
     return int(row["schema_version"])
@@ -131,8 +145,8 @@ async def initialize(ch: _CHClient, org: str, owner_uuid: str) -> None:
             await ch.execute(statement)
             uncertain(False)
         if version != SCHEMA_VERSION:
-            # A version-1 record gains feed_providers before the marker that requires
-            # it; an older CLI refuses the record from then on.
+            # An older record gains every table before the marker that requires them; an
+            # older CLI refuses the record from then on.
             uncertain(True)
             await ch.insert("feed_owner", [_owner_row(org, owner_uuid)])
             uncertain(False)
@@ -189,10 +203,12 @@ async def configure(
     provider_name: str,
     open_repos: set[str],
     max_pages: int = 5,
+    application: provider.Application | None = None,
 ) -> None:
     spec = _PROVIDERS.get(provider_name)
     if spec is None:
         raise domain.FeedInputError("unknown feed provider")
+    mint = _minter(spec, application)
     repo = spec.validate(repo)
     registered = {name for name in allowed_repos if name.lower() == repo.lower()}
     if not registered:
@@ -202,14 +218,23 @@ async def configure(
     repo = registered.pop()
     if spec.restricted_only and repo.lower() in {name.lower() for name in open_repos}:
         raise domain.FeedInputError("this provider's repositories need restricted namespaces")
-    if not token or not 2 <= max_pages <= 100:
-        raise domain.FeedInputError("a read-only token and 2..100 max-pages are required")
+    if not (token or mint) or not 2 <= max_pages <= 100:
+        raise domain.FeedInputError(
+            "a read-only token or an application key, and 2..100 max-pages, are required"
+        )
     version = await require_owner(ch, org, owner_uuid)
     if version < 2 and spec.name != "github":
         raise domain.FeedInputError("record predates provider markers; rerun init")
+    if mint and version < 3:
+        # A build that reads only version 2 takes a row with no sealed token for a
+        # revoked one and hides it.
+        raise domain.FeedInputError("record predates application keys; rerun init")
     target = await store.database_uuid(ch)
     snapshot = await store.repository(ch, org, repo)
     await _refuse_other_provider(ch, org, repo, version, snapshot is not None, spec)
+    if mint:
+        # Nothing was read yet: a refused mint hides nothing.
+        token = await mint(repo)
     try:
         proof = await _observe(ch, spec, repo, token)
     except (provider.FeedProviderError, domain.FeedInputError):
@@ -234,7 +259,7 @@ async def configure(
             repository=repo,
             repository_id=proof.repository_id,
             owner_uuid=uuid.UUID(owner_uuid),
-            token_enc=seal(spec.purpose, token),
+            token_enc="" if mint else seal(spec.purpose, token),
             is_private=int(proof.private),
             available=1,
             visible_until=proof.observed + timedelta(seconds=VISIBILITY_TTL_S),
@@ -308,6 +333,7 @@ _PROVIDERS = {
         validate=domain.repository,
         observe=_github_observe,
         fetch=_github_fetch,
+        mint=provider.installation_token,
     ),
     "linear": _Provider(
         name="linear",
@@ -377,45 +403,101 @@ async def _publish(
         return True
 
 
+def _minter(
+    spec: _Provider, application: provider.Application | None
+) -> Callable[[str], Awaitable[str]] | None:
+    """What mints the application's token for a repository; None without an application."""
+    if application is None:
+        return None
+    if spec.mint is None:
+        raise domain.FeedInputError("an application key reads GitHub repositories only")
+    return partial(spec.mint, application)
+
+
+async def _scan(
+    ch: _CHClient,
+    spec: _Provider,
+    row: dict[str, Any],
+    stream: str,
+    access: _Access,
+    target: str,
+    owner_uuid: str,
+) -> tuple[_Observation, domain.Scan]:
+    """Observe the repository, then scan one stream from its stored cursor."""
+    proof = None
+    try:
+        while True:
+            state = json.loads(row["cursors"]).get(stream)
+            try:
+                # The stored spelling is the allowlist's, the one configure checked.
+                proof = await _observe(ch, spec, row["repository"], access.token)
+                if proof.repository_id != row["repository_id"]:
+                    raise domain.FeedInputError("repository identity changed")
+                if row["is_private"] and not proof.private:
+                    state = None
+                scan = await spec.fetch(row, stream, state, access.token, proof.context)
+                return proof, scan
+            except provider.FeedTokenRefused:
+                if access.renew is None:
+                    raise
+                # `proof` is kept: the second observation replaces it before any publish, and it
+                # still counts for hiding when the mint or the second observation fails.
+                renew, access.renew = access.renew, None
+                access.token = await renew()
+    except (Exception, asyncio.CancelledError):  # rejected scans invalidate visibility
+        await _hide(ch, row, target, owner_uuid, spec.purpose, proof=proof)
+        raise
+
+
 async def sync(
-    ch: _CHClient, *, org: str, owner_uuid: str, repo: str, allowed_repos: set[str]
+    ch: _CHClient,
+    *,
+    org: str,
+    owner_uuid: str,
+    repo: str,
+    allowed_repos: set[str],
+    application: provider.Application | None = None,
+    say: Callable[[str], None] | None = None,
 ) -> dict[str, int]:
     if repo.lower() not in {name.lower() for name in allowed_repos}:
         raise domain.FeedInputError("repository is outside the registered source allowlist")
     await require_owner(ch, org, owner_uuid)
     # The row, then the version again: configure writes the marker before the row and a
     # version only rises, so a first configure landing now is not read as GitHub.
-    if not await store.repository(ch, org, repo):
+    first = await store.repository(ch, org, repo)
+    if not first:
         raise domain.FeedInputError("repository feed is not configured")
     version = await require_owner(ch, org, owner_uuid)
     spec = _PROVIDERS.get(await _stored_provider(ch, org, repo, version, True) or "")
     if spec is None:
         raise domain.FeedInputError("repository names an unknown feed provider")
+    mint = _minter(spec, application)
     repo = spec.validate(repo)
     target = await store.database_uuid(ch)
     counts: dict[str, int] = {}
     async with asyncio.timeout(TURN_TIMEOUT_S):
+        access = _Access("")
+        if mint:
+            if first["token_enc"] and say:
+                say("application key in use: the repository's sealed token is not read")
+            # Nothing was read yet: a refused mint hides nothing.
+            renew = partial(mint, first["repository"])
+            access = _Access(await renew(), renew)
         for stream in spec.streams:
             row = await store.repository(ch, org, repo)
             if not row:
                 raise domain.FeedInputError("repository feed is not configured")
-            token = unseal(spec.purpose, row["token_enc"])
-            if not token:
-                await _hide(ch, row, target, owner_uuid, spec.purpose)
-                raise domain.FeedInputError("feed credential cannot be opened")
-            state = json.loads(row["cursors"]).get(stream)
-            proof = None
-            try:
-                # The stored spelling is the allowlist's, the one configure checked.
-                proof = await _observe(ch, spec, row["repository"], token)
-                if proof.repository_id != row["repository_id"]:
-                    raise domain.FeedInputError("repository identity changed")
-                if row["is_private"] and not proof.private:
-                    state = None
-                scan = await spec.fetch(row, stream, state, token, proof.context)
-            except (Exception, asyncio.CancelledError):  # rejected scans invalidate visibility
-                await _hide(ch, row, target, owner_uuid, spec.purpose, proof=proof)
-                raise
+            if not mint:
+                if not row["token_enc"]:
+                    # Configured for an application key: nothing was revoked or hidden.
+                    raise domain.FeedInputError(
+                        "repository has no sealed token; sync it with the application key"
+                    )
+                access = _Access(unseal(spec.purpose, row["token_enc"]))
+                if not access.token:
+                    await _hide(ch, row, target, owner_uuid, spec.purpose)
+                    raise domain.FeedInputError("feed credential cannot be opened")
+            proof, scan = await _scan(ch, spec, row, stream, access, target, owner_uuid)
             published = await _publish(
                 ch,
                 spec,

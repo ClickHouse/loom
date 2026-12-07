@@ -352,6 +352,17 @@ reads its addresses first and then the chunks of that address range alone. The
 worker compares the pages with its listing to find what to upload and what to report
 removed.
 
+**What a reader is told of the range.** `knowledge.source.list` and `inspect` answer the
+start of the source's addresses, `source-doc:<source id>:`, as its `uri_prefix`, to
+every reader of the namespace: the copies are that namespace's own documents, whose
+addresses a reader already sees. The handler computes it with `assigned_prefix` from the
+registry row it read, and `put` builds a copy's address as that prefix and the hash
+(`assigned_uri`), so the range a caller passes as `uri_prefix` to `knowledge.search`,
+and the address it derives from a document id it stored, are the ones the worker
+writes. Nothing is stored and no statement is added. A row that is not an assignment
+answers `""`: a native source's documents keep the addresses their store gives them,
+and a sealed registration's copies live in the mirror.
+
 **What a turn reports as removed.** A commit's `observations` name documents the host
 no longer serves to the worker's account, each with a `kind`: `gone` (the host says it
 was deleted), `denied` (the account can no longer read it) or `absent` (a listing did
@@ -1451,7 +1462,26 @@ lost row is repaired without waiting for a session-content call. Startup refuses
 unconfirmed write. The common gate runs after token verification. HTTP checks before
 reading the operation body; MCP checks after resolving the operation and before
 content validation, identity defaults, history, replay or implicit session runs. Its fixed `SESSION_PROTECTION_REQUIRED` refusal is HTTP 409 and is not
-retryable without changing the client or completing the documented cleanup.
+retryable without changing the client or completing the documented cleanup. It answers
+a latch that was read as set, and a proof that failed in any way but the two below: one
+that distrusts what it read (a wrong engine, a changed Keeper identity, a nonce
+mismatch, a missing row), a connection failure, a lost coordination session, a
+statement that met its own memory limit, and a state of the latch's own store that may
+need an operator (Keeper unreachable or its session expired, a read-only table, an
+insert of unknown status).
+
+A proof that ran past its 5-second deadline, or one of whose statements the store was
+too busy to run (every pooled connection of the process in use, ClickHouse short of the
+memory its queries share, or ClickHouse at its limit of simultaneous queries), ended
+without a decision about the latch, whichever statement of the proof met it. The gate
+refuses that request too, before the body is read, with 503 `BACKEND_UNAVAILABLE`,
+`Retry-After: 5` and `retryable: true`; over MCP it is a JSON-RPC error with the same
+code and class. The answers differ because their remedies do: a 409 resent unchanged
+cannot pass, while a busy store clears and the same request can then be admitted. The
+hint is the proof's own deadline, because a resend runs a whole new proof. Neither
+answer admits the request or caches an absence. Worker setup and a live source read,
+which require the same protection inside their handlers, answer the 503 for the same
+condition.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant
@@ -1819,7 +1849,9 @@ requests. That design has to answer what this page found:
   request already prepared, after the titles; every other source and caller gets `""`,
   which confirms nothing. `knowledge.source.worker_assign` assigns
   a source to a worker subject
-  ([assigned sources](#a-source-a-worker-syncs-for-an-agent)). Python and TypeScript
+  ([assigned sources](#a-source-a-worker-syncs-for-an-agent)), and `list` and `inspect`
+  answer its `uri_prefix`, the start of its copies' addresses
+  ([a worker subject's turn](#a-worker-subjects-turn)). Python and TypeScript
   SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign`,
@@ -2435,6 +2467,10 @@ Each implementing pull request lists its own; these pin the model:
   source; a person named as worker subject claims nothing; a reader of the shared
   namespace finds the copy, and a principal of another namespace or org sees neither
   the source nor the copy.
+- Unit: `tests/unit/test_source_uri_prefix.py`: an assigned source's `uri_prefix` is the
+  start of every address `put` writes for it and selects no other source's copy; any
+  other source answers `""`; the address example of the knowledge page is the address
+  `put` writes for that source and document id.
 - Integration: `tests/integration/test_document_worker_load.py`: 200 assigned sources of
   one org import, expire together, are retired by the queue and import again with no
   request refused by an org bucket; an org whose write bucket is empty does not refuse

@@ -96,6 +96,7 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     AssignedSourceRefused,
+    assigned_prefix,
     decode_assigned_source,
 )
 from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, decode_worker_source
@@ -498,8 +499,8 @@ def _access_rule(
 def _assignment(src: KnowledgeSource) -> tuple[dict[str, Any], str]:
     """What list and inspect show every reader of the namespace of a source assigned to
     a worker subject, which holds no private detail (its items, who syncs it, through
-    which reader, and who manages it), and the source's `selection`. ({}, "") for any
-    other row."""
+    which reader, who manages it, and the key range its copies are stored under), and
+    the source's `selection`. ({}, "") for any other row."""
     try:
         config, items = decode_assigned_source(src)
     except AssignedSourceRefused:
@@ -510,6 +511,8 @@ def _assignment(src: KnowledgeSource) -> tuple[dict[str, Any], str]:
         "reader": config.reader,
         "managed_by": src.registrant_subject,
         "max_documents": config.max_documents,
+        # The start of every address the worker's upload writes (`assigned_uri`).
+        "uri_prefix": assigned_prefix(src.source_id),
     }
     return shown, config.selection
 
