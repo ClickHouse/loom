@@ -401,6 +401,122 @@ async def test_a_page_with_an_unchanged_lastmod_is_not_fetched() -> None:
     assert (again.counts["unchanged"], again.counts["uploaded"]) == (2, 0)
 
 
+# Pages at the origin's root and one to four segments below it.
+_SECTIONS = (
+    "/",
+    "/?lang=en",
+    "/blog",
+    "/Guide/Install/linux",
+    "/guide/install/",
+    "/guide//faq",
+    "/guide/guide/guide",
+    "/guide/Getting%20Started",
+    "/reference/api/v2/tokens?page=2",
+)
+
+
+async def _tags(segments: int | None, *paths: str) -> dict[str, list[str]]:
+    """The tags one turn uploads with each page of `paths`, by the page's id. The
+    profile sets `path_tag_segments` to `segments`, and does not name it for None."""
+    files = {path: _text(number) for number, path in enumerate(paths)}
+    site, loom = Site({**files, "/sitemap.xml": urlset(*paths)}), _Held()
+    held = profile() if segments is None else profile(path_tag_segments=segments)
+    report = await _turn(loom, site, held)
+    assert (report.listing, report.counts["uploaded"]) == ("complete", len(paths))
+    return {put["document_id"]: put["tags"] for put in loom.sent("put")}
+
+
+async def test_the_first_segments_become_tags() -> None:
+    """Fails when a page's upload does not carry `path:<segment>`, in lower case, for
+    each of its first `path_tag_segments` path segments; when a tag is taken from the
+    query, from an empty segment or from a segment past the count; when one tag is sent
+    twice; or when a page at the site's root gets a tag."""
+    assert await _tags(2, *_SECTIONS) == {
+        "/": [],
+        "/?lang=en": [],
+        "/blog": ["path:blog"],
+        "/Guide/Install/linux": ["path:guide", "path:install"],
+        "/guide/install/": ["path:guide", "path:install"],
+        "/guide//faq": ["path:guide", "path:faq"],
+        "/guide/guide/guide": ["path:guide"],
+        # A segment is tagged as the URL writes it.
+        "/guide/Getting%20Started": ["path:guide", "path:getting%20started"],
+        "/reference/api/v2/tokens?page=2": ["path:reference", "path:api"],
+    }
+    deep = "/reference/api/v2/tokens?page=2"
+    assert (await _tags(1, *_SECTIONS))[deep] == ["path:reference"]
+    three = await _tags(3, *_SECTIONS)
+    assert three[deep] == ["path:reference", "path:api", "path:v2"]
+    assert three["/Guide/Install/linux"] == ["path:guide", "path:install", "path:linux"]
+    assert (three["/"], three["/blog"]) == ([], ["path:blog"])
+
+
+async def test_zero_sends_no_tag() -> None:
+    """Fails when a profile that does not name `path_tag_segments`, or sets it to 0,
+    sends a tag with a page."""
+    for segments in (None, 0):
+        tags = await _tags(segments, *_SECTIONS)
+        assert list(tags) == list(_SECTIONS)
+        assert all(sent == [] for sent in tags.values()), segments
+
+
+async def test_a_segment_over_the_bound_is_left_out() -> None:
+    """Fails when a segment whose tag is over the 64 characters a put stores is sent or
+    cut, which would cost the page its upload or tag it with another section's name;
+    when a later segment takes its place; or when a segment whose tag is exactly 64
+    characters is dropped."""
+    longest, over = "a" * 59, "b" * 60
+    assert len(f"path:{longest}") == 64
+    assert await _tags(
+        2, f"/{over}", f"/{over}/guide/page", f"/guide/{over}", f"/{longest}/{over}/page"
+    ) == {
+        f"/{over}": [],
+        f"/{over}/guide/page": ["path:guide"],
+        f"/guide/{over}": ["path:guide"],
+        f"/{longest}/{over}/page": [f"path:{longest}"],
+    }
+
+
+async def test_the_upload_says_markdown() -> None:
+    """Fails when the document the reader fetches, or its upload, declares a media
+    type other than `text/markdown` for the Markdown the converter wrote, with path
+    tags or without."""
+    site = _guide(1)
+    for held in (profile(), profile(path_tag_segments=1)):
+        document = await site.reader(held).fetch("/guide/page-1", deadline=_soon())
+        assert (document.mime_type, document.text) == (
+            "text/markdown",
+            "# Page 1\n\nThe whole text of page 1.",
+        )
+        loom = _Held()
+        await _turn(loom, site, held)
+        assert [put["mime_type"] for put in loom.sent("put")] == ["text/markdown"]
+
+
+def test_the_option_changes_the_digest() -> None:
+    """Fails when two profiles that differ only in `path_tag_segments` have one digest,
+    so a source approved on one is claimed with the other; when a profile that does not
+    name the option, or sets it to 0, loses the digest its sources are approved on; or
+    when a value outside 0 to 3 starts the process."""
+    plain = profile()
+    # The digest of this profile as a worker without the option prints it.
+    assert plain.digest == "705ce0d35d619d411d3090129f2c3dd151b6c1fda6d9769e7956b24ae80fef5d"
+    assert profile(path_tag_segments=0).digest == plain.digest
+    digests = {profile(path_tag_segments=count).digest for count in (1, 2, 3)}
+    assert len(digests) == 3 and plain.digest not in digests
+    # Only the sitemap reader's option is left out of a digest, and only at 0.
+    other = {"reader": "pages", "origin": ORIGIN}
+    assert (
+        parse_profile(json.dumps({**other, "path_tag_segments": 0}).encode()).digest
+        != parse_profile(json.dumps(other).encode()).digest
+    )
+    for bad in (-1, 4, "1", True, False, None, [1]):
+        with pytest.raises(ValueError):
+            Site({}).site(profile(path_tag_segments=bad))
+        # A value the reader refuses is no spelling of the profile without the option.
+        assert profile(path_tag_segments=bad).digest != plain.digest
+
+
 async def test_a_404_is_gone_only_while_the_sitemap_was_readable() -> None:
     """Fails when a page is reported gone on anything but its own 404 or 410, by a
     reader whose listing did not read the sitemap, or when the sitemap does not answer

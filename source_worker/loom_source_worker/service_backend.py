@@ -128,6 +128,16 @@ ReaderClass = Callable[[Profile], ProfileReader]
 READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite}
 
 
+def _hashed(document: dict[str, Any]) -> dict[str, Any]:
+    """The keys a profile's digest covers: all of them, less a sitemap profile's
+    `path_tag_segments` of 0. That profile sends no tag, as the profile without the key
+    does, so both have one digest and a source approved on either stays claimable."""
+    count = document.get("path_tag_segments")
+    if document.get("reader") == "sitemap" and type(count) is int and count == 0:
+        return {key: value for key, value in document.items() if key != "path_tag_segments"}
+    return document
+
+
 def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:
     """The profile `raw` holds; `ValueError` for bytes that are no profile."""
     document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
@@ -153,7 +163,8 @@ def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = No
         for key, value in document.items()
         if key not in ("reader", "origin", "credential_file")
     }
-    return Profile(reader, hashlib.sha256(canonical(document)).hexdigest(), config, upstream)
+    digest = hashlib.sha256(canonical(_hashed(document))).hexdigest()
+    return Profile(reader, digest, config, upstream)
 
 
 def load_profiles(directory: Path) -> dict[str, Profile]:
