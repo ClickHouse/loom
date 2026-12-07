@@ -3018,9 +3018,10 @@ report with the acts its state allows. An admin takes or releases it, asks its r
 for evidence, dismisses or reopens it, each of the three with a reason, and links a
 related report by its id; a link is added to the report's links and merges nothing. The
 person who filed a report that waits for evidence adds a run's id as evidence, which
-sends the report back to the admin who took it, or to the queue. Resolving a report, with
-the revision that fixed its target or with a reference, is done through the API, the SDKs
-or `loom call`.
+sends the report back to the admin who took it, or to the queue. An admin resolves a
+report from the same dialog: for a report about a memory or a document the dashboard
+reads the item and sends the revision readers are served now, and for a report with no
+target it takes the memory or document that now holds the knowledge.
 
 ```bash
 curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \
