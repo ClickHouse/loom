@@ -3484,6 +3484,7 @@
           "concepts",
           "confidence",
           "reason",
+          "entities",
           "relations",
           "revive",
           "run_id"
@@ -3495,6 +3496,7 @@
           "char_limit",
           "tags",
           "concepts",
+          "entities",
           "relations",
           "revive"
         ],

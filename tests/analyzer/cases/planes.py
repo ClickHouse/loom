@@ -647,6 +647,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
+    # The documents behind a page of search hits, by their addresses.
+    await D.page_documents(ORG, [(NS, "doc://a"), ("n2", "doc://b")], ch=ch)
     await D.current_document_counts(ORG, [NS, "n2"], ch=ch)
     await D.list_with_chunk_counts(
         ORG,
@@ -754,6 +756,13 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
+    # A redacted decision version's records: the two reads, then each purge and its count.
+    await R.key_versions(key, [_UUID], ch=ch)
+    await R.decision_records(key, ch=ch)
+    record_scrubs = R.decision_record_scrubs(ORG, NS, "k1", [_UUID])
+    await R.run_scrubs(record_scrubs, apply=False, ch=ch)
+    for s in record_scrubs:
+        await ch.execute(s.update_sql(), params=s.params)
     from server.memory.store import embeddings as E
 
     await E.live_vectors(ORG, NS, [(AGENT, "u1", "s1", "k1")], model="m", ch=ch)

@@ -61,8 +61,9 @@ from server.memory.api.models_temporal import (
 from server.memory.app import webhooks
 from server.memory.app.past_time import history_guard
 from server.memory.app.provenance import writer_actor
+from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.promotion_source import promotion_source
-from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.temporal_sql import status_predicate
 from server.memory.domain.webhook_events import memory_change
@@ -714,6 +715,7 @@ async def redact_version(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
+    records = await _purge_decision_records(org, target, [version, *copies], head_now)
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
         target.namespace,
@@ -760,7 +762,46 @@ async def redact_version(
         redacted_at=now,
         cache_rows_deleted=cache_rows,
         precedent_rows_deleted=precedent_rows,
+        records_deleted=records,
     )
+
+
+async def _purge_decision_records(
+    org: str, target: HistoryTarget, redacted: list[int], head_now: MemoryRow | None
+) -> int:
+    """Delete the typed records of the `redacted` versions of a decision's key, the named
+    version and its later copies (`redaction_lineage.records_of_versions`); returns how
+    many records. A version of any other memory reads no record table, and a key with no
+    record of its writer reads nothing more. A failed read or purge raises: the
+    redaction is not reported as made with a record left."""
+    import server.memory.store as memory_repo
+
+    # A journal revision whose payload was cleared names no type: it is read as a decision.
+    if target.memory_type is not None and not is_decision(target.memory_type, target.tags):
+        return 0
+    key = (
+        org,
+        target.namespace,
+        target.agent,
+        target.user_id,
+        target.session_id,
+        target.memory_key,
+    )
+    records = await memory_repo.decision_records(key)
+    if not records:
+        return 0
+    live = head_now.version if head_now is not None else None
+    memory_ids = {target.memory_id}
+    if head_now is not None:
+        memory_ids.add(str(head_now.memory_id))  # a key written again takes a new id
+    history = await memory_repo.key_versions(key, sorted(memory_ids))
+    record_ids = records_of_versions(history, redacted, records, live=live)
+    if not record_ids:
+        return 0
+    await memory_repo.purge_decision_records(org, target.namespace, target.memory_key, record_ids)
+    # A delete moves no write mark: a record read answered before the purge is not reused.
+    await namespace_write_marks.bump(org, target.namespace, "record")
+    return len(record_ids)
 
 
 async def quotes_a_redacted_key(org: str, namespace: str, keys: list[str]) -> bool:

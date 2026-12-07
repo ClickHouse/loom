@@ -370,7 +370,7 @@ async def find_memories_without_embedding_rows(
     since_seconds: int | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Live memories with NO `memory_embeddings` row at all — unfindable by search.
+    """Live memories whose key holds no live `memory_embeddings` row: unfindable by search.
 
     `since_seconds` narrows the scan to memories created in
     that window and to the embedding keys of the namespaces those memories
@@ -384,10 +384,10 @@ async def find_memories_without_embedding_rows(
     row to queue, so nothing would ever pick them up: stored, permanently
     unsearchable, while the embed backlog reads 0.
 
-    Reconciliation rather than chasing write paths: any current or future path that
-    inserts a memory without its embedding sibling is repaired here, instead of
-    needing every writer to remember. The worker turns these into ordinary stubs and
-    the existing embed loop does the rest.
+    The repair, not the path: a writer that stores a memory without its vector queues
+    the stub itself (`queue_for_embedding`), and a write that failed between its memory
+    insert and its stub, and left the key with no live embedding row, is found here. The
+    worker turns these into ordinary stubs and the existing embed loop does the rest.
     """
     ch = ch or _default_client()
     extra_where = ""

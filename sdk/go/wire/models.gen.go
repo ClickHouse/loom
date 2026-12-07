@@ -9385,6 +9385,7 @@ type MemoryRedactOutput struct {
 	RedactedAt           Optional[string]   `json:"redacted_at,omitempty"`
 	CacheRowsDeleted     *int64             `json:"cache_rows_deleted,omitempty"`
 	PrecedentRowsDeleted *int64             `json:"precedent_rows_deleted,omitempty"`
+	RecordsDeleted       *int64             `json:"records_deleted,omitempty"`
 }
 
 // MemoryReindexInput is the request to memory.reindex.
@@ -10223,6 +10224,7 @@ type MemoryUpdateByIDInput struct {
 	IfMatchSHA256 *string            `json:"if_match_sha256,omitempty"`
 	CharLimit     Optional[int64]    `json:"char_limit,omitempty"`
 	Revive        *bool              `json:"revive,omitempty"`
+	Entities      Optional[[]string] `json:"entities,omitempty"`
 	Relations     *[][3]string       `json:"relations,omitempty"`
 }
 
@@ -10267,6 +10269,7 @@ type MemoryUpdateInput struct {
 	IfMatchSHA256 *string            `json:"if_match_sha256,omitempty"`
 	CharLimit     Optional[int64]    `json:"char_limit,omitempty"`
 	Revive        *bool              `json:"revive,omitempty"`
+	Entities      Optional[[]string] `json:"entities,omitempty"`
 	Relations     *[][3]string       `json:"relations,omitempty"`
 }
 
@@ -12919,35 +12922,38 @@ type SchemaFieldOutput struct {
 
 // SearchHit is a model used by Loom operations.
 type SearchHit struct {
-	UseGuidance    Optional[UseGuidance]                `json:"use_guidance,omitempty"`
-	SourceURI      string                               `json:"source_uri"`
-	ChunkIdx       int64                                `json:"chunk_idx"`
-	Content        string                               `json:"content"`
-	Tags           []string                             `json:"tags"`
-	Distance       float64                              `json:"distance"`
-	Similarity     float64                              `json:"similarity"`
-	Namespace      *string                              `json:"namespace,omitempty"`
-	IngestedAt     Optional[string]                     `json:"ingested_at,omitempty"`
-	SectionPath    *[]string                            `json:"section_path,omitempty"`
-	Section        *string                              `json:"section,omitempty"`
-	LexicalScore   *float64                             `json:"lexical_score,omitempty"`
-	Score          *float64                             `json:"score,omitempty"`
-	Source         *string                              `json:"source,omitempty"`
-	Span           *string                              `json:"span,omitempty"`
-	SpanStart      *int64                               `json:"span_start,omitempty"`
-	SpanEnd        *int64                               `json:"span_end,omitempty"`
-	SpanSimilarity *float64                             `json:"span_similarity,omitempty"`
-	SiblingsFolded *int64                               `json:"siblings_folded,omitempty"`
-	Agent          *string                              `json:"agent,omitempty"`
-	SessionID      *string                              `json:"session_id,omitempty"`
-	SourceClass    *string                              `json:"source_class,omitempty"`
-	Revision       *int64                               `json:"revision,omitempty"`
-	Format         *string                              `json:"format,omitempty"`
-	BlockType      *string                              `json:"block_type,omitempty"`
-	Locator        Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
-	KeysMatched    *[]string                            `json:"keys_matched,omitempty"`
-	Noise          *bool                                `json:"noise,omitempty"`
-	SyncedFrom     Optional[SyncedFrom]                 `json:"synced_from,omitempty"`
+	UseGuidance      Optional[UseGuidance]                `json:"use_guidance,omitempty"`
+	SourceURI        string                               `json:"source_uri"`
+	ChunkIdx         int64                                `json:"chunk_idx"`
+	Content          string                               `json:"content"`
+	Tags             []string                             `json:"tags"`
+	Distance         float64                              `json:"distance"`
+	Similarity       float64                              `json:"similarity"`
+	Namespace        *string                              `json:"namespace,omitempty"`
+	IngestedAt       Optional[string]                     `json:"ingested_at,omitempty"`
+	Title            *string                              `json:"title,omitempty"`
+	SourceLink       Optional[string]                     `json:"source_link,omitempty"`
+	SourceModifiedAt Optional[string]                     `json:"source_modified_at,omitempty"`
+	SectionPath      *[]string                            `json:"section_path,omitempty"`
+	Section          *string                              `json:"section,omitempty"`
+	LexicalScore     *float64                             `json:"lexical_score,omitempty"`
+	Score            *float64                             `json:"score,omitempty"`
+	Source           *string                              `json:"source,omitempty"`
+	Span             *string                              `json:"span,omitempty"`
+	SpanStart        *int64                               `json:"span_start,omitempty"`
+	SpanEnd          *int64                               `json:"span_end,omitempty"`
+	SpanSimilarity   *float64                             `json:"span_similarity,omitempty"`
+	SiblingsFolded   *int64                               `json:"siblings_folded,omitempty"`
+	Agent            *string                              `json:"agent,omitempty"`
+	SessionID        *string                              `json:"session_id,omitempty"`
+	SourceClass      *string                              `json:"source_class,omitempty"`
+	Revision         *int64                               `json:"revision,omitempty"`
+	Format           *string                              `json:"format,omitempty"`
+	BlockType        *string                              `json:"block_type,omitempty"`
+	Locator          Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
+	KeysMatched      *[]string                            `json:"keys_matched,omitempty"`
+	Noise            *bool                                `json:"noise,omitempty"`
+	SyncedFrom       Optional[SyncedFrom]                 `json:"synced_from,omitempty"`
 }
 
 // SearchInput is a model used by Loom operations.
@@ -13834,8 +13840,6 @@ type SuiteOrigin struct {
 // SyncedFrom is a model used by Loom operations.
 type SyncedFrom struct {
 	Name       *string `json:"name,omitempty"`
-	Title      *string `json:"title,omitempty"`
-	Link       *string `json:"link,omitempty"`
 	DocumentID *string `json:"document_id,omitempty"`
 	SyncedAt   *string `json:"synced_at,omitempty"`
 	UploadedBy *string `json:"uploaded_by,omitempty"`

@@ -13398,6 +13398,9 @@ class SearchHit(TypedDict, total=False):
     similarity: Required[float]
     namespace: NotRequired[str]
     ingested_at: NotRequired[Optional[str]]
+    title: NotRequired[str]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     section_path: NotRequired[list[str]]
     section: NotRequired[str]
     lexical_score: NotRequired[float]
@@ -13424,8 +13427,6 @@ class SyncedFrom(TypedDict, total=False):
     "Where a hit's copy came from: an assigned source's upload or an MCP worker copy."
 
     name: NotRequired[str]
-    title: NotRequired[str]
-    link: NotRequired[str]
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
@@ -18466,6 +18467,7 @@ class MemoryRedactOutput(TypedDict, total=False):
     redacted_at: NotRequired[Optional[str]]
     cache_rows_deleted: NotRequired[int]
     precedent_rows_deleted: NotRequired[int]
+    records_deleted: NotRequired[int]
 
 
 class MemoryReindexInput(TypedDict, total=False):
@@ -19518,6 +19520,7 @@ class MemoryUpdateInput(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19539,6 +19542,7 @@ class MemoryUpdateBody(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19573,6 +19577,7 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19585,6 +19590,7 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 

@@ -227,10 +227,12 @@ async def test_a_host_worker_imports_an_assigned_source_until_its_registrant_rem
     assert sync["status"] == "ok" and sync["verified_at"]
     hit = _hits(base, member, org)[uri]
     assert hit["source_class"] == "imported"
+    assert (hit["title"], hit["source_link"]) == (
+        "Deploy runbook",
+        "https://docs.example.test/doc-0001",
+    )
     assert hit["synced_from"] == {
         "name": NAME,
-        "title": "Deploy runbook",
-        "link": "https://docs.example.test/doc-0001",
         "document_id": "doc-0001",
         "synced_at": sync["verified_at"],
         "uploaded_by": WORKER,
