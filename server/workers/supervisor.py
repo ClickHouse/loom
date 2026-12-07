@@ -69,6 +69,14 @@ class _FailureStreaks:
         return self.ordinary
 
 
+def _log_waits(name: str, ctx: pass_context.PassContext) -> None:
+    """Log the await chain of each task still running for the pass `ctx`."""
+    from server.workers.pass_waits import pass_waits
+
+    for line in pass_waits(ctx) or ["no running task"]:
+        log.error("%s: pass at its deadline waits in %s", name, line)
+
+
 def _record_cancelled(spec: WorkerSpec, started: float, ctx: Any, state: Any, streak: int) -> None:
     """The status row of a pass stopped before it finished."""
     _record_status_row(
@@ -296,8 +304,15 @@ class WorkerSupervisor:
                     # steps run under (`pass_context.git_fetch_timeout_s`).
                     ctx.git_fetch_timeout_s = float(settings.code_git_fetch_timeout_s)
                     deadline = spec.deadline_seconds(ctx.git_fetch_timeout_s)
-                    async with asyncio.timeout(deadline):
-                        await spec.pass_callable()
+                    # a second before the deadline cancels the pass, log where it waits
+                    waits = asyncio.get_running_loop().call_later(
+                        max(0.0, deadline - 1.0), _log_waits, spec.name, ctx
+                    )
+                    try:
+                        async with asyncio.timeout(deadline):
+                            await spec.pass_callable()
+                    finally:
+                        waits.cancel()
                 in_pass = False
                 failures.ordinary = _after_pass(
                     spec, acc, ctx, state, started=started, streak=failures.ordinary
