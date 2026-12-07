@@ -246,6 +246,84 @@ async def test_a_retrys_rows_carry_no_rerank_position_into_the_gates(
     assert merged["user_location"].score_components["rerank_from"] == 0.0
 
 
+def _sessions_of_one_key(scores: list[float]) -> list[_MemorySearchHit]:
+    """A row of `user_city` from each of `len(scores)` sessions, one a day: the older the
+    row, the better it ranks."""
+    rows = [_hit("user_city", score, f"s{day}") for day, score in enumerate(scores, start=1)]
+    for day, row in enumerate(rows, start=1):
+        row.valid_at = f"2025-03-{day:02d} 09:00:00"
+    return rows
+
+
+@pytest.mark.asyncio
+async def test_a_retry_row_does_not_unseat_a_keys_newest_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The retry sorts the merged rows by score and cuts to `top_k`. The key's newest row
+    holds its seat's score, so a retry row that outscores the newest row's own match takes
+    no seat from it: the pages were split with that row counted as served."""
+    import server.memory.app.search as search_pkg
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search_llm
+    from server.memory.app.search import fallbacks
+
+    rows = _sessions_of_one_key([0.60, 0.58, 0.56, 0.50, 0.40])
+    block = assemble_context_block(rows, top_k=3, per_key_cap=3)
+    assert [h.session_id for h in block] == ["s1", "s2", "s5"]
+    retry_row = _hit("user_employer", 0.50)  # above the newest row's own 0.40
+
+    async def _judge(query: str, excerpts: list[str]) -> tuple[bool, str]:
+        return False, "where does the user work?"
+
+    async def _search(_input: Any) -> Any:
+        return SimpleNamespace(results=[retry_row])
+
+    budget = SimpleNamespace(
+        fallback_affordable=lambda **_k: True,
+        try_spend_llm=lambda _n: True,
+        note_llm_call=lambda _n: None,
+        try_spend_fallback=lambda **_k: True,
+        remaining_wall_s=lambda: 5.0,
+    )
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(org="o", namespace="n", query="q", recipe="quality", top_k=3),
+        final_hits=block,
+        chronological_intent=None,
+        llm_free=False,
+        search_budget=budget,
+        namespaces=["n"],
+        actual_work={},
+    )
+    monkeypatch.setattr(search_llm, "judge_results_iteratively", _judge)
+    monkeypatch.setattr(search_pkg, "handle_memory_search", _search)
+    await fallbacks._maybe_iterative_retry(ctx)
+    assert [(h.memory_key, h.session_id) for h in ctx.final_hits] == [
+        ("user_city", "s1"),
+        ("user_city", "s2"),
+        ("user_city", "s5"),
+    ]
+
+
+def test_a_keys_newest_row_is_gated_where_its_match_ranked_it() -> None:
+    """The margin is the top row's cosine less the runner-up's. A key's newest row holds
+    its seat by date: read as the runner-up, its low cosine would widen the margin."""
+    from server.memory.app.search.verdict import gate_order
+
+    rows = _sessions_of_one_key([0.60, 0.55, 0.30])
+    other = _hit("user_employer", 0.50)
+    block = assemble_context_block([*rows, other], top_k=10, per_key_cap=2)
+    assert [h.session_id for h in block] == ["s1", "s3", "s1"]
+    assert block[2] is other
+    gated = gate_order(block)
+    assert [h.memory_key for h in gated] == ["user_city", "user_employer", "user_city"]
+    assert 1.0 - gated[1].distance == pytest.approx(0.50)
+    # A newest row that no served row outscores is read where it is served.
+    alone = assemble_context_block(
+        _sessions_of_one_key([0.60, 0.55, 0.30]), top_k=10, per_key_cap=2
+    )
+    assert [h.session_id for h in gate_order(alone)] == ["s1", "s3"]
+
+
 @pytest.mark.asyncio
 async def test_a_reranker_that_moved_nothing_leaves_the_floors_order(
     monkeypatch: pytest.MonkeyPatch,
