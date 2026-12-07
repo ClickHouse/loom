@@ -199,7 +199,7 @@ and when.
 
 With the group set, sign-in asks for the `groups` scope where the provider's
 discovery document lists it (Okta's org authorization server needs it). With
-a custom authorization server, which lists no `groups` scope, define the
+a custom authorization server that lists no `groups` scope, define the
 groups claim on that server for any scope, in the ID token or in UserInfo:
 Loom reads it from either. Each refresh, at most one access-token lifetime apart
 (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default), reads the ID
