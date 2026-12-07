@@ -15,8 +15,8 @@
 // a run its own call closed where another's line starts the program first
 // (`noteRuns`).
 // hooks/loom-prompt-pack.mjs reads that one memory row by its key beside a bug
-// report's search and prints a line for at most two of its pairs under the
-// pointers (`flagsLine`). At the session's end hooks/loom-session-memory.mjs
+// report's search and prints a line for at most two of its pairs, under the
+// pointers or alone (`flagsLine`). At the session's end hooks/loom-session-memory.mjs
 // hands the row with the session's counts to the flusher (`flagsPost`) and
 // removes the session's state (`endFlags`).
 //
