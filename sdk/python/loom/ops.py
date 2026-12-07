@@ -14315,6 +14315,7 @@ class KnowledgeSourceWorkerStoredInput(TypedDict, total=False):
     claim: Required[str]
     after: NotRequired[str]
     limit: NotRequired[int]
+    document_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
@@ -14326,6 +14327,7 @@ class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
     claim: Required[str]
     after: NotRequired[str]
     limit: NotRequired[int]
+    document_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerStoredOutput(TypedDict, total=False):

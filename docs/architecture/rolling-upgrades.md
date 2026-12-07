@@ -1939,7 +1939,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_redact_decision_records.py` checks the purge and the replay
      of a recorded redaction; the mixed-version gate does not check this rule.
 
-113. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
+113. **The copies a turn names** (`document_ids` on `knowledge.source.worker.stored`):
+     the server is upgraded before the worker. N-1 ignores the field, names it in
+     `ignored_args` and answers a page of every copy of the source. A worker of N reads
+     such an answer by its content: at the first copy of a document it did not name it
+     pages every copy once and keeps the list for the rest of the turn, which is what a
+     worker of N-1 does every turn, so a turn routed to N-1 sends one `stored` call more
+     than it did and decides the same uploads and removals. A worker of N-1 sends no
+     `document_ids`, and N pages the source for it as N-1 does. Nothing is stored, so a
+     rollback of either leaves nothing behind. No gate holds the rollout, and the
+     mixed-version gate does not check this rule:
+     `source_worker/tests/test_sync_engine.py` runs the worker against a server that
+     ignores the field.
+
+114. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
      `instance_transfer_orgs`, migration `145_instance_transfers.sql`): N-1's erasure
      saga has no step for a stored bundle, nor for an import's map and plan, which name
      subjects. So while any live replica, in every deployment sharing the database, has

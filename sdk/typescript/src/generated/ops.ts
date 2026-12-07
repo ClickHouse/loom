@@ -5629,6 +5629,8 @@ export interface KnowledgeSourceWorkerStoredInput {
   after?: string;
   /** Copies a page holds at most, 1-500; a page also stops at 1,000,000 bytes. */
   limit?: number;
+  /** The host's ids of the documents to answer the copies of, at most 500; empty for every copy of the source. */
+  document_ids?: string[];
 }
 
 export interface KnowledgeSourceWorkerStoredItem {
