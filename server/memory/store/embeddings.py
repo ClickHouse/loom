@@ -493,7 +493,7 @@ def embedding_stub_row(mirror: Mapping[str, Any], *, embedding_model: str) -> di
     a later write of the key, a 'high' one's fence included, lands above the stub and
     above its fill at + 1."""
     return build_embedding_row(
-        **{k: v for k, v in mirror.items() if k != "created_at"},
+        **mirror,
         embedding_model=embedding_model,
         embedding_dim=0,
         embedding=[],  # dim 0 marks the stub; the insert pads the vector to the column's width
@@ -501,7 +501,6 @@ def embedding_stub_row(mirror: Mapping[str, Any], *, embedding_model: str) -> di
         embed_attempts=0,
         embed_last_error="",
         embed_failed_at=None,
-        created_at=mirror["created_at"],
     )
 
 
@@ -513,12 +512,18 @@ async def queue_for_embedding(
     with no vector, an empty value and a deleted key get none. A key that holds a live
     embedding row of the head's content gets none either: that row is its vector, or the
     stub already queued. For a writer that stores a memory without its vector, called
-    after its memory insert with the keys it wrote. Returns the stubs written."""
+    after its memory insert with the keys it wrote.
+
+    The insert admits a stub only under the hash of its head's value
+    (`refusals.publication`), so it refuses the stub of a head replaced during this call
+    and of a head stored without a content hash. Those are not written, and their count
+    is logged. Returns the stubs written."""
     from server.memory.store.sql import read_your_writes_enabled
 
     ch = ch or _default_client()
     sequential = read_your_writes_enabled()
     wanted = sorted(set(keys))
+    built = 0
     queued: list[dict[str, Any]] = []
     for start in range(0, len(wanted), _HEAD_READ_BATCH):
         heads = await memory_mirror_rows_for_keys(
@@ -538,13 +543,23 @@ async def queue_for_embedding(
             for h in heads
             if not _mirrored(h, mirrored)
         ]
+        built += len(stubs)
         queued += await insert_embedding_rows(stubs, ch=ch)
+    if len(queued) < built:
+        _log.warning(
+            "%d of %d embedding stubs were not admitted by the embeddings insert: the head "
+            "of each changed during the write, or its stored content hash is not the hash "
+            "of its value",
+            built - len(queued),
+            built,
+        )
     return queued
 
 
 def _mirrored(head: Mapping[str, Any], mirrored: set[tuple[IdentityKey, str]]) -> bool:
     """A live embedding row of the head's key carries the head's content hash. A head
-    stored without a hash is never taken as mirrored: two defaults prove no shared text."""
+    stored without a hash is never taken as mirrored (two defaults prove no shared text):
+    its stub is built, and the insert refuses it."""
     sha = hash_text(head.get("content_sha256"))
     return is_content_hash(sha) and (identity_key(head), sha) in mirrored
 

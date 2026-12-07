@@ -63,7 +63,7 @@ CLASSIFIED: dict[str, str] = {
     "memory/app/write_fence.py": WRITES_THE_VECTOR,  # a lifted row's vectors are lifted with it
     "memory/store/dedup.py": CHANGES_NO_SEARCHABLE_ROW,  # a duplicate's status
     "memory/store/entities.py": CHANGES_NO_SEARCHABLE_ROW,  # extracted entities of a stored key
-    # `insert_rows_with_documents` writes each row's document; the other sites change a
+    # `insert_documented_versions` writes each row's document; the other sites change a
     # status, a tombstone or a redaction of a stored key.
     "memory/store/lifecycle.py": WRITES_THE_VECTOR,
     # The publication of rows the Postgres authority committed, with the documents the
@@ -236,12 +236,49 @@ async def test_a_key_with_no_embedding_row_is_queued_and_one_that_mirrors_its_te
 
 
 @pytest.mark.asyncio
-async def test_a_head_stored_without_a_content_hash_is_queued(stored: _Store) -> None:
-    """Two rows that both hold the default hash do not prove they hold the same text."""
+async def test_a_head_stored_without_a_content_hash_is_not_taken_as_mirrored(
+    stored: _Store,
+) -> None:
+    """Two rows that both hold the default hash do not prove they hold the same text: the
+    head's stub is handed to the insert, which decides."""
     stored.heads = [_mirror("old", "0", 300)]
     stored.vectors = [{**_mirror("old", "0", 101), "content_sha256": b"0".ljust(64, b"\x00")}]
 
     assert [q["memory_key"] for q in await _queue(["old"])] == ["old"]
+    assert [s["memory_key"] for s in stored.inserted] == ["old"]
+
+
+@pytest.mark.asyncio
+async def test_a_stub_the_insert_refuses_is_counted(
+    stored: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The insert answers the rows it admitted. A stub it left out is not reported as
+    queued, and the count is logged: nothing else says the row has no stub."""
+    from server.memory.store import embeddings
+
+    async def admit_hashed(rows: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
+        return [r for r in rows if r["content_sha256"] != "0"]
+
+    monkeypatch.setattr(embeddings, "insert_embedding_rows", admit_hashed)
+    stored.heads = [_mirror("a", "a" * 64, 300), _mirror("b", "0", 300), _mirror("c", "0", 300)]
+
+    with caplog.at_level("WARNING", logger="server.memory.store.embeddings"):
+        queued = await _queue(["a", "b", "c"])
+
+    assert [q["memory_key"] for q in queued] == ["a"]
+    assert "2 of 3 embedding stubs were not admitted" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_every_admitted_stub_logs_nothing(
+    stored: _Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    stored.heads = [_mirror("a", "a" * 64, 300)]
+
+    with caplog.at_level("WARNING", logger="server.memory.store.embeddings"):
+        assert [q["memory_key"] for q in await _queue(["a"])] == ["a"]
+
+    assert caplog.text == ""
 
 
 @pytest.mark.asyncio

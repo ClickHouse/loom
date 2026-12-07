@@ -548,6 +548,31 @@ async def test_a_high_row_and_an_unsearchable_type_get_no_stub(ch_client: Any) -
 
 
 @pytest.mark.asyncio
+async def test_a_stub_the_insert_refuses_is_counted(
+    ch_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The embeddings insert admits a live row only under the hash of its head's value.
+    A head stored with the placeholder hash gives its stub the placeholder, so the insert
+    refuses the stub: the queue writes the rest and says how many it left out."""
+    from server.core.ch import get_client
+    from server.memory import store as memory_repo
+
+    ns = f"emb-unhashed-{uuid.uuid4().hex[:6]}"
+    await _seed_memory_row(ns, "hashed", "the release branch is cut on mondays")
+    await _seed_memory_row(ns, "unhashed", "the changelog is written by hand", content_sha256="0")
+
+    keys = [(ORG, ns, "w", "-", "-", key) for key in ("hashed", "unhashed")]
+    with caplog.at_level(logging.WARNING, logger="server.memory.store.embeddings"):
+        queued = await memory_repo.queue_for_embedding(
+            keys, embedding_model=_model(), ch=get_client()
+        )
+
+    assert [q["memory_key"] for q in queued] == ["hashed"]
+    assert [s["memory_key"] for s in _queued_by_the_writer(ch_client, ORG, ns)] == ["hashed"]
+    assert "1 of 2 embedding stubs were not admitted" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_failed_stub_write_does_not_fail_the_copy(
     ch_client: Any, signed_in: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
