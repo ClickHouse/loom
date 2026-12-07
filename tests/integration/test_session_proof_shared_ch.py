@@ -107,16 +107,17 @@ async def _searches(
     return answers
 
 
-def _proofs(ch_client: Any, since: Any) -> tuple[int, float]:
+def _proofs(ch_client: Any, since_us: int) -> tuple[int, float]:
     """The proofs the server ran since `since` (one barrier write each) and the seconds
     ClickHouse spent on every statement of them."""
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     row = ch_client.query(
         "SELECT countIf(query_kind = 'Insert') AS proofs, "
         "sum(query_duration_ms) / 1000 AS seconds FROM system.query_log "
-        "WHERE type = 'QueryFinish' AND event_time >= {since:DateTime} "
+        "WHERE type = 'QueryFinish' "
+        "AND event_time_microseconds >= fromUnixTimestamp64Micro({since_us:Int64}) "
         "AND log_comment = 'knowledge.mirror.latch' AND current_database = {db:String}",
-        parameters={"since": since, "db": database()},
+        parameters={"since_us": since_us, "db": database()},
     ).first_row
     return int(row[0]), float(row[1])
 
@@ -160,11 +161,12 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
         interval=0.5,
         description="an undeclared search admitted in under a second",
     )
-    since = ch_client.query("SELECT now()").first_row[0]
+    # The warm-up proof can finish in the same second as the first measured request.
+    since_us = ch_client.query("SELECT toUnixTimestamp64Micro(now64(6))").first_row[0]
     began = time.monotonic()
     answers = await _searches(control_plane_url, token, org, 10, SECONDS)
     window = time.monotonic() - began
-    proofs, statement_seconds = _proofs(ch_client, since)
+    proofs, statement_seconds = _proofs(ch_client, since_us)
     refused = [answer for answer in answers if answer.refused_by_the_gate]
     # What one proof's statements took: above about 2.5 s a request can wait out its
     # five seconds behind two proofs, which is the store's speed and not the gate's.
@@ -406,6 +408,8 @@ async def _calls(client: CHClient, rate: float, seconds: float, out: list[_Call]
 
 
 async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
+    # Keep the proof slots occupied long enough for arrivals to wait together, even on a fast store.
+    relay.keeper_delay = 0.1
     proofs: list[tuple[str, int, float]] = []
     record = mirror_latch._record
 
