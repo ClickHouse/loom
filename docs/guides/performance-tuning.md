@@ -113,24 +113,25 @@ shows in one of two ways:
 Raise the tracker budget whose value a log line shows until no such lines appear:
 `LOOM_TRACKER_LIVE_BUDGET_MS` (300), `LOOM_TRACKER_LIVE_TEXT_BUDGET_MS` (900),
 `LOOM_TRACKER_LIVE_BISECT_BUDGET_MS` (6000) or `LOOM_TRACKER_LIVE_CHECKS_BUDGET_MS` (8000).
-A `tracker_unavailable` with no such line has another cause, which raising a budget does not
-fix: an open breaker, a quota refusal, an upstream error, a read stopped at its remote limit
-(the last two log a WARNING `tracker <read> failed` line), or a duplicate check's retry cut
-by the op's own budget, which `LOOM_LATENCY_BUDGET_MULTIPLIER` scales. A read that sends its
-own budget uses it as its remote limit; a read that names no budget sends none, and its
-limit is `LOOM_TRACKER_LIVE_TIMEOUT_S`: keep that at or above `LOOM_TRACKER_LIVE_BUDGET_MS`.
-All of these are read at start, so restart to apply a change ([configuration
-reference](../reference/configuration.md)).
+A read that sends its own budget uses it as its remote limit; a read that names no budget
+sends none, and its limit is `LOOM_TRACKER_LIVE_TIMEOUT_S`: keep that at or above
+`LOOM_TRACKER_LIVE_BUDGET_MS`. So a WARNING line with `TIMEOUT_EXCEEDED` is fixed the same
+way: raise the read's budget, or `LOOM_TRACKER_LIVE_TIMEOUT_S` for a read that names none. A
+`tracker_unavailable` with neither line has another cause, which raising a budget does not
+fix: an open breaker, a quota refusal, an upstream error (a WARNING `tracker <read> failed`
+line with another error), or a duplicate check's retry cut by the op's own budget, which
+`LOOM_LATENCY_BUDGET_MULTIPLIER` scales. All of these are read at start, so restart to apply
+a change ([configuration reference](../reference/configuration.md)).
 
 When a code answer leaves out a block it usually carries (recent PRs, usage examples, linked
 memories, lessons) because `LOOM_CODE_ENRICH_TIMEOUT_S` cut it, its `degraded` names
-`code_index: enrichment_skipped (TimeoutError)`, or `code_lessons: file_lessons_dropped
-(TimeoutError)` for lessons. Another reason in the parentheses is a failed read, which a
-larger bound does not fix. A lesson read cut by what is left of the call's own budget is not
-named: a `code.grep` lead gets more time from `LOOM_LATENCY_BUDGET_MULTIPLIER`, a call with
-`deadline_ms` from a larger `deadline_ms`. Across a WAN, raise the bound to a few seconds
-once the multiplier is raised: a `code.grep` holds the bound back from its `lead` budget, 1
-s times the multiplier.
+`code_index: enrichment_skipped (TimeoutError)`, and for lessons also
+`code_lessons: file_lessons_dropped (TimeoutError)`. Another reason in the parentheses is a
+failed read, which a larger bound does not fix. A lesson read cut by what is left of the
+call's own budget is not named: a `code.grep` lead gets more time from
+`LOOM_LATENCY_BUDGET_MULTIPLIER`, a call with `deadline_ms` from a larger `deadline_ms`.
+Across a WAN, raise the bound to a few seconds once the multiplier is raised: a `code.grep`
+holds the bound back from its `lead` budget, 1 s times the multiplier.
 
 ## Providers
 

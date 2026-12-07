@@ -2069,11 +2069,11 @@ The tracker plane: records, duplicate checks, bisect.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_TRACKER_LIVE_TIMEOUT_S` | `float` | `1.5` |  | `max_execution_time` on the remote of a read that sends no budget of its own, seconds; the client's receive timeout is the largest tracker read budget, or this if larger, plus 5 s. |
-| `LOOM_TRACKER_LIVE_BUDGET_MS` | `int` | `300` |  | Caller-side budget of a tracker read that names none of its own, point reads and some scans, ms: past it the read is `tracker_unavailable`; a cut does not count against the breaker. |
+| `LOOM_TRACKER_LIVE_TIMEOUT_S` | `float` | `1.5` |  | `max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s. |
+| `LOOM_TRACKER_LIVE_BUDGET_MS` | `int` | `300` |  | Caller-side budget of a tracker read that names none of its own, ms: past it the read is `tracker_unavailable`; a cut does not count against the breaker. |
 | `LOOM_TRACKER_LIVE_CACHE_TTL_S` | `float` | `300.0` |  | Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an empty result is kept at most 60 s. |
 | `LOOM_TRACKER_LIVE_SERVE` | `bool` | `True` |  | Kill switch: off = every tracker read answers `tracker_unavailable`. |
-| `LOOM_TRACKER_LIVE_BISECT_BUDGET_MS` | `int` | `6000` |  | Budget of the bisect candidate read, which scans a release range's diffs, ms: a triage step, not an interactive one. |
+| `LOOM_TRACKER_LIVE_BISECT_BUDGET_MS` | `int` | `6000` |  | Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, ms: triage steps, not interactive ones. |
 | `LOOM_TRACKER_LIVE_TEXT_BUDGET_MS` | `int` | `900` |  | Budget of the tracker reads that ask for it, the text-index and graph reads among them, ms; above the 300 ms default. |
 | `LOOM_TRACKER_CIRCUIT_FAILURE_THRESHOLD` | `int` | `3` |  | Consecutive failures of a tracker source's credential that open its breaker. |
 | `LOOM_TRACKER_CIRCUIT_COOLDOWN_S` | `float` | `120.0` |  | Seconds an open breaker stays open before one probe read (at least 1 s). |
@@ -2184,7 +2184,7 @@ The tracker plane: records, duplicate checks, bisect.
 | --- | --- | --- | --- | --- |
 | `LOOM_TRACKER_CHECKS_FROM` | `str` | `''` |  | The FROM clause of the checks reads; '' = none. A tracker names its own (`checks` table, or its source entry's `checks.from`); this is the deployment-wide fallback. Name the table function, not a view over it: a view's filter runs on the QA side, so a hot test's read hits play's 1 GB result cap. ClickHouse's public CI (the `play` user is public) is "remoteSecure('play.clickhouse.com', 'default', 'checks', 'play', '')". |
 | `LOOM_TRACKER_CHECKS_REPO` | `str` | `''` |  | The repository whose CI `tracker_checks_from` is; '' = the namespace's only repository. |
-| `LOOM_TRACKER_LIVE_CHECKS_BUDGET_MS` | `int` | `8000` |  | Budget of the per-test history read, ms: play scans the whole window by its time key, far past the 300 ms interactive budget. |
+| `LOOM_TRACKER_LIVE_CHECKS_BUDGET_MS` | `int` | `8000` |  | Budget of the per-test history reads, the failure-rate and co-failure ones among them, ms: they scan the whole window by its time key, far past the 300 ms default. |
 | `LOOM_TRACKER_TEST_SIGNAL_WINDOW_DAYS` | `int` | `30` |  | Window of the test-signal history read, days. |
 | `LOOM_TRACKER_TEST_SIGNAL_CHURN_DAYS` | `int` | `54` |  | Churn window of the ledger leg, days (at least 1). |
 | `LOOM_TRACKER_TEST_SIGNAL_MIN_RUNS` | `int` | `5` |  | Runs of a test the history must hold before the test signal gives a verdict. |

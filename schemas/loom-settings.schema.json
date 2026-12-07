@@ -7521,12 +7521,12 @@
         "tracker_live_bisect_budget_ms": {
           "default": 6000,
           "type": "integer",
-          "description": "Budget of the bisect candidate read, which scans a release range's diffs, ms: a triage step, not an interactive one."
+          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, ms: triage steps, not interactive ones."
         },
         "tracker_live_budget_ms": {
           "default": 300,
           "type": "integer",
-          "description": "Caller-side budget of a tracker read that names none of its own, point reads and some scans, ms: past it the read is `tracker_unavailable`; a cut does not count against the breaker."
+          "description": "Caller-side budget of a tracker read that names none of its own, ms: past it the read is `tracker_unavailable`; a cut does not count against the breaker."
         },
         "tracker_live_cache_ttl_s": {
           "default": 300.0,
@@ -7536,7 +7536,7 @@
         "tracker_live_checks_budget_ms": {
           "default": 8000,
           "type": "integer",
-          "description": "Budget of the per-test history read, ms: play scans the whole window by its time key, far past the 300 ms interactive budget."
+          "description": "Budget of the per-test history reads, the failure-rate and co-failure ones among them, ms: they scan the whole window by its time key, far past the 300 ms default."
         },
         "tracker_live_serve": {
           "default": true,
@@ -7551,7 +7551,7 @@
         "tracker_live_timeout_s": {
           "default": 1.5,
           "type": "number",
-          "description": "`max_execution_time` on the remote of a read that sends no budget of its own, seconds; the client's receive timeout is the largest tracker read budget, or this if larger, plus 5 s."
+          "description": "`max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s."
         },
         "tracker_org": {
           "default": "",

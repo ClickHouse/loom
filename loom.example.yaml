@@ -5987,14 +5987,13 @@ settings:
 
   # --- tracker record, read live ---
 
-  # `max_execution_time` on the remote of a read that sends no budget of its own,
-  # seconds; the client's receive timeout is the largest tracker read budget, or this if
-  # larger, plus 5 s. [restart]
+  # `max_execution_time` on the remote of a read that sends no budget, seconds; the
+  # receive timeout is the larger of this and the largest tracker read budget, plus 5 s.
+  # [restart]
   # tracker_live_timeout_s: 1.5
 
-  # Caller-side budget of a tracker read that names none of its own, point reads and
-  # some scans, ms: past it the read is `tracker_unavailable`; a cut does not count
-  # against the breaker. [restart]
+  # Caller-side budget of a tracker read that names none of its own, ms: past it the
+  # read is `tracker_unavailable`; a cut does not count against the breaker. [restart]
   # tracker_live_budget_ms: 300
 
   # Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an
@@ -6004,8 +6003,8 @@ settings:
   # Kill switch: off = every tracker read answers `tracker_unavailable`. [restart]
   # tracker_live_serve: true
 
-  # Budget of the bisect candidate read, which scans a release range's diffs, ms: a
-  # triage step, not an interactive one. [restart]
+  # Budget of the tracker scans that ask for it, the bisect candidate, link and
+  # duplicate reads among them, ms: triage steps, not interactive ones. [restart]
   # tracker_live_bisect_budget_ms: 6000
 
   # Budget of the tracker reads that ask for it, the text-index and graph reads among
@@ -6317,8 +6316,9 @@ settings:
   # repository. [restart]
   # tracker_checks_repo: ""
 
-  # Budget of the per-test history read, ms: play scans the whole window by its time
-  # key, far past the 300 ms interactive budget. [restart]
+  # Budget of the per-test history reads, the failure-rate and co-failure ones among
+  # them, ms: they scan the whole window by its time key, far past the 300 ms default.
+  # [restart]
   # tracker_live_checks_budget_ms: 8000
 
   # Window of the test-signal history read, days. [restart]
