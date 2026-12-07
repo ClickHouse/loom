@@ -178,13 +178,19 @@ async def test_userinfo_verifies_only_the_address_it_names(monkeypatch) -> None:
     assert oidc.verified_email(claims) == "ada@new.example.com"
 
 
+async def test_a_flag_without_an_address_verifies_nothing(monkeypatch) -> None:
+    _userinfo(monkeypatch, _answer(sub="u1", email_verified=True))
+    claims = await oidc.with_userinfo(dict(_THIN), "at-1")
+    assert oidc.verified_email(claims) == ""  # never the ID token's address
+
+
 @pytest.mark.parametrize("kind", ["dashboard", "mcp"])
 async def test_a_thin_id_tokens_person_signs_in_with_the_userinfo_claims(
     monkeypatch, kind: str
 ) -> None:
     pending = {"kind": kind, "nonce": "n", "code_verifier": "v", "state": "s"}
     signed_in: dict[str, Any] = {}
-    _userinfo(
+    seen = _userinfo(
         monkeypatch,
         _answer(sub="u1", email="ada@example.com", email_verified=True, groups=["admins"]),
     )
@@ -224,6 +230,7 @@ async def test_a_thin_id_tokens_person_signs_in_with_the_userinfo_claims(
         token = verify_token(resp.headers["location"].split("#token=")[1])
         signed_in["roles"] = [r.name.lower() for r in token.roles]
     assert signed_in == {"email": "ada@example.com", "roles": ["platform_admin"]}
+    assert [r.headers["authorization"] for r in seen] == ["Bearer at-1"]  # the exchange's own
 
 
 async def test_a_userinfo_outage_at_sign_in_answers_unavailable_and_revokes(monkeypatch) -> None:

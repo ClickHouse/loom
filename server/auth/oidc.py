@@ -13,8 +13,9 @@ refresh token (sealed). Every Loom refresh spends it at the IdP first, so a
 user the IdP has deactivated loses Loom at their next refresh.
 
 Loom's own calls to the IdP (discovery, token, revocation, UserInfo, its
-signing keys) follow no redirect, and with `LOOM_OIDC_BACKCHANNEL_BASE_URL` those to the
-issuer's host go to that base instead, the issuer's host in `Host` (`_route`).
+signing keys) follow no redirect, and with `LOOM_OIDC_BACKCHANNEL_BASE_URL`
+those to the issuer's host go to that base instead, the issuer's host in
+`Host` (`_route`).
 A bot trust's keys never do (`signing_key`).
 """
 
@@ -198,7 +199,7 @@ async def refresh(refresh_token: str) -> Refreshed:
     return Refreshed(
         str(tokens.get("refresh_token") or refresh_token),
         str(tokens.get("id_token") or ""),
-        str(tokens.get("access_token") or ""),
+        str(tokens["access_token"]),
     )
 
 
@@ -332,6 +333,7 @@ async def with_userinfo(claims: dict[str, Any], access_token: str) -> dict[str, 
         return claims
     endpoint = (await _discover()).get("userinfo_endpoint")
     if not endpoint:
+        log.warning("oidc: the provider lists no UserInfo endpoint; the ID token's claims stand")
         return claims
     url, headers = _route(str(endpoint))
     async with _client() as c:
@@ -358,15 +360,17 @@ async def with_userinfo(claims: dict[str, Any], access_token: str) -> dict[str, 
 
 
 def in_platform_admin_group(claims: dict[str, Any]) -> bool:
-    """Whether verified ID token `claims` list `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in their
-    `groups` claim, exactly. A `groups` that is not a list lists nothing."""
+    """Whether verified ID token `claims`, completed from UserInfo, list
+    `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in their `groups` claim, exactly. A `groups` that
+    is not a list lists nothing."""
     group = settings.oidc_platform_admin_group
     groups = claims.get("groups")
     return bool(group) and isinstance(groups, list) and group in groups
 
 
 def verified_email(claims: dict[str, Any]) -> str:
-    """The id_token's email when the IdP asserts it verified it, else ''.
+    """The email of verified ID token `claims`, completed from UserInfo, when the IdP
+    asserts it verified it, else ''.
     `email_verified` must be the boolean true (or the string "true" some IdPs
     send): a truthiness test would take the string "false" as verified."""
     flag = claims.get("email_verified")

@@ -705,7 +705,7 @@ async def _exchange_at_idp(
         raise OAuthError("oidc_error") from e
     try:
         id_claims = await oidc.verify_id_token(tokens.get("id_token", ""), nonce=pending["nonce"])
-        id_claims = await oidc.with_userinfo(id_claims, str(tokens.get("access_token") or ""))
+        id_claims = await oidc.with_userinfo(id_claims, str(tokens["access_token"]))
     except oidc.PROVIDER_AWAY as e:
         log.warning(
             "oidc callback: the identity provider's discovery, keys or UserInfo are away: %s", e
@@ -758,8 +758,8 @@ async def _finish_oidc_login(request: Request) -> Response:
         return _sign_in_unavailable(_restart_url(pending))
     finally:
         _exchanging.discard(state)
-    # Set here, from the verified ID token, whatever the sealed round trip carried: an account
-    # link finishes from the stored sign-in, without the token.
+    # Set here, from the verified ID token's claims, whatever the sealed round trip
+    # carried: an account link finishes from the stored sign-in, without the token.
     matched = oidc.in_platform_admin_group(id_claims)
     pending["matched_admin_group"] = settings.oidc_platform_admin_group if matched else ""
     upstream = str(tokens.get("refresh_token") or "")

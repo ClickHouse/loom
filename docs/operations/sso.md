@@ -169,8 +169,8 @@ For a person with no account:
 
 A person signs in as a platform admin when `LOOM_PLATFORM_ADMINS` lists their
 verified email or the login handle of the password account they linked, or when
-their verified ID token's `groups` claim holds the group
-`LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
+the `groups` claim of their verified ID token, or of its UserInfo, holds the
+group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
 
 ```bash
 LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
@@ -897,14 +897,14 @@ public name resolves to an address only browsers reach, for example), set
 as `http://idp.example:8080`: a scheme, a host and an optional port, nothing
 else. Loom's own calls to the issuer's host then go there, with the path kept and
 the issuer's host in the `Host` header: the discovery document
-(`<base>/<issuer path>/.well-known/openid-configuration`), the token and
-revocation endpoints, and the keys ID tokens are checked with. The browser still
+(`<base>/<issuer path>/.well-known/openid-configuration`), the token,
+revocation and UserInfo endpoints, and the keys ID tokens are checked with. The browser still
 goes to the issuer's `authorization_endpoint`, an endpoint the document names on
 another host is called as it is, a bot trust's keys are always fetched from the
 https address it names, and the document and every ID token must still name
 `LOOM_OIDC_ISSUER` as their issuer. None of these calls follows a redirect. A
-plain `http` base sends the client secret unencrypted: use one only on a network
-you trust.
+plain `http` base sends the client secret and each person's access token
+unencrypted: use one only on a network you trust.
 
 ## ClickHouse Keeper
 
