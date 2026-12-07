@@ -412,16 +412,18 @@ async def test_a_transfer_waits_for_an_erasure_that_has_not_completed(
     whose orgs only its run reads, is refused with the erasure named, and no index row."""
     ledger.erase("e1", timedelta(hours=1), orgs=["a"])
     ledger.unfinished.add("e1")
-    refused = await _upload(_tar(tmp_path, ["a"]), 4096)
+    held_back = await _upload(_tar(tmp_path, ["a"]), 4096)
     await _pass()
-    failed = ledger.rows[refused]
+    failed = ledger.rows[held_back]
     assert failed["status"] == "failed" and "e1" in failed["error"]
-    assert not {tid for _, tid in ledger.orgs} & {refused}
-    ledger.unfinished = {"e0"}  # e1 completed
+    assert not {tid for _, tid in ledger.orgs} & {held_back}
+    assert not any(tid == held_back for tid, _ in ledger.parts)  # dropped as it failed
+    ledger.unfinished.discard("e1")  # it completed
     bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
     await _pass()
     assert ledger.rows[bundle]["status"] == "ready"
     ledger.erase("e0", timedelta(hours=1), orgs=["t"])
+    ledger.unfinished.add("e0")
     imp = InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}")
     for queue in (h.handle_export(InstanceExportInput(orgs=["t"])), h.handle_import(imp)):
         with pytest.raises(OverloadedError, match="e0") as refused:

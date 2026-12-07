@@ -327,9 +327,12 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         raise TransferRefused(
             f"erasures in orgs the bundle holds have not completed or were requested since "
             f"the upload began ({', '.join(erased)}): upload it again once each completes "
+            "and is a few minutes old "
             "(loom erasure-re-verify lists the failed ones; --resume runs them again)"
         )
     await store.index_orgs(row["id"], orgs, row["expires_at"])
+    # One requested between the read above and the index row, whose step read the index
+    # before it, would miss the bundle: read again.
     await refuse_erased({**row, "orgs": orgs})
     size = (tmp / "bundle.tar").stat().st_size
     return {

@@ -147,9 +147,9 @@ def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
     `/`, so a `<org>/<name>` key names each of its prefixes up to a `/`: more orgs than
     the plan reads, which only lets an erasure in one of them hold the import at its
     queuing until it completes, end the import, or drop the bundle of one that began to
-    apply. A key with a `/` past `ORG_MAX_BYTES` characters,
-    or a map naming more than `MAP_ORGS_MAX` orgs, is refused: the set stays small, and no
-    org a key may name goes unnamed."""
+    apply. A key with a `/` past `ORG_MAX_BYTES` characters, or a map naming more than
+    `MAP_ORGS_MAX` orgs, is refused: the set stays small, and no org a key may name goes
+    unnamed."""
     named = {*source_orgs, *rules.orgs, *rules.orgs.values()}
     for key in (*rules.namespaces, *rules.subjects):
         i = key.find("/")
