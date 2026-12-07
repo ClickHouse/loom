@@ -1,9 +1,10 @@
-"""A refusal on a repository namespace says how to join it.
+"""A refusal on a repository namespace says how to join it, where a join could help.
 
-Every code row is private and the join is the read, so a
-principal refused on a code namespace is one click from access — the refusal
-text must say so. A refusal on an ordinary memory namespace says nothing of
-the kind. A role refusal on either also says how the role is held. Pure unit:
+Every code row is private and the join is the read, so a principal holding no grant
+on a code namespace is one click from access — the refusal text must say so. A caller
+who holds a grant there has joined, and a token whose own role or ceiling refuses is
+not helped by a join: their refusals say nothing of it, nor does a refusal on an
+ordinary memory namespace. A role refusal on either also says how the role is held. Pure unit:
 the repo config and the grant lookup are patched; no CH (the scoped-resolve
 path is CH-free by invariant and this pins that it makes no read: the fake CH
 client raises on any use)."""
@@ -86,15 +87,14 @@ async def test_scoped_token_refused_on_a_repository_names_the_join(plane) -> Non
 
 
 @pytest.mark.asyncio
-async def test_scoped_token_refused_a_write_on_a_repository_names_the_join(plane) -> None:
-    """The scoped-token branch itself (not the grant fall-through) carries
-    the hint too: a WRITER check on a repository is refused there."""
+async def test_scoped_token_refused_a_write_on_a_repository_is_not_told_to_join(plane) -> None:
+    """The scoped-token branch itself (not the grant fall-through) refuses a WRITER
+    check on a repository, and a join would not lift the token's own role."""
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(_scoped(), Role.WRITER, org=ORG, namespace=CODE_NS)
-    msg = str(ei.value)
-    assert msg.startswith(
+    assert str(ei.value) == (
         f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants no access there. "
-        f"{SCOPED_HOW.format(role='WRITER')} {JOIN}"
+        f"{SCOPED_HOW.format(role='WRITER')}"
     )
 
 
@@ -259,13 +259,26 @@ async def test_a_member_below_the_role_is_told_what_they_hold_and_not_to_join(
             "does not allow WRITER. An admin of the namespace can raise the grant.",
             id="delegated",
         ),
+        pytest.param(
+            AuthInfo(
+                subject="sa:bot",
+                org=ORG,
+                namespaces=("personal",),
+                roles=(Role.WRITER,),
+                is_service_account=True,
+                creator="ann",
+            ),
+            f"principal 'sa:bot' cannot access {ORG}/{CODE_NS}",
+            id="delegated_ceiling",
+        ),
     ],
 )
 async def test_a_repository_member_is_never_told_to_join(
     plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, said: str
 ) -> None:
-    """Every refusal of a caller who holds a grant on the repository (or whose token's
-    creator does) leaves out the join hint: they have joined."""
+    """A refusal of a caller who holds a grant on the repository (or whose token's
+    creator does) leaves out the join hint: they have joined. So does one where the
+    token's own ceiling refuses, which a join would not lift."""
 
     async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
         return grant_rank("viewer") if auth.ns_roles else None
@@ -285,3 +298,36 @@ async def test_a_repository_member_is_never_told_to_join(
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == said
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the restricted gate, a creator's lower grant is still not named: a restricted
+    namespace's refusal says only that the caller cannot access it."""
+
+    async def _restricted(org: str, ns: str) -> bool:
+        return True
+
+    async def _passes(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _viewer(*_a: object) -> Role:
+        return Role.VIEWER
+
+    monkeypatch.setattr(authz, "may_be_restricted", _restricted)
+    monkeypatch.setattr(authz, "_check_restricted", _passes)
+    monkeypatch.setattr(authz, "_check_creator", _passes)
+    monkeypatch.setattr(authz, "_creator_grant", _viewer)
+    auth = AuthInfo(
+        subject="sa:bot",
+        org=ORG,
+        namespaces=(MEMORY_NS,),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        creator="ann",
+    )
+    with pytest.raises(PermissionError) as ei:
+        await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=MEMORY_NS)
+    assert str(ei.value) == f"principal 'sa:bot' cannot access {ORG}/{MEMORY_NS}"

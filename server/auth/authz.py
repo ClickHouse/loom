@@ -411,7 +411,7 @@ async def _check_authorized_claims(
         )
 
     # Be specific so the failing gate is visible to debug clients. A caller holding a grant
-    # there has joined, so no refusal tells them to join.
+    # there has joined, so these refusals do not tell them to join.
     if capped:
         # The grant step above admits on the grant alone, so raising it is the whole remedy.
         raise _refused(
@@ -422,12 +422,9 @@ async def _check_authorized_claims(
             joined=grant_role is not None,
         )
     if not covered and grant_role is not None:
-        raise _refused(
+        raise PermissionError(
             f"principal {auth.subject!r} holds {grant_role.name} on {org}/{namespace}, which "
-            f"does not allow {required_role.name}. An admin of the namespace can raise the grant.",
-            org,
-            namespace,
-            joined=True,
+            f"does not allow {required_role.name}. An admin of the namespace can raise the grant."
         )
     if not covered:
         raise _refused(
@@ -547,32 +544,34 @@ async def _check_delegated(
     the caller already read them."""
     from server.auth.delegation import ceiling_role
 
-    refusal = _refused(
-        f"principal {auth.subject!r} cannot access {org}/{namespace}", org, namespace
-    )
+    denied = f"principal {auth.subject!r} cannot access {org}/{namespace}"
     is_read = required_role.value <= Role.VIEWER.value
-    if await may_be_restricted(org, namespace):
+    restricted = await may_be_restricted(org, namespace)
+    if restricted:
         await _check_restricted(auth, required_role, org, namespace, grants)
     elif is_read and auth.org == org and await is_org_readable_code_namespace(org, namespace):
         return
     elif not (is_read and _is_code_namespace(org, namespace)):
         ceiling = ceiling_role(auth, org, namespace, write=not is_read)
         if ceiling is None or ceiling.value < required_role.value:
-            raise refusal
+            # The token's own ceiling refuses it, which neither a join nor a grant lifts.
+            raise PermissionError(denied)
     grant = (
         known_grant
         if known_grant is not _UNKNOWN_GRANT
         else await _creator_grant(org, namespace, auth.creator)
     )
-    if grant is None:
-        raise refusal
-    if grant.value < required_role.value:
-        # The creator has joined: the grant they hold is the remedy, not a join.
-        raise PermissionError(
-            f"the account that created this token holds {grant.name} on {org}/{namespace}, "
-            f"which does not allow {required_role.name}. An admin of the namespace can raise "
-            f"the grant."
-        )
+    if grant is not None and grant.value >= required_role.value:
+        return
+    # A restricted namespace's refusal stays generic.
+    if grant is None or restricted:
+        raise _refused(denied, org, namespace)
+    # Raising the creator's grant is the remedy, not a join.
+    raise PermissionError(
+        f"the account that created this token holds {grant.name} on {org}/{namespace}, "
+        f"which does not allow {required_role.name}. An admin of the namespace can raise "
+        f"the grant."
+    )
 
 
 async def _creator_grant(org: str, namespace: str, creator: str) -> Role | None:
@@ -755,14 +754,13 @@ def _scoped_refusal(
             namespace,
             joined=rank_role(cap) is not None,
         )
-    # A grant never lifts a scoped token above its own role, so the refusal offers none.
-    return _refused(
+    # A grant never lifts a scoped token above its own role, and nor does a join, so the
+    # refusal offers neither.
+    return PermissionError(
         f"scoped token: {required_role.name} required on {org}/{namespace}; "
         f"token grants {role.name if role else 'no access'} there. To hold it: a token "
         f"minted with {required_role.name} on that namespace; a grant does not raise a "
-        f"scoped token.",
-        org,
-        namespace,
+        f"scoped token."
     )
 
 
