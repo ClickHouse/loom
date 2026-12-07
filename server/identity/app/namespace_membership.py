@@ -126,7 +126,8 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             f"namespace {input.namespace!r} is closed to self-join; ask an admin for a grant",
             join_policy=policy,
         )
-    # A restricted namespace grants nothing by itself, whatever its rule says.
+    # A namespace whose directory row is restricted grants nothing by itself, whatever its
+    # rule says.
     gated = decision == "pending" or restricted
     now = datetime.now(UTC).replace(tzinfo=None)
 

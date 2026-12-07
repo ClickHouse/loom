@@ -103,7 +103,7 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
 5. **Readers join.** `namespace.join` with `role: "viewer"` on an open tracker namespace
    admits at once, service accounts included. A restricted one takes no join from a reader
    with no grant or request there, and answers as for an absent name: its admin adds the
-   reader (`grants.invite`), and the reader's token must name the namespace
+   reader (`grants.invite` for a person, `grants.create` for a service account), and the reader's token must name the namespace
    ([identities and namespaces](../../concepts/identities-and-namespaces.md)).
 
 6. **Link the tracker to a repository** so agents working in that checkout read it:

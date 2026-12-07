@@ -78,10 +78,10 @@ def role_word(kind: str | None, role: str) -> str:
 
 
 def listed_when_restricted(kind: str, policy: str) -> bool:
-    """Whether a restricted namespace is still listed and takes a stranger's request: only
-    a repository whose rule resolves to approval, whose contents stay behind the grant. Any
-    other is kept out of the directory, and answers a caller with no grant or request there
-    as an absent name does."""
+    """Whether a namespace whose directory row is restricted is still listed and takes a
+    stranger's request: only a repository whose rule resolves to approval, whose contents
+    stay behind the grant. Any other is kept out of the directory, and answers a caller with
+    no grant or request there as an absent name does."""
     return kind == CODE_KIND and policy == APPROVAL
 
 
