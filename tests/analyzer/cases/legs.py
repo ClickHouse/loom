@@ -342,15 +342,16 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
     # with no key asked, the directory leg alone
     await past_time.bounds_and_heads(ORG, NS, [], record_ns, scope=scope, ch=ch)
-    # the erasure ledger alone, and with the size legs of a probe in each refusal scope
+    # the erasure ledger alone, and with the sizes leg of the probes' refusal scopes
     await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, [], ch=ch)
+    passage = "a removed passage of more tokens than one anchor hashes, to its end"
     probes = [
-        refusals.read_probe((ORG, NS, "u1"), ["a removed passage"], erasure_only=erasure_only)
-        for erasure_only in (False, True)
+        refusals.read_probe((ORG, NS, user), [passage], erasure_only=erasure_only)
+        for user, erasure_only in (("u1", False), ("u1", True), ("u2", False))
     ]
     await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, probes, ch=ch)
-    # which of a page's users hold a deletion, asked once for a page of many users
-    await refusals.scope_holders(ch, ORG, NS, ["u1", "u2"])
+    # the digest match of those probes: the candidates, then the anchors of a long text
+    await refusals.refused_sized(ch, [(probe, [3, 0]) for probe in probes])
     await past_time.holders_at(
         ORG, NS, ["k1"], record_ns, user_id="u1" if c["narrowed"] else None, scope=scope, ch=ch
     )

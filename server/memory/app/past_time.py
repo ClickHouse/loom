@@ -17,9 +17,9 @@ is refused before it is read.
 With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,
 and the erasure ledger with the sizes of the refusal probe; and a fourth, the probe's
-digest match, when the refusal scope of the key's user holds a deletion. A read of
-keys under more than eight users first asks which of them hold a deletion, in one
-statement, and reads the sizes of those users' scopes, eight a statement.
+digest match, when the refusal scope of a key's user holds a deletion. Keys under any
+number of users send the same statements: one leg reads the sizes of every user's
+refusal scope, and one digest match serves them all.
 The digest match is one statement while its candidates fit one bound parameter
 (`server.core.ch_params.chunks`: 64 KiB, about 780 candidates). Which lengths and
 anchors of the refusal scope make candidates, and when an anchor lookup or a passage
@@ -436,19 +436,15 @@ async def _fence_and_sizes[K](
     org: str, namespace: str, started_s: int, answers: dict[K, KeyAnswer]
 ) -> tuple[Fence, dict[_ProbeGroup, _Sized]]:
     """The fence, and the sizes of the refusal scope of each group of `answers`, which
-    are the answers under no fence: one statement reads the ledger and the sizes of up
-    to `PROBES_PER_STATEMENT` groups, so a served read sends one statement for the two.
-    A page with more groups first asks, in one statement, which of its users hold any
-    refusal, and reads sizes for those alone: a page under a hundred users none of
-    whom deleted anything sends that statement and the ledger. The ledger is still
-    read after the content statements, and its failure fails the request. Under the
-    Postgres authority the refusal policy is the authority's, so the ledger is read
-    alone."""
+    are the answers under no fence: one statement reads the ledger and the sizes of
+    every group, so a served read sends one statement for the two, whatever the number
+    of users its keys lie under. The ledger is still read after the content
+    statements, and its failure fails the request. Under the Postgres authority the
+    refusal policy is the authority's, so the ledger is read alone."""
     from server.erasure.app import ledger_reads
 
     if pg.enabled():
         return await _fence(org, namespace, started_s), {}
-    step = store.PROBES_PER_STATEMENT
     sized: dict[_ProbeGroup, _Sized] = {}
     for (user_id, erasure_only), keys in _probe_groups(answers).items():
         probe = refusal_store.read_probe(
@@ -457,28 +453,16 @@ async def _fence_and_sizes[K](
             erasure_only=erasure_only,
         )
         sized[(user_id, erasure_only)] = _Sized(tuple(keys), probe, ())
-    held = list(sized)
-    if len(held) > step:
-        holders = await refusal_store.scope_holders(
-            get_client(), org, namespace, sorted({user_id for user_id, _ in held})
-        )
-        if "" not in holders:
-            held = [group for group in held if group[0] in holders]
-    erasures: set[tuple[str, str]] = set()
-    # With no group to size the one statement is the ledger alone.
-    for start in range(0, max(len(held), 1), step):
-        batch = held[start : start + step]
-        reaching, sizes = await store.ledger_and_sizes(
-            org,
-            namespace,
-            started_s,
-            ledger_reads.LEDGER_CLOCK_MARGIN_S,
-            [sized[group].probe for group in batch],
-        )
-        erasures.update(reaching)
-        for group, read in zip(batch, sizes, strict=True):
-            sized[group] = replace(sized[group], sizes=tuple(read))
-    return _fence_of(erasures, namespace), sized
+    reaching, sizes = await store.ledger_and_sizes(
+        org,
+        namespace,
+        started_s,
+        ledger_reads.LEDGER_CLOCK_MARGIN_S,
+        [read.probe for read in sized.values()],
+    )
+    for group, held in zip(list(sized), sizes, strict=True):
+        sized[group] = replace(sized[group], sizes=tuple(held))
+    return _fence_of(reaching, namespace), sized
 
 
 async def _refused[K](
@@ -487,11 +471,11 @@ async def _refused[K](
     answers: dict[K, KeyAnswer],
     sized: dict[_ProbeGroup, _Sized],
 ) -> set[K]:
-    """The keys whose served text matches a refusal. A group whose sizes were read with
-    the ledger, for the keys it still holds, is matched against them, and one whose
-    scope holds nothing sends no statement; a group the fence took a key from, every
-    group under the Postgres authority, and each key of a group that matched, is
-    probed whole."""
+    """The keys whose served text matches a refusal. The groups whose sizes were read
+    with the ledger, for the keys each still holds, are matched against them in one
+    statement, and none is sent when no scope holds anything; a group the fence took
+    a key from, every group under the Postgres authority, and each key of a group
+    that matched, is probed whole."""
     ch = get_client()
     refused: set[K] = set()
 
@@ -501,13 +485,20 @@ async def _refused[K](
             ch, (org, namespace, user_id), values, erasure_only=erasure_only
         )
 
-    for group, keys in _probe_groups(answers).items():
-        read = sized.get(group)
-        if read is not None and read.keys == tuple(keys):
-            matched = await refusal_store.refused_sized(ch, read.probe, read.sizes)
-        else:
-            matched = await matches(*group, keys)
-        if not matched:
+    groups = _probe_groups(answers)
+    read = [
+        group
+        for group, keys in groups.items()
+        if (held := sized.get(group)) is not None and held.keys == tuple(keys)
+    ]
+    matched: dict[_ProbeGroup, bool] = {}
+    if read:
+        hits = await refusal_store.refused_sized(
+            ch, [(sized[group].probe, sized[group].sizes) for group in read]
+        )
+        matched = dict(zip(read, hits, strict=True))
+    for group, keys in groups.items():
+        if not (matched[group] if group in matched else await matches(*group, keys)):
             continue
         if len(keys) == 1:
             refused.add(keys[0])

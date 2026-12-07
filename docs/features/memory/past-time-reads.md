@@ -201,14 +201,16 @@ requests one at a time against one ClickHouse server on 8 cores:
 The first page of a whole namespace answers inside 1.5 s at p95 up to 150,000 keys and
 misses it at 250,000 keys. A page after a cursor reads the rows after its position: half
 the rows and about half the statement time from the middle of the namespace. A prefix
-that names 100 keys of 100 users answered in 0.54 s at the median and 0.79 s at p95 on
-the namespace of 150,000 keys.
+that names 100 keys of 100 users answered in 0.63 s at the median and 0.81 s at p95 on
+the namespace of 150,000 keys, and in 0.60 s and 0.81 s once each of those users had
+deleted a memory.
 
 The other statements of a request read the page's own keys: their versions without
 text, the text of the one version each entry serves, the bounds and heads, and the
-erasure ledger with the refusal check. The refusal check is one statement for a page of
-up to eight users; a page of more users first asks, in one statement, which of them
-hold a deletion, and checks only those. The figures come from `system.query_log`:
+erasure ledger with the refusal check. The refusal check reads the refusal scopes of
+every user of the page in the statement that reads the erasure ledger, and sends one
+more statement for the page when any of those users holds a deletion. The figures come
+from `system.query_log`:
 
 ```sql
 SELECT read_rows, read_bytes, query_duration_ms

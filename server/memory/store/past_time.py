@@ -25,6 +25,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import sequential_reads
+from server.core.ch_params import chunks
 from server.core.past_time import settle_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
@@ -140,16 +141,12 @@ _DIRECTORY_LEG_SQL = """
         """
 
 # The erasures that may reach the namespace, in the four columns of the refusal store's
-# size legs (`refusal_store.read_size_legs`): `probe` -1 marks a row of this leg.
+# sizes leg (`refusal_store.read_sizes_leg`): an empty `kind` marks a row of this leg.
 _LEDGER_LEG_SQL = f"""
-        SELECT toInt32(-1) AS probe, toInt64(-1) AS units, scope_type, scope_value
+        SELECT toInt64(-1) AS units, scope_type, scope_value, '' AS kind
         FROM loom.erasure_requests FINAL
         WHERE {UNFINISHED_REACHING}
         """
-
-# not a setting: the most refusal probes whose size legs ride one statement with the
-# erasure ledger; a read with more groups of users sends one statement for each this many
-PROBES_PER_STATEMENT = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -539,26 +536,33 @@ async def ledger_and_sizes(
 ) -> tuple[list[tuple[str, str]], list[list[int]]]:
     """The erasures unfinished since `since_s` that may reach `namespace`, as
     `(scope_type, scope_value)`, and the sizes the refusal scope of each of `probes`
-    holds (`refusal_store.refused_sized` takes them), in one statement: the ledger leg
-    is the erasure fence's own predicate, and each probe's legs keep their scope clause.
-    At most `PROBES_PER_STATEMENT` probes. Read with sequential consistency, as the
-    fence and the probe each are when read apart; a leg that fails fails the statement."""
-    if len(probes) > PROBES_PER_STATEMENT:
-        raise ValueError(f"at most {PROBES_PER_STATEMENT} refusal probes ride one statement")
+    holds (`refusal_store.refused_sized` takes them), in one statement for any number
+    of probes: the ledger leg is the erasure fence's own predicate, and one leg reads
+    the refusal scopes of the probes' users, each probe then taking the rows of its
+    own scope. User ids past one parameter's size ride a further statement. Read with
+    sequential consistency, as the fence and the probe each are when read apart; a
+    leg that fails fails the statement."""
     ch = ch or _default_client()
-    params = unfinished_reaching_params(org, namespace, None, since_s, margin_s)
-    sql = _LEDGER_LEG_SQL + refusal_store.read_size_legs(probes, params)
-    with sequential_reads():
-        rows = await ch.query_all(sql, params)
-    erasures: list[tuple[str, str]] = []
-    sizes: list[list[int]] = [[] for _ in probes]
-    for r in rows:
-        at = int(r["probe"])
-        if at < 0:
-            erasures.append((str(r["scope_type"]), str(r["scope_value"])))
-        else:
-            sizes[at].append(int(r["units"]))
-    return erasures, sizes
+    ledger = unfinished_reaching_params(org, namespace, None, since_s, margin_s)
+    erasures: set[tuple[str, str]] = set()
+    held: list[tuple[str, str, str, int]] = []
+    # With no probe the one statement is the ledger alone.
+    for uids in list(chunks(sorted({probe.key[2] for probe in probes}))) or [[]]:
+        sql, params = _LEDGER_LEG_SQL, ledger
+        if uids:
+            leg, binds = refusal_store.read_sizes_leg(probes, uids)
+            if (binds["org"], binds["ns"]) != (org, namespace):
+                raise ValueError("a read's refusal probes are of the namespace it reads")
+            sql, params = sql + leg, ledger | binds
+        with sequential_reads():
+            rows = await ch.query_all(sql, params)
+        for r in rows:
+            scope, kind = (str(r["scope_type"]), str(r["scope_value"])), str(r["kind"])
+            if kind:
+                held.append((*scope, kind, int(r["units"])))
+            else:
+                erasures.add(scope)
+    return sorted(erasures), refusal_store.sizes_of(probes, held)
 
 
 async def holders_at(

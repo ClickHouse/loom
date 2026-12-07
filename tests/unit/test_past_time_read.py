@@ -623,11 +623,17 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False
         "holders_at": (past_time.store, "holders_at", {}),
         "history_start": (past_time.store, "before_retained_history", False),
         "earliest": (past_time.history_store, "earliest_version_in_namespace", 0),
-        "refusals": (past_time.refusal_store, "refused_sized", False),
         "whole_probe": (past_time.refusal_store, "refused_values", False),
     }
     for name, (owner, attr, value) in stubs.items():
         monkeypatch.setattr(owner, attr, _fail if name == failing else _ok(value))
+
+    async def _no_match(_ch: Any, reads: Any) -> list[bool]:
+        return [False for _ in reads]  # one answer for each probe whose sizes were read
+
+    monkeypatch.setattr(
+        past_time.refusal_store, "refused_sized", _fail if failing == "refusals" else _no_match
+    )
 
     async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
         # One statement reads the erasure ledger and the sizes of each refusal probe:
@@ -800,8 +806,8 @@ async def test_a_served_value_passes_the_probe_and_a_refused_one_is_withheld(
     read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
     assert read.answers["k"].serves_value is True
 
-    async def _refused(*_a: Any, **_k: Any) -> bool:
-        return True
+    async def _refused(_ch: Any, reads: Any) -> list[bool]:
+        return [True for _ in reads]
 
     monkeypatch.setattr(past_time.refusal_store, "refused_sized", _refused)
     read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
@@ -809,15 +815,19 @@ async def test_a_served_value_passes_the_probe_and_a_refused_one_is_withheld(
     assert answer.refused is True and answer.serves_value is False and answer.found is True
 
 
-@pytest.mark.parametrize("scope_holds", [[], [3], [0], [-2]])
+@pytest.mark.parametrize(
+    "scope_holds",
+    [[], [("literal", 3)], [("anchor", 9)], [("value", 0)], [("literal", 11)]],
+)
 async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_that_holds_one(
-    monkeypatch: pytest.MonkeyPatch, scope_holds: list[int]
+    monkeypatch: pytest.MonkeyPatch, scope_holds: list[tuple[str, int]]
 ) -> None:
     """A read that serves a key under the identity asked sends three statements: the
     versions; the bounds, the heads and the namespace's directory row; and the erasure
     ledger with the sizes of the refusal probe. The probe's digest match is a fourth,
-    sent when the scope holds a literal length, an anchor (0) or the hash of a whole
-    value (-2): a match skipped for any of the three would serve a deleted text."""
+    sent when the scope holds a literal or an anchor no longer than the text, or the
+    hash of a whole value: a match skipped for any of the three would serve a deleted
+    text. A literal longer than the text cannot lie in it, and sends none."""
     from server.memory.app.search import pg_validation
     from server.memory.store import past_time as store
     from tests.unit.ch_fake import RecordingCH
@@ -833,9 +843,12 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
         {**dict.fromkeys(key_cols, ""), "head": 2, "newest": 0, **blank,
          "newest_state": ("", "")},
     ]  # fmt: skip
+    # The key lies under no user: the rows of its scope name the user `-`.
     held = [
-        {"probe": 0, "units": units, "scope_type": "", "scope_value": ""} for units in scope_holds
+        {"units": units, "scope_type": "identity", "scope_value": "-", "kind": kind}
+        for kind, units in scope_holds
     ]
+    text = "one two three four five six seven eight nine ten"
 
     def _answer(sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
         if "FROM loom.memory_versions FINAL" in sql:
@@ -849,7 +862,7 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
         return False
 
     ch = RecordingCH().on("", _answer).install(monkeypatch, "server.memory.app.past_time")
-    monkeypatch.setattr(store, "_hydrate", lambda _r: _row(version))
+    monkeypatch.setattr(store, "_hydrate", lambda _r: _row(version, value=text))
     monkeypatch.setattr(pg_validation, "admit", _admitted)
     read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
     assert read.answers["k"].serves_value is True
@@ -858,16 +871,19 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
     assert "FROM loom.memory_versions FINAL" in versions
     for table in ("loom.memory_versions", "loom.memory FINAL", "loom.namespaces FINAL"):
         assert f"FROM {table}" in bounds
-    # The ledger leg is the erasure fence's own predicate, and the probe's legs keep
-    # the probe's scope clause and its bound on the length.
+    # The ledger leg is the erasure fence's own predicate, and one leg reads the refusal
+    # scopes of the read's users, bounded by the longest text served.
     assert "FROM loom.erasure_requests FINAL WHERE org = {org:String} AND (status !=" in ledger
     assert "scope_type NOT IN ('namespace', 'user_id')" in ledger
     assert "FROM loom.memory_refusals WHERE org={org:String} AND ((scope_kind IN" in ledger
-    assert "user_id={uid_0:String}" in ledger and "units <= {max_0:UInt32}" in ledger
+    assert "user_id IN {uids:Array(String)}" in ledger and "units <= {max:UInt32}" in ledger
     assert "{uid:String}" not in ledger.split("FROM loom.memory_refusals", 1)[1]
-    # One leg says whether the scope holds the hash of a whole value, which has no size.
-    assert "toInt64(-2) AS units" in ledger and "kind='value' LIMIT 1" in ledger
-    if not scope_holds:
+    assert ledger.count("UNION ALL") == 1
+    # The hash of a whole value has no size: the leg reads it whatever the text's length.
+    assert "(kind = 'value' OR (kind IN ('literal', 'anchor') AND" in ledger
+    ledger_params = ch.calls[2].params
+    assert (ledger_params["uids"], ledger_params["max"]) == (["-"], 10)
+    if scope_holds in ([], [("literal", 11)]):
         assert match == []
         return
     assert match and all("FROM loom.memory_refusals" in m for m in match)
@@ -930,17 +946,27 @@ async def test_a_group_that_lost_a_key_to_the_fence_is_probed_whole(
 
 async def test_the_folded_statement_splits_the_ledger_from_each_probes_sizes() -> None:
     """One statement answers the erasure ledger and the sizes of each refusal probe: a
-    row of leg -1 is an erasure, and a row of leg N is a size the N-th probe's scope
-    holds (0 for an anchor). A size that reached no probe would leave the digest match
+    row with no kind is an erasure, and any other names what one refusal scope holds,
+    which each probe whose scope it is takes as a size (0 for an anchor, -2 for the
+    hash of a whole value). A size that reached no probe would leave the digest match
     no passage length to look for, and a text that contains a deleted passage would be
-    served."""
+    served; a point deletion's size that reached an erasure-only probe would withhold
+    the history that deletion kept."""
     from server.memory.store import past_time as store
     from server.memory.store.refusals import read_probe
 
     rows = [
-        {"probe": -1, "units": -1, "scope_type": "user_id", "scope_value": "bob"},
-        {"probe": 0, "units": 3, "scope_type": "", "scope_value": ""},
-        {"probe": 1, "units": 0, "scope_type": "", "scope_value": ""},
+        {"units": -1, "scope_type": "user_id", "scope_value": "bob", "kind": ""},
+        {"units": 2, "scope_type": "identity", "scope_value": "alice", "kind": "literal"},
+        # Longer than any text of alice's probe: it cannot lie in one.
+        {"units": 3, "scope_type": "identity", "scope_value": "alice", "kind": "literal"},
+        # A point deletion under no user: outside the erasure-only probe of that scope.
+        {"units": 2, "scope_type": "identity", "scope_value": "-", "kind": "literal"},
+        {"units": 0, "scope_type": "erased_identity", "scope_value": "-", "kind": "value"},
+        # The namespace's own scope reaches every user.
+        {"units": 2, "scope_type": "namespace", "scope_value": "", "kind": "anchor"},
+        # A deletion of another user everywhere reaches neither probe.
+        {"units": 1, "scope_type": "user_id", "scope_value": "carol", "kind": "literal"},
     ]
     sent: list[tuple[str, dict[str, Any]]] = []
 
@@ -954,31 +980,32 @@ async def test_the_folded_statement_splits_the_ledger_from_each_probes_sizes() -
         read_probe(("o", "ns", "-"), ["another text"], erasure_only=True),
     ]
     read = await store.ledger_and_sizes("o", "ns", 100, 5, probes, ch=_CH())  # type: ignore[arg-type]
-    assert read == ([("user_id", "bob")], [[3], [0]])
+    assert read == ([("user_id", "bob")], [[0, 2], [-2, 0]])
     assert len(sent) == 1
     sql, params = sent[0]
-    # Each probe's legs carry its position and bind its own user.
-    assert "toInt32(0) AS probe" in sql and "toInt32(1) AS probe" in sql
-    assert (params["uid_0"], params["uid_1"]) == ("alice", "-")
+    # One leg reads the scopes of both probes' users, bounded by the longest text.
+    assert sql.count("UNION ALL") == 1 and "user_id IN {uids:Array(String)}" in sql
+    assert (params["uids"], params["max"]) == (["-", "alice"], 2)
 
 
 @pytest.mark.parametrize(
     ("holders", "statements"),
     [
-        ([], 2),  # who holds a deletion, and the ledger
-        (["u17"], 3),  # and the sizes of that user's scope with the ledger, then its match
-        ([""], 5),  # the namespace's own scope reaches every user: 20 probes, 8 a statement
+        ([], 1),  # the ledger with the sizes of every user's scope
+        (["u17"], 2),  # and the digest match, sent once for the page
+        ([""], 2),  # the namespace's own scope reaches every user: still one match
     ],
 )
-async def test_a_page_under_twenty_users_asks_once_which_of_them_hold_a_deletion(
+async def test_a_page_under_twenty_users_reads_their_refusal_scopes_in_one_statement(
     monkeypatch: pytest.MonkeyPatch, holders: list[str], statements: int
 ) -> None:
-    """A page whose keys lie under twenty users asks in one statement which users'
-    refusal scopes hold anything, reads the sizes of those scopes eight users a
-    statement with the erasure ledger, and sends a digest match only for a scope that
-    holds a deletion. One statement a user would be twenty for this page; a user left
-    out of the sizes while their scope holds a deletion would be served their deleted
-    text."""
+    """A page whose keys lie under twenty users reads the sizes of every user's refusal
+    scope in the statement that reads the erasure ledger, and sends one digest match
+    for the page when a scope holds a deletion. A statement for each user would be
+    twenty and more for this page; a user left out of the sizes while their scope
+    holds a deletion would be served their deleted text, and a deletion the
+    namespace's scope holds withholds the one text it names, not every user's."""
+    from server.memory.domain import refusals
     from server.memory.store import past_time as store
     from server.memory.store.past_time import ScopeQuery
     from tests.unit.ch_fake import RecordingCH
@@ -999,17 +1026,23 @@ async def test_a_page_under_twenty_users_asks_once_which_of_them_hold_a_deletion
 
         return _answer
 
+    # The hash of the whole text one user deleted, held by that user's scope or by the
+    # namespace's own.
+    _, _, digest = next(iter(refusals.inspect(f"text of {deleted[3]}")[0]))
+
     def _refusals(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if "AS holder" in sql:
+        scopes = [("namespace" if holder == "" else "identity", holder) for holder in holders]
+        if "FROM loom.erasure_requests" in sql:
             assert params["uids"] == [key[1] for key in ids]
-            return [{"holder": holder} for holder in holders]
-        if "FROM loom.erasure_requests" not in sql:
-            return [{"1": 1}]  # the digest match of the one scope asked: it matches
-        probes = [params[f"uid_{at}"] for at in range(8) if f"uid_{at}" in params]
+            return [
+                {"units": 0, "scope_type": kind, "scope_value": holder, "kind": "value"}
+                for kind, holder in scopes
+            ]
+        # The digest match of the page: the scope holds the deleted text's hash.
+        assert ("value", 0, digest) in params["candidates"]
         return [
-            {"probe": at, "units": -2, "scope_type": "", "scope_value": ""}
-            for at, user in enumerate(probes)
-            if user == deleted[1]
+            {"held_kind": kind, "holder": holder, "held": "value", "size": 0, "hash": digest}
+            for kind, holder in scopes
         ]
 
     keys = [store.ReducedKey(key, version, False) for key in ids]
@@ -1037,10 +1070,8 @@ async def test_a_page_under_twenty_users_asks_once_which_of_them_hold_a_deletion
     )
     sent = [" ".join(s.sql.split()) for s in ch.calls]
     assert len(sent) == statements, sent
-    assert "AS holder" in sent[0] and "FROM loom.memory_refusals" in sent[0]
-    ledger = [s for s in sent if "FROM loom.erasure_requests" in s]
-    sizes = [s.count("kind='value' LIMIT 1") for s in ledger]
-    assert sizes == {0: [0], 1: [1], 20: [8, 8, 4]}[sum(sizes)]
+    assert "FROM loom.erasure_requests" in sent[0] and "FROM loom.memory_refusals" in sent[0]
+    assert all("FROM loom.erasure_requests" not in s for s in sent[1:])
     refused = [k for k, answer in page.answers.items() if answer.refused]
     assert refused == ([deleted] if holders else [])
     assert [k for k, a in page.answers.items() if a.serves_value] == [
@@ -1511,8 +1542,8 @@ async def test_an_entry_that_serves_no_value_carries_no_confidence(
     out = await past_time_list.list_at(_list_input(known_as_of=known), INSTANTS, None)
     assert [(e.verdict, e.confidence) for e in out.entries] == [("value", 1.0)]
 
-    async def _refused(*_a: Any, **_k: Any) -> bool:
-        return True
+    async def _refused(_ch: Any, reads: Any) -> list[bool]:
+        return [True for _ in reads]
 
     monkeypatch.setattr(past_time.refusal_store, "refused_sized", _refused)
     out = await past_time_list.list_at(_list_input(known_as_of=known), INSTANTS, None)

@@ -163,13 +163,34 @@ async def _page_times(client: httpx.AsyncClient, body: dict[str, Any]) -> tuple[
     return times, out
 
 
+async def _each_deletes_one(
+    client: httpx.AsyncClient, ch: Any, me: dict[str, str], users: Sequence[str]
+) -> None:
+    """Each of `users` writes one memory and deletes it, which leaves a refusal of that
+    text in the user's scope. The keys sort after every seeded key, and are written
+    after the record time the pages read."""
+    body = {"org": me["org"], "namespace": me["namespace"], "agent": "agent-9"}
+    for user in users:
+        mine = {**body, "user_id": user, "memory_key": f"left/{user}"}
+        r = await client.post("/v1/memory.set", json={**mine, "value": f"a note {user} took back"})
+        assert r.status_code == 200, r.text
+        r = await client.post("/v1/memory.delete", json=mine)
+        assert r.status_code == 200 and r.json()["tombstoned"] is True, r.text
+    holders = ch.query(
+        "SELECT uniqExact(user_id) FROM loom.memory_refusals WHERE org = {org:String}"
+        " AND scope_value = {ns:String} AND kind = 'value' AND user_id IN {users:Array(String)}",
+        parameters={"org": me["org"], "ns": me["namespace"], "users": list(users)},
+    ).result_rows
+    assert int(holders[0][0]) == len(users), holders
+
+
 async def test_final_cost_measured(client, me, ch_client) -> None:
     """The statement that names a page's keys is measured against the three forms it
     could take instead: with `FINAL`, with the aggregation in key order, and with the
     cursor as a tuple comparison. Fails when the form the code sends returns other rows
     than its alternative or is slower than it by more than 25%, when the cursor form
     sent selects more granules than the tuple form, or when a page of 100 takes more
-    than 1.5 s at p95."""
+    than 1.5 s at p95, also when each of its hundred users holds a deletion."""
     base = _now() - timedelta(days=VERSIONS + 2)
     _seed(ch_client, me, base)
     known = base + timedelta(days=VERSIONS // 2, hours=12)  # five versions a key count
@@ -224,7 +245,18 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
     # A hundred keys under a hundred users: the refusal scopes of a page of many users.
     users, spread = await _page_times(client, {**wide, "prefix": "key/00000"})
     assert len({e["user_id"] for e in spread["entries"]}) == 100
-    pages = {"first page": first, "100 keys of 100 users": users}
+    # The same page once every one of its users deleted a memory: no refusal scope of
+    # the page is empty, so the text of every entry is matched against a deletion.
+    await _each_deletes_one(
+        client, ch_client, me, sorted({e["user_id"] for e in spread["entries"]})
+    )
+    deleters, held = await _page_times(client, {**wide, "prefix": "key/00000"})
+    assert held["entries"] == spread["entries"]
+    pages = {
+        "first page": first,
+        "100 keys of 100 users": users,
+        "each user holds a deletion": deleters,
+    }
     for name, times in pages.items():
         print(
             f"{name:<28} median {statistics.median(times):.3f} s  p95 {_p95(times):.3f} s  "
