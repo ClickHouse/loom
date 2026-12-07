@@ -34,7 +34,7 @@ import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../lib/useShowMore";
 import { grantSpellings, isAgentSubject, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
 import { PlaceLink } from "../components/ui/PlaceLink";
 import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
-import { InviteSent, OpenInvitations } from "../components/Invitations";
+import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
 
 /** What Remove's confirm says: who still gets in once the grant here goes. Sign-in off serves
@@ -760,16 +760,8 @@ export function MembersDialog({
           <SubjectHelp id={ADD_HELP_ID} collection={isCollection} />
         </div>
       )}
-      {/* Outside the add field, which a grant closes: an earlier link stays to copy. */}
-      {canManage && sent.some((x) => x.key === rowsKey) && (
-        <div className="mt-4 space-y-2">
-          {sent
-            .filter((x) => x.key === rowsKey)
-            .map((x) => (
-              <InviteSent key={x.result.invite_id} email={x.email} result={x.result} />
-            ))}
-        </div>
-      )}
+      {/* Outside the add field, which a grant or Cancel closes: an earlier link stays to copy. */}
+      {canManage && <InviteLinks links={sent.filter((x) => x.key === rowsKey)} className="mt-4 space-y-2" />}
 
       {manageReason && (
         <ModalFooter>
@@ -791,7 +783,6 @@ export function MembersDialog({
                   setAdding(false);
                   setNewSubject("");
                   setErr(null);
-                  setSent([]);
                 }}
               >
                 Cancel

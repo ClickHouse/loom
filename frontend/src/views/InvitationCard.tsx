@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { setSavedNamespace } from "../api";
 import { acceptInvite } from "../api/invites";
@@ -11,8 +11,9 @@ import { isCollectionName, isReferenceKind, NAMESPACE_NAME } from "../lib/namesp
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
-// Letters, digits, `.`, `_` and `-`, up to 128: an org as people name one, never a sentence.
-const ORG_WORD = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+// Letters, digits, `_` and `-`, up to 128: an org as people name one, never a sentence or,
+// with no dot, a host to sign in at.
+const ORG_WORD = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 function stashed(): InviteLink | null {
   // An address opened signed in, or after a password sign-in, still carries it.
@@ -33,9 +34,12 @@ export function InvitationCard() {
   // Links with an accept in flight, read before a render: a second press of Accept sends
   // nothing, since the server answers it before the first's grant is in place.
   const inFlight = useRef(new Set<string>());
-  // The link on screen now, read after an accept's answer: one pasted meanwhile keeps the page.
+  // The link on screen now, read after an accept's answer: one pasted meanwhile, or the card
+  // put away with Not now, keeps the page.
   const shown = useRef(link);
-  shown.current = link;
+  useLayoutEffect(() => {
+    shown.current = link;
+  }, [link]);
   const identity = useStore((s) => s.identity);
   const setIdentity = useStore((s) => s.setIdentity);
   const navigate = useStore((s) => s.navigate);

@@ -41,6 +41,7 @@ const granted = { ...invited, outcome: "granted" as const, invite_id: "", link_p
 
 beforeEach(() => {
   vi.mocked(api.createGrant).mockClear();
+  vi.mocked(toast).mockClear();
   vi.mocked(invites.invite).mockReset();
   vi.mocked(invites.listInvites).mockReset().mockResolvedValue({ rows: [], truncated: false });
   useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "dev", roles: ["ADMIN"] } });
@@ -120,8 +121,13 @@ describe("MembersDialog invites a person", () => {
     await screen.findByText(/verified sam@example\.com/);
     await user.type(field, "robin{Enter}");
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Added robin as writer", "ok"));
-    expect(screen.getByText(/Emailed an invitation to pat@example\.com/)).toBeInTheDocument();
-    expect(screen.getByText(/verified sam@example\.com/)).toBeInTheDocument();
+    // One status region that stayed mounted, so each link added to it is announced.
+    const region = screen
+      .getByText(/Emailed an invitation to pat@example\.com/)
+      .closest('[role="status"]') as HTMLElement;
+    expect(within(region).getByText(/verified sam@example\.com/)).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Copy link for pat@example.com" })).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Copy link for sam@example.com" })).toBeInTheDocument();
   });
 
   it("grants an account's handle at once, under the subject the server names", async () => {
@@ -153,7 +159,7 @@ describe("MembersDialog invites a person", () => {
     expect(invites.invite).toHaveBeenCalledTimes(1);
   });
 
-  it("shows a link only on the namespace it was made for, and not after Cancel", async () => {
+  it("shows a link only on the namespace it was made for, and still after Cancel", async () => {
     vi.mocked(invites.invite).mockResolvedValue(invited);
     const user = userEvent.setup();
     const dialog = (namespace: string) => (
@@ -169,8 +175,7 @@ describe("MembersDialog invites a person", () => {
     rerender(dialog("team"));
     expect(screen.getByText(link)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await user.click((await screen.findAllByRole("button", { name: /Add member/ }))[0]);
-    expect(screen.queryByText(link)).toBeNull();
+    expect(screen.getByText(link)).toBeInTheDocument();
   });
 
   it("lists no other namespace's open invitations while its own are read", async () => {

@@ -166,19 +166,20 @@ email, or a service account `sa:<name>`. A collection's **Share** also takes a g
 namespace and holds no live grant is refused. An email is granted at once only when it
 is verified for an account; any other email gets an
 [invitation](namespaces-and-sharing.md#membership-and-grants). The add shows its link to
-copy, and keeps each link it made shown through later adds until the dialog closes or the
-invitation is cancelled: Loom keeps only its hash. When the server sends mail, it emails only an address an account of the org signs
-in with: the link to a password account's, and a notice to a person granted by a
-verified email. The members dialog and a repository's Access tab list each open
-invitation under **Invited**, with who made it and **Cancel**, until it is accepted,
-cancelled or expired. One whose maker's admin, account or tokens no longer stand behind
-it admits nobody now and is marked stopped while that lasts; it stays listed until it is
-cancelled or expires. Where sign-in is single sign-on only, the email is granted instead
-and reaches that person at their first sign-in. With auth off, any other handle, or an
-email no account has verified, is granted as typed instead. Whoever opens the link
-signed in accepts it on Namespaces in your org, which then switches to the namespace; a
-collection opens in the Library, a repository in Repositories and a tracker namespace on
-its bug board, none of them saved as the namespace a visit starts in. With sign-in on,
+copy, and each link stays shown through later adds while the members dialog or the
+Access tab stays open, until its invitation is cancelled: Loom keeps only its hash. When
+the server sends mail, it emails only an address an account of the org signs in with:
+the link to a password account's, and a notice to a person granted by a verified email.
+The members dialog and a repository's Access tab list each open invitation under
+**Invited**, with who made it and **Cancel**, until it is accepted, cancelled or
+expired. One whose maker's admin, account or tokens no longer stand behind it admits
+nobody now and is marked stopped while that lasts; it stays listed until it is cancelled
+or expires. Where sign-in is single sign-on only, the email is granted instead and
+reaches that person at their first sign-in. With auth off, any other handle, or an email
+no account has verified, is granted as typed instead. Whoever opens the link signed in
+accepts it on Namespaces in your org, which then switches to the namespace; a collection
+opens in the Library, a repository in Repositories and a tracker namespace on its bug
+board, none of them saved as the namespace a visit starts in. With sign-in on,
 **Settings** › **Tokens** links to Namespaces in your org for giving a person access: a
 token is for a tool, agent or script.
 

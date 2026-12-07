@@ -35,7 +35,7 @@ import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { SubjectHelp } from "../components/SubjectHelp";
 import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
-import { InviteSent, OpenInvitations } from "../components/Invitations";
+import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { IconButton } from "../components/IconButton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -3613,13 +3613,9 @@ export function AccessTab({
                   Adding someone by name works under every rule. Agents read with a token that names this repository.
                 </p>
               </div>
-              {sent.map((x) => (
-                <div key={x.result.invite_id} className="basis-full">
-                  <InviteSent email={x.email} result={x.result} />
-                </div>
-              ))}
             </form>
           )}
+          {canManage && <InviteLinks links={sent} className="mt-3 space-y-2" />}
           {canManage && (
             <OpenInvitations
               scope={id}

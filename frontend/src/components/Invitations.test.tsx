@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cancelInvite, isPersonSpelling, listInvites } from "../api/invites";
 import { ApiError } from "../lib/errors";
-import { InviteSent, OpenInvitations } from "./Invitations";
+import { InviteLinks, OpenInvitations } from "./Invitations";
 import { toast } from "./Toast";
 
 vi.mock("../api/invites", async (importOriginal) => {
@@ -24,9 +24,9 @@ const sent = {
   emailed: false,
 };
 
-describe("InviteSent", () => {
+describe("InviteLinks", () => {
   it("hands over the link on this page's address when the server knows none", () => {
-    render(<InviteSent email="pat@example.com" result={sent} />);
+    render(<InviteLinks links={[{ email: "pat@example.com", result: sent }]} />);
     expect(screen.getByRole("status")).toHaveTextContent("No account in this org has verified pat@example.com.");
     expect(
       screen.getByText(`${window.location.origin}/spaces#invite=s3cret&org=dev&namespace=team`),
@@ -35,9 +35,10 @@ describe("InviteSent", () => {
 
   it("says it was emailed, and still shows the server's link", () => {
     render(
-      <InviteSent
-        email="pat@example.com"
-        result={{ ...sent, emailed: true, url: "https://loom.example.com/spaces#x" }}
+      <InviteLinks
+        links={[
+          { email: "pat@example.com", result: { ...sent, emailed: true, url: "https://loom.example.com/spaces#x" } },
+        ]}
       />,
     );
     expect(screen.getByRole("status")).toHaveTextContent("Emailed an invitation to pat@example.com.");
@@ -45,7 +46,7 @@ describe("InviteSent", () => {
   });
 
   it("keeps Copy link in the link's row, not placed over the dialog", () => {
-    render(<InviteSent email="pat@example.com" result={sent} />);
+    render(<InviteLinks links={[{ email: "pat@example.com", result: sent }]} />);
     expect(screen.getByRole("button", { name: /Copy link/ })).not.toHaveClass("absolute");
   });
 });

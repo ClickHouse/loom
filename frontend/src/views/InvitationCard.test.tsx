@@ -84,11 +84,13 @@ describe("InvitationCard", () => {
     ["org", "Call the help desk", "alerts", "in another org. Sign in to that org to accept it."],
     ["namespace", "dev", "evil.example/help-desk", "You're invited to a namespace."],
     ["org", "evil.example/help-desk", "alerts", "in another org. Sign in to that org to accept it."],
-  ])("opens a link whose %s is not in a name's shape without printing it", (_, org, namespace, said) => {
+    ["org", "login-acme.example", "alerts", "in another org. Sign in to that org to accept it."],
+  ])("opens a link whose %s is not in a name's shape without printing it", (field, org, namespace, said) => {
     sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org, namespace }));
     render(<InvitationCard />);
-    expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent(said);
-    expect(screen.queryByText(/help.desk/)).toBeNull();
+    const card = screen.getByRole("region", { name: "Invitation" });
+    expect(card).toHaveTextContent(said);
+    expect(card).not.toHaveTextContent(field === "org" ? org : namespace);
   });
 
   it("accepts as the signed-in person and switches to the namespace", async () => {
@@ -387,13 +389,28 @@ describe("InvitationCard", () => {
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
   });
 
+  it("stays on the page when the card is put away while its accept is in flight", async () => {
+    let settle: () => void = () => {};
+    vi.mocked(acceptInvite).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settle = () => resolve({ namespace: "alerts", role: "writer", kind: "memory" });
+      }),
+    );
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    await act(async () => settle());
+    expect(useStore.getState().identity?.namespace).toBe("home");
+    expect(getSavedNamespace()).toBeNull();
+    expect(keptInviteLink()).toBeNull();
+  });
+
   it("names another org in a name's shape however it is spelled", () => {
     useStore.setState({ identity: { org: "acme", namespace: "home", agent: "loom-ui" } });
-    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org: "Acme_Labs.io", namespace: "alerts" }));
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org: "Acme_Labs", namespace: "alerts" }));
     render(<InvitationCard />);
-    expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent(
-      "Sign in to Acme_Labs.io to accept it.",
-    );
+    expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("Sign in to Acme_Labs to accept it.");
   });
 
   it("shows nothing without an invitation", () => {

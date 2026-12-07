@@ -16,11 +16,29 @@ import { toast, toastError } from "./Toast";
 
 type Scope = { org: string; namespace: string };
 
+/** The links adds made, newest first, in one status region that stays mounted, so a link
+ *  added to it is announced. */
+export function InviteLinks({
+  links,
+  className,
+}: {
+  links: { email: string; result: InviteResult }[];
+  className?: string;
+}) {
+  return (
+    <div role="status" className={links.length ? className : undefined}>
+      {links.map((x) => (
+        <InviteSent key={x.result.invite_id} email={x.email} result={x.result} />
+      ))}
+    </div>
+  );
+}
+
 /** What an invitation by email did: the link, and whether the server emailed it. */
 export function InviteSent({ email, result }: { email: string; result: InviteResult }) {
   const link = inviteLink(result);
   return (
-    <div role="status" className="space-y-2 rounded-lg border border-border p-3 text-sm">
+    <div className="space-y-2 rounded-lg border border-border p-3 text-sm">
       <p>
         {result.emailed
           ? `Emailed an invitation to ${email}. You can also send them this link:`
@@ -28,7 +46,7 @@ export function InviteSent({ email, result }: { email: string; result: InviteRes
       </p>
       <div className="flex items-center gap-2">
         <code className="code-inline min-w-0 flex-1 truncate text-xs">{link}</code>
-        <CopyButton text={link} label="Copy link" className="shrink-0" />
+        <CopyButton text={link} label="Copy link" ariaLabel={`Copy link for ${email}`} className="shrink-0" />
       </div>
       <p className="text-xs text-text-muted">
         It works once, until {absoluteTime(result.expires_at)}: whoever opens it signed in gets the role, under the

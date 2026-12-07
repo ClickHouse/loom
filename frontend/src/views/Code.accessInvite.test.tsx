@@ -35,6 +35,7 @@ vi.mock("../components/Toast", async (importOriginal) => ({
 
 beforeEach(() => {
   vi.mocked(invites.invite).mockReset();
+  vi.mocked(toast).mockClear();
   useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["ADMIN"] } });
 });
 afterEach(() => cleanup());
@@ -112,7 +113,7 @@ it("makes one invitation for a submit while one is in flight", async () => {
   await user.type(field, "pat@example.com{Enter}");
   await user.type(field, "{Enter}");
   answer(invited);
-  await screen.findByRole("status");
+  await screen.findByText(/verified pat@example\.com/);
   expect(invites.invite).toHaveBeenCalledTimes(1);
 });
 
