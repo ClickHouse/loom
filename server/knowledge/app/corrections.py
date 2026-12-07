@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.auth import machines
@@ -112,6 +113,13 @@ def _served(row: dict[str, Any], inputs: list[dict[str, Any]]) -> Correction:
     )
 
 
+def _now_ms() -> datetime:
+    """Now, to the millisecond, as the column holds it: a write answers what a get reads
+    back."""
+    now = naive_utc_now()
+    return now.replace(microsecond=now.microsecond // 1000 * 1000)
+
+
 def _first_version(
     input: KnowledgeCorrectionsOpenInput,
     caller: Caller,
@@ -124,9 +132,7 @@ def _first_version(
     of a memory row among the inputs and the row's own user, each as stored. A user
     erasure matches every one of them under any of the user's spellings, so the stored
     spelling of a user id needs no folding."""
-    # To the millisecond, as the column holds it: the open answers what a get reads back.
-    now = naive_utc_now()
-    now = now.replace(microsecond=now.microsecond // 1000 * 1000)
+    now = _now_ms()
     kinds = [rules.split_ref(ref) for ref in input.inputs]
     people = {caller.person or "", *(r.person for r in reads), input.user_id}
     return {
@@ -255,7 +261,12 @@ async def read_correction(
 
 def _reads(row: dict[str, Any], caller: Caller) -> bool:
     """Whether `caller` reads the correction: its opener, or an admin of the namespace."""
-    return caller.admin or (bool(caller.opener) and row["opened_by"] == caller.opener)
+    return caller.admin or _opened(row, caller)
+
+
+def _opened(row: dict[str, Any], caller: Caller) -> bool:
+    """Whether `caller` opened the correction. A caller no token names opened none."""
+    return bool(caller.opener) and row["opened_by"] == caller.opener
 
 
 async def _served_to(row: dict[str, Any], caller: Caller) -> Correction:
@@ -263,7 +274,7 @@ async def _served_to(row: dict[str, Any], caller: Caller) -> Correction:
     the opener, and for an admin each one read again, with its kind alone where that
     read finds nothing."""
     inputs: list[dict[str, Any]] = json.loads(row["inputs"])
-    if not (caller.opener and row["opened_by"] == caller.opener):
+    if not _opened(row, caller):
         reads = await report_refs.read_each(
             row, [i["ref"] for i in inputs], admin=caller.admin, person=caller.person
         )
@@ -337,15 +348,14 @@ def _absent() -> NotFoundError:
 def _cancelled(row: dict[str, Any], reason: str, caller: Caller) -> dict[str, Any]:
     """The next version of `row`, cancelled by `caller` for `reason`: every other column
     is the one read. `decided_by` is the canceller's person, whom a user erasure matches,
-    '-' when the token stands for none."""
-    now = naive_utc_now()
+    '-' when the call carries no token."""
     changed = {
         **row,
         "version": int(row["version"]) + 1,
         "state": "cancelled",
         "reason": reason,
         "decided_by": caller.person or "-",
-        "updated_at": now.replace(microsecond=now.microsecond // 1000 * 1000),
+        "updated_at": _now_ms(),
     }
     return record_writes.stamped(changed, caller.opener)
 

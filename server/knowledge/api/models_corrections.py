@@ -103,8 +103,8 @@ class Correction(BaseModel):
     reason: str = ""
     decided_by: str = Field(
         default="",
-        description="The person who cancelled the correction; '-' when the cancelling token"
-        " stood for none, empty while nobody has.",
+        description="The person who cancelled the correction, or the cancelling token's own"
+        " subject when no person stands behind it; '-' with no token, empty while nobody has.",
     )
     cost_usd: float = 0
     limits: CorrectionLimits

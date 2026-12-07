@@ -133,7 +133,8 @@ a card or identity number or a stated PIN is refused with 422 `VALIDATION_FAILED
 | `closed`          | is refused with 409 `PRECONDITION_FAILED`, `reason: "state"` and `state`  |
 
 `decided_by` is the person behind the cancelling token, folded onto one spelling, also
-when the opener cancels; it is `-` when the token stands for no person. The answer is the
+when the opener cancels. A token no person stands behind (an agent's own account) stores
+its own subject, and a call with no token stores `-`. The answer is the
 correction as `knowledge.corrections.get` serves it to the caller. The call is audited.
 
 A cancelled correction is not resumed: the next open of the same inputs by the same

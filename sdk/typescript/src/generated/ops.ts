@@ -4009,7 +4009,7 @@ export interface Correction {
   state: "open" | "closed" | "cancelled";
   result?: string;
   reason?: string;
-  /** The person who cancelled the correction; '-' when the cancelling token stood for none, empty while nobody has. */
+  /** The person who cancelled the correction, or the cancelling token's own subject when no person stands behind it; '-' with no token, empty while nobody has. */
   decided_by?: string;
   cost_usd?: number;
   limits: CorrectionLimits;
