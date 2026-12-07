@@ -1113,8 +1113,8 @@ def test_op_fields_settings_and_descriptions_cite_the_decision() -> None:
 @pytest.mark.asyncio
 async def test_the_day_statements_run_on_a_server_without_variant_supertypes(monkeypatch) -> None:
     """A server that does not make a Variant of UInt64 and Int64 (an older one, or
-    `use_variant_as_common_type = 0`) still runs both day statements, and the trailing
-    failure run counts as it should."""
+    `use_variant_as_common_type = 0`) still runs the day statements and a test's history,
+    and the trailing failure run counts as it should."""
     setup = [
         "SET use_variant_as_common_type = 0",
         "CREATE DATABASE qa_intelligence",
@@ -1139,3 +1139,5 @@ async def test_the_day_statements_run_on_a_server_without_variant_supertypes(mon
     (row,) = await s.test_day_sequences(ORG, NS, since=d0, until=d1)
     # PR 7: two failures, a trailing run of two, its latest run failed
     assert [list(p) for p in row["per_pr_raw"]] == [[7, 2, 2, 1]]
+    history = await s.test_history(ORG, NS, "t", since=d0, until=d1)
+    assert history is not None and [list(p) for p in history["per_pr_raw"]] == [[7, 2, 2, 1]]
