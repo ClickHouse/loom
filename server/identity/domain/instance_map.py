@@ -1,5 +1,7 @@
 """The map file of a consolidation import (`loom instance import --map`, `instance.import`):
-parsed and checked with no target state, and the orgs it names. Pure."""
+parsed and checked with no target state, and the orgs it names; and the version the
+transfer ledger gives a deleted transfer, which the ledger store and the erasure step
+write. Pure."""
 
 from __future__ import annotations
 
