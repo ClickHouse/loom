@@ -140,7 +140,8 @@ Documents are counted through
 statement counts a namespace's documents per tag, per source link or per month. It grants
 no column of a document's text: `metadata`, `content_preview` and the chunks stay with
 `knowledge.search` and `knowledge.get`. A document with no source date has `dated_at`
-equal to its write time and an empty `source_link`. The op is experimental, and its rows
+equal to its write time, and one with no link has an empty `source_link`. The op is
+experimental, and its rows
 are ClickHouse's copy, as the views' are: under the Postgres memory authority a
 document's commit is in Postgres first, and a count can miss a commit ClickHouse does
 not hold yet ([knowledge documents](../architecture/storage-authority.md#knowledge-documents)).

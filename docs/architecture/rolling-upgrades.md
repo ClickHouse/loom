@@ -1838,9 +1838,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      side; the mixed-version gate does not check this rule.
 
 108. **A document's tags, source link and date in the analyst's grants** (no
-     migration): N's allowlist for `insights.query` adds `tags`, `source_link` and
-     `dated_at` of `loom.documents`, the columns of rule 106, and the analyst entity
-     version is 8. A build writes the entities only when its version is at least the
+     migration): N's allowlist for `insights.query` adds `tags` of `loom.documents`
+     and its `source_link` and `dated_at`, the two columns of rule 106, and the
+     analyst entity version is 8. A build writes the entities only when its version is at least the
      stored one, so N-1 (version 7) never puts its narrower grants back over N's. The
      grants are ClickHouse's and every replica runs a statement as the one analyst
      user: until the first N process has written the entities, a statement that names
