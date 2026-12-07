@@ -2065,8 +2065,12 @@ address stays deleted and that write's text is not searched. A failure of that c
 answers a 503 that says the document is written. A repeated `knowledge.upsert` then
 finishes the retirement; a repeated `knowledge.add`, or `knowledge.bulk_add` without
 `replace`, stores a further version beside the first, and both are searched until a
-`knowledge.upsert` or a `knowledge.delete` of the address. A delete of a source with no
-document row retires only its chunks older than
+`knowledge.upsert` or a `knowledge.delete` of the address. Under that authority a delete,
+once its own row is stored, reads the address's live chunks again and retires those
+older than its row, so a write that read the address before the delete's row and stored
+its chunks after the delete's first retirement is not searched either; when that second
+look fails the delete answers 503, and repeating it retires them. A delete of a source
+with no document row retires only its chunks older than
 `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` (never less than an ingest pass plus five
 minutes), since every writer inserts a new source's chunks before its row: a younger
 chunk may be a first write's still to commit, and keeps serving. No table TTL removes

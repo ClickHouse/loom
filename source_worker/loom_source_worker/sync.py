@@ -21,7 +21,7 @@ from typing import Any, NamedTuple
 
 from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
 from .sync_binding import SyncBackend, SyncBinding
-from .sync_types import Listed, ReaderError, SourceReader, SyncDocument
+from .sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +31,10 @@ COMMIT_RESERVE_S = 30
 POLL_INTERVAL_S = 300
 # Observations one commit carries at most: the commit op's bound.
 OBSERVATIONS_PER_COMMIT = 40
+# Document ids one `stored` call names at most, and the longest id it takes, in
+# characters: the stored op's bounds.
+STORED_IDS_PER_CALL = 500
+_ID_CHARS = 2048
 # A text over this many bytes is sent as one gzip member.
 GZIP_ABOVE_BYTES = 64 * 1024
 # The put op's bounds on a title and a link, in characters, and on a modified time.
@@ -220,6 +224,8 @@ class _Turn:
         # After the first `over_cap` no new address is sent; after the first
         # `over_budget`, no put.
         self._at_cap = self._over_budget = False
+        # Every copy the source holds, once the turn has read them all.
+        self._whole: dict[str, _Copy] | None = None
 
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
@@ -309,30 +315,61 @@ class _Turn:
             observations = observations[OBSERVATIONS_PER_COMMIT:]
         await self._commit(observations=observations, checkpoint=checkpoint)
 
-    async def _stored(self) -> dict[str, _Copy]:
-        """What the source holds, by document id."""
+    async def _stored(self, ids: list[str] | None = None) -> dict[str, _Copy]:
+        """The source's copies by document id: those of the documents `ids`, at most
+        STORED_IDS_PER_CALL, or every copy for None. The answer may hold more than was
+        asked for. A server that does not read `document_ids` answers a page of every
+        copy: at the first copy of a document the call did not name, every copy is
+        read, and kept for the rest of the turn. The read of every copy raises `_Spent`
+        at the turn's deadline: its length follows what the source holds, and a claim
+        that ended inside it would refuse the turn's last commit."""
+        if self._whole is not None:
+            return self._whole
+        named = {} if ids is None else {"document_ids": ids}
+        asked = set(ids or ())
         copies: dict[str, _Copy] = {}
         after = ""
         while True:
-            page = await self._loom.stored({**self._scope(), "after": after})
+            page = await self._loom.stored({**self._scope(), "after": after, **named})
             for item in _read(page, "items", list):
                 if not isinstance(item, dict):
                     raise LoomError("UNREADABLE")
                 copies[_read(item, "document_id", str)] = _Copy(
                     _read(item, "revision", str), _read(item, "searchable", bool)
                 )
+            if ids is not None and not copies.keys() <= asked:
+                return await self._stored()
             following = _read(page, "next", str)
             if not following:
-                return copies
+                break
             if following == after:
                 raise LoomError("UNREADABLE")
+            if ids is None and self._now() >= self._deadline:
+                raise _Spent
             after = following
+        if ids is None:
+            self._whole = copies
+        return copies
+
+    async def _held(self, page: Page) -> dict[str, _Copy]:
+        """The source's copies of the documents `page` names, by document id. An id
+        the ops refuse has no copy and is not asked for."""
+        ids = [
+            one
+            for one in dict.fromkeys([*(item.id for item in page.items), *page.gone])
+            if 0 < len(one) <= _ID_CHARS
+        ]
+        held: dict[str, _Copy] = {}
+        for start in range(0, len(ids), STORED_IDS_PER_CALL):
+            held.update(await self._stored(ids[start : start + STORED_IDS_PER_CALL]))
+        return held
 
     async def _sync(self, reader: SourceReader) -> str:
         """List the source, upload what changed and report removals, a commit a page.
-        The answer is the last commit's `listing`: `complete` when the listing reached
-        its end, `partial` when the turn or the reader stopped before it."""
-        stored = await self._stored()
+        Each page asks for the copies of the documents it names, so a turn's reads
+        follow what it lists and not what the source holds. The answer is the last
+        commit's `listing`: `complete` when the listing reached its end, `partial` when
+        the turn or the reader stopped before it."""
         seen: set[str] = set()
         observed: list[tuple[str, str]] = []
         complete = more = False
@@ -343,6 +380,7 @@ class _Turn:
             async for page in pages:
                 self._counts["listed"] += len(page.items)
                 complete, more = page.complete, page.more
+                stored = await self._held(page)
                 observed = [(gone, "gone") for gone in page.gone if gone in stored]
                 for item in page.items:
                     seen.add(item.id)
@@ -367,9 +405,15 @@ class _Turn:
             # The reader stopped at its own bound: the next turn goes on from the cursor.
             return "partial"
         # Absence is evidence only after a full listing that the reader read whole, and
-        # that named every document of the scope and at least one.
+        # that named every document of the scope and at least one. Finding it reads
+        # every copy the source holds, once; a turn whose time ends inside that read
+        # reports none.
         if self._full and complete and self._binding.selection == "listed" and seen:
-            absent = [(held, "absent") for held in sorted(stored) if held not in seen]
+            try:
+                copies = await self._stored()
+            except _Spent:
+                return "partial"
+            absent = [(held, "absent") for held in sorted(copies) if held not in seen]
             for start in range(0, len(absent), OBSERVATIONS_PER_COMMIT):
                 if self._now() >= self._deadline:
                     return "partial"

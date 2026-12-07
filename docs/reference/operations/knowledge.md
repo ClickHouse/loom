@@ -1161,6 +1161,7 @@ Read one page of what a claimed source holds: for each copy the host's document 
 | `claim` | `str` | required | The claim the turn was answered with. |
 | `after` | `str` | `''` | The `next` of the page before; '' for the first page. |
 | `limit` | `int` | `500` | Copies a page holds at most, 1-500; a page also stops at 1,000,000 bytes. |
+| `document_ids` | `list[str]` | *(computed)* | The host's ids of the documents to answer the copies of, at most 500; empty for every copy of the source. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
