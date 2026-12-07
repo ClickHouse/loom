@@ -195,7 +195,8 @@ What the plugins do and the SDKs do not:
   ([query patterns](../architecture/code-index-architecture.md#query-patterns)). That
   page also gives the rule for a long report that pastes a block: a name the report
   writes without an owner places no class, struct or Java record. The SDKs send the
-  query alone, so for such a task the two searches can answer differently.
+  query alone, so for a request a plugin sends with its lines the two searches can
+  answer differently.
 - **Name themselves in the search trace.** A plugin's request carries
   `consumer: "claude-code-prompt-pack"`. An SDK's carries the consumer its Agent was
   built with and none otherwise: build the Agent with one (`consumer="issue-pointers"`)
