@@ -4145,3 +4145,14 @@ def test_a_compiler_line_outside_the_body_of_one_id_leaves_the_parser_row() -> N
     # lines removed above it: the compiler's line now lies below the parser's span
     (kept,) = _prefer_scip([fn("scip", 80, 80), fn("treesitter", 43, 73)])
     assert (kept["tier"], kept["start_line"], kept["end_line"]) == ("treesitter", 43, 73)
+
+
+def test_a_brief_cut_inside_trailing_context_leaves_the_file_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # the old lines a hunk shows are no change: a cut past the last changed line is none
+    diff = "--- a/m.py\n+++ b/m.py\n@@ -1,3 +1,3 @@\n-a\n+b\n c\n d\n"
+    monkeypatch.setattr(review_brief_build, "MAX_DIFF_CHARS", len(diff) - 2)
+    assert review_brief_build._cut_paths(diff) == set()
+    monkeypatch.setattr(review_brief_build, "MAX_DIFF_CHARS", diff.index("+b"))
+    assert review_brief_build._cut_paths(diff) == {"m.py"}

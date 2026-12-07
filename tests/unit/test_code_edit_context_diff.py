@@ -262,14 +262,3 @@ def test_names_past_the_listed_bound_are_counted() -> None:
     )
     assert len(out.names_not_read) == DIFF_NAMES_LISTED and out.names_not_listed == 5
     assert out.model_dump()["names_not_listed"] == 5
-
-
-def test_a_brief_cut_inside_trailing_context_leaves_the_file_whole(monkeypatch) -> None:
-    # the old lines a hunk shows are no change: a cut past the last changed line is none
-    from server.code.app.index import review_brief_build as build
-
-    diff = "--- a/m.py\n+++ b/m.py\n@@ -1,3 +1,3 @@\n-a\n+b\n c\n d\n"
-    monkeypatch.setattr(build, "MAX_DIFF_CHARS", len(diff) - 2)
-    assert build._cut_paths(diff) == set()
-    monkeypatch.setattr(build, "MAX_DIFF_CHARS", diff.index("+b"))
-    assert build._cut_paths(diff) == {"m.py"}
