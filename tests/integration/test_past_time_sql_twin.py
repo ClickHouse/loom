@@ -32,6 +32,9 @@ _STATUSES = (
 )
 _HISTORIES = 1_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+# The start of a read and the ledger's clock margin, as the server binds them for the
+# erasure fence the statement applies; no test here records an erasure.
+_FENCE = {"since_s": int(datetime.now(UTC).timestamp()), "margin_s": 60}
 
 
 @pytest.fixture
@@ -180,6 +183,7 @@ async def test_sql_reduction_agrees_with_function(store_client, ch_client) -> No
             scope=WHOLE_NAMESPACE,
             after=None,
             limit=_HISTORIES + 1,
+            **_FENCE,
             ch=store_client,
         )
         listed = {r.key[3]: r.head_version for r in got}
@@ -213,7 +217,13 @@ async def test_scope_too_large_refused_before_reading(
     async def page() -> list[Any]:
         with query_tag(tag), caller_shaped(narrow="a prefix, an agent, a user or a session"):
             return await keys_at(
-                query, record_ns, scope=WHOLE_NAMESPACE, after=None, limit=10, ch=store_client
+                query,
+                record_ns,
+                scope=WHOLE_NAMESPACE,
+                after=None,
+                limit=10,
+                **_FENCE,
+                ch=store_client,
             )
 
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 4)
@@ -278,7 +288,13 @@ async def test_a_key_whose_head_rows_differ_is_returned_for_the_caller_to_judge(
     for _ in range(5):
         before = held()
         got = await keys_at(
-            query, version + 999, scope=WHOLE_NAMESPACE, after=None, limit=10, ch=store_client
+            query,
+            version + 999,
+            scope=WHOLE_NAMESPACE,
+            after=None,
+            limit=10,
+            **_FENCE,
+            ch=store_client,
         )
         if before == held():  # no merge folded rows while the statement ran
             break

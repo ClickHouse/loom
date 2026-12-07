@@ -8,7 +8,7 @@ Each test writes versions with stamps of its own choosing straight into `loom.me
 from __future__ import annotations
 
 import asyncio
-import base64
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -245,9 +245,10 @@ async def test_stated_dates_only_alone_refused(client, me) -> None:
 # ---------------------------------------------------------------- the world time
 
 
-async def test_page_may_be_short_with_world_time(client, me, ch_client) -> None:
-    """With a world time a key that does not apply then is left out, so a page may hold
-    fewer entries than its limit while the cursor serves every applying key once."""
+async def test_a_page_about_a_world_time_holds_its_limit(client, me, ch_client) -> None:
+    """With a world time a key that does not apply then takes no place on a page: a
+    page holds `limit` applying keys while more follow, and the cursor is present only
+    when one does."""
     now = _now()
     base = now - timedelta(hours=6)
     world = now - timedelta(days=30)
@@ -257,11 +258,17 @@ async def test_page_may_be_short_with_world_time(client, me, ch_client) -> None:
         _put(ch_client, me, f"k{i}", f"text {i}", base, valid_at=starts)
         if i % 3 == 0:
             applying.append(f"k{i}")
-    entries, coverages = await _export(client, me, limit=3, as_of=world)
-    assert [e["memory_key"] for e in entries] == applying
-    assert len(coverages) == 3 and all(c["clock"] == "world" for c in coverages)
-    assert all(e["valid_basis"] == "stated" for e in entries)
-    assert coverages[0]["valid_basis"] == {"stated": 1, "anchor": 0, "first_write": 0}
+    assert applying == ["k0", "k3", "k6"]
+    first = await _list(client, me, limit=2, as_of=world)
+    assert _keys(first) == ["k0", "k3"] and first["truncated"] and first["next_cursor"]
+    assert first["coverage"]["valid_basis"] == {"stated": 2, "anchor": 0, "first_write": 0}
+    last = await _list(client, me, limit=2, as_of=world, cursor=first["next_cursor"])
+    assert _keys(last) == ["k6"] and not last["truncated"] and last["next_cursor"] is None
+    # The keys after the last applying one are read by the page that ends the list.
+    whole = await _list(client, me, limit=3, as_of=world)
+    assert _keys(whole) == applying and whole["next_cursor"] is None
+    assert all(e["valid_basis"] == "stated" for e in whole["entries"])
+    assert all(c["clock"] == "world" for c in (first["coverage"], last["coverage"]))
 
 
 async def test_stated_dates_only_drops_fallbacks(client, me, ch_client) -> None:
@@ -568,12 +575,87 @@ async def test_list_tombstone_mode_erasure_drops_key(client, me, ch_client) -> N
         out = await _list(client, me, **fields)
         assert _keys(out) == ["kept"] and "must not return" not in str(out)
         assert [g for g in out["coverage"]["gaps"] if g["reason"] != "date_not_stated"] == []
-    # The dropped key takes a place on its page, and the cursor does not name it.
+    # The dropped key takes no place on a page: the first page holds the key after it.
     first = await _list(client, me, known_as_of=k, limit=1)
-    assert first["entries"] == [] and first["next_cursor"]
-    assert b"erased" not in base64.urlsafe_b64decode(first["next_cursor"])
-    rest = await _list(client, me, known_as_of=k, limit=1, cursor=first["next_cursor"])
-    assert _keys(rest) == ["kept"] and rest["next_cursor"] is None
+    assert _keys(first) == ["kept"] and first["next_cursor"] is None
+
+
+def _comparable(out: dict[str, Any], me: dict[str, str]) -> dict[str, Any]:
+    """A page as two scopes can be compared on it: every field, with the org's name
+    taken out and the cursor, which is sealed for its own scope, as its presence."""
+    page = json.loads(json.dumps(out).replace(me["org"], "<org>"))
+    return page | {"next_cursor": page["next_cursor"] is not None}
+
+
+async def _every_page(
+    client: httpx.AsyncClient, me: dict[str, str], **fields: Any
+) -> list[dict[str, Any]]:
+    """Each page of one list, in order, as `_comparable` gives it."""
+    pages: list[dict[str, Any]] = []
+    cursor = None
+    for _ in range(20):
+        out = await _list(client, me, **fields, **({"cursor": cursor} if cursor else {}))
+        pages.append(_comparable(out, me))
+        cursor = out["next_cursor"]
+        if cursor is None:
+            return pages
+    raise AssertionError("the cursor never ended")
+
+
+# Where the dropped key lies among the live keys of the prefix, by the user it is under:
+# keys are listed by user first.
+_DROPPED_UNDER = {"first": "u1", "middle": "u5", "last": "u9"}
+
+
+@pytest.mark.parametrize("where", sorted(_DROPPED_UNDER))
+@pytest.mark.parametrize("by", ["fence", "fence_other_spelling", "head"])
+async def test_a_dropped_key_answers_as_a_scope_that_never_held_it(
+    control_plane_url, mint_test_token, client, me, ch_client, where: str, by: str
+) -> None:
+    """Two scopes hold the same live keys under a prefix, and one of them also holds a
+    key that is dropped: by the fence of its user's erasure, named as the rows spell
+    the user or in another case, or by the head check after an erasure stamped the
+    head in place. Every page of the two lists is equal, field for field: the entries,
+    the counts, the coverage, whether a cursor is present, and the pages after it,
+    with a limit of one and a larger one, about the record and about a world time. A
+    dropped key that took a place on a page would leave a page short or a cursor
+    before an empty page, which names the key to a caller who narrows the prefix."""
+    twin = minted_identity(mint_test_token, "past-list")
+    now = _now()
+    k = now - timedelta(hours=2)
+    at = now - timedelta(hours=3)
+    for user in ("u2", "u4", "u6", "u8"):
+        for scope in (me, twin):
+            fields = {"user_id": user, "memory_id": str(uuid.uuid5(uuid.NAMESPACE_URL, user))}
+            _put(ch_client, scope, f"ab/{user}", f"note of {user}", at, valid_at=at, **fields)
+    user = _DROPPED_UNDER[where]
+    _put(ch_client, me, "ab/dropped", "must not return", at, valid_at=at, user_id=user)
+    wide = {"user_id": "*", "prefix": "ab", "known_as_of": k}
+    assert user in [e["user_id"] for e in (await _list(client, me, **wide))["entries"]]
+    erasure_id = None
+    if by == "head":
+        _stamp_head_deleted(ch_client, me, "ab/dropped")
+    else:
+        named = user if by == "fence" else user.upper()
+        erasure_id = _ledger_row(ch_client, me, "user_id", named, "in_progress")
+    try:
+        async with httpx.AsyncClient(
+            base_url=control_plane_url,
+            headers={"Authorization": f"Bearer {twin['token']}"},
+            timeout=60,
+        ) as other:
+            for limit in (1, 3):
+                for fields in (wide, {**wide, "as_of": k}):
+                    held = await _every_page(client, me, limit=limit, **fields)
+                    never = await _every_page(other, twin, limit=limit, **fields)
+                    assert held == never, (limit, fields)
+                    assert [len(page["entries"]) for page in held] == (
+                        [1, 1, 1, 1] if limit == 1 else [3, 1]
+                    )
+                    assert "must not return" not in str(held)
+    finally:
+        if erasure_id is not None:
+            _ledger_version(ch_client, me, erasure_id, "user_id", named, "completed", 2)
 
 
 async def test_list_no_head_no_history(client, me, ch_client) -> None:

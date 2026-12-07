@@ -204,9 +204,14 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
         head=store.HeadFilters(served=list_served_statuses()),
     )
     print(f"\n{KEYS:,} keys, {KEYS * VERSIONS:,} version rows")
+    fence = {"since_s": int(time.time()), "margin_s": 60}
     sent, params = store.scope_reduction(
-        query, record_ns, scope=WHOLE_NAMESPACE, after=None, limit=101
+        query, record_ns, scope=WHOLE_NAMESPACE, after=None, limit=101, **fence
     )
+    # The statement leaves out the users an erasure's fence holds: with no such erasure
+    # it returns the rows it returns without that leg, and the pair shows what it costs.
+    assert sent.count(store._UNFENCED) == 1
+    _pair(ch_client, "with the fence's leg", sent, sent.replace(store._UNFENCED, ""), params)
     table = "FROM loom.memory_versions\n"
     assert sent.count(table) == 1
     ours, final = _pair(
@@ -223,7 +228,7 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
     # A page from the middle of the namespace: the cursor, in each of its two forms.
     middle = ("agent-2", "u500", "-", "key/0000000")
     after, after_params = store.scope_reduction(
-        query, record_ns, scope=WHOLE_NAMESPACE, after=middle, limit=101
+        query, record_ns, scope=WHOLE_NAMESPACE, after=middle, limit=101, **fence
     )
     assert after.count(store._AFTER) == 1
     as_tuple = after.replace(
@@ -264,3 +269,72 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
         )
     over = {name: _p95(times) for name, times in pages.items() if _p95(times) > PAGE_BUDGET_S}
     assert not over, f"a page of 100 over {PAGE_BUDGET_S} s at p95 with {KEYS:,} keys: {over}"
+
+
+# The keys a run of dropped keys holds, and the most statements a page behind it sends.
+DROPPED = 1_000
+RUN_STATEMENTS = 40
+
+
+def _statements(ch: Any, request_id: str) -> list[tuple[int, int, int]]:
+    """What `system.query_log` recorded of each read statement of one request: the rows
+    and bytes it read and its time in microseconds."""
+    ch.command("SYSTEM FLUSH LOGS query_log")
+    return [
+        (int(rows), int(size), int(micros))
+        for rows, size, micros in ch.query(
+            "SELECT read_rows, read_bytes, dateDiff('microsecond', query_start_time_microseconds,"
+            " event_time_microseconds) FROM system.query_log WHERE type = 'QueryFinish'"
+            " AND query_kind = 'Select' AND position(log_comment, {rid:String}) > 0",
+            parameters={"rid": request_id},
+        ).result_rows
+    ]
+
+
+async def test_a_page_behind_a_run_of_dropped_keys_measured(client, me, ch_client) -> None:
+    """The first 1,000 keys of the namespace, in key order, lose their heads, as a purge
+    leaves them: the head check drops each. The first page of the namespace is then the
+    page the list gave after those keys before, with a limit of one and of a hundred,
+    and it is read in a number of statements that does not grow with the run. Prints
+    the statements, the rows read and the time of each request."""
+    assert KEYS >= DROPPED + 200
+    base = _now() - timedelta(days=VERSIONS + 2)
+    _seed(ch_client, me, base)
+    known = base + timedelta(days=VERSIONS // 2, hours=12)
+    wide = {"org": me["org"], "namespace": me["namespace"], "agent": "*"}
+    wide |= {"user_id": "*", "session_id": "*", "known_as_of": known.isoformat()}
+
+    async def page(**fields: Any) -> tuple[dict[str, Any], str, float]:
+        started = time.monotonic()
+        r = await client.post("/v1/memory.list", json={**wide, **fields})
+        assert r.status_code == 200, r.text
+        return r.json(), r.headers["X-Request-Id"], time.monotonic() - started
+
+    run, _, _ = await page(limit=DROPPED)
+    assert len(run["entries"]) == DROPPED and run["next_cursor"]
+    expected = {}
+    for limit in (1, 100):
+        after, _, _ = await page(limit=limit, cursor=run["next_cursor"])
+        assert len(after["entries"]) == limit and after["next_cursor"]
+        expected[limit] = after["entries"]
+    ch_client.command(
+        "ALTER TABLE loom.memory DELETE WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND memory_key IN {keys:Array(String)} SETTINGS mutations_sync = 2",
+        parameters={
+            "org": me["org"],
+            "ns": me["namespace"],
+            "keys": [e["memory_key"] for e in run["entries"]],
+        },
+    )
+    print(f"\n{KEYS:,} keys, a run of {DROPPED:,} dropped keys before the page")
+    for limit in (1, 100):
+        out, request_id, seconds = await page(limit=limit)
+        assert out["entries"] == expected[limit] and out["next_cursor"]
+        assert out["coverage"]["complete"], out["coverage"]
+        sent = _statements(ch_client, request_id)
+        print(
+            f"limit {limit:<4} statements {len(sent):>3}  rows read {sum(s[0] for s in sent):>10,}"
+            f"  bytes {sum(s[1] for s in sent):>12,}  statement time"
+            f" {sum(s[2] for s in sent) / 1000:>8.1f} ms  request {seconds:.3f} s"
+        )
+        assert len(sent) <= RUN_STATEMENTS, sent

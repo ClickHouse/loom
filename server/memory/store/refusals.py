@@ -814,6 +814,36 @@ async def _found_in_scopes(
     return found
 
 
+async def _matched_in_scopes(
+    ch: _CHClient,
+    probes: Sequence[ReadProbe],
+    params: dict[str, Any],
+    scans: Sequence[list[refusals.Scan]],
+) -> set[int]:
+    """The positions of the probes one of whose `scans` matches in the scopes `params`
+    binds: the candidates of every probe in one statement, then the anchors of those
+    still unmatched and the passages the anchors found."""
+    found = await _found_in_scopes(ch, probes, params, [_candidates(own) for own in scans])
+    unmatched = [[] if at in found else own for at, own in enumerate(scans)]
+    hits: list[set[tuple[int, str]]] = [set() for _ in probes]
+    for batch in chunks(sorted({digest for own in unmatched for digest in _anchors(own)})):
+        rows = await ch.query_all(
+            f"SELECT DISTINCT {_HOLDER}, toInt64(units) AS size, toString(digest) AS anchor "
+            f"{_IN_SCOPES} AND kind='anchor' AND memory_refusals.units <= {{max:UInt32}} "
+            "AND digest IN {anchors:Array(FixedString(64))}",
+            params={**params, "anchors": batch},
+        )
+        for r in rows:
+            for at in _reached(probes, str(r["held_kind"]), str(r["holder"])):
+                hits[at].add((int(r["size"]), str(r["anchor"])))
+    return found | await _found_in_scopes(
+        ch,
+        probes,
+        params,
+        [_passages(own, hits[at]) if own else [] for at, own in enumerate(unmatched)],
+    )
+
+
 async def refused_sized(
     ch: _CHClient, reads: Sequence[tuple[ReadProbe, Sequence[int]]]
 ) -> list[bool]:
@@ -821,7 +851,9 @@ async def refused_sized(
     a caller that has read the sizes of the probes' scopes with `read_sizes_leg`: the
     rest of the digest match `refused_values` runs, in one statement for every probe,
     and two more when a scope holds an anchor. No statement is sent when no scope
-    returned a row."""
+    returned a row. User ids past one parameter's size are matched a batch at a time,
+    each batch for the probes of its own users: a probe's scope is its user's rows and
+    the namespace's, which every batch reads."""
     scans = {
         at: _scans(list(probe.inspected), list(sizes))
         for at, (probe, sizes) in enumerate(reads)
@@ -830,29 +862,15 @@ async def refused_sized(
     if not scans:
         return [False] * len(reads)
     probes = [reads[at][0] for at in scans]
-    params = _scopes_params(probes, sorted({probe.key[2] for probe in probes}))
+    found: set[int] = set()
     with sequential_reads():
-        found = await _found_in_scopes(
-            ch, probes, params, [_candidates(own) for own in scans.values()]
-        )
-        unmatched = [[] if at in found else own for at, own in enumerate(scans.values())]
-        hits: list[set[tuple[int, str]]] = [set() for _ in probes]
-        for batch in chunks(sorted({digest for own in unmatched for digest in _anchors(own)})):
-            rows = await ch.query_all(
-                f"SELECT DISTINCT {_HOLDER}, toInt64(units) AS size, toString(digest) AS anchor "
-                f"{_IN_SCOPES} AND kind='anchor' AND memory_refusals.units <= {{max:UInt32}} "
-                "AND digest IN {anchors:Array(FixedString(64))}",
-                params={**params, "anchors": batch},
-            )
-            for r in rows:
-                for at in _reached(probes, str(r["held_kind"]), str(r["holder"])):
-                    hits[at].add((int(r["size"]), str(r["anchor"])))
-        found |= await _found_in_scopes(
-            ch,
-            probes,
-            params,
-            [_passages(own, hits[at]) if own else [] for at, own in enumerate(unmatched)],
-        )
+        for uids in chunks(sorted({probe.key[2] for probe in probes})):
+            batch = set(uids)
+            own = [
+                scan if probe.key[2] in batch else []
+                for probe, scan in zip(probes, scans.values(), strict=True)
+            ]
+            found |= await _matched_in_scopes(ch, probes, _scopes_params(probes, uids), own)
     matched = [False] * len(reads)
     for at, position in enumerate(scans):
         matched[position] = at in found

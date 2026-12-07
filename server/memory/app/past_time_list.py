@@ -9,11 +9,17 @@ serves the statuses today's list serves and, as today's list does, a head past i
 `expires_at` until the sweep's version, where a read by key answers `withdrawn` or
 `ended`.
 
+A page holds the entries the list serves and nothing else: a key the guards drop, or
+one the rule or a filter leaves out, takes no place on it. A page holds `limit` entries
+while more follow, `next_cursor` is present only when a further entry does, and the
+answer for a scope that holds a dropped key is the answer for the same scope without
+it, page by page.
+
 A page is paged by a cursor that holds a position and the record time of the first
 page, bound to the request's scope, time fields and filters: every page of one list
-reads one instant, on any server. The position is sealed with the deployment's secret:
-it is the last key the page reduced, which the guards may have left out of the page.
-The list writes nothing but the exposure-ledger row of the keys it returned.
+reads one instant, on any server. The position is the last key the page listed, sealed
+with the deployment's secret. The list writes nothing but the exposure-ledger row of
+the keys it returned.
 """
 
 from __future__ import annotations
@@ -83,9 +89,8 @@ def _cursor_scope(input: MemoryListInput) -> list[str]:
 
 
 def _sealed(key: KeyId) -> str:
-    """The position after `key`, as a cursor carries it: sealed, since the last key a
-    page reduced may be one the guards dropped, which answers as a key that never
-    existed and so is not named to the caller."""
+    """The position after `key`, the last key a page listed, as a cursor carries it:
+    sealed, so a position is one this deployment issued and a cursor names no key."""
     return seal(_POSITION, json.dumps(key))
 
 
@@ -204,8 +209,8 @@ async def list_at(
     input: MemoryListInput, instants: Instants, after: KeyId | None
 ) -> MemoryListOutput:
     """One page of memory.list at `instants`, in key order after `after`, with what it
-    covers. A page about a world time lists the keys of its page that the rule serves,
-    so it may hold fewer entries than `limit`, or none, while `next_cursor` continues."""
+    covers: `limit` entries while more follow, and `next_cursor` only when a further
+    entry does."""
     from server.memory.app.query import _preview_chars, _project_entries
     from server.observability.budget_shape import note_budget_shape
     from server.operations import read_projection
@@ -244,25 +249,26 @@ async def list_at(
         limit=input.limit,
         stated_dates_only=input.stated_dates_only,
         rule=ReadRule(served, served, expiry_applies=False),
+        lists=lambda answer: (
+            answer.found and answer.row is not None and _matches(input, tag_filter, answer.row)
+        ),
     )
-    listed = {
-        key: (answer, answer.row)
-        for key, answer in page.answers.items()
-        if answer.found and answer.row is not None and _matches(input, tag_filter, answer.row)
-    }
     next_cursor = None
     if page.more:
         next_cursor = encode_bound_cursor(
-            _cursor_scope(input),
-            bound_time(instants.record_ns),
-            _sealed(list(page.answers)[-1]),
+            _cursor_scope(input), bound_time(instants.record_ns), _sealed(page.listed[-1])
         )
     preview_chars = _preview_chars(input)
+    entries = [
+        _entry(answer, row, preview_chars)
+        for key in page.listed
+        if (row := (answer := page.answers[key]).row) is not None
+    ]
     return _project_entries(
         MemoryListOutput(
-            entries=[_entry(answer, row, preview_chars) for answer, row in listed.values()],
+            entries=entries,
             truncated=page.more,
-            coverage=page.coverage(instants, input.namespace, listed),
+            coverage=page.coverage(instants, input.namespace),
             next_cursor=next_cursor,
         ),
         keep,

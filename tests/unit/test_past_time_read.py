@@ -988,6 +988,78 @@ async def test_the_folded_statement_splits_the_ledger_from_each_probes_sizes() -
     assert (params["uids"], params["max"]) == (["-", "alice"], 2)
 
 
+async def test_user_ids_past_one_parameter_are_sized_and_matched_a_batch_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page under users whose ids do not fit one bound parameter reads the sizes and
+    runs the digest match once for each batch of ids, and answers as one statement
+    over all of them would. A match that bound every id in one parameter is refused
+    by ClickHouse on every try; one that matched a batch against another batch's
+    users would withhold a text its user never deleted."""
+    from server.core import ch_params
+    from server.memory.domain import refusals
+    from server.memory.store import past_time as store
+    from server.memory.store import refusals as refusal_store
+
+    users = [f"user-{n:03d}-" + "x" * 400 for n in range(400)]
+    assert not ch_params.fits(users)
+    probes = [
+        refusal_store.read_probe(("o", "ns", user), [f"text of {n}"], erasure_only=False)
+        for n, user in enumerate(users)
+    ]
+
+    def digest(n: int) -> str:
+        return str(next(iter(refusals.inspect(f"text of {n}")[0]))[2])
+
+    # (scope kind, holder, hash): two users hold a deletion of their own text, one holds
+    # a deletion of another user's text, and the namespace's scope holds one more.
+    held = [
+        ("identity", users[3], digest(3)),
+        ("identity", users[397], digest(397)),
+        ("identity", users[200], digest(5)),
+        ("namespace", "", digest(250)),
+    ]
+    sent: list[dict[str, Any]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(params)
+            reached = [row for row in held if row[0] == "namespace" or row[1] in params["uids"]]
+            if "FROM loom.erasure_requests" in sql:
+                return [
+                    {"units": 0, "scope_type": kind, "scope_value": holder, "kind": "value"}
+                    for kind, holder, _ in reached
+                ]
+            return [
+                {"held_kind": kind, "holder": holder, "held": "value", "size": 0, "hash": hash_}
+                for kind, holder, hash_ in reached
+                if ("value", 0, hash_) in params.get("candidates", ())
+            ]
+
+    async def answers() -> tuple[list[list[int]], list[bool]]:
+        ch: Any = _CH()
+        _, sizes = await store.ledger_and_sizes("o", "ns", 100, 5, probes, ch=ch)
+        return sizes, await refusal_store.refused_sized(ch, list(zip(probes, sizes, strict=True)))
+
+    sizes, matched = await answers()
+    assert len({tuple(params["uids"]) for params in sent}) > 1, "the ids fit one batch"
+    assert all(ch_params.fits(params["uids"]) for params in sent)
+    assert [n for n, hit in enumerate(matched) if hit] == [3, 250, 397]
+    assert [n for n, own in enumerate(sizes) if own == [refusal_store.WHOLE_VALUE]] == list(
+        range(400)
+    )
+    # The same probes with every id in one parameter: the sizes and the matches agree.
+    batches = len(sent)
+    whole = 1 << 30
+    for module in (store, refusal_store):
+        monkeypatch.setattr(
+            module, "chunks", lambda values, limit=whole: ch_params.chunks(values, limit=limit)
+        )
+    sent.clear()
+    assert await answers() == (sizes, matched)
+    assert len(sent) < batches and {len(params["uids"]) for params in sent} == {400}
+
+
 @pytest.mark.parametrize(
     ("holders", "statements"),
     [
@@ -1067,6 +1139,7 @@ async def test_a_page_under_twenty_users_reads_their_refusal_scopes_in_one_state
         limit=users,
         stated_dates_only=False,
         rule=_LIST_RULE,
+        lists=_found,
     )
     sent = [" ".join(s.sql.split()) for s in ch.calls]
     assert len(sent) == statements, sent
@@ -1229,16 +1302,22 @@ def test_list_served_statuses_from_flags() -> None:
 _LIST_RULE = past_time.ReadRule(("active",), ("active",), expiry_applies=False)
 
 
-async def _page(limit: int = 10) -> past_time.PastPage:
+def _found(answer: past_time.KeyAnswer) -> bool:
+    """What a list with no content filter lists."""
+    return answer.found
+
+
+async def _page(limit: int = 10, after: Any = None) -> past_time.PastPage:
     from server.memory.store.past_time import ScopeQuery
 
     return await past_time.read_scope(
         ScopeQuery("o", "ns", "a", "-", "-"),
         INSTANTS,
-        after=None,
+        after=after,
         limit=limit,
         stated_dates_only=False,
         rule=_LIST_RULE,
+        lists=_found,
     )
 
 
@@ -1312,7 +1391,8 @@ async def test_a_page_counts_its_gaps_and_only_the_entries_it_lists(
     monkeypatch.setattr(past_time.store, "bounds_and_heads", _bounds_and_heads)
     page = await _page()
     assert [a.found for a in page.answers.values()] == [False]
-    coverage = page.coverage(INSTANTS, "ns", [])
+    assert page.listed == ()
+    coverage = page.coverage(INSTANTS, "ns")
     assert [(g.reason, g.count) for g in coverage.gaps] == [("pending", 1)]
     assert not coverage.complete
 
@@ -1381,6 +1461,47 @@ def test_cursor_needs_its_time_fields_and_filters(other: dict[str, Any]) -> None
         past_time_list.asked(_list_input(as_of=datetime(2020, 1, 1, tzinfo=UTC), cursor=clear))
 
 
+def test_a_cursor_does_not_outlive_the_root_it_was_sealed_under(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cursor issued under one root secret is refused as the caller's error once the
+    root is another, also while the old root is kept as the previous one: only the
+    caller holds a cursor, so nothing is resealed, and the list is started again."""
+    from server.core.cursors import encode_bound_cursor
+    from server.core.errors import ValidationError
+    from server.core.past_time import bound_time
+    from server.memory.app import past_time_list
+    from server.settings import settings
+
+    world = datetime(2020, 1, 1, tzinfo=UTC)
+    issued_for = _list_input(as_of=world)
+    first = past_time_list.asked(issued_for)
+    assert first is not None
+    read_at = bound_time(first[0].record_ns)
+    monkeypatch.setattr(settings, "jwt_secret", "the-root-the-cursor-was-sealed-under")
+    cursor = encode_bound_cursor(
+        past_time_list._cursor_scope(issued_for), read_at, past_time_list._sealed(KEY)
+    )
+    assert past_time_list.asked(_list_input(as_of=world, cursor=cursor)) is not None
+    monkeypatch.setattr(settings, "jwt_secret_previous", "the-root-the-cursor-was-sealed-under")
+    monkeypatch.setattr(settings, "jwt_secret", "the-root-configured-now")
+    with pytest.raises(ValidationError, match="cursor is not one this op issued"):
+        past_time_list.asked(_list_input(as_of=world, cursor=cursor))
+    # A position sealed under the old root is refused under a MAC of the new one too.
+    resigned = encode_bound_cursor(
+        past_time_list._cursor_scope(issued_for), read_at, _cursor_position(cursor)
+    )
+    with pytest.raises(ValidationError, match="cursor is not one this op issued"):
+        past_time_list.asked(_list_input(as_of=world, cursor=resigned))
+
+
+def _cursor_position(cursor: str) -> str:
+    """The sealed position a cursor carries, as it was sealed."""
+    import base64
+
+    return base64.urlsafe_b64decode(cursor.encode()).decode().split("|", 2)[2]
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -1409,8 +1530,14 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
     """The statement carries no caller value as text, and a content filter is tested on
     the aggregate of the head at the bound, never on a row of any version."""
     from server.core.tag_sql import TagFilter
+    from server.erasure.domain.ledger_sql import UNFINISHED_SINCE
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory.store.past_time import HeadFilters, ScopeQuery, scope_reduction
+    from server.memory.store.past_time import (
+        _UNFENCED,
+        HeadFilters,
+        ScopeQuery,
+        scope_reduction,
+    )
 
     query = ScopeQuery(
         "o'rg",
@@ -1428,11 +1555,25 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
         ),
     )
     sql, params = scope_reduction(
-        query, 1_000, scope=WHOLE_NAMESPACE, after=("a'", "u'", "s'", "k'"), limit=11
+        query,
+        1_000,
+        scope=WHOLE_NAMESPACE,
+        after=("a'", "u'", "s'", "k'"),
+        limit=11,
+        since_s=1_700_000_000,
+        margin_s=60,
     )
-    assert "'" not in sql.replace("'UTC'", "")
+    # The fence's leg is the store's own text, with the ledger's shared predicate: the
+    # users of the erasures unfinished since the read's start, less the clock margin.
+    assert _UNFENCED in sql and UNFINISHED_SINCE in _UNFENCED
+    assert "user_id NOT IN ( SELECT scope_value FROM loom.erasure_requests FINAL" in " ".join(
+        _UNFENCED.split()
+    )
+    assert (params["since"], params["margin"]) == (1_700_000_000, 60)
+    outer = sql.replace(_UNFENCED, "")
+    assert "'" not in outer.replace("'UTC'", "")
     assert "agent = {agent:String}" not in sql and "user_id = {uid:String}" in sql
-    where, having = sql.split("GROUP BY")[0].split("WHERE")[1], sql.split("HAVING")[1]
+    where, having = outer.split("GROUP BY")[0].split("WHERE")[1], sql.split("HAVING")[1]
     for name in ("mt", "st", "tags", "served"):
         assert f"{{{name}:" in having and f"{{{name}:" not in where
     assert params["page"] == 11 and params["c_key"] == "k'" and params["prefix"] == "p'/"
@@ -1485,32 +1626,179 @@ async def test_a_page_walks_versions_without_text_and_reads_it_for_the_ones_it_s
     assert page.answers[KEY].found is False
 
 
-async def test_the_cursor_does_not_name_a_key_the_guards_dropped(
+def _stub_scope(
+    monkeypatch: pytest.MonkeyPatch, held: dict[Any, str], at: Instants = INSTANTS
+) -> SimpleNamespace:
+    """A scope of `held` keys, each `live`, `dropped` (its head is gone, so the head
+    check drops it) or `behind` (its head is above its history, so it is left out and
+    counted as `pending`), written just before `at`. Returns what the page's statements
+    took: `named`, the keys each naming statement asked for; `fences`, the start and
+    margin each bound; `judged`, the keys whose heads each read took; and `walked`,
+    the keys whose versions each read took."""
+    _stub(monkeypatch, "none")
+    version = at.record_ns - 1
+    sent = SimpleNamespace(named=[], fences=[], judged=[], walked=[])
+
+    async def _keys(*_a: Any, after: Any, limit: int, **kw: Any) -> Any:
+        sent.named.append(limit)
+        sent.fences.append((kw["since_s"], kw["margin_s"]))
+        later = [key for key in sorted(held) if after is None or key > after]
+        return [past_time.store.ReducedKey(key, version, False) for key in later[:limit]]
+
+    async def _versions(_o: str, _n: str, ids: Any, *_a: Any, **_k: Any) -> Any:
+        assert not [key for key in ids if held[key] == "dropped"], "a dropped key was walked"
+        sent.walked.append(len(ids))
+        return {key: [_row(version, memory_key=key[3])] for key in ids}
+
+    async def _whole(_o: str, _n: str, served: Any, **_k: Any) -> Any:
+        return {(key, v): _row(v, memory_key=key[3]) for key, v in served}
+
+    async def _bounds_and_heads(_o: str, _n: str, ids: Any, *_a: Any, **_k: Any) -> Any:
+        sent.judged.append(len(ids))
+        above = {"live": 0, "behind": 5}
+        heads = {key: _head(version + above[held[key]]) for key in ids if held[key] != "dropped"}
+        return {key: _bounds(version) for key in ids}, heads, None
+
+    monkeypatch.setattr(past_time.store, "keys_at", _keys)
+    monkeypatch.setattr(past_time.store, "versions_at", _versions)
+    monkeypatch.setattr(past_time.store, "version_rows", _whole)
+    monkeypatch.setattr(past_time.store, "bounds_and_heads", _bounds_and_heads)
+    return sent
+
+
+def _key(name: str) -> Any:
+    return ("a", "-", "-", name)
+
+
+async def _pages(limit: int) -> list[tuple[list[str], bool, list[tuple[str, int | None]]]]:
+    """Every page of the stubbed scope: the keys listed, whether more follow, and the
+    counted gaps."""
+    out: list[tuple[list[str], bool, list[tuple[str, int | None]]]] = []
+    after = None
+    for _ in range(50):
+        page = await _page(limit, after)
+        gaps = [(g.reason, g.count) for g in page.coverage(INSTANTS, "ns").gaps]
+        out.append(([key[3] for key in page.listed], page.more, gaps))
+        if not page.more:
+            return out
+        after = page.listed[-1]
+    raise AssertionError("the list never ended")
+
+
+@pytest.mark.parametrize("limit", [1, 2, 10])
+@pytest.mark.parametrize(
+    "dropped",
+    [["abc"], ["abe"], ["abz"], ["abc", "abd0", "abz"], [f"abd{n:04d}" for n in range(300)]],
+    ids=["first", "middle", "last", "each", "run"],
+)
+async def test_a_dropped_key_takes_no_place_on_a_page(
+    monkeypatch: pytest.MonkeyPatch, limit: int, dropped: list[str]
+) -> None:
+    """The pages of a scope that holds dropped keys, before its first entry, between
+    two, after its last and in a long run, are the pages of the same scope without
+    them: the entries, whether more follow, and the counts of the keys a gap left out.
+    A page that gave a dropped key a place would be short, or would say more follow
+    when none does, which names the dropped key to a caller who narrows a prefix."""
+    live = {_key(name): "live" for name in ("abd", "abf", "abg", "abh")}
+    live |= {_key("abda"): "behind", _key("abi"): "behind"}
+    _stub_scope(monkeypatch, live)
+    without = await _pages(limit)
+    assert [key for keys, _, _ in without for key in keys] == ["abd", "abf", "abg", "abh"]
+    assert sum(count or 0 for _, _, gaps in without for _, count in gaps) == 2
+    _stub_scope(monkeypatch, live | {_key(name): "dropped" for name in dropped})
+    assert await _pages(limit) == without
+
+
+async def test_a_run_of_dropped_keys_is_passed_in_reads_that_grow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The cursor continues after the last key the page reduced, which the guards may
-    have dropped: a key that answers as one that never existed is not named by the
-    cursor, and the cursor still reads back to it."""
+    """A page of one entry behind 1,000 dropped keys names the scope twice: the two
+    keys a page of one reads first, then as many as one statement may, since the
+    statement costs the scope's rows whatever it returns. The heads of the keys named
+    are read in runs that each hold four times the keys of the one before: a read for
+    each dropped key would send a thousand statements. The head check drops a key
+    before its versions are read, and past the run the two keys the page needs are
+    walked, not every live key that was named."""
+    held = {_key(f"a{n:04d}"): "dropped" for n in range(1_000)}
+    held |= {_key(f"b{n:04d}"): "live" for n in range(5_000)}
+    sent = _stub_scope(monkeypatch, held)
+    page = await _page(limit=1)
+    assert ([key[3] for key in page.listed], page.more) == (["b0000"], True)
+    assert sent.named == [2, past_time._READ_KEYS_MAX]
+    assert sent.judged == [2, 8, 32, 128, 512, 2048]
+    assert sent.walked == [0, 0, 0, 0, 0, 2]
+    assert list(page.answers) == [_key("b0000")]
+    # Every naming binds the one start of the request, for the fence the statement applies.
+    assert len(set(sent.fences)) == 1
+    # A run longer than one statement names: no read is above the cap, and the page
+    # after the last entry is empty with no cursor.
+    held |= {_key(f"d{n:05d}"): "dropped" for n in range(20_000)}
+    sent = _stub_scope(monkeypatch, held)
+    last = await _page(limit=1, after=_key("b4999"))
+    assert (last.listed, last.more, last.answers) == ((), False, {})
+    assert sent.named == [2, *[past_time._READ_KEYS_MAX] * 5]
+    assert max(sent.judged) == past_time._READ_KEYS_MAX
+    assert sum(sent.judged) == 20_000 and not any(sent.walked)
+
+
+async def test_keys_a_page_walks_and_does_not_list_widen_the_next_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Where the keys a read walks are left out by the rule, the next read walks four
+    times as many, so a page is found in a number of reads that grows with the
+    logarithm of the keys between its entries; a walk held at the keys the page still
+    needs would name the scope again for every few keys."""
+    held = {_key(f"a{n:04d}"): "behind" for n in range(1_000)}
+    held |= {_key("b"): "live", _key("c"): "live"}
+    sent = _stub_scope(monkeypatch, held)
+    page = await _page(limit=1)
+    assert ([key[3] for key in page.listed], page.more) == (["b"], True)
+    assert sent.walked == [2, 8, 32, 128, 512, 320]
+    assert sent.named == [2, past_time._READ_KEYS_MAX]
+    # The page ends at its entry: the 1,000 keys before it are counted on it.
+    assert [(g.reason, g.count) for g in page.coverage(INSTANTS, "ns").gaps] == [("pending", 1_000)]
+
+
+async def test_a_fence_over_the_namespace_ends_the_page_at_its_first_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under an erasure that may cover the namespace every key is dropped, so the page
+    is empty after one read; reading on would walk the whole scope to list nothing."""
+    sent = _stub_scope(monkeypatch, {_key(f"k{n:03d}"): "live" for n in range(500)})
+
+    async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
+        return [("namespace", "ns")], [[] for _ in probes]
+
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger)
+    page = await _page(limit=5)
+    assert (page.listed, page.more, page.answers, sent.named) == ((), False, {}, [6])
+
+
+async def test_the_cursor_continues_after_the_last_key_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cursor's position is the last key the page listed, sealed: a dropped key
+    before it is not named, a dropped key after the last entry leaves no cursor, and
+    the cursor reads back to the key it was issued after."""
     import base64
 
     from server.memory.app import past_time_list
-    from server.memory.store.past_time import ReducedKey
 
-    _stub_page(monkeypatch, "none")
-    version = INSTANTS.record_ns - 1
-    secret = ("a", "-", "-", "name-of-a-dropped-key")
-
-    async def _keys(*_a: Any, **_k: Any) -> Any:
-        return [ReducedKey(secret, version, False), ReducedKey(KEY, version, False)]
-
-    monkeypatch.setattr(past_time.store, "keys_at", _keys)
+    held = {_key("name-of-a-dropped-key"): "dropped", _key("o"): "live", _key("p"): "live"}
     known = datetime(2020, 1, 1, tzinfo=UTC)
     then = Instants(clock="record", record_ns=_ns(known))
+    _stub_scope(monkeypatch, held, then)
     out = await past_time_list.list_at(_list_input(known_as_of=known, limit=1), then, None)
-    assert out.entries == [] and out.next_cursor
-    assert "name-of-a-dropped-key" not in base64.urlsafe_b64decode(out.next_cursor).decode()
+    assert [e.memory_key for e in out.entries] == ["o"] and out.truncated and out.next_cursor
+    assert b"name-of-a-dropped-key" not in base64.urlsafe_b64decode(out.next_cursor)
     again = past_time_list.asked(_list_input(known_as_of=known, limit=1, cursor=out.next_cursor))
-    assert again is not None and again[1] == secret
+    assert again is not None and again[1] == _key("o")
+    held[_key("q")] = "dropped"
+    last = await past_time_list.list_at(
+        _list_input(known_as_of=known, limit=1, cursor=out.next_cursor), then, again[1]
+    )
+    assert [e.memory_key for e in last.entries] == ["p"]
+    assert (last.truncated, last.next_cursor) == (False, None)
 
 
 async def test_a_list_at_another_time_is_priced_as_its_own_shape(

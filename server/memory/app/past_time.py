@@ -12,14 +12,16 @@ text its writer deleted) and the label check (a key that is `high` in any versio
 lists (`history_guard`). `read_scope` answers one page of a namespace's keys the same
 way: one statement names the page's keys in key order, and the keys are then read as
 `read_keys` reads them, under the caller-shaped row limit, so a scope too large to read
-is refused before it is read.
+is refused before it is read. A key those checks drop takes no place on a page: the
+page is the one a scope that never held the key answers with.
 
 With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,
 and the erasure ledger with the sizes of the refusal probe; and a fourth, the probe's
 digest match, when the refusal scope of a key's user holds a deletion. Keys under any
 number of users send the same statements: one leg reads the sizes of every user's
-refusal scope, and one digest match serves them all.
+refusal scope, and one digest match serves them all, while the users' ids fit one
+bound parameter; ids past it are read and matched a batch at a time.
 The digest match is one statement while its candidates fit one bound parameter
 (`server.core.ch_params.chunks`: 64 KiB, about 780 candidates). Which lengths and
 anchors of the refusal scope make candidates, and when an anchor lookup or a passage
@@ -35,7 +37,7 @@ A read of the past writes nothing: no touch, no recall count, no usage event.
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -713,7 +715,7 @@ async def read_keys(
         history = await _history_start(
             org, namespace, instants.record_ns, held=bool(content.versions)
         )
-    answers, window = await _guarded(
+    answers, window, _ = await _guarded(
         org,
         namespace,
         content,
@@ -773,13 +775,13 @@ async def _guarded[K](
     now: datetime,
     rule: ReadRule,
     read_text: _ReadText | None = None,
-) -> tuple[dict[K, KeyAnswer], Window | None]:
+) -> tuple[dict[K, KeyAnswer], Window | None, Fence]:
     """What each key of `content` answers under the head check, the erasure fence, the
-    rule and the refusal probe, and the retention window in force. A read by key and a
-    list both end here, each with its own `rule`, so neither serves what these guards
-    withhold. `read_text` is sent by a caller whose `content` holds versions with no
-    text: it reads the versions the answers serve, whole, before the probe inspects
-    them."""
+    rule and the refusal probe, with the retention window in force and the fence that
+    was read. A read by key and a list both end here, each with its own `rule`, so
+    neither serves what these guards withhold. `read_text` is sent by a caller whose
+    `content` holds versions with no text: it reads the versions the answers serve,
+    whole, before the probe inspects them."""
     window = _window(content.registration, now)
 
     def judged(fence: Fence) -> dict[K, KeyAnswer]:
@@ -813,27 +815,44 @@ async def _guarded[K](
         answers = judged(fence)
     for key in await _refused(org, namespace, answers, sized):
         answers[key] = replace(answers[key], refused=True)
-    return answers, window
+    return answers, window, fence
 
 
 # How a list that passes a ceiling of one request asks for less.
 _NARROW_LIST = "a prefix, an agent, a user or a session"
 
 
+# When a page is left short, the next keys are judged this many times as many at once
+# as the last, and this many times the keys the last walk left unlisted are walked, so
+# a run of keys a page does not list costs a number of statements that grows with the
+# logarithm of the run.
+_FURTHER_READ_GROWTH = 4
+# The most keys a page names in one statement, judges at once and walks at once: above
+# the first read of the largest page memory.list takes.
+# not a setting: bounds the versions one walk holds in this process (`VERSIONS_PER_KEY` a key)
+_READ_KEYS_MAX = 4096
+
+
 @dataclass(frozen=True, slots=True)
 class PastPage:
     """One page of a list at another time."""
 
-    # In key order: every key the page reduced, with what it answers.
+    # In key order: every key the page covers, with what it answers. A page covers the
+    # keys after its position through the last one it lists, and through the end of
+    # the scope when no key the list would list follows. A key the guards dropped is
+    # not among them: it answers as a key that never existed.
     answers: dict[KeyId, KeyAnswer]
-    # More keys follow the last one reduced.
+    # The keys the page lists, in key order: `limit` of them while more follow.
+    listed: tuple[KeyId, ...]
+    # A key the list would list follows the last one listed.
     more: bool
     history: HistoryStart
     window: Window | None
 
-    def coverage(self, instants: Instants, namespace: str, listed: Collection[KeyId]) -> Coverage:
-        """What the page covers when it lists `listed`: its counts are of the entries
-        listed and of the keys a gap left out."""
+    def coverage(self, instants: Instants, namespace: str) -> Coverage:
+        """What the page covers: its counts are of the entries listed and of the keys
+        a gap left out."""
+        listed = set(self.listed)
         counted = [
             answer
             for key, answer in self.answers.items()
@@ -844,6 +863,131 @@ class PastPage:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _PageRead:
+    """What the reads of one page share."""
+
+    query: store.ScopeQuery
+    instants: Instants
+    stated_dates_only: bool
+    rule: ReadRule
+    started_s: int
+    now: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class _Judged:
+    """Keys a page named, judged."""
+
+    # In key order: what each key answers. They are the keys given, through the last
+    # one walked when more of them passed the head check than were to be walked.
+    answers: dict[KeyId, KeyAnswer]
+    fence: Fence
+    window: Window | None
+    # Where the namespace's retained history starts; None when it was not asked.
+    history: HistoryStart | None
+
+
+async def _named_after(page: _PageRead, after: KeyId | None, reach: int) -> list[store.ReducedKey]:
+    """The first `reach` keys the page's scope held after `after`, in key order."""
+    from server.core.ch import caller_shaped
+    from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
+
+    with sequential_reads(), caller_shaped(narrow=_NARROW_LIST):
+        return await store.keys_at(
+            page.query,
+            page.instants.record_ns,
+            scope=request_scope(),
+            after=after,
+            limit=reach,
+            since_s=page.started_s,
+            margin_s=LEDGER_CLOCK_MARGIN_S,
+        )
+
+
+async def _judged(
+    page: _PageRead, named: Sequence[store.ReducedKey], walk: int, *, history: bool
+) -> _Judged:
+    """What each of `named` answers under the guards of a read of that key (`_guarded`)
+    and the page's rule. The heads are read first: a key the head check drops answers
+    as one that never existed whatever its versions hold, so its versions are not read.
+    Of the other keys the first `walk` are walked, without their text, and the text is
+    read only for the version each serves; the keys after the last one walked are left
+    to a later call. With `history` the read also asks where the namespace's retained
+    history starts."""
+    from server.core.ch import caller_shaped
+
+    scope = request_scope()
+    org, namespace, record_ns = page.query.org, page.query.namespace, page.instants.record_ns
+
+    async def read_text(
+        served: Sequence[tuple[KeyId, int]],
+    ) -> dict[tuple[KeyId, int], MemoryRow]:
+        with sequential_reads(), caller_shaped(narrow=_NARROW_LIST):
+            return await store.version_rows(org, namespace, served, scope=scope)
+
+    ids = [r.key for r in named]
+    with sequential_reads(), caller_shaped(narrow=_NARROW_LIST):
+        bounds, heads, registration = await store.bounds_and_heads(
+            org, namespace, ids, record_ns, scope=scope
+        )
+        window = _window(registration, page.now)
+        kept = [
+            key
+            for key in ids
+            if head_verdict(heads.get(key), bounds.get(key), window, page.now) != "drop"
+        ]
+        if len(kept) > walk:
+            kept = kept[:walk]
+            ids = ids[: ids.index(kept[-1]) + 1]
+        # The walk reads no text: a page of keys with long histories would hold every
+        # version's whole value in this process.
+        versions = await store.versions_at(org, namespace, kept, record_ns, scope=scope, text=False)
+        start = (
+            await _history_start(org, namespace, record_ns, held=bool(versions))
+            if history
+            else None
+        )
+    content = _Content({key: key for key in ids}, versions, bounds, heads, registration)
+    fence = Fence()
+    if kept:
+        answers, _, fence = await _guarded(
+            org,
+            namespace,
+            content,
+            page.instants,
+            stated_dates_only=page.stated_dates_only,
+            started_s=page.started_s,
+            now=page.now,
+            rule=page.rule,
+            read_text=read_text,
+        )
+    else:
+        # Every key is dropped by its head: no ledger and no refusal is read.
+        answers = {
+            key: judge(
+                key,
+                [],
+                bounds.get(key),
+                heads.get(key),
+                page.instants,
+                window=window,
+                fence=fence,
+                stated_dates_only=page.stated_dates_only,
+                now=page.now,
+                rule=page.rule,
+            )
+            for key in ids
+        }
+    for r in named[: len(ids)]:
+        answer = answers[r.key]
+        if r.head_differs and not answer.dropped:
+            # Judged over the versions read, not by the reduction: the page says so. A
+            # key the guards dropped says nothing, as a key that never existed.
+            answers[r.key] = replace(answer, gaps=answer.gaps | {"below_precision"})
+    return _Judged(answers, fence, window, start)
+
+
 async def read_scope(
     query: store.ScopeQuery,
     instants: Instants,
@@ -852,58 +996,66 @@ async def read_scope(
     limit: int,
     stated_dates_only: bool,
     rule: ReadRule,
+    lists: Callable[[KeyAnswer], bool],
 ) -> PastPage:
-    """One page of the keys `query` held at `instants`, in key order after `after`: at
-    most `limit` keys are reduced and each passes the guards of a read of that key
-    (`_guarded`), under the caller's `rule`. A page about a world time holds every key
-    whose head then was not a delete, so its answers may be fewer than the keys it
-    lists. The versions are walked without their text, and the text is read only for
-    the version each key serves.
+    """One page of the keys `query` held at `instants`, in key order after `after`: the
+    first `limit` keys that `lists` accepts, each judged by the guards of a read of
+    that key, and whether another such key follows.
+
+    A key the guards drop takes no place on the page, and neither does one `lists`
+    turns down: the page is the one a scope that never held those keys answers with. The
+    statement that names the keys leaves out the users an erasure's fence holds; what
+    the head check and the rest of the fence drop is known only once a key is read. So
+    when the `limit` keys named first, and the one after them, leave the page short,
+    the keys after them are named `_READ_KEYS_MAX` at a time and judged in runs that
+    grow, until the page and the key after it are found or the scope ends. A page is
+    never cut short for the time it took: a request past its deadline fails.
 
     The statements run under the ceilings of a caller-shaped read: a scope that passes
     one is refused, never read in part. A store that fails fails the request."""
-    from server.core.ch import caller_shaped
-
-    started_s = int(time.time())
-    now = utc_now()
-    scope = request_scope()
-    org, namespace, record_ns = query.org, query.namespace, instants.record_ns
-
-    async def read_text(
-        served: Sequence[tuple[KeyId, int]],
-    ) -> dict[tuple[KeyId, int], MemoryRow]:
-        with sequential_reads(), caller_shaped(narrow=_NARROW_LIST):
-            return await store.version_rows(org, namespace, served, scope=scope)
-
-    with sequential_reads(), caller_shaped(narrow=_NARROW_LIST):
-        reduced = await store.keys_at(query, record_ns, scope=scope, after=after, limit=limit + 1)
-        ids = [r.key for r in reduced[:limit]]
-        # The walk reads no text: a page of keys with long histories would hold every
-        # version's whole value in this process.
-        versions = await store.versions_at(org, namespace, ids, record_ns, scope=scope, text=False)
-        bounds, heads, registration = await store.bounds_and_heads(
-            org, namespace, ids, record_ns, scope=scope
-        )
-        history = await _history_start(org, namespace, record_ns, held=bool(versions))
-    content = _Content({key: key for key in ids}, versions, bounds, heads, registration)
-    answers, window = await _guarded(
-        org,
-        namespace,
-        content,
-        instants,
-        stated_dates_only=stated_dates_only,
-        started_s=started_s,
-        now=now,
-        rule=rule,
-        read_text=read_text,
-    )
-    for r in reduced[:limit]:
-        answer = answers[r.key]
-        if r.head_differs and not answer.dropped:
-            # Judged over the versions read, not by the reduction: the page says so. A
-            # key the guards dropped says nothing, as a key that never existed.
-            answers[r.key] = replace(answer, gaps=answer.gaps | {"below_precision"})
-    return PastPage(answers, len(reduced) > limit, history, window)
+    page = _PageRead(query, instants, stated_dates_only, rule, int(time.time()), utc_now())
+    covered: dict[KeyId, KeyAnswer] = {}
+    listed: list[KeyId] = []
+    # The keys read after the last one listed: the page covers them when the scope ends
+    # with them, and the next page does when it does not.
+    beyond: dict[KeyId, KeyAnswer] = {}
+    first: _Judged | None = None
+    named: list[store.ReducedKey] = []
+    ended = False
+    position, reach, run, walk = after, limit + 1, limit + 1, limit + 1
+    while True:
+        if not named and not ended:
+            # The statement's cost is the scope's, whatever it returns: past the first
+            # read it names as many keys as one read may.
+            named = await _named_after(page, position, reach)
+            ended, reach = len(named) < reach, _READ_KEYS_MAX
+        if not named and first is not None:
+            break
+        read = await _judged(page, named[:run], walk, history=first is None)
+        first = first or read
+        history = first.history or HistoryStart()
+        named = named[len(read.answers) :]
+        unlisted = 0
+        for key, answer in read.answers.items():
+            position = key
+            if answer.dropped:
+                continue
+            if not lists(answer):
+                beyond[key] = answer
+                unlisted += 1
+                continue
+            if len(listed) == limit:
+                return PastPage(covered, tuple(listed), True, history, first.window)
+            covered |= beyond
+            beyond = {}
+            covered[key] = answer
+            listed.append(key)
+        # A fence over the whole namespace drops every key that follows.
+        if (ended and not named) or read.fence.whole:
+            break
+        run = min(run * _FURTHER_READ_GROWTH, _READ_KEYS_MAX)
+        walk = min(max(limit + 1 - len(listed), unlisted * _FURTHER_READ_GROWTH), _READ_KEYS_MAX)
+    return PastPage(covered | beyond, tuple(listed), False, history, first.window)
 
 
 @dataclass(frozen=True, slots=True)

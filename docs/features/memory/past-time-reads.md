@@ -170,16 +170,21 @@ Entries come in key order: `agent`, `user_id`, `session_id`, then `memory_key`. 
 more keys follow, the answer carries `next_cursor` and `truncated: true`; send the same
 request with `cursor` set to it for the next page. The cursor holds a position and the
 record time the first page read, so every page of one list reads one instant, on any
-server, whatever is written between the pages. The position is sealed with the
-deployment's secret, so a cursor names no key. It reads back only with
-the scope, time fields and filters it was issued for; any other request with it is a
-`VALIDATION_FAILED`. A list with `as_of` and no `known_as_of` reads the record time of
-its first page on every later page.
+server, whatever is written between the pages. The position is the last key the page
+listed, sealed with the deployment's secret, so a cursor names no key. It reads back
+only with the scope, time fields and filters it was issued for; any other request with
+it is a `VALIDATION_FAILED`. A cursor does not outlive the secret it was sealed with:
+after the deployment's sealing secret is replaced, a cursor issued before is a
+`VALIDATION_FAILED` and the list is started again. A list with `as_of` and no
+`known_as_of` reads the record time of its first page on every later page.
 
-A page may hold fewer entries than `limit`, or none, while `next_cursor` continues:
-with `as_of` the world time is judged after the page's keys are named, and a key that
-[a read of the past never returns](#what-a-past-time-read-never-returns) is named and
-not listed. Follow the cursor until the answer has none.
+A page holds `limit` entries while more follow, and `next_cursor` is present only when
+a further entry does. A key that
+[a read of the past never returns](#what-a-past-time-read-never-returns), and a key the
+world time, `stated_dates_only` or a filter leaves out, takes no place on a page. The
+answer for a scope that holds a dropped key is the answer for the same scope without
+it: the entries, the counts, the coverage, whether `next_cursor` is present, and every
+later page.
 
 The list reads the scope's version history after the cursor to name a page's keys, so
 its cost grows with the versions the scope holds, not with `limit`. A scope with more
@@ -187,6 +192,14 @@ version rows than the server's limit on a caller-shaped read
 ([`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`](../../reference/configuration.md)) is refused
 with a 422 before it is read; the message says to narrow it with a prefix, an agent, a
 user or a session.
+
+The statement that names the keys leaves out the keys of a user whose erasure is
+unfinished, so such a key is never named. A key whose row an erasure removed or stamped
+deleted is known only by its head, which is read after the keys are named. When the
+keys named first leave a page short, the list names the keys that follow, 4,096 at a
+time, reads their heads in runs of four times the last run, and reads the versions
+only of the keys the page still needs. A request that cannot find its page in time
+fails as any request does; it never answers with a short page.
 
 Measured on namespaces of keys with ten versions each, written by five agents for
 1,000 users, for the first page of 100 of the whole namespace with no filter, over 20
@@ -204,6 +217,19 @@ the rows and about half the statement time from the middle of the namespace. A p
 that names 100 keys of 100 users answered in 0.63 s at the median and 0.81 s at p95 on
 the namespace of 150,000 keys, and in 0.60 s and 0.81 s once each of those users had
 deleted a memory.
+
+A page behind a run of dropped keys costs more. On the namespace of 5,000 keys, with
+the rows of its first 1,000 keys removed, the first page named the scope twice and read
+the heads of the run in six statements:
+
+| `limit` | Statements | Rows read | Bytes read | Statement time | Request |
+| ------- | ---------- | --------- | ---------- | -------------- | ------- |
+| 1       | 13         | 139,832   | 14.5 MB    | 533 ms         | 0.80 s  |
+| 100     | 10         | 134,456   | 14.4 MB    | 455 ms         | 0.75 s  |
+
+Leaving out the users under an erasure costs the naming statement a read of the erasure
+ledger: 54.7 ms with it against 54.2 ms without, at the median of five runs over the
+50,000 version rows of that namespace with no erasure recorded.
 
 The other statements of a request read the page's own keys: their versions without
 text, the text of the one version each entry serves, the bounds and heads, and the

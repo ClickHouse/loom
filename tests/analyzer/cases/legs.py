@@ -375,7 +375,14 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         else past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=head)
     )
     await past_time.keys_at(
-        listed, record_ns, scope=scope, after=ids[0] if c["narrowed"] else None, limit=101, ch=ch
+        listed,
+        record_ns,
+        scope=scope,
+        after=ids[0] if c["narrowed"] else None,
+        limit=101,
+        since_s=1_700_000_000,
+        margin_s=60,
+        ch=ch,
     )
 
 

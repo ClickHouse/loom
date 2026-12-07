@@ -29,7 +29,11 @@ from server.core.ch_params import chunks
 from server.core.past_time import settle_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
-from server.erasure.domain.ledger_sql import UNFINISHED_REACHING, unfinished_reaching_params
+from server.erasure.domain.ledger_sql import (
+    UNFINISHED_REACHING,
+    UNFINISHED_SINCE,
+    unfinished_reaching_params,
+)
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
@@ -395,6 +399,17 @@ _AFTER = """
              AND memory_key > {c_key:String}))))))"""
 
 
+# The keys of a user whose erasure the read's fence holds, left out before they are
+# reduced: the fence drops every key of such a user (`app.past_time.Fence.drops`), and a
+# key it drops takes no place on a page. The ledger predicate is the fence's own. The
+# match is on the id as the erasure names it; another spelling of it is the fence's to
+# drop, after the reduction.
+_UNFENCED = f"""
+          AND user_id NOT IN (
+              SELECT scope_value FROM loom.erasure_requests FINAL
+              WHERE org = {{org:String}} AND scope_type = 'user_id' AND {UNFINISHED_SINCE})"""
+
+
 # A row's state, as one number: rows that share a key and a version and differ in status,
 # delete stamp or content hash differ in it. The delete stamp goes in as two values that
 # are never NULL: the hash of a NULL argument is NULL, which compares as nothing.
@@ -417,6 +432,8 @@ def scope_reduction(
     scope: ReadFilters,
     after: KeyId | None,
     limit: int,
+    since_s: int,
+    margin_s: int,
 ) -> tuple[str, dict[str, Any]]:
     """The statement that reduces a namespace's versions to the keys held at
     `record_ns`, in key order after `after`, with each key's head version then, and its
@@ -425,7 +442,8 @@ def scope_reduction(
     a delete and passes `query.head`. One aggregation over the namespace's range of the
     mirror after the position, which no setting stops early; `created_at` prunes the
     monthly partitions written after the bound, since a key's first write is never
-    later than the settle window after its first stamp.
+    later than the settle window after its first stamp. The keys of a user under an
+    erasure unfinished since `since_s`, less `margin_s`, are left out (`_UNFENCED`).
 
     The mirror is read without `FINAL`, which costs the statement an eighth to a half
     more time by the scope's size. Two rows may share a key and a version with different
@@ -438,6 +456,8 @@ def scope_reduction(
         "k": int(record_ns),
         "k_settle": int(record_ns) // 1_000_000_000 + int(settle_seconds()) + 1,
         "page": int(limit),
+        "since": int(since_s),
+        "margin": int(margin_s),
     }
     where = ""
     for column, name, value in (
@@ -455,6 +475,7 @@ def scope_reduction(
     if after is not None:
         where += _AFTER
         params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
+    where += _UNFENCED
     heads = {"head_version": "version", "head_deleted": "isNotNull(tombstoned_at)"}
     having = ["counted_rows > 0", "NOT head_deleted"]
     head = query.head
@@ -514,11 +535,21 @@ async def keys_at(
     scope: ReadFilters,
     after: KeyId | None,
     limit: int,
+    since_s: int,
+    margin_s: int,
     ch: _CHClient | None = None,
 ) -> list[ReducedKey]:
     """The first `limit` keys `scope_reduction` returns after `after`."""
     ch = ch or _default_client()
-    sql, params = scope_reduction(query, record_ns, scope=scope, after=after, limit=limit)
+    sql, params = scope_reduction(
+        query,
+        record_ns,
+        scope=scope,
+        after=after,
+        limit=limit,
+        since_s=since_s,
+        margin_s=margin_s,
+    )
     return [
         ReducedKey(_key_id(r), int(r["head_version"]), bool(r["head_differs"]))
         for r in await ch.query_all(sql, params)
