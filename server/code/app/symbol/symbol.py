@@ -1139,9 +1139,7 @@ async def _read_edit_targets(
 ) -> dict[str, CodeSymbolOutput]:
     """Each name's read, at most eight at a time; names that resolved to the same
     definitions read them once (`_shared_read_key`). A failed read cancels the others
-    (their shared example reads are shielded) and fails the batch. Its error is raised
-    once the example-read group has closed: raised inside, it would abort the group,
-    which wraps it and drops a cancel that lands while the example reads wind down."""
+    (their shared example reads are shielded) and fails the batch."""
     from server.code.app.enrich import share_edit_example_reads
 
     async def read_target(name: str) -> CodeSymbolOutput:
@@ -1158,7 +1156,7 @@ async def _read_edit_targets(
         async with share_edit_example_reads():
             try:
                 results = await gather_edit_reads(readers, read_target)
-            except Exception as e:  # noqa: BLE001 — share_edit_example_reads' group would wrap it
+            except Exception as e:  # noqa: BLE001 — the group would wrap it and drop a cancel
                 failed = e
         if failed is not None:
             raise failed

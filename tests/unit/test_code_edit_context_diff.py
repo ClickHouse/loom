@@ -389,6 +389,39 @@ def test_a_failed_read_cancels_the_queued_ones(monkeypatch) -> None:
     assert left == [set()]  # none still running once the call has failed
 
 
+async def test_a_cancel_while_example_reads_wind_down_reaches_the_caller(monkeypatch) -> None:
+    """A batch cancelled while its example reads wind down after a failed read raises the
+    cancel, not the read's error."""
+    from server.code.app import enrich
+    from server.code.app.symbol import symbol
+
+    winding = asyncio.Event()
+
+    async def example():
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            winding.set()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            raise
+
+    async def fails(input, target, **kwargs):
+        reads = enrich._EDIT_EXAMPLE_READS.get()
+        assert reads is not None
+        reads._start(("example",), example)
+        await asyncio.sleep(0)
+        raise BackendUnavailableError("the index did not answer")
+
+    monkeypatch.setattr(symbol, "_edit_context_for_target", fails)
+    monkeypatch.setattr(symbol, "_shared_read_key", lambda target: "one")
+    batch = asyncio.create_task(symbol._read_edit_targets(None, ["a"], {"a": None}))
+    await winding.wait()
+    batch.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await batch
+
+
 def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -> None:
     """Each round of eight targets reads its sources with the caps one call of eight has,
     after the round before it; a source two rounds read is listed once, with both rounds'
