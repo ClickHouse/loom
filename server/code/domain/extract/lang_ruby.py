@@ -371,7 +371,7 @@ class _Reader:
         parts, rooted = _const_parts(left, self.source) if left is not None else ([], False)
         if not parts:
             return None
-        built = (*parts,) if rooted else (*names, *parts)
+        built = self._declared(parts, rooted, names)
         self.defined.add(built)
         return built, False, _CLASS
 
@@ -383,11 +383,21 @@ class _Reader:
         parts, rooted = _const_parts(node, self.source)
         if rooted or not parts:
             return tuple(parts)
+        return self._lookup(parts, names, len(parts) == 1)
+
+    def _lookup(self, parts: list[str], names: tuple[str, ...], local: bool) -> tuple[str, ...]:
         for depth in range(len(names), -1, -1):
             scope = names[:depth]
             if (*scope, parts[0]) in self.defined or (*scope, *parts) in self.defined:
                 return (*scope, *parts)
-        return (*names, *parts) if len(parts) == 1 else tuple(parts)
+        return (*names, *parts) if local else tuple(parts)
+
+    def _declared(self, parts: list[str], rooted: bool, names: tuple[str, ...]) -> tuple[str, ...]:
+        """Where `class A::B` or `A::B = …` defines: a lone name goes under the namespace,
+        a path starts at the `A` Ruby finds from the namespace out, else the library's."""
+        if rooted:
+            return tuple(parts)
+        return self._lookup(parts, names, False) if len(parts) > 1 else (*names, *parts)
 
     def _add(self, qn: str, name: str, kind: str, sig: str, node: Any, doc: str) -> None:
         self.pf.symbols.append(
@@ -410,7 +420,7 @@ class _Reader:
         )
         if not parts:
             return ctx
-        inner = (*parts,) if rooted else (*ctx[0], *parts)
+        inner = self._declared(parts, rooted, ctx[0])
         self.defined.add(inner)
         sup = node.child_by_field_name("superclass")
         sig = f"{node.type} {node_text(name_node, self.source)}"
