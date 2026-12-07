@@ -17,7 +17,7 @@ from server.insights.store.provider_target import _identity, target_marker
 
 
 def _snapshot_receipt(names: StagingNames, schema: SourceSchema, row: dict[str, Any]) -> UUID:
-    if row["engine"] != "MergeTree" or row["comment"] not in (
+    if row["engine"] not in ("MergeTree", "ReplicatedMergeTree") or row["comment"] not in (
         names.marker(schema.table_uuid),
         completion_marker(names, schema),
     ):

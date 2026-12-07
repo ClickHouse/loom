@@ -67,6 +67,10 @@ from server.core.schema.migrate_lease import (
 )
 from server.core.schema.migrate_mutations import FileMutations
 from server.core.schema.prechecks import PRECHECKS
+from server.core.schema.replicated_mergetree import (
+    ledger_uses_replicated_mergetree,
+    replicated_mergetree_rewrite,
+)
 from server.core.schema.vector_codec_ddl import CODEC_SETTINGS_SQL, NO_CODEC, CodecSettings
 
 if TYPE_CHECKING:
@@ -608,6 +612,7 @@ def _apply_file(
     sync: SyncPolicy = NO_SYNC,
     dims: bool = False,
     mutations: FileMutations | None = None,
+    replicated: bool = False,
 ) -> None:
     """Run the file's statements in order. With `mutations`, a statement that
     mutates a loom table is issued and waited on there."""
@@ -626,7 +631,8 @@ def _apply_file(
         head = " ".join(stmt.split()[:5])
         print(f"    [{i}/{len(stmts)}] {head} …")
         if stmt in rebuilds:
-            table_rebuild.apply(ch, rebuilds[stmt], stmt)
+            rebuild_stmt = replicated_mergetree_rewrite(stmt) if replicated else stmt
+            table_rebuild.apply(ch, rebuilds[stmt], rebuild_stmt)
             continue
         if stmt in cutover:
             # The cutover runs every statement it claims at the first of them, once.
@@ -655,6 +661,8 @@ def _apply_file(
             stmt = vector_index_ddl.rewrite_statement(stmt, width)
             print(f"    ~ vector index declared for {width}-wide vectors")
         stmt = definer_rewrite(stmt)
+        if replicated:
+            stmt = replicated_mergetree_rewrite(stmt)
         if dims:
             stmt = dimensions_rewrite(stmt)
         table = polled_table(stmt) if mutations is not None else None
@@ -808,6 +816,7 @@ def _run_file(
     dims: bool = False,
     codec_dim: int = 0,
     codec: CodecSettings = NO_CODEC,
+    replicated: bool = False,
 ) -> None:
     """Apply one file; each statement waits for the mutations it started."""
     from server.settings import settings as _s
@@ -829,6 +838,7 @@ def _run_file(
         sync=sync,
         dims=dims,
         mutations=mutations,
+        replicated=replicated,
     )
     mutations.finish()
 
@@ -839,6 +849,7 @@ def _apply_pending(
     *,
     dry: bool,
     lease: Lease | None,
+    replicated: bool = False,
     baselined: frozenset[str] = frozenset(),
     renamed: frozenset[str] = frozenset(),
 ) -> int:
@@ -894,6 +905,7 @@ def _apply_pending(
                     dims=dims,
                     codec_dim=codec_dim,
                     codec=codec,
+                    replicated=replicated,
                 )
                 _record(ch, f.name, _checksum(f.read_text()))
                 print(f"  ✓ {f.name}")
@@ -908,7 +920,9 @@ def _apply_pending(
     return 0
 
 
-def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> int:
+def _apply_under_lease(
+    ch: Client, files: list[Path], to_apply: list[Path], replicated: bool
+) -> int:
     """The non-dry apply path: take the lease, re-read the ledger under it —
     a sibling container may have applied the same files while this process
     waited — then apply what is still pending and release."""
@@ -918,7 +932,7 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
             # NOT EXISTS depends on nothing: run it first, unrecorded; it is
             # applied again in order below (a no-op) and recorded then.
             print(f"  · {f.name} is pending: creating the migrator's tables first")
-            _apply_file(ch, f, dry=False)
+            _apply_file(ch, f, dry=False, replicated=replicated)
     lease = _acquire_lease(ch)
     if lease.outcome == "timeout":
         print(
@@ -951,6 +965,7 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
             to_apply,
             dry=False,
             lease=lease,
+            replicated=replicated,
             baselined=frozenset(report.baselined),
             renamed=frozenset(new for _old, new in report.renamed),
         )
@@ -992,6 +1007,8 @@ def main(
     """The `loom migrate` command. `check_server=False` for the server's boot,
     which ran the ClickHouse preflight before its first connect. `fence` runs the
     apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
+    from server.settings import settings
+
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1094,7 +1111,14 @@ def main(
     # The apply path is serialised across containers by the KeeperMap lock; the file lock in
     # server/main.py stays the intra-container fast path.
     try:
-        return fence(lambda: _apply_under_lease(ch, files, to_apply))
+        return fence(
+            lambda: _apply_under_lease(
+                ch,
+                files,
+                to_apply,
+                replicated=ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree),
+            )
+        )
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1

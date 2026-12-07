@@ -558,6 +558,18 @@
           "type": "integer",
           "description": "Fresh connections a statement tries after a replica-bound error (a replica that lost its Keeper session, a replica's read-only table). Behind a load balancer one reconnect can land on the replica that just failed, so a single retry is not enough."
         },
+        "ch_replicated_mergetree": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Create MergeTree-family tables with replicated engines when true. When unset, follow the migrations ledger's engine, or use the original DDL on a fresh install."
+        },
         "ch_restore_batch_rows": {
           "default": 1000,
           "maximum": 1000,

@@ -71,7 +71,10 @@ async def test_record_connect_failure_still_disconnects(monkeypatch):
     monkeypatch.setenv("FEED_TEST_WRITER_PASSWORD", "secret")
     endpoint = SimpleNamespace(host="record.example", database="record", port=8443, secure=True)
     args = SimpleNamespace(
-        org="team", writer_user="writer", writer_password_env="FEED_TEST_WRITER_PASSWORD"
+        feed_command="init",
+        org="team",
+        writer_user="writer",
+        writer_password_env="FEED_TEST_WRITER_PASSWORD",
     )
     deployment = SimpleNamespace()
     monkeypatch.setattr(_ch, "connect_checked", AsyncMock())
@@ -103,7 +106,10 @@ async def test_record_connection_refuses_broad_or_role_writer_grants(monkeypatch
     monkeypatch.setenv("FEED_TEST_WRITER_PASSWORD", "secret")
     endpoint = SimpleNamespace(host="record.example", database="record", port=8443, secure=True)
     args = SimpleNamespace(
-        org="team", writer_user="writer", writer_password_env="FEED_TEST_WRITER_PASSWORD"
+        feed_command="init",
+        org="team",
+        writer_user="writer",
+        writer_password_env="FEED_TEST_WRITER_PASSWORD",
     )
     deployment = SimpleNamespace()
     monkeypatch.setattr(_ch, "connect_checked", AsyncMock())
@@ -152,7 +158,10 @@ async def test_init_refuses_unusable_org_before_connecting(monkeypatch):
         "UnknownEngine",
     ],
 )
-async def test_writer_refuses_record_engines_without_acknowledged_read_consistency(engine):
+@pytest.mark.parametrize("initializing", [False, True])
+async def test_writer_refuses_record_engines_without_acknowledged_read_consistency(
+    engine, initializing
+):
     from server.tracker.store import github_feed as store
 
     async def query_all(sql, params=None):
@@ -167,11 +176,13 @@ async def test_writer_refuses_record_engines_without_acknowledged_read_consisten
         return [{"name": "feed_repositories", "engine": engine}] if engine else []
 
     client = SimpleNamespace(query_all=query_all)
-    if engine in {"", "ReplacingMergeTree", "SharedReplacingMergeTree"}:
-        await cli._validate_writer(client, "team_record")
+    if engine in {"", "ReplacingMergeTree", "SharedReplacingMergeTree"} or (
+        initializing and engine == "ReplicatedReplacingMergeTree"
+    ):
+        await cli._validate_writer(client, "team_record", initializing=initializing)
     else:
         with pytest.raises(FeedInputError, match="unsupported feed record table engine"):
-            await cli._validate_writer(client, "team_record")
+            await cli._validate_writer(client, "team_record", initializing=initializing)
 
 
 @pytest.mark.asyncio
@@ -271,12 +282,14 @@ async def test_init_checks_actual_deployment_before_external_record_and_closes_b
 
     deployment.connect = AsyncMock(side_effect=deployment_connect)
     deployment.disconnect = AsyncMock(side_effect=deployment_disconnect)
+    deployment.query_one = AsyncMock(return_value={"engine": "ReplicatedReplacingMergeTree"})
     record = SimpleNamespace(
         connect=AsyncMock(side_effect=record_connect),
         disconnect=AsyncMock(side_effect=record_disconnect),
     )
     checked = AsyncMock(side_effect=authority)
     monkeypatch.setattr(settings, "tracker_org", "team")
+    monkeypatch.setattr(settings, "ch_replicated_mergetree", None)
     monkeypatch.setattr(ch, "get_client", lambda: deployment)
     monkeypatch.setattr(ch, "ExternalCHClient", lambda **kwargs: record)
     monkeypatch.setattr(pg_profile, "check_configured", checked)
@@ -307,8 +320,8 @@ async def test_init_checks_actual_deployment_before_external_record_and_closes_b
     assert all(call.args == (deployment,) for call in checked.await_args_list)
     assert events.index("authority") < events.index("held") < events.index("owner")
     assert events.index("owner") < events.index("vet") < events.index("record connect")
-    validated.assert_awaited_once_with(record, "record")
-    initialize.assert_awaited_once_with(record, "team", "owner")
+    validated.assert_awaited_once_with(record, "record", initializing=True)
+    initialize.assert_awaited_once_with(record, "team", "owner", replicated=True)
     record.connect.assert_awaited_once()
     record.disconnect.assert_awaited_once()
     deployment.disconnect.assert_awaited_once()
