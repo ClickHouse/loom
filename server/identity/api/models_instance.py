@@ -99,7 +99,7 @@ class InstanceImportInput(BaseModel):
     )
     expect_plan: str = Field(
         default="",
-        max_length=128,
+        pattern=r"^([0-9a-f]{16})?$",
         description="The digest of the plan reviewed; an apply of another plan is refused.",
     )
 

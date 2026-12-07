@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pydantic
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
@@ -698,7 +699,7 @@ async def test_an_upload_that_stops_taking_parts_is_failed_and_dropped(ledger: _
     assert "took no part" in ledger.rows[t.id]["error"]
 
 
-def _planned(problems: list[str], digest: str = "d1") -> Any:
+def _planned(problems: list[str], digest: str = "d1" * 8) -> Any:
     plan = SimpleNamespace(problems=problems, digest=digest)
     return SimpleNamespace(
         plan=plan, targets={}, orgs=["t"], lines=["  namespace a/n → create t/n"]
@@ -772,14 +773,22 @@ async def test_a_map_is_parsed_off_the_event_loop(
 async def test_an_import_plans_first_and_writes_only_the_plan_reviewed(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    digest, other = "d1" * 8, "d0" * 8  # a plan's digest: 16 hex characters
+    for shape in ("d1", digest.upper(), digest + "0"):
+        with pytest.raises(pydantic.ValidationError, match="expect_plan"):
+            InstanceImportInput(bundle_id="b", expect_plan=shape)
     dry = await _imported(ledger, monkeypatch, tmp_path, _planned([]))
     assert dry["status"] == "done"
-    assert json.loads(dry["result"]) == {"plan": ["  namespace a/n → create t/n"], "digest": "d1"}
+    assert json.loads(dry["result"]) == {"plan": ["  namespace a/n → create t/n"], "digest": digest}
     stale = await _imported(
-        ledger, monkeypatch, tmp_path, _planned([]), apply=True, expect_plan="d0"
+        ledger, monkeypatch, tmp_path, _planned([]), apply=True, expect_plan=other
     )
-    assert stale["status"] == "failed" and "'d0' is not this plan (d1)" in stale["error"]
-    ran = await _imported(ledger, monkeypatch, tmp_path, _planned([]), apply=True, expect_plan="d1")
+    assert (
+        stale["status"] == "failed" and f"'{other}' is not this plan ({digest})" in stale["error"]
+    )
+    ran = await _imported(
+        ledger, monkeypatch, tmp_path, _planned([]), apply=True, expect_plan=digest
+    )
     assert ran["status"] == "done" and json.loads(ran["result"])["receipt"] == {"namespaces": 1}
     refused = await _imported(ledger, monkeypatch, tmp_path, _planned(["x"]), apply=True)
     assert refused["status"] == "failed" and "1 problem(s)" in refused["error"]
@@ -798,7 +807,7 @@ async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
     """An erasure in an org the import names, requested while it plans, ends it unapplied,
     with no map or plan: the bundle may carry what it deletes."""
     row = await _imported(
-        ledger, monkeypatch, tmp_path, _planned([]), erase=True, apply=True, expect_plan="d1"
+        ledger, monkeypatch, tmp_path, _planned([]), erase=True, apply=True, expect_plan="d1" * 8
     )
     assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
     assert "requested since the import was queued (e1)" in row["error"]
@@ -820,7 +829,7 @@ async def test_an_import_an_erasure_of_its_source_ended_drops_the_bundle_too(
         erase=True,
         erase_org="a",
         apply=True,
-        expect_plan="d1",
+        expect_plan="d1" * 8,
     )
     assert (row["status"], row["map_yaml"]) == ("failed", "")
     bundle = ledger.rows[row["bundle_id"]]
@@ -1042,8 +1051,8 @@ def test_a_map_whose_orgs_is_not_a_mapping_is_refused(orgs: str) -> None:
 
 
 async def test_a_ledger_row_holding_a_lone_surrogate_is_written_with_a_mark_for_it() -> None:
-    """A refusal may quote a request's or a bundle's text, a lone surrogate among it, which
-    no insert encodes: the row keeps a `?` for it, so the transfer still ends with its
+    """A row's text may hold a lone surrogate, which no insert encodes: the row is written
+    with a `?` for it, every other column as given, so the transfer still ends with its
     cause rather than failing its write."""
     written: list[dict[str, Any]] = []
 
@@ -1053,7 +1062,7 @@ async def test_a_ledger_row_holding_a_lone_surrogate_is_written_with_a_mark_for_
 
     row = store.new_row("upload", "failed", "admin", 72, error="the bundle's \ud800 is twice")
     await store.write(row, ch=_CH())  # type: ignore[arg-type]
-    assert written[0]["error"] == "the bundle's ? is twice"
+    assert written == [{**row, "error": "the bundle's ? is twice"}]
 
 
 async def test_an_export_of_an_org_no_cell_may_hold_is_refused(ledger: _Store) -> None:
@@ -1068,8 +1077,9 @@ async def test_an_export_of_an_org_no_cell_may_hold_is_refused(ledger: _Store) -
         with pytest.raises(ValidationError, match=says) as refused:
             await h.handle_export(InstanceExportInput(orgs=["acme", org]))
         assert str(refused.value).startswith(quoted(org) + ": ")
-    with pytest.raises(ValidationError, match="a namespace name holds a lone surrogate"):
-        await h.handle_export(InstanceExportInput(orgs=["acme"], namespaces=["n\ud800"]))
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_export(InstanceExportInput(orgs=["acme"], namespaces=["ok", "n\ud800"]))
+    assert str(refused.value) == "namespaces 'n\\ud800': holds a lone surrogate"
     assert ledger.rows == {}
     queued = await h.handle_export(InstanceExportInput(orgs=["\U0001f600" * 512]))
     assert queued.status == "queued"

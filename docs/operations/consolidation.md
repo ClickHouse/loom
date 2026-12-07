@@ -110,7 +110,8 @@ it:
    transfer is `ready` once it is stored, and `expired` once the retention runs out;
    download it with `instance.bundle.get_part`, part by part. An org no cell may hold is
    refused (422), as `loom instance export` refuses it: one longer than 2048 bytes, empty,
-   `-` or `*`, or holding a NUL or a lone surrogate.
+   `-` or `*`, or holding a NUL or a lone surrogate. A namespace name holding a lone
+   surrogate is refused (422) too.
 2. **Upload** the tar on the target (`instance.bundle.put_part`, from part 0; the last
    part may name the tar's SHA-256). The worker unpacks it, checks every file against the
    manifest, and the upload is `ready`, kept for the retention from its first part. An

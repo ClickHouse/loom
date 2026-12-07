@@ -405,7 +405,7 @@ class Bundle:
                     record = None
                 if not isinstance(record, dict):
                     raise BundleError(f"section {name!r} holds a record that is not a JSON object")
-                # Decoded as UTF-8, only a `\\u` escape gives a lone surrogate: an export writes
+                # Decoded as UTF-8, only a `\u` escape gives a lone surrogate: an export writes
                 # none, so only a line holding one is read again.
                 if (b"\\ud" in line or b"\\uD" in line) and not _text(record):
                     raise BundleError(f"section {name!r} holds a record with a lone surrogate")

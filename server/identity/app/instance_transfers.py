@@ -133,8 +133,8 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
     for org in orgs:  # outside cell mode, every name is held
         if reason := org_refusal(org):
             raise ValidationError(f"{quoted(org)}: {reason}")
-    if not all(map(valid_unicode, inp.namespaces or ())):  # which no insert encodes
-        raise ValidationError("a namespace name holds a lone surrogate")
+    if bad := [n for n in inp.namespaces or () if not valid_unicode(n)]:  # no insert encodes it
+        raise ValidationError(f"namespaces {quoted(bad[0])}: holds a lone surrogate")
     if missing := [o for o in orgs if not await tenancy.is_held(o)]:
         raise ValidationError(f"this cell does not hold {', '.join(map(quoted, missing))}")
     # A bundle stored now must hold none of what a recent erasure deleted, and the export
