@@ -1249,8 +1249,8 @@ class BriefInputs:
     head_sha: str = ""  # an open PR's head: the commit its diff is read at
     # The changed paths inside the indexed prefixes, tests aside, that differ between the
     # commit the diff's old side is and the one the index rows are at, including those
-    # `build_brief` may place (`hunks_since_merge`), and the read that raised (`git_diff` or
-    # `git_diff_since`, `failure_cause`)
+    # `build_brief` may place (`hunks_since_merge`), and the drift read that raised
+    # (`failure_cause`)
     drifted: tuple[str, ...] = ()
     drift_failed: str = ""
     # The files of `drifted` whose `-U0` hunks between those two commits were read:
