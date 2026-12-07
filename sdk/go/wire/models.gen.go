@@ -6006,6 +6006,7 @@ type KnowledgeListInput struct {
 	Until             Optional[string]   `json:"until,omitempty"`
 	URIPrefix         *[]string          `json:"uri_prefix,omitempty"`
 	IncludeSuperseded *bool              `json:"include_superseded,omitempty"`
+	Order             *string            `json:"order,omitempty"`
 	Limit             *int64             `json:"limit,omitempty"`
 	Cursor            Optional[string]   `json:"cursor,omitempty"`
 	Fields            Optional[[]string] `json:"fields,omitempty"`

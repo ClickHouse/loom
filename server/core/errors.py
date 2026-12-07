@@ -150,6 +150,14 @@ class CursorNeedsOrderRecentError(ValidationError):
     status_code = 422
 
 
+class CursorOrderChangedError(ValidationError):
+    """422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start
+    again without a cursor to change the order."""
+
+    code = "CURSOR_ORDER_CHANGED"
+    status_code = 422
+
+
 class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 

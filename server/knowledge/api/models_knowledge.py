@@ -703,9 +703,14 @@ class KnowledgeListInput(BaseModel):
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
     # Also list soft-deleted and superseded documents (their `superseded` is True).
     include_superseded: bool = False
+    # recent: newest first by the date `since` compares, so an import written in one
+    # hour lists by its sources' dates. Default ingested: newest first by write time.
+    order: Literal["ingested", "recent"] = "ingested"
     # At most this many rows per page (1-500); `next_cursor` fetches the next page.
     limit: int = Field(default=50, ge=1, le=500)
-    cursor: str | None = None  # opaque keyset cursor
+    # The `next_cursor` of the page before, sent with the same `order` and namespaces;
+    # one made under the other order is refused (CURSOR_ORDER_CHANGED).
+    cursor: str | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
     # every field. `namespace` and `source_uri` always ride, and so do the
@@ -741,7 +746,8 @@ class _KnowledgeListEntry(ProjectedRow):
 
 
 class KnowledgeListOutput(BaseModel):
-    # Documents, newest `ingested_at` first.
+    # Documents, newest first by the request's `order`: by `ingested_at`, or with
+    # `order: "recent"` by the date `since` compares.
     rows: list[_KnowledgeListEntry]
     # Pass as `cursor` for the next page; None when this is the last page.
     next_cursor: str | None = None

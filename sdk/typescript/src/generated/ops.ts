@@ -4586,6 +4586,7 @@ export interface KnowledgeListInput {
   until?: string | null;
   uri_prefix?: string[];
   include_superseded?: boolean;
+  order?: "ingested" | "recent";
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;

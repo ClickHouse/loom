@@ -481,6 +481,10 @@ HTTP 422, raised as `server.core.errors.CursorInvalidError`. 422 — the `cursor
 
 HTTP 422, raised as `server.core.errors.CursorNeedsOrderRecentError`. 422 — a `knowledge.search` sends a `cursor` without `order: "recent"`: only a search ordered by date is paged. Category `input`, retryable: no.
 
+#### `CURSOR_ORDER_CHANGED`
+
+HTTP 422, raised as `server.core.errors.CursorOrderChangedError`. 422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start again without a cursor to change the order. Category `input`, retryable: no.
+
 #### `CURSOR_VERSION_UNKNOWN`
 
 HTTP 422, raised as `server.core.errors.CursorVersionUnknownError`. 422 — the `cursor` of a `knowledge.search` was issued in a form this build does not read: start again without a cursor. Category `input`, retryable: no.
