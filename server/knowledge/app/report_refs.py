@@ -39,7 +39,7 @@ async def read_each(
     """One entry per reference in `refs`, in order: None for a record that is absent or
     that this caller may not read, never told apart. `scope` holds the org, the namespace
     and the identity tuple; `admin` is whether the caller administers the namespace;
-    `person` is the caller's folded person, None when it matches no filer."""
+    `person` is the caller's folded person; '' and None match no filer."""
     return list(
         await asyncio.gather(*(_read(scope, ref, admin=admin, person=person) for ref in refs))
     )
@@ -112,12 +112,12 @@ async def _read(
 async def _read_report(
     org: str, namespace: str, report_id: str, *, admin: bool, person: str | None
 ) -> RefRead | None:
-    """A report for its filer or an admin, as `knowledge.reports.get` decides it. With
-    auth off no token names a caller, so every caller is its filer."""
+    """A report for its filer or an admin. A caller no person stands behind is no
+    report's filer: with auth off the caller reads as an admin."""
     row = await reports_store.latest(org, namespace, report_id)
     if row is None:
         return None
-    mine = person is not None and (not person or row["reporter"] == person)
+    mine = bool(person) and row["reporter"] == person
     if not (mine or admin):
         return None
     return RefRead(int(row["version"]), "", row["reporter"])

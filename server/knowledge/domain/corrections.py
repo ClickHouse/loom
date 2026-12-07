@@ -62,9 +62,9 @@ def split_ref(ref: str) -> tuple[str, str]:
     return kind, ident
 
 
-def check_inputs(refs: list[str]) -> list[str]:
-    """The inputs in the caller's order: 1 to `MAX_INPUTS` references of the six kinds,
-    none twice. A `memory:` identifier is a UUID and a `report:` identifier at most
+def check_inputs(refs: list[str]) -> None:
+    """Refuses inputs that are not 1 to `MAX_INPUTS` references of the six kinds, none
+    twice. A `memory:` identifier is a UUID and a `report:` identifier at most
     `MAX_REPORT_ID_CHARS` characters."""
     if not 1 <= len(refs) <= MAX_INPUTS:
         raise CorrectionRefused(f"a correction opens on 1 to {MAX_INPUTS} inputs")
@@ -80,7 +80,6 @@ def check_inputs(refs: list[str]) -> list[str]:
             raise CorrectionRefused(f"input {ref[:60]!r} names no memory id")
         if kind == "report" and len(ident) > MAX_REPORT_ID_CHARS:
             raise CorrectionRefused(f"input {ref[:40]!r} names no report id")
-    return list(refs)
 
 
 def _is_uuid(ident: str) -> bool:

@@ -286,7 +286,7 @@ def test_each_kind_is_a_reference_and_a_document_keeps_its_address_whole() -> No
         "run:r1",
         "reflection:r1",
     ]
-    assert rules.check_inputs(refs) == refs
+    rules.check_inputs(refs)  # refuses none of the six kinds
     assert rules.split_ref(refs[2]) == ("document", "https://example.com/a:b")
 
 

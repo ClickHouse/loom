@@ -148,8 +148,14 @@ def test_a_report_a_memory_and_a_document_are_read_with_revision_hash_and_owner(
 
 @pytest.mark.parametrize(
     ("person", "admin", "read"),
-    [("bob", False, True), ("erin", False, False), ("erin", True, True), (None, False, False)],
-    ids=["filer", "another person", "admin", "unresolved person"],
+    [
+        ("bob", False, True),
+        ("erin", False, False),
+        ("erin", True, True),
+        (None, False, False),
+        ("", False, False),
+    ],
+    ids=["filer", "another person", "admin", "unresolved person", "no person"],
 )
 def test_a_report_is_read_by_its_filer_and_an_admin_only(
     records: list[tuple[str, ...]], person: str | None, admin: bool, read: bool

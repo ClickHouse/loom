@@ -107,6 +107,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "decision.record",
             "help.get",
             "help.search",
+            "knowledge.corrections.open",
             "knowledge.outline",
             "knowledge.query",
             # an agent files a draft case; the suite's page lists it under Draft cases
@@ -132,7 +133,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory_schema.propose",
             "mentor.guide",
             "namespace.search_categories",
-            "knowledge.corrections.open",
             "namespace.validate",
             "procedure.add",
             "procedure.evolve",

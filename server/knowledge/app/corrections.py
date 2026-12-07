@@ -22,6 +22,7 @@ from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    LoomServerError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -45,8 +46,8 @@ class Caller(NamedTuple):
     """Who opens or reads a correction. `opener` is the token's principal as
     `writer_actor()` names it, or the pipeline actor of a server job, '' when no token
     names a caller. `person` is the person the token stands for, folded onto one spelling:
-    '' when none stands behind it, None when the directory could not name one, which
-    matches no report's filer. `admin` is whether the caller administers the namespace."""
+    '' when none stands behind it, None when the directory could not name one; neither
+    matches a report's filer. `admin` is whether the caller administers the namespace."""
 
     opener: str
     person: str | None
@@ -57,6 +58,15 @@ async def every_replica_stores_corrections() -> bool:
     """Whether every live replica of every deployment kind runs a build whose erasure
     knows loom.corrections. An unread fleet counts as no."""
     return await machines.fleet_at(ch.get_client(), rules.CORRECTIONS_MIGRATION)
+
+
+def _refusal(e: rules.CorrectionRefused) -> LoomServerError:
+    """The answer to a broken correction rule: the 409 of an input set that is out of
+    attempts, else the 422 of a body the rules refuse. The text is the rule's own and
+    quotes only the caller's input."""
+    if e.reason == "attempts_exhausted":
+        return PreconditionFailedError(str(e), reason=e.reason)
+    return ValidationError(str(e))
 
 
 def _served(row: dict[str, Any], inputs: list[dict[str, Any]]) -> Correction:
@@ -167,7 +177,7 @@ async def _admit(input: KnowledgeCorrectionsOpenInput) -> None:
     try:
         rules.check_inputs(input.inputs)
     except rules.CorrectionRefused as e:
-        raise ValidationError(str(e)) from e
+        raise _refusal(e) from e
 
 
 async def open_correction(
@@ -200,7 +210,7 @@ async def _open(
         try:
             attempt = rules.next_attempt(newest)
         except rules.CorrectionRefused as e:
-            raise PreconditionFailedError(str(e), reason=e.reason) from e
+            raise _refusal(e) from e
         reads = await _read_inputs(input, caller)
         row = _first_version(input, caller, rules.correction_id(base, attempt), attempt, reads)
         row = record_writes.stamped(row, caller.opener)
