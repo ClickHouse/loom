@@ -330,7 +330,8 @@ async def pg_clock(
     # Not imported at module level: the import-binding guard's tests import it first.
     from tests.unit.clock_fake import ManualClock, idle_time
 
-    clock = ManualClock()
+    # Not 0: a deadline read before any wait must not be falsy (`end or default`).
+    clock = ManualClock(t=1000.0)
     for module in (pg, pg_migrate, cell_control):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(provider_barrier, "monotonic", clock.monotonic)

@@ -325,7 +325,7 @@ async def test_second_cancellation_during_migration_context_exit_keeps_first_fai
         if cancel_work
         else result.value is original
     )
-    assert conn.timeouts == [0.1]
+    assert conn.timeouts == [pytest.approx(0.1)]
     assert conn.aborted
 
 

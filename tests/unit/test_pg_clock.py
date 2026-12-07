@@ -28,10 +28,12 @@ async def test_waiting_one_second_moves_the_clock_one_second(pg_clock):
     from server.core.schema import pg_migrate
     from server.insights.app import provider_barrier
 
+    start = pg_clock()
     await asyncio.sleep(1)
-    assert asyncio.get_running_loop().time() == pg_clock() == 1
-    assert pg.time.monotonic() == pg_migrate.time.monotonic() == 1
-    assert cell_control.time.monotonic() == provider_barrier.monotonic() == 1
+    now = start + 1
+    assert start > 0 and asyncio.get_running_loop().time() == pg_clock() == now
+    assert pg.time.monotonic() == pg_migrate.time.monotonic() == now
+    assert cell_control.time.monotonic() == provider_barrier.monotonic() == now
 
 
 async def test_on_the_session_loop(pg_clock):
