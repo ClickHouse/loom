@@ -1,5 +1,6 @@
-import type { MyNamespaceEntry } from "../api";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { parseChTime } from "./format";
+import { hasPlatformAdminClaim } from "./role";
 import type { View } from "./state";
 
 /**
@@ -127,14 +128,18 @@ export function reachableNamespaces(claims: readonly string[], mine: readonly My
 /** Whether a link may open `namespace`, from what the picker lists: a claim names it, or a
  *  list_mine row is an active grant on it. A pending request reads nothing, and without
  *  rows (list_mine failed) only the claims count. A token whose claim is `*` reads more than
- *  it lists; like the picker, a link to a namespace it does not list finds no access. */
+ *  it lists; like the picker, a link to a namespace it does not list finds no access. A
+ *  platform admin's link opens any namespace, as the server reaches them all
+ *  (`server/auth/authz.py::_platform_covers`), and each read gets the server's answer. */
 export function canReadNamespace(
   namespace: string,
-  claims: readonly string[],
+  whoami: WhoAmI | null,
   mine: readonly MyNamespaceEntry[] | null,
 ): boolean {
   return (
-    claims.includes(namespace) || !!mine?.some((m) => m.namespace === namespace && (m.status ?? "active") === "active")
+    hasPlatformAdminClaim(whoami) ||
+    !!whoami?.namespaces?.includes(namespace) ||
+    !!mine?.some((m) => m.namespace === namespace && (m.status ?? "active") === "active")
   );
 }
 

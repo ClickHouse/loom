@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MyNamespaceEntry } from "../api";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
 import {
   canReadNamespace,
   deepLinkNamespace,
@@ -298,26 +298,39 @@ describe("isMemoryNamespace: what a memory view may read from", () => {
 });
 
 describe("canReadNamespace: whether a link's namespace may open", () => {
+  const signedIn = (namespaces: string[], role = "writer"): WhoAmI => ({
+    authenticated: true,
+    namespaces,
+    roles: [role],
+  });
+
   it("is true for a claim and for an active grant, whatever its role or kind", () => {
     const mine = [entry("joined", { status: "active" }), CODE("code-clickhouse"), entry("legacy")];
-    expect(canReadNamespace("team", ["team"], [])).toBe(true);
-    expect(canReadNamespace("joined", ["team"], mine)).toBe(true);
-    expect(canReadNamespace("code-clickhouse", ["team"], mine)).toBe(true);
+    expect(canReadNamespace("team", signedIn(["team"]), [])).toBe(true);
+    expect(canReadNamespace("joined", signedIn(["team"]), mine)).toBe(true);
+    expect(canReadNamespace("code-clickhouse", signedIn(["team"]), mine)).toBe(true);
     // A row without a status is an active grant.
-    expect(canReadNamespace("legacy", [], mine)).toBe(true);
+    expect(canReadNamespace("legacy", signedIn([]), mine)).toBe(true);
   });
 
   it("is false for a namespace the account only asked for, or holds nothing on", () => {
     const mine = [entry("asked", { status: "pending", pending_role: null })];
-    expect(canReadNamespace("asked", ["team"], mine)).toBe(false);
-    expect(canReadNamespace("group-b-shared", ["team"], mine)).toBe(false);
+    expect(canReadNamespace("asked", signedIn(["team"]), mine)).toBe(false);
+    expect(canReadNamespace("group-b-shared", signedIn(["team"]), mine)).toBe(false);
     // `*` in the claims is no namespace the picker lists.
-    expect(canReadNamespace("group-b-shared", [WILDCARD_NAMESPACE], mine)).toBe(false);
+    expect(canReadNamespace("group-b-shared", signedIn([WILDCARD_NAMESPACE]), mine)).toBe(false);
+  });
+
+  it("is true for a platform admin on any namespace, as the server reaches them all", () => {
+    const admin = signedIn(["own"], "platform_admin");
+    expect(canReadNamespace("group-b-shared", admin, [])).toBe(true);
+    expect(canReadNamespace("group-b-shared", admin, null)).toBe(true);
+    expect(canReadNamespace("group-b-shared", signedIn(["own"], "admin"), [])).toBe(false);
   });
 
   it("counts only the claims when the rows are unknown (list_mine failed)", () => {
-    expect(canReadNamespace("group-b-shared", ["team"], null)).toBe(false);
-    expect(canReadNamespace("team", ["team"], null)).toBe(true);
+    expect(canReadNamespace("group-b-shared", signedIn(["team"]), null)).toBe(false);
+    expect(canReadNamespace("team", signedIn(["team"]), null)).toBe(true);
   });
 });
 

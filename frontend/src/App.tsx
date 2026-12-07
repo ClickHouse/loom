@@ -469,7 +469,7 @@ export default function App() {
         // saved pick still opens (the server answers every read), and any other link's page
         // says its access could not be checked.
         const known = useStore.getState().myNamespaces;
-        const readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
+        const readable = linked !== null && (canReadNamespace(linked, w, known) || (!known && linked === saved));
         // A Library link to a collection is the collection's: one its namespace denies the
         // reader still opens, on the reader's own namespace, and the Library reads the
         // collection only if collection.list names it.
