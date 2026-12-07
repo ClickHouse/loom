@@ -1868,6 +1868,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      cursor can name an erased memory's id until that pass writes its next page or
      clears the cursor at its end.
 
+110. **A shared source's mining switch** (`mine_decisions` on `knowledge.source.add`
+     and `knowledge.source.update`; no migration): N stores `"mine_decisions": false`
+     in the `options_json` of a shared source's row in `loom.knowledge_sources`, and
+     no key while mining is on, which is the `{}` N-1 writes for such a row. N-1 does
+     not know the field. On the two ops it names it in `ignored_args` and applies the
+     rest of the call: an add registers a source that mines, and an update changes
+     only the items or `include` it names (the field alone is refused: `BAD_CONFIG`,
+     or `BAD_KIND` on a `recording` source; on a source of the `crawl` credential mode
+     N-1 applies it as an update that names nothing, which registers the source again,
+     where N refuses it). It lists and inspects the source without the value. Its sync pass
+     mines the source's documents whatever the row holds, and a row it writes again
+     (an update of the items, a rotation, a removal) loses the key, which reads as on.
+     So mining stays off only once every replica runs N: an operator who turned it off
+     during a rollout reads `mine_decisions` from `knowledge.source.list` after it and
+     turns it off again where it reads `true`. Decisions an N-1 pass mined meanwhile
+     stay, as every mined decision does. After a rollback N-1 mines every shared
+     source and keeps the key on the rows it does not write.
+     `tests/unit/test_source_mining_switch.py` checks that a row without the key
+     mines and that N writes `{}` while mining is on; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

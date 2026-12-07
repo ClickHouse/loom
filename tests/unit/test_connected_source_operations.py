@@ -19,7 +19,7 @@ from server.auth.context import current_auth
 from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess
 from server.core import request_work
-from server.core.errors import ValidationError
+from server.core.errors import BadConfigError, ValidationError
 from server.core.secrets_at_rest import unseal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
@@ -261,6 +261,23 @@ async def test_owner_update_probes_and_commits_only_the_selected_connected_sourc
     assert len(state.refresh_requests) == len(state.native_requests) == 1
     assert state.native_callers == ["person@example.com"]
     assert answer["probe"]["documents"] == 0
+
+
+async def test_a_connected_update_naming_only_the_mining_switch_is_not_told_to_name_it(
+    world,
+) -> None:
+    """A connected source is mirrored and never mined, so the switch is no change to it:
+    the refusal names what its update takes."""
+    state, bag = world
+    with (
+        request_work.bind(bag),
+        acting_as(_auth()),
+        pytest.raises(BadConfigError, match="^name an item, a link or include to change$"),
+    ):
+        await sources.handle_knowledge_source_update(
+            KnowledgeSourceUpdateInput(**_SCOPE, mine_decisions=False)
+        )
+    assert state.source_writes == []
 
 
 async def test_namespace_admin_cannot_choose_new_items_for_another_owners_account(world) -> None:

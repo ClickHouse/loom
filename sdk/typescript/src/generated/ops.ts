@@ -4923,6 +4923,8 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an acc */
   credential?: string;
+  /** Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. Default true. A connected */
+  mine_decisions?: boolean;
   /** Probe and write nothing. */
   dry_run?: boolean;
 }
@@ -5058,6 +5060,7 @@ export interface KnowledgeSourceInspectOutput {
   managed_by?: string;
   max_documents?: number;
   uri_prefix?: string;
+  mine_decisions?: boolean;
   worker?: KnowledgeSourceWorker | null;
 }
 
@@ -5088,6 +5091,7 @@ export interface KnowledgeSourceEntry {
   managed_by?: string;
   max_documents?: number;
   uri_prefix?: string;
+  mine_decisions?: boolean;
   worker?: KnowledgeSourceWorker | null;
 }
 
@@ -5286,6 +5290,8 @@ export interface KnowledgeSourceUpdateInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; default unchanged. */
   include?: string[] | null;
+  /** Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves  */
+  mine_decisions?: boolean | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
