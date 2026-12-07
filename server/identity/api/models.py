@@ -420,8 +420,10 @@ class NamespaceJoinInput(BaseModel):
     org: str
     namespace: str
     # Role to self-grant or ask for: viewer on an open, unrestricted namespace is active at
-    # once, a closed one refuses, and any other join waits for an admin's grants.approve.
-    # The creator is auto-granted admin at register time.
+    # once, and any other join the namespace takes waits for an admin's grants.approve. A
+    # closed namespace takes none, nor does a restricted one from a caller with no grant or
+    # request there, unless it is a repository whose rule is approval. The creator is
+    # auto-granted admin at register time.
     role: GrantRoleStr = "writer"
     # Dev-mode override; ignored when a JWT is present.
     subject: str | None = None
