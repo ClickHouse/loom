@@ -380,7 +380,13 @@ describe("a link's namespace", () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    useStore.setState({ whoami: null, myNamespaces: null, identity: null, deniedNamespace: null });
+    useStore.setState({
+      whoami: null,
+      myNamespaces: null,
+      reachedNamespaces: [],
+      identity: null,
+      deniedNamespace: null,
+    });
     window.history.replaceState(null, "", "/");
   });
 
@@ -632,6 +638,25 @@ describe("a link's namespace", () => {
     expect(useStore.getState().myNamespaces?.find((m) => m.namespace === "group-b-shared")?.kind).toBe("memory");
     fireEvent.click(screen.getByRole("button", { name: "Namespace: group-b-shared" }));
     await until(() => document.querySelector('[data-nav="ns:group-b-shared"]') !== null);
+    // Once whoami no longer holds the role, the next membership read drops the row.
+    const w = useStore.getState().whoami;
+    if (w) useStore.setState({ whoami: { ...w, roles: ["ADMIN"] } });
+    useStore.getState().setMyNamespaces(MINE as MyNamespaceEntry[]);
+    expect(useStore.getState()).toMatchObject({ myNamespaces: MINE, reachedNamespaces: [] });
+  });
+
+  it("opens a platform admin's link to a namespace its request to join waits on, when namespace.get finds it", async () => {
+    window.history.replaceState(null, "", "/memories?namespace=group-c-shared");
+    serve(
+      [...MINE, { ...MINE[0], namespace: "group-c-shared", role: "writer", status: "pending" }],
+      ["PLATFORM_ADMIN"],
+      {
+        "group-c-shared": { found: true, active: true, kind: "memory", visibility: "private" },
+      },
+    );
+    render(<App />);
+    await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-c-shared"));
+    expect(useStore.getState()).toMatchObject({ identity: { namespace: "group-c-shared" }, deniedNamespace: null });
   });
 
   it("lands a platform admin's bare link to a repository on Repositories, from namespace.get's kind", async () => {
@@ -646,6 +671,7 @@ describe("a link's namespace", () => {
     ["not found", { found: false }],
     ["deleted", { found: true, active: false, kind: "memory" }],
     ["refused", 403],
+    ["not served", 404],
   ])("says a platform admin has no access to a namespace namespace.get answers %s", async (_why, answer) => {
     window.history.replaceState(null, "", "/memories?namespace=nowhere");
     serve(MINE, ["PLATFORM_ADMIN"], { nowhere: answer });
@@ -676,9 +702,12 @@ describe("a link's namespace", () => {
     expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
   });
 
-  it("says when the account's request to join it is still waiting", async () => {
+  it.each([
+    ["an account", ["ADMIN"], {}],
+    ["a platform admin namespace.get refuses", ["PLATFORM_ADMIN"], { "group-c-shared": 403 }],
+  ])("tells %s when its request to join is still waiting", async (_who, roles, got) => {
     window.history.replaceState(null, "", "/memories?namespace=group-c-shared");
-    serve([...MINE, { ...MINE[0], namespace: "group-c-shared", role: "writer", status: "pending" }]);
+    serve([...MINE, { ...MINE[0], namespace: "group-c-shared", role: "writer", status: "pending" }], roles, got);
     render(<App />);
     await until(() => screen.queryByRole("heading", { level: 1, name: "No access to group-c-shared" }) !== null);
     expect(

@@ -160,7 +160,10 @@ export function NamespacePickerList({
   const current = identity?.namespace || "—";
   // The stored rows until the panel's read lands, and again if it fails; the panel's read
   // keeps the namespaces a platform admin opened by link, as the stored rows do.
-  const known = unread ? (stored ?? []) : rows ? withReached(rows, reached) : stored;
+  const known = useMemo(
+    () => (unread ? (stored ?? []) : rows ? withReached(rows, reached) : stored),
+    [unread, stored, rows, reached],
+  );
   const currentRow = known?.find((r) => r.namespace === current);
 
   // The search field takes the focus: the popover finds none to focus while this panel

@@ -30,9 +30,13 @@ test("a link to a namespace the account can read opens it, and the address keeps
 for (const width of [1400, 375]) {
   test(`a link to a namespace the account cannot read says so, axe-clean at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    await installApi(page);
+    // An account without the platform admin role, whose link reads nothing there.
+    await installApi(page, { viewer: true });
     await page.goto("/memories?namespace=group-b-shared");
     await expect(page.getByRole("heading", { level: 1, name: "No access to group-b-shared" })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Your account cannot read this namespace" }),
+    ).toBeVisible();
     await expect(page.getByRole("button", { name: `Namespace: ${NAMESPACE}` })).toBeVisible();
     expect(await violations(page)).toEqual([]);
   });

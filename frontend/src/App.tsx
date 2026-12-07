@@ -494,16 +494,16 @@ export default function App() {
         // link opens, behind a page that says so (`ViewSwitch`). Every address the app writes
         // names its namespace, so a reload is a link too: when the membership read failed, the
         // saved pick still opens (the server answers every read), and any other link's page
-        // says its access could not be checked. A platform admin's link to a namespace it
-        // holds nothing on opens when namespace.get finds it, with its kind as a token row.
+        // says its access could not be checked. A platform admin's link to a namespace no
+        // claim or active grant opens, a pending request's included, opens when namespace.get
+        // finds it live and serves it (never a restricted one), with its kind as a token row.
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
         if (linked !== null && !readable && known && hasPlatformAdminClaim(w)) {
-          const named = known.some((m) => m.namespace === linked); // a pending request: its row has the kind
           try {
-            const row = named ? null : await platformReachRow(effectiveOrg, linked);
+            const row = await platformReachRow(effectiveOrg, linked);
             if (row) useStore.getState().addReachedNamespace(row);
-            readable = named || row !== null;
+            readable = row !== null;
           } catch {
             readable = true; // fail-quiet: the server answers each read
           }

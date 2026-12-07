@@ -3,6 +3,7 @@ import type { Identity, MyNamespaceEntry, WhoAmI } from "../api";
 import { hasToken, isAuthDisabled, isProxyMode } from "../api";
 import { sameIdentity } from "./boot";
 import { NAMESPACE_NAME, isCollectionName, withReached } from "./namespace";
+import { hasPlatformAdminClaim } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
   patchEntry,
@@ -581,7 +582,12 @@ export const useStore = create<AppState>((set, get) => ({
   setAuthed: (authed) => set({ authed }),
   setGateReason: (gateReason) => set({ gateReason }),
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
-  setMyNamespaces: (rows) => set((s) => ({ myNamespaces: rows && withReached(rows, s.reachedNamespaces) })),
+  // The reached rows last only while whoami holds the role that reached them.
+  setMyNamespaces: (rows) =>
+    set((s) => {
+      const reachedNamespaces = hasPlatformAdminClaim(s.whoami) ? s.reachedNamespaces : [];
+      return { reachedNamespaces, myNamespaces: rows && withReached(rows, reachedNamespaces) };
+    }),
   addReachedNamespace: (row) =>
     set((s) => {
       const reachedNamespaces = [...s.reachedNamespaces, row];

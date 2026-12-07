@@ -885,15 +885,17 @@ A page's URL names the namespace it shows, first in its query
 shows the same namespace.
 
 - **A link's namespace** opens in that tab when the account can read it: a namespace its
-  token claims, or one it holds an active grant on. A platform admin's link also opens a
-  namespace it holds nothing on when `namespace.get` finds it live, and its pages and the
-  picker follow that namespace's kind. One it does not find, a deleted one included (and a
-  repository before its first index pass, which has no namespace row yet), opens the page
-  below; when `namespace.get` cannot answer, the link opens and the server answers each
-  read. It is never saved as the picked namespace.
+  token claims, or one it holds an active grant on. It is never saved as the picked
+  namespace.
 - **A namespace the account cannot read**, a pending request included, opens a page that
   says so, with the namespace picker in the header and a way to continue in the default
   namespace. Nothing of the link's namespace is read.
+- **A platform admin's link** to a namespace no claim or active grant opens, a pending
+  request included, first reads `namespace.get` for it. Found live, the namespace opens,
+  and its pages and the picker follow its kind. Not found, deleted or refused (a
+  restricted namespace, and a repository before its first index pass, which has no
+  namespace row yet), the page above opens, in words for the platform admin role. When
+  `namespace.get` cannot answer, the link opens and the server answers each read.
 - **A link whose `?namespace=` is a collection** opens that collection in the Library
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the
