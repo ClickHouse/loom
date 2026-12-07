@@ -241,8 +241,8 @@ def test_a_bundle_names_only_ops_and_tools_the_server_serves(doc: Path) -> None:
 
 def test_the_mentor_skill_names_only_ops_the_server_serves() -> None:
     """The mentor skill sends an agent to an op by name. A name the registry lacks, or
-    the read of differing definitions refused by `loom_op`, leaves the agent with a
-    refusal where the skill promised an answer."""
+    an op of the row for facts that disagree refused by `loom_op`, leaves the agent
+    with a refusal where the skill promised an answer."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import mcp_op
 
@@ -254,23 +254,27 @@ def test_the_mentor_skill_names_only_ops_the_server_serves() -> None:
         assert named[file], f"loom-mentor/{file} names no op"
         unknown = named[file] - OPERATIONS_BY_NAME.keys()
         assert not unknown, f"loom-mentor/{file}: no such op: {sorted(unknown)}"
-    # Routing is asserted for this op alone: the row that names it sends `conflicts.list`
-    # over HTTP or the SDK, which a server that keeps that op off MCP needs.
-    disputes = "memory.definitions.disputes"
-    assert disputes in named["reference.md"]
-    call = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": mcp_op.LOOM_OP_TOOL_NAME,
-            "arguments": {"op": disputes, "arguments": {}},
-        },
-    }
-    # A read-only connection routes the fewest ops.
-    rewritten, refusal = mcp_op.route(call, toolset="readonly", auth=None)
-    assert refusal is None, refusal
-    assert rewritten["params"]["name"] == OPERATIONS_BY_NAME[disputes].mcp_tool_name
+    # Routing is asserted for the three ops the row for facts that disagree sends through
+    # `loom_op`. A read-only connection routes the fewest ops; the write needs one that
+    # routes writes, as the plugins' `coding` connection does.
+    for name, toolset in (
+        ("memory.definitions.disputes", "readonly"),
+        ("conflicts.list", "readonly"),
+        ("conflicts.resolve", "coding"),
+    ):
+        assert name in named["reference.md"]
+        call = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": mcp_op.LOOM_OP_TOOL_NAME,
+                "arguments": {"op": name, "arguments": {}},
+            },
+        }
+        rewritten, refusal = mcp_op.route(call, toolset=toolset, auth=None)
+        assert refusal is None, refusal
+        assert rewritten["params"]["name"] == OPERATIONS_BY_NAME[name].mcp_tool_name
 
 
 def _matches(rule: str, command: str, strip_env: bool = True) -> bool:

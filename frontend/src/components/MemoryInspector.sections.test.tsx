@@ -112,6 +112,146 @@ describe("MemoryInspector reads what is open", () => {
     }
   });
 
+  it("shows procedure branches, tool names and summarized outcomes in the drawer", async () => {
+    vi.mocked(getMemory).mockResolvedValueOnce({
+      ...(await getMemory(identity, "k1")),
+      memory_type: "procedural",
+      value: {
+        name: "Triage a failed job",
+        situation: "A scheduled job fails",
+        steps: ["Read the job runbook", "Check the job log"],
+        revision: 2,
+        pending_revision: { prior_revision: 1 },
+        run_stats: { total: 9, ok: 7 },
+        graph: {
+          nodes: [
+            { id: "runbook", text: "Read the job runbook", tool: "knowledge.get" },
+            { id: "job.get_log", kind: "action", text: "Check the job log" },
+            { id: "escalate-job", text: "Escalate to the owner" },
+            { id: "escalate-library", text: "Escalate to the owner" },
+            { id: "escalate-lead", text: "Escalate to the owner (escalate-job)" },
+            { id: "old-runbook", text: "Read the old runbook", dead_end: true },
+            { id: "old-contact", text: "Message the old contact", dead_end: true },
+          ],
+          edges: [
+            { src: "runbook", dst: "job.get_log" },
+            { src: "job.get_log", dst: "runbook", condition: "Look up a known error", ok_weight: 2, fail_weight: 1 },
+            { src: "job.get_log", dst: "escalate-job", condition: "Error is unfamiliar" },
+            { src: "job.get_log", dst: "escalate-lead", condition: "Owner is out" },
+            { src: "runbook", dst: "escalate-library", condition: "Runbook is missing" },
+            { src: "runbook", dst: "old-contact", condition: "Old contact is listed" },
+          ],
+        },
+      },
+    });
+    open();
+    expect(await screen.findByRole("heading", { name: "Triage a failed job" })).toBeVisible();
+    expect(screen.getByText("A scheduled job fails")).toBeVisible();
+    expect(screen.getByText("knowledge.get")).toBeVisible();
+    expect(
+      screen.getAllByText("job.get_log").find((code) => code.parentElement?.textContent === "Tool job.get_log"),
+    ).toBeVisible();
+    expect(screen.getByText("Read the old runbook", { selector: "p" }).closest("li")).toHaveTextContent("Inactive");
+    expect(screen.queryByText("Start")).not.toBeInTheDocument();
+    expect(screen.getByText("This workflow has no designated starting step.")).toBeVisible();
+    expect(screen.getByText("Old contact is listed").closest("li")).toHaveTextContent(
+      "Inactive step Message the old contact",
+    );
+    for (const [condition, id] of [
+      ["Error is unfamiliar", "escalate-job"],
+      ["Runbook is missing", "escalate-library"],
+      ["Owner is out", "escalate-lead"],
+    ]) {
+      expect(screen.getByText(condition).closest("li")?.querySelector("code")).toHaveTextContent(id);
+    }
+    expect(screen.getByText("Look up a known error")).toBeVisible();
+    expect(screen.getByText("Revision 2 · Under evaluation")).toBeVisible();
+    expect(screen.getByText("7 of 9 summarized runs succeeded.")).toBeVisible();
+    expect(screen.getByText("Traversals by run outcome · Successful 2 · Unsuccessful 1")).toBeVisible();
+    const stored = screen.getByText(/"prior_revision": 1/);
+    expect(stored).not.toBeVisible();
+    fireEvent.click(screen.getByText("Stored value"));
+    expect(stored).toBeVisible();
+  });
+
+  it("lists the active start before an inactive root", async () => {
+    vi.mocked(getMemory).mockResolvedValueOnce({
+      ...(await getMemory(identity, "k1")),
+      memory_type: "procedural",
+      value: {
+        steps: ["Begin", "Finish"],
+        graph: {
+          nodes: [
+            { id: "old", text: "Use the old process", dead_end: true },
+            { id: "begin", text: "Begin" },
+            { id: "finish", text: "Finish" },
+          ],
+          edges: [{ src: "begin", dst: "finish" }],
+        },
+      },
+    });
+    open();
+    expect(await screen.findByRole("heading", { name: "Workflow" })).toBeVisible();
+    const inactive = screen.getByText("Use the old process", { selector: "p" }).closest("li");
+    expect(inactive?.parentElement?.firstElementChild).toHaveTextContent("Start Begin");
+    expect(inactive).toBe(inactive?.parentElement?.lastElementChild);
+  });
+
+  it("shows a linear procedure in workflow order even when the stored nodes are reversed", async () => {
+    vi.mocked(getMemory).mockResolvedValueOnce({
+      ...(await getMemory(identity, "k1")),
+      memory_type: "procedural",
+      value: {
+        steps: ["Begin", "Finish"],
+        graph: {
+          nodes: [
+            { id: "finish", text: "Finish" },
+            { id: "begin", text: "Begin" },
+          ],
+          edges: [{ src: "begin", dst: "finish" }],
+        },
+      },
+    });
+    open();
+    expect(await screen.findByRole("heading", { name: "Steps" })).toBeVisible();
+    expect(screen.getByText("Begin").nextElementSibling).toHaveTextContent("Finish");
+    expect(screen.queryByRole("heading", { name: "Workflow" })).not.toBeInTheDocument();
+  });
+
+  it("reads a serialized procedure with only steps and leaves missing evidence unreported", async () => {
+    vi.mocked(getMemory).mockResolvedValueOnce({
+      ...(await getMemory(identity, "k1")),
+      memory_type: "procedural",
+      value: JSON.stringify({ steps: ["Read the deployment guide", "Check the release status"] }),
+    });
+    open();
+    expect(await screen.findByRole("heading", { name: "Steps" })).toBeVisible();
+    expect(screen.getByText("Read the deployment guide")).toHaveRole("listitem");
+    expect(screen.getByText("Check the release status")).toHaveRole("listitem");
+    expect(screen.queryByRole("heading", { name: "Run evidence" })).not.toBeInTheDocument();
+  });
+
+  it("renders a plain linear graph once and labels an empty run summary", async () => {
+    const steps = ["Open the job log", "Check for errors"];
+    vi.mocked(getMemory).mockResolvedValueOnce({
+      ...(await getMemory(identity, "k1")),
+      memory_type: "procedural",
+      value: {
+        steps,
+        graph: {
+          nodes: steps.map((text, i) => ({ id: `n${i + 1}`, text })),
+          edges: [{ src: "n1", dst: "n2", kind: "dep", ok_weight: 0, fail_weight: 0 }],
+        },
+        run_stats: { total: 0, ok: 0 },
+      },
+    });
+    open();
+    expect(await screen.findByRole("heading", { name: "Steps" })).toBeVisible();
+    expect(screen.getByText("Open the job log")).toHaveRole("listitem");
+    expect(screen.queryByRole("heading", { name: "Workflow" })).not.toBeInTheDocument();
+    expect(screen.getByText("No run outcomes summarized yet.")).toBeVisible();
+  });
+
   it("shows the code the memory is linked to and whether it still matches", async () => {
     vi.mocked(getMemory).mockResolvedValueOnce({
       found: true,

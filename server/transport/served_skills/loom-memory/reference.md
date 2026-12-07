@@ -106,6 +106,12 @@ namespace you wrote to and act on findings that name your keys (a
 `conflicted` row you created, a `stale_valid_to` fact you touched). A clean
 task leaves the namespace healthier than it found it, or says why it did not.
 
+Fix the key a finding names (same key, `memory.set`; a conflict between two rows is
+settled by the namespace's owner: in a namespace you own or administer, call
+`conflicts.resolve`; in any other, or where the call is refused (`OP_NOT_ON_MCP` from a
+server that does not serve it over MCP), leave it to the owner's Review queue in the
+dashboard), or say in your report why you left it.
+
 ## The gate: verify before you claim, and say so when you cannot
 
 A claim about memory is only as good as the check behind it. Before you tell

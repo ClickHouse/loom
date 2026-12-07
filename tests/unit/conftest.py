@@ -519,11 +519,15 @@ def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _all_served(rows: list[object], *_a: object) -> tuple[list[object], list[object]]:
         return rows, []
 
+    async def _no_heads(_rows: list[object]) -> dict[object, object]:
+        return {}
+
     targets = [
         (embeddings, "retire_copies_under_unembedded_heads", _skip),
         (entities, "retire_copies_under_unembedded_heads", _skip),
         (memory_repo, "retire_copies_under_unembedded_heads", _skip),
         (high_fence, "recheck_live_vectors", _skip_recheck),
+        (embedding_worker, "_stub_heads", _no_heads),
         (embedding_worker, "_stubs_still_served", _all_served),
     ]
     before = [(mod, name, getattr(mod, name)) for mod, name, _ in targets]

@@ -6,12 +6,14 @@ import asyncio
 from collections import Counter
 from contextlib import asynccontextmanager
 
+from server.core.ch import PROOF_SLOTS
+
 A = "11111111-1111-4111-8111-111111111111"
 B = "22222222-2222-4222-8222-222222222222"
 
 
 class KeeperWorld:
-    def __init__(self, *, enabled=False, visible=False):
+    def __init__(self, *, enabled=False, visible=False, slots=PROOF_SLOTS):
         self.enabled = enabled
         self.visible = {A: visible, B: visible}
         self.clients = {A: 101, B: 202}
@@ -22,16 +24,36 @@ class KeeperWorld:
         self.fault = ""
         self.sessions = 0
         self.detached_stores = set()
+        # What the real client keeps for the proofs its requests share, and its gate.
+        self.proof_waiting = {}
+        self.proof_tasks = set()
+        self.slots = asyncio.Semaphore(slots)
+        self.running = self.peak = 0
+
+    def coordination_refused(self):
+        return False
 
     @asynccontextmanager
     async def coordination_session(self, *, stage=None):
         self.sessions += 1
-        # The real client names each part of the entry as it begins.
-        for name in ("gate", "channel", "ready"):
-            if stage is not None:
-                stage(name)
-            self.entering(name)
-        yield
+        # The real client names each part of the entry as it begins, and waits for one
+        # of its proof slots between `gate` and `channel`.
+        self.report(stage, "gate")
+        await self.slots.acquire()
+        self.running += 1
+        self.peak = max(self.peak, self.running)
+        try:
+            self.report(stage, "channel")
+            self.report(stage, "ready")
+            yield
+        finally:
+            self.running -= 1
+            self.slots.release()
+
+    def report(self, stage, name):
+        if stage is not None:
+            stage(name)
+        self.entering(name)
 
     def entering(self, name):
         """A test's seam: the time a part of the entry takes, or its failure."""
@@ -131,3 +153,23 @@ class KeeperWorld:
                 raise RuntimeError("Node exists")
             return
         raise AssertionError(sql)
+
+
+def one_proof_a_request(monkeypatch):
+    """A request refused by a proof that reached no decision, or distrusted what it read,
+    takes that answer without the one more proof it is due: a test of what one proof
+    does then sees one proof's statements, log line and timings."""
+    from server.knowledge.store import mirror_latch
+
+    real, refused = mirror_latch._answer, {}
+
+    async def answer(ch, proof):
+        request = asyncio.current_task()
+        if request in refused:
+            return refused.pop(request)
+        outcome = await real(ch, proof)
+        if outcome in ("unreadable", "unavailable"):
+            refused[request] = outcome
+        return outcome
+
+    monkeypatch.setattr(mirror_latch, "_answer", answer)

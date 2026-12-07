@@ -646,10 +646,10 @@ class Factory:
         """A check that passes when Loom refused the call for the caller's role."""
         return self.check(name, answer.denied, answer.text, answer.request_id)
 
-    def unrevised(self, name: str, answer: Answer, reported: str) -> bool:
-        """A check that passes when the server refused a resolution because the target
-        holds no revision newer than `reported`, which the refusal names."""
-        named = f"reported revision {reported}" in str(answer.detail.get("message"))
+    def unresolved(self, name: str, answer: Answer, reason: str) -> bool:
+        """A check that passes when the server refused a resolution for `reason`, the
+        code in the refusal's detail. The message beside it is for people."""
+        named = answer.detail.get("reason") == reason
         refused = answer.status == 422 and answer.code == "VALIDATION_FAILED" and named
         return self.check(name, refused, answer.text, answer.request_id)
 
@@ -1227,7 +1227,7 @@ class Factory:
             resolution_revision=read["version"],
             **named,
         )
-        self.unrevised("resolve_before_publication_refused", early, read["version"])
+        self.unresolved("resolve_before_publication_refused", early, "not_newer")
         # Not repeated, here or in `evidence`: Loom reads a report with sequential
         # consistency, so the read shows the last acknowledged change without a wait.
         got = (await self.call(REVIEWER, "knowledge.reports.get", **named)).get("report") or {}
@@ -1487,9 +1487,10 @@ class Factory:
         """After the refused approval the reviewer reads the row again, compares it with
         the text it accepts and approves the hash of that read. The hash a refusal
         carried is never sent back unseen. A read that must show the curator's amendment
-        or the promotion is repeated until it does. The reviewer then resolves the
-        report with the revision it published. The last read is of the shared copy the
-        promotion wrote."""
+        or the promotion is repeated until it does. A resolution that names the amended
+        revision before its promotion is refused: the shared copy still holds the text
+        promoted before it. The reviewer then resolves the report with the revision it
+        published. The last read is of the shared copy the promotion wrote."""
         amended = self.fixture["curation.json"]["amended"]
 
         def read() -> Awaitable[dict[str, Any]]:
@@ -1498,6 +1499,15 @@ class Factory:
         row = await self.shown(read, lambda got: got.get("value") == amended)
         if not self.check("reviewer_read_the_amended_text", row.get("value") == amended):
             raise Stop("failed", "the row holds another text than the reviewer accepts")
+        unpromoted = await self.send(
+            REVIEWER,
+            "knowledge.reports.update",
+            report_id=self.held.report_id,
+            action="resolve",
+            resolution_revision=str(row.get("version_text") or ""),
+        )
+        name = "resolve_of_unpromoted_correction_refused"
+        self.unresolved(name, unpromoted, "awaits_promotion")
         run_1 = self.result["runs"]["run_1"]["run_id"]
         rationale = f"Corrects the column the definition names; run {run_1} failed on it."
         approved = row["content_sha256"]

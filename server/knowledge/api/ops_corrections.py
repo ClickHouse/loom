@@ -1,0 +1,42 @@
+"""The `knowledge.corrections.*` operation declarations; their wire models are in
+`models_corrections`."""
+
+from __future__ import annotations
+
+from server.knowledge.api.models_corrections import (
+    KnowledgeCorrectionsGetInput,
+    KnowledgeCorrectionsGetOutput,
+    KnowledgeCorrectionsOpenInput,
+    KnowledgeCorrectionsOpenOutput,
+)
+from server.knowledge.app.corrections import (
+    handle_knowledge_corrections_get,
+    handle_knowledge_corrections_open,
+)
+from server.operations.base import Operation, Role
+
+# A repeat finds the stored correction by its id base and answers it with `resumed`, so a
+# retry with or without an Idempotency-Key opens one correction.
+knowledge_corrections_open = Operation(
+    name="knowledge.corrections.open",
+    maturity="experimental",
+    input_model=KnowledgeCorrectionsOpenInput,
+    output_model=KnowledgeCorrectionsOpenOutput,
+    handler=handle_knowledge_corrections_open,
+    idempotent=True,
+    required_role=Role.WRITER,
+)
+
+# Writer: the handler serves a correction to its opener and to the namespace's admins,
+# and answers anyone else as for a missing id.
+knowledge_corrections_get = Operation(
+    name="knowledge.corrections.get",
+    maturity="experimental",
+    input_model=KnowledgeCorrectionsGetInput,
+    output_model=KnowledgeCorrectionsGetOutput,
+    handler=handle_knowledge_corrections_get,
+    idempotent=True,
+    required_role=Role.WRITER,
+)
+
+OPERATIONS = [knowledge_corrections_open, knowledge_corrections_get]

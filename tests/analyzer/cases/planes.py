@@ -1464,6 +1464,33 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await keys_search(query, ch=ch)
 
 
+async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The order statement of a knowledge.search ordered by date, bare and narrowed by
+    every tag, by the time Loom wrote the chunk and by the document's date; on a later
+    page, after its cursor's position, with the read of the documents answered before."""
+    from server.knowledge.app.search import HybridSearchQuery, answered_before, recent_page
+
+    at = _DT.replace(tzinfo=None)
+    f = c["filtered"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=[],
+        top_k=15,
+        tags=["team"] if f else [],
+        tags_every=f,
+        since_seconds=3600 if f else None,
+        dated=DateRange(at, at) if f else None,
+        tokens=["refund"],
+        recent=True,
+        after=(at, NS, "policies/refunds.md", 2) if c["paged"] else None,
+    )
+    await recent_page(query, ch=ch)
+    if c["paged"]:
+        await answered_before(query, [(NS, "policies/returns.md")], ch=ch)
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the read that says which origin runs still exist."""
@@ -1557,6 +1584,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("knowledge_search.dated_legs", "server.knowledge.app.search", _dated_search_legs, {})
+    )
+    out.append(
+        Case(
+            "knowledge_search.recent_leg",
+            "server.knowledge.store.source_candidates",
+            _recent_search_leg,
+            {"filtered": (False, True), "paged": (False, True)},
+        )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(

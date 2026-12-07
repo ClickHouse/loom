@@ -44,7 +44,7 @@ class _TwoPhase(_CH):
 async def test_window_narrows_both_sides_of_the_anti_join() -> None:
     ch = _CH()
     out = await memory_repo.find_memories_without_embedding_rows(
-        batch_size=100, since_seconds=900, ch=ch
+        batch_size=100, embedding_model="served", since_seconds=900, ch=ch
     )
     assert out == []
     sql, params = ch.calls[0]
@@ -60,24 +60,50 @@ async def test_window_narrows_both_sides_of_the_anti_join() -> None:
     assert "(m.org, m.namespace) IN recent" in sql
     assert "m.created_at > now() - toIntervalSecond({since_s:UInt32})" in sql
     assert params["since_s"] == 900 and params["cand_lim"] == 200
-    # the join itself is unchanged
     assert "LEFT ANTI JOIN" in sql and "FROM loom.memory AS m FINAL" in sql
 
 
 @pytest.mark.asyncio
-async def test_no_window_is_the_full_join() -> None:
+async def test_the_windowed_pass_joins_the_served_slot_on_the_content_hash() -> None:
+    """A key whose live embedding row mirrors another text is served by that text's
+    vector. A join on the identity alone matches it and never returns it: the windowed
+    pass's right side is the served slot (scope `private`, the served model) and its
+    join compares the row's hash with the head's, in the statement, so no namespace is
+    read into the worker to be compared there."""
     ch = _CH()
-    await memory_repo.find_memories_without_embedding_rows(batch_size=50, ch=ch)
+    await memory_repo.find_memories_without_embedding_rows(
+        batch_size=100, embedding_model="served", since_seconds=900, ch=ch
+    )
+    sql, params = ch.calls[0]
+    right = sql.split("LEFT ANTI JOIN (", 1)[1].split(") AS e", 1)[0]
+    assert "session_id, memory_key, content_sha256\n" in right
+    assert "AND scope = 'private' AND embedding_model = {model:String}" in right
+    assert params["model"] == "served"
+    assert "AND toStringCutToZero(m.content_sha256) = e.content_sha256\n" in sql
+    assert "'served'" not in sql  # bound, never formatted in
+
+
+@pytest.mark.asyncio
+async def test_no_window_is_the_full_join() -> None:
+    """The full form joins on the identity alone and reads no hash: its read stays the
+    keys of every live embedding row."""
+    ch = _CH()
+    await memory_repo.find_memories_without_embedding_rows(
+        batch_size=50, embedding_model="m", ch=ch
+    )
     sql, params = ch.calls[0]
     assert "WITH recent" not in sql and "IN recent" not in sql
-    assert "since_s" not in params
+    assert "since_s" not in params and "model" not in params
     assert "FROM loom.memory_embeddings FINAL\n            WHERE tombstoned_at IS NULL\n" in sql
+    assert "content_sha256" not in sql and "embedding_model" not in sql
 
 
 @pytest.mark.asyncio
 async def test_zero_window_means_full_join_too() -> None:
     ch = _CH()
-    await memory_repo.find_memories_without_embedding_rows(batch_size=50, since_seconds=0, ch=ch)
+    await memory_repo.find_memories_without_embedding_rows(
+        batch_size=50, embedding_model="m", since_seconds=0, ch=ch
+    )
     assert "IN recent" not in ch.calls[0][0]
 
 
@@ -137,7 +163,7 @@ async def test_phase_two_never_references_the_phase_one_cte() -> None:
 
     ch = _TwoPhase()
     await memory_repo.find_memories_without_embedding_rows(
-        batch_size=10, since_seconds=900, org_filter="o", ch=ch
+        batch_size=10, embedding_model="m", since_seconds=900, org_filter="o", ch=ch
     )
     assert len(ch.calls) == 2
     p1, p1_params = ch.calls[0]
@@ -148,6 +174,7 @@ async def test_phase_two_never_references_the_phase_one_cte() -> None:
     assert "toIntervalSecond" not in p2
     assert "m.org = {org_filter:String}" in p2  # the scope filter still applies
     assert "since_s" not in p2_params and p2_params["keys"] == [("o", "n", "a", "u", "s", "k")]
+    assert "model" not in p2_params  # phase two has no placeholder for it
 
 
 @pytest.mark.asyncio
@@ -159,7 +186,7 @@ async def test_rows_that_are_never_embedded_are_not_orphans(since: int | None) -
 
     ch = _CH()
     await memory_repo.find_memories_without_embedding_rows(
-        batch_size=10, since_seconds=since, ch=ch
+        batch_size=10, embedding_model="m", since_seconds=since, ch=ch
     )
     sql, params = ch.calls[0]
     assert "AND m.memory_type NOT IN {unsearchable:Array(String)}" in sql
@@ -183,7 +210,7 @@ async def test_the_orphan_scan_skips_heads_younger_than_the_grace(
     monkeypatch.setattr(sweeps, "next_version", lambda: drawn)
     ch = _TwoPhase()
     await memory_repo.find_memories_without_embedding_rows(
-        batch_size=10, since_seconds=since, ch=ch
+        batch_size=10, embedding_model="m", since_seconds=since, ch=ch
     )
     assert len(ch.calls) == 2
     for sql, params in ch.calls:

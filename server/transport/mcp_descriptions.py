@@ -2535,7 +2535,10 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "an ingested file, a `locator` (its lines, key path, pages or rows): cite the source_uri, "
         "section and revision (a revision of 0 was not recorded: cite none). A hit is the "
         "nearest passage, not an answer: when no hit states the fact, say it is not in the "
-        "documents. Memories are searched with memory.search."
+        'documents. For the newest documents that mention a word, send `order: "recent"` '
+        'with `search_mode: "lexical"`: one hit per document, newest first, unscored; '
+        "send the answer's `next_cursor` back as `cursor` for the next page. "
+        "Memories are searched with memory.search."
     ),
     "knowledge.list": (
         "Enumerate the namespace's documents (source_uri and title), or several "

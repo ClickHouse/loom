@@ -416,17 +416,22 @@ async def _rebuild(
 
 def _outdated(payload: dict[str, Any]) -> bool:
     """Whether a stored brief is built again on read: one of an older payload version, or a
-    merged one of this version (no `overlay`) stored drifted without `rb.DRIFT_PLACED`, by a
-    build that did not place drifted lines."""
+    merged one of this version (no `overlay`) stored by a build that predates a rule it
+    needs: drifted without `rb.DRIFT_PLACED`, or with history verdict `regressions` without
+    `rb.HISTORY_NAMED`."""
     version = int(payload.get("v") or 0)
     if version < rb.PAYLOAD_VERSION:
         return True
-    causes = ((payload.get("sections") or {}).get("symbols") or {}).get("causes") or []
-    return (
-        version == rb.PAYLOAD_VERSION  # a newer build's brief is never rewritten
-        and not payload.get("overlay")
-        and not payload.get(rb.DRIFT_PLACED)
-        and any(str(c).startswith(f"{rb.DRIFTED}:") for c in causes)
+    if version > rb.PAYLOAD_VERSION or payload.get("overlay"):
+        # a newer build's brief is never rewritten; an open PR's is rebuilt only by a
+        # version bump or a push
+        return False
+    sections = payload.get("sections") or {}
+    causes = (sections.get("symbols") or {}).get("causes") or []
+    drifted = any(str(c).startswith(f"{rb.DRIFTED}:") for c in causes)
+    regressions = (sections.get("history") or {}).get("verdict") == "regressions"
+    return (drifted and not payload.get(rb.DRIFT_PLACED)) or (
+        regressions and not payload.get(rb.HISTORY_NAMED)
     )
 
 

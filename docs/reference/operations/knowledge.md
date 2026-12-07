@@ -101,6 +101,45 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
 | `note` | `str` | What the verdicts mean and do not mean; fixed text. |
 
+## `knowledge.corrections.get`
+
+One correction, for its opener or an admin of the namespace; anyone else is answered as for an id that does not exist.
+
+`POST /v1/knowledge.corrections.get` · MCP `loom_knowledge_corrections_get` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` |  |
+| `correction` | `Correction \| None` |  |
+
+## `knowledge.corrections.open`
+
+Open a correction: the record of one investigation of doubtful shared knowledge, with the revision of each input as you read it now.
+
+`POST /v1/knowledge.corrections.open` · MCP `loom_knowledge_corrections_open` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `inputs` | `list[str]` | required | References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> or reflection:<id>. |
+| `limits` | `CorrectionLimits` | *(computed)* |  |
+| `run_id` | `str` | `''` | The run that investigates; '-' and the empty string both mean no run. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+| `resumed` | `bool` | True when this answer is the correction an earlier open stored. |
+
 ## `knowledge.dataset_approve`
 
 Approve a dataset's schema, retyping the columns named: its rows are typed again from the stored extraction under a new snapshot.
@@ -619,9 +658,9 @@ One report, with the problem, the suggested correction and the evidence, when yo
 
 ## `knowledge.reports.list`
 
-The namespace's report queue for maintainers, newest change first.
+The namespace's report queue, newest change first: every report for an admin, the reports you filed for anyone else.
 
-`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `admin` · write · not listed under the MCP `all` toolset
+`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `viewer` · write · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -633,11 +672,14 @@ The namespace's report queue for maintainers, newest change first.
 | `target_key` | `str` | `''` |  |
 | `assignee` | `str` | `''` |  |
 | `reporter` | `str` | `''` |  |
+| `assigned_to_me` | `bool` | `False` | Only reports whose assignee is the person behind your token; not accepted beside `assignee`. |
+| `filed_by_me` | `bool` | `False` | Only reports the person behind your token filed; not accepted beside `reporter`. |
 | `limit` | `int` | `50` |  |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `reports` | `list[KnowledgeReport]` |  |
+| `truncated` | `bool` | True when more reports match than `limit`; narrow the filters to see the rest. |
 
 ## `knowledge.reports.submit`
 
@@ -683,7 +725,10 @@ A maintainer takes, releases, asks for evidence on, resolves, dismisses or reope
 | `report_id` | `str` | required |  |
 | `action` | `Literal['take', 'release', 'request_evidence', 'resolve', 'dismiss', 'reopen'] \| None` | `None` |  |
 | `reason` | `str` | `''` |  |
-| `resolution_revision` | `str` | `''` |  |
+| `resolution_revision` | `str` | `''` | For a report about a memory or document: the revision that corrected it. |
+| `resolution_kind` | `Literal['', 'memory', 'shared', 'document']` | `''` | For a report with no target: what holds the knowledge now, memory (a row stored under no user), shared (the namespace's shared copy) or document. |
+| `resolution_key` | `str` | `''` | With resolution_kind: the memory key, or the document's source URI. |
+| `resolution_agent` | `str` | `''` | With resolution_kind memory: the agent the row is stored under. |
 | `related` | `list[str]` | *(computed)* | Report ids to link. |
 | `expected_version` | `int \| None` | `None` | Refuse when the report changed since this version. |
 
@@ -735,6 +780,8 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "this" → input.namespace only; "all_mine" → also the caller's own namespaces, up to `knowledge_search_max_namespaces`. |
 | `namespaces` | `list[str]` | *(computed)* | Search `namespace` and exactly these (an agent's collection, `@me`) instead of a fan-out; each must be one the caller may read, else the call is refused (403). |
 | `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid: the vector leg, the BM25 lexical leg and the exact-key leg (the query's identifiers looked up in an extracted file's chunk keys) fused by reciprocal rank; semantic: vector only; lexical: BM25 only. |
+| `order` | `Literal['relevance', 'recent']` | `'relevance'` | recent: the documents that hold a word of the query, newest first by the date `since` compares, one unscored hit per document; it needs `search_mode: "lexical"` and takes no `rerank` or `narrow_spans`. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, to read the next page of a search with `order: "recent"`; send it with the same query and filters (`top_k` may change). |
 | `lexical_weight` | `float` | `1.0` | Weight of the lexical leg in reciprocal-rank fusion (hybrid mode). 1.0 = equal weight; lower it for queries whose tokens are ubiquitous in the corpus (paths, boilerplate) where the lexical leg cannot discriminate. |
 | `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of a 1,500-character section. |
 | `collapse_sections` | `bool` | `True` | Keep one hit per (document, section): the best-ranked chunk represents its section and reports how many siblings it folded. |
@@ -744,6 +791,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `formats` | `list[str]` | *(computed)* | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or '' for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
 | `block_types` | `list[str]` | *(computed)* | Only chunks of these block types (`sql_statement`, `toml_table`, `toml_key`, `heading`, `paragraph`, `code`, `mixed`, ...). |
 | `rerank` | `str` | `''` | Reranker for the fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]", "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL). |
+| `live_sources` | `list[LiveSourceRef]` | *(computed)* | Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -752,6 +800,8 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `embedding_model` | `str` | Embedding model the query was embedded with; only chunks of this model are searched. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search did not read because it stops at `memory_search_fanout_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Under the Postgres authority: the candidates left out because their document's current version does not serve them (an older version still being retired, a deleted document, a write not committed); 0 otherwise. |
+| `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
+| `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
 
 ## `knowledge.source.add`
 

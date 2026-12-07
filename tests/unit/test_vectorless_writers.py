@@ -276,6 +276,40 @@ async def test_a_row_of_another_model_or_scope_does_not_stand_in_for_the_served_
 
 
 @pytest.mark.asyncio
+async def test_the_orphan_scans_rows_are_judged_by_the_writers_rule_without_a_second_head_read(
+    stored: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The embedding worker hands the rows its orphan scan returned, read under the
+    grace, to the rule a writer's queue applies. A row the scan returned whose served
+    slot holds its text by now gets no stub, so the scan may return too much; the heads
+    are not read again, so a head stored since the scan, perhaps between its two
+    inserts, is never the one a stub is built from."""
+    from server.memory.store import embeddings
+
+    async def no_head_read(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        raise AssertionError("the scan's rows are the heads: they are not read again")
+
+    monkeypatch.setattr(embeddings, "memory_mirror_rows_for_keys", no_head_read)
+    scanned = [
+        _mirror("orphan", "a" * 64, 300),
+        _mirror("stale", "b" * 64, 300),
+        _mirror("queued-since", "c" * 64, 300),
+    ]
+    stored.vectors = [_vector("stale", "d" * 64, 101), _vector("queued-since", "c" * 64, 300)]
+
+    queued = await memory_repo.queue_heads_for_embedding(
+        scanned,
+        embedding_model="fake-ngram-1024",
+        ch=object(),  # type: ignore[arg-type]
+    )
+
+    assert [q["memory_key"] for q in queued] == ["orphan", "stale"]
+    assert {(q["embedding_dim"], q["version"]) for q in queued} == {(0, 300)}
+    assert stored.inserted == queued
+    assert await memory_repo.queue_heads_for_embedding([], embedding_model="m") == []
+
+
+@pytest.mark.asyncio
 async def test_a_head_stored_without_a_content_hash_is_not_taken_as_mirrored(
     stored: _Store,
 ) -> None:

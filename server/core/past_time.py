@@ -266,7 +266,9 @@ def summary_sentence(
         state = f"complete from {as_aware_utc(first.retained_from).astimezone(UTC):%Y-%m-%d}."
     else:
         state = "complete."
-    parts = [f"{lead} in namespace {namespace}: {state}"]
+    # An answer that names no namespace (an id that resolves to none) names none here.
+    where = f" in namespace {namespace}" if namespace else ""
+    parts = [f"{lead}{where}: {state}"]
     parts += [f"{k.kind.capitalize()}: {k.level.replace('_', ' ')}." for k in kinds[1:]]
     shown = [t for t in todays if t != "access"]
     if shown:

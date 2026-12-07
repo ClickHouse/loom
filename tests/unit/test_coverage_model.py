@@ -169,6 +169,10 @@ def test_summary_example() -> None:
         "2025-11-02. Documents: identified. Graph: today only. Ranking and vectors are today's."
         + STANDING
     )
+    # An answer that names no namespace (an id that resolves to none) leaves the clause out.
+    assert summary_sentence(
+        clock="record", known_as_of=K, as_of=None, namespace="", kinds=[], gaps=[], todays=[]
+    ) == ("Memory as recorded at 2026-03-04 10:00:00 UTC: complete." + STANDING)
     assert summary_sentence(
         clock="both",
         known_as_of=K,

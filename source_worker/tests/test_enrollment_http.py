@@ -135,7 +135,9 @@ class _Worker:
             raise self.vault_error
         expected = f"/v1/worker-connections/data/{self.worker_id}/{self.connection_id}"
         if self.vault_status != 200 or request.url.path != expected:
-            return httpx.Response(self.vault_status if self.vault_status != 200 else 404)
+            # Streamed, as a server sends it: the store reads the body of a 404.
+            status = self.vault_status if self.vault_status != 200 else 404
+            return httpx.Response(status, stream=_Body(b'{"errors":[]}'))
         metadata = {
             "version": self.version,
             "destroyed": False,

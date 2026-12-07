@@ -66,6 +66,11 @@ vi.mock("../../api/stewardship", () => ({
   assignStewardship: vi.fn(),
   reviewStewardship: vi.fn(),
 }));
+// The Reports tab's reads, which no other tab makes: no report is filed, and none is found.
+vi.mock("../../api/reports", () => ({
+  listReports: vi.fn(async () => ({ reports: [] })),
+  getReport: vi.fn(async () => ({ found: false })),
+}));
 // The Definitions tab's reads, which no other tab makes.
 vi.mock("../../api/definitions", () => ({
   listDefinitions: vi.fn(async () => ({ count: 0, ceiling: 500, definitions: [] })),
@@ -91,6 +96,7 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
 import { hasAutoResolved } from "../../api/audit";
 import { countSkillDrafts } from "../../api/skillDrafts";
 import { listStewardship } from "../../api/stewardship";
+import { getReport, listReports } from "../../api/reports";
 import { curatorStatus } from "../../api/curator";
 import { allowBoth, listDefinitionDisputes, listDefinitions } from "../../api/definitions";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -509,9 +515,9 @@ describe("ReviewQueue", () => {
     seed("ns-a", "viewer");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
-    // After Definitions, before Curator.
+    // After Definitions, before Reports and Curator.
     const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
-    expect(tabs.slice(-3)).toEqual(["Definitions", "Stewardship", "Curator"]);
+    expect(tabs.slice(-4)).toEqual(["Definitions", "Stewardship", "Reports", "Curator"]);
     expect(listStewardship).not.toHaveBeenCalled();
     await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
     expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
@@ -535,6 +541,72 @@ describe("ReviewQueue", () => {
     expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
     // The address keeps the tab, so a reload opens it again.
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
+  });
+
+  // Fails when a role misses the tab, the tab leaves its place between Stewardship and
+  // Curator, or anything is read for it before it opens or for a role not known yet.
+  it("shows the Reports tab", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    const user = userEvent.setup();
+    for (const role of ["viewer", "writer", "admin", undefined] as const) {
+      vi.mocked(listReports).mockClear();
+      vi.mocked(getReport).mockClear();
+      // Each visit asks for no tab: the pick of the one before stays in the address otherwise.
+      window.history.replaceState(null, "", QUEUE);
+      seed("ns-a", role);
+      render(<ReviewQueue />);
+      await screen.findByText("value of city", {}, WAIT);
+      const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+      expect(tabs.slice(-3)).toEqual(["Stewardship", "Reports", "Curator"]);
+      expect(listReports).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("tab", { name: /Reports/ }));
+      if (role) {
+        expect(await screen.findByText("No open reports", {}, WAIT)).toBeVisible();
+        expect(vi.mocked(listReports).mock.calls.map(([id]) => id)).toEqual([{ org: ORG, namespace: "ns-a" }]);
+      } else {
+        expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
+        expect(listReports).not.toHaveBeenCalled();
+      }
+      // The tab is in the address, so a reload opens it.
+      expect(address()).toBe(`${QUEUE}?tab=reports`);
+      expect(getReport).not.toHaveBeenCalled();
+      cleanup();
+    }
+  });
+
+  // Fails when a report stays in the address of a tab that opens none.
+  it("clears the report when the tab is left", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    window.history.replaceState(null, "", `${QUEUE}?tab=reports&report=rep-1`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("This report does not exist, or it is not yours.", {}, WAIT);
+    selected(/Reports/);
+    expect(address()).toBe(`${QUEUE}?tab=reports&report=rep-1`);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+  });
+
+  // Fails when a pick of Reports from Proposals, or back, drops the item both tabs read, or
+  // a tab that reads no item keeps it.
+  it("keeps the key between Proposals and Reports and drops it elsewhere", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(listReports).mockClear();
+    window.history.replaceState(null, "", `${QUEUE}?tab=proposals&key=refund_window`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("No pending proposal has this key.", {}, WAIT);
+    await userEvent.click(screen.getByRole("tab", { name: /Reports/ }));
+    expect(address()).toBe(`${QUEUE}?tab=reports&key=refund_window`);
+    // The Reports tab lists the reports about that item.
+    await waitFor(() => expect(listReports).toHaveBeenCalledTimes(1), WAIT);
+    expect(vi.mocked(listReports).mock.calls[0][1]).toMatchObject({ targetKey: "refund_window" });
+    await userEvent.click(screen.getByRole("tab", { name: /Proposals/ }));
+    expect(address()).toBe(`${QUEUE}?tab=proposals&key=refund_window`);
+    await userEvent.click(screen.getByRole("tab", { name: /Reports/ }));
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
   });
 
   it("shows Definitions to every role, its list read for an admin and its differing names for a reader", async () => {
