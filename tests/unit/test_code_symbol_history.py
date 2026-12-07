@@ -623,11 +623,11 @@ def test_a_template_that_does_not_format_counts_as_no_recipe() -> None:
 
 @pytest.mark.asyncio
 async def test_without_a_tracker_record_only_a_review_comment_names_the_function() -> None:
-    """A fix whose title holds the function's name, as another class's member or a longer
-    identifier, is no named fix: without the tracker's record of a PR's diff only a review
-    comment inside the span says the PR touched the function, so title matches make no
-    `regressions`. That holds with no tracker bound, and with one bound for a PR it holds
-    no record of."""
+    """A fix whose title holds the function's name, inside a longer identifier, as
+    another scope's class, or bare, is no named fix: without the tracker's record of a
+    PR's diff only a review comment inside the span says the PR touched the function, so
+    title matches make no `regressions`. That holds with no tracker bound, and with one
+    bound for a PR it holds no record of."""
     prs = [
         {"pr_number": 21433, "title": "Fix ParsingException::displayText()"},
         {"pr_number": 14050, "title": "Fix extra info for Poco::Exception"},

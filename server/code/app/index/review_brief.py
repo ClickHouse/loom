@@ -1054,8 +1054,8 @@ def settings_verdict(rows: list[dict[str, Any]]) -> str:
 
 def history_verdict(rows: list[dict[str, Any]]) -> str:
     """`regressions` on a fix PR that NAMES the function (the tracker record's diff match,
-    else a review comment in its span), a revert of a PR that touched it (its file, without
-    the tracker record), or an issue traced back to a PR touching it. A fix that merely
+    else a review comment in its span), a revert that touched it (or, without the tracker
+    record, its file), or an issue traced back to a PR touching it. A fix that merely
     touched the file, its title naming the function or not, is `file_fixes`: on a hot file
     nearly every window holds one, so it decides nothing. `clean` when the window holds
     neither."""

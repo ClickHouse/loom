@@ -240,8 +240,9 @@ values are tried in this order:
 
 - `gaps`: something to act on; `verdict_causes` names each: `uncovered_symbol` (the
   coverage claim of a touched definition or setting says `uncovered`),
-  `symbol_with_regressions` (a fix PR that names a touched definition, a revert of a PR
-  that touched it, or its file without the tracker record, or an issue traced back to one),
+  `symbol_with_regressions` (a fix PR that names a touched definition, a revert that
+  touched it (or, without the tracker record, its file), or an issue traced back to a PR
+  that touched it),
   `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
 - `unsettled`, when what the brief is of was not read in full:
   - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (a source path with hunks
