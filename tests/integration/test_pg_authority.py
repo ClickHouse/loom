@@ -1648,6 +1648,32 @@ async def test_a_search_sees_through_its_barrier(call: Any, pg_conn: Any, org: s
     assert out["stale_dropped"] == 0
 
 
+async def test_list_postgres_barrier_then_read(call: Any, pg_conn: Any, org: str) -> None:
+    """A list at another time reads ClickHouse's history, where today's list reads the
+    authority's heads, so it first clears the namespace's delivery barrier: a key
+    written just before the list is in it, at the version its write answered and
+    the authority holds, with what the answer covers."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    wrote = await call("memory.set", _set(ns, "deploy", "deploys run on tuesday"))
+    assert wrote.status_code == 200, wrote.text
+    version = wrote.json()["version"]
+    as_of = datetime.now(UTC).isoformat()
+    r = await call("memory.list", {"namespace": ns, "agent": "a", "as_of": as_of})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert [(e["memory_key"], e["version"], e["verdict"]) for e in out["entries"]] == [
+        ("deploy", version, "value")
+    ], out
+    assert out["coverage"]["clock"] == "world" and out["coverage"]["namespace"] == ns, out
+    held = await pg_conn.fetchval(
+        "SELECT version FROM loom.memory_current "
+        "WHERE org = $1 AND namespace = $2 AND memory_key = 'deploy'",
+        org,
+        ns,
+    )
+    assert held == version
+
+
 async def test_a_read_of_a_key_holding_a_nul_finds_nothing(pg_conn: Any, org: str) -> None:
     """Postgres text holds no NUL, so a key carrying one has no head: not found, as the
     ClickHouse authority answers, never a Postgres error."""
