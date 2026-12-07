@@ -2249,6 +2249,11 @@ fn memory_redact() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.redact:precedent_rows_deleted"
     );
+    assert_eq!(
+        encoded["records_deleted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.redact:records_deleted"
+    );
 }
 #[test]
 fn memory_digests() {
@@ -7590,6 +7595,91 @@ fn grants_unshare_agent() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "grants.unshare_agent:revoked_at"
     );
+}
+#[test]
+fn grants_invite() {
+    let value: clickhouse_loom::GrantsInviteInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"to\":\"sample\",\"role\":\"viewer\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::GrantsInviteOutput =
+        serde_json::from_str("{\"outcome\":\"granted\",\"role\":\"viewer\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["subject"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "grants.invite:subject"
+    );
+    assert_eq!(
+        encoded["invite_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "grants.invite:invite_id"
+    );
+    assert_eq!(
+        encoded["link_path"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "grants.invite:link_path"
+    );
+    assert_eq!(
+        encoded["url"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "grants.invite:url"
+    );
+    assert_eq!(
+        encoded["expires_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.invite:expires_at"
+    );
+    assert_eq!(
+        encoded["emailed"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.invite:emailed"
+    );
+}
+#[test]
+fn grants_list_invites() {
+    let value: clickhouse_loom::GrantsListInvitesInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::GrantsListInvitesOutput =
+        serde_json::from_str("{\"rows\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.list_invites:truncated"
+    );
+}
+#[test]
+fn grants_cancel_invite() {
+    let value: clickhouse_loom::GrantsCancelInviteInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"invite_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::GrantsCancelInviteOutput =
+        serde_json::from_str("{\"cancelled\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn grants_accept_invite() {
+    let value: clickhouse_loom::GrantsAcceptInviteInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"secret\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::GrantsAcceptInviteOutput =
+        serde_json::from_str("{\"namespace\":\"sample\",\"role\":\"viewer\",\"kind\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn collection_budget_set() {

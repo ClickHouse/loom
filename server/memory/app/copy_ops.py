@@ -131,6 +131,7 @@ async def copy_one(
     replace and the fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
+    from server.memory.app.embed_queue import queue_written
     from server.observability import audit
 
     at = memory_repo.Identity(
@@ -183,6 +184,8 @@ async def copy_one(
     # `exact`: the key is held to the head read, under the fences every memory insert
     # takes (a deleted value's refusal, an unfinished erasure, the review fence).
     await memory_repo.insert_versions_over_heads([row], [head], ch=ch, exact=True)
+    # The copy is stored without a vector: its stub queues it for the embedding worker.
+    await queue_written([row], ch=ch)
     await audit.emit(
         event_type="memory.copy_to",
         org=src.org,
@@ -209,8 +212,8 @@ async def handle_memory_cross_promote(
 ) -> MemoryCrossPromoteOutput:
     """Copy a source memory into the target namespace with cross_promoted_from_*
     lineage set. Requires admin on both source and target, and enforces the
-    target's blacklist. Skips the embedding write — the target's embedding_worker
-    regenerates under its own embedder.
+    target's blacklist. The copy is stored without a vector and queued for the
+    embedding worker, which embeds it under this deployment's embedder.
     """
     import uuid as _uuid
 
@@ -220,6 +223,7 @@ async def handle_memory_cross_promote(
     from server.core.ch import get_client as _get_client
     from server.core.errors import AuthInsufficientError, NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
+    from server.memory.app.embed_queue import queue_written
 
     ch = _get_client()
     caller = _resolve_subject_local()
@@ -260,27 +264,24 @@ async def handle_memory_cross_promote(
         value=serialized_value,
     )
 
-    # No embedding row here — the target's embedding_worker picks this up.
     # A full version row through the builder: the copy keeps the source's facets and
     # attestation and resets its lifecycle.
-    await memory_repo.insert_memory_versions(
-        [
-            copied_memory_row(
-                src,
-                org=input.from_org,
-                namespace=input.to_namespace,
-                agent=input.target_agent,
-                memory_key=target_key,
-                memory_id=target_memory_id,
-                version=version,
-                value=serialized_value,
-                from_memory_id=input.from_memory_id,
-                from_namespace=input.from_namespace,
-                actor=writer_actor(),
-            )
-        ],
-        ch=ch,
+    row = copied_memory_row(
+        src,
+        org=input.from_org,
+        namespace=input.to_namespace,
+        agent=input.target_agent,
+        memory_key=target_key,
+        memory_id=target_memory_id,
+        version=version,
+        value=serialized_value,
+        from_memory_id=input.from_memory_id,
+        from_namespace=input.from_namespace,
+        actor=writer_actor(),
     )
+    await memory_repo.insert_memory_versions([row], ch=ch)
+    # No vector is written here: the copy's stub queues it for the embedding worker.
+    await queue_written([row], ch=ch)
 
     from server.observability import audit as _audit
 
@@ -319,8 +320,8 @@ async def handle_memory_copy_to(
     UUID), this lets any user copy a memory they can READ into any namespace they
     can WRITE — no ADMIN required — and is addressed by (namespace, memory_key)
     the way the UI holds memories. Non-destructive: the source row stays; the
-    target row records cross_promoted_from_* lineage and is re-embedded by the
-    target namespace's embedding_worker under its own embedder.
+    target row records cross_promoted_from_* lineage, is stored without a vector and
+    is queued for the embedding worker, which embeds it under this deployment's embedder.
     """
     import json as _json
     import uuid as _uuid
@@ -331,6 +332,7 @@ async def handle_memory_copy_to(
     from server.core.ch import get_client as _get_client
     from server.core.errors import AuthInsufficientError, NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
+    from server.memory.app.embed_queue import queue_written
     from server.observability import audit as _audit
 
     ch = _get_client()
@@ -376,26 +378,23 @@ async def handle_memory_copy_to(
         value=serialized_value,
     )
 
-    # No embedding row — the target's embedding_worker regenerates it under its
-    # own embedder. A full version row through the builder.
-    await memory_repo.insert_memory_versions(
-        [
-            copied_memory_row(
-                src,
-                org=input.from_org,
-                namespace=input.to_namespace,
-                agent=input.target_agent,
-                memory_key=target_key,
-                memory_id=target_memory_id,
-                version=version,
-                value=serialized_value,
-                from_memory_id=getattr(src, "memory_id", None),
-                from_namespace=input.from_namespace,
-                actor=writer_actor(),
-            )
-        ],
-        ch=ch,
+    # A full version row through the builder.
+    row = copied_memory_row(
+        src,
+        org=input.from_org,
+        namespace=input.to_namespace,
+        agent=input.target_agent,
+        memory_key=target_key,
+        memory_id=target_memory_id,
+        version=version,
+        value=serialized_value,
+        from_memory_id=getattr(src, "memory_id", None),
+        from_namespace=input.from_namespace,
+        actor=writer_actor(),
     )
+    await memory_repo.insert_memory_versions([row], ch=ch)
+    # No vector is written here: the copy's stub queues it for the embedding worker.
+    await queue_written([row], ch=ch)
 
     await _audit.emit(
         event_type="memory.copy_to",

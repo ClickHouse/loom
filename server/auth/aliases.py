@@ -207,6 +207,19 @@ async def verified_spellings(org: str, subject: str, *, ch: object | None = None
     return (await verified_tie(org, subject, ch=ch))[0]
 
 
+async def verified_owner(org: str, subject: str, *, ch: object | None = None) -> str | None:
+    """The login handle (`owner_email`), as stored, of the active account `subject` is by
+    its handle or its verified email: one that is no email first, as `canonical_subject`
+    picks, then the first in sort order; None when none is. Read past a link another
+    process just made; raises when the directory cannot be read."""
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        rows = await _rows(org, subject, ch)
+    owners = (str(r["owner_email"]) for r in rows if r.get("owner_email"))
+    return min(owners, key=lambda o: ("@" in o, o), default=None)
+
+
 async def verified_tie(
     org: str, subject: str, *, ch: object | None = None
 ) -> tuple[list[str], bool]:
@@ -230,6 +243,7 @@ __all__ = [
     "read_aliases",
     "spellings",
     "subject_aliases",
+    "verified_owner",
     "verified_spellings",
     "verified_tie",
 ]

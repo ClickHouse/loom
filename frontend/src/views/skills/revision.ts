@@ -68,6 +68,28 @@ export function sourceLine(source: SkillSource | undefined): string {
   return [source.repo, source.path, commit].filter(Boolean).join(" ");
 }
 
+type SourceLabel = "Built into this server" | "Repository-backed" | "Loom-managed";
+
+/** Where the text of the revision a read answered lives. The kind is read first: a built-in
+ *  answers a source too, its tracked path at the serving build's commit. A revision whose
+ *  answer holds no origin declares no repository. */
+export function sourceLabel(detail: SkillDetail): SourceLabel {
+  if (detail.kind === "builtin") return "Built into this server";
+  return sourceLine(detail.origin?.source) ? "Repository-backed" : "Loom-managed";
+}
+
+/** How the text under each `sourceLabel` changes; a name in backticks is code. */
+const SOURCE_NOTE: Record<SourceLabel, string> = {
+  "Built into this server": "Changes with the server's version.",
+  "Repository-backed":
+    "Loom does not fetch the repository: the text changes only when someone saves it. Two saves from one revision conflict.",
+  "Loom-managed":
+    "No repository was declared for this revision (`--source-repo` declares one). The text changes only by a save here.",
+};
+
+/** The sentence under a revision's `sourceLabel`. */
+export const sourceNote = (detail: SkillDetail) => SOURCE_NOTE[sourceLabel(detail)];
+
 /** A server without sign-in: its one caller is no person, so nothing is published there. */
 export const signInOff = (whoami: WhoAmI | null) => whoami?.authenticated === false;
 

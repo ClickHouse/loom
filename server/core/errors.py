@@ -77,6 +77,14 @@ class AsOfAmbiguousError(ValidationError):
     status_code = 422
 
 
+class DateRangeEmptyError(ValidationError):
+    """422 — a read names `until` earlier than `since`, a date range that holds no
+    document: swap the two bounds."""
+
+    code = "DATE_RANGE_EMPTY"
+    status_code = 422
+
+
 class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 

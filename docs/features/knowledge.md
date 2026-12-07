@@ -131,7 +131,7 @@ the operations reference.
 | `knowledge.upsert`           | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                  |
 | `knowledge.search`           | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                     |
 | `knowledge.get`              | viewer | One document's full text and metadata by `source_uri`.                                                         |
-| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix.                         |
+| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag, date and URI prefix.                   |
 | `knowledge.outline`          | viewer | A document's table of contents, and optionally one section's assembled text.                                   |
 | `knowledge.synthesize`       | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                |
 | `knowledge.citations.check`  | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                          |
@@ -1458,8 +1458,10 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `lexical_weight`    | `1.0`      | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
 | `namespace_scope`   | `all_mine` | `this` searches only `namespace`; `all_mine` fans out over the caller's namespaces.                                                                                                                                                              |
 | `uri_prefix`        | `[]`       | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
-| `tags`              | `[]`       | Keep chunks carrying any of these tags.                                                                                                                                                                                                          |
-| `since_seconds`     | unset      | Only chunks ingested in the window.                                                                                                                                                                                                              |
+| `tags`              | `[]`       | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
+| `tags_every`        | `false`    | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
+| `since_seconds`     | unset      | Only chunks Loom wrote in the window: the write time, whatever the source's date.                                                                                                                                                                |
+| `since`, `until`    | unset      | Only chunks of documents dated inside the range, both bounds inclusive ([filtering by date](#filtering-by-date)).                                                                                                                                |
 | `formats`           | `[]`       | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or `""` for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
 | `block_types`       | `[]`       | Only chunks of these block types (`sql_statement`, `toml_key`, `paragraph`, `mixed`, ...).                                                                                                                                                       |
 | `collapse_sections` | `true`     | One hit per (document, section); the survivor reports `siblings_folded`.                                                                                                                                                                         |
@@ -1475,21 +1477,73 @@ document's format. A chunk of an [ingested file](#ingesting-files) also carries 
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
 
+### Filtering by date
+
+`since` and `until` on `knowledge.search` and `knowledge.list` keep the documents dated
+inside the range. Each is an ISO 8601 time with an offset (`2024-03-01T00:00:00Z`,
+`2024-03-01T09:00:00+02:00`); a time without one is refused (422). Both bounds are
+inclusive, either may be sent alone, and a range that holds no document answers an empty
+page. `until` earlier than `since` is refused with 422 `DATE_RANGE_EMPTY`: swap them.
+
+The date compared is the document's
+[`dated_at`](../architecture/clickhouse.md#the-final-write-rule): its
+[`source_modified_at`](#source-link-and-source-date) when the writer gave one, else the
+time Loom wrote the document. A namespace that mixes dated and undated documents is
+therefore filtered whole: an undated document is inside the range when it was written
+inside it. `since_seconds` on `knowledge.search` reads only the write time, and a search
+that sends it with `since` or `until` applies both.
+
+The date compared is not always the `source_modified_at` a read answers. A write that
+names `source_modified_at` only inside `metadata` is not checked, and `dated_at` also
+reads a time or a day there that has no offset (`2024-03-01T12:00:00`, `2024-03-01`), as
+UTC. That document is filtered by that date, while `knowledge.get` and `knowledge.list`
+answer its `source_modified_at` as `null`. Send the date in the `source_modified_at`
+field, which refuses a time without an offset.
+
+The range and `tags_every` are terms of the statements that select candidates, in every
+leg and in the pass over a [mirrored source's](#who-reads-a-sources-copies) copies, so a
+filtered search fills its page from the documents inside the filter. They read no
+index of their own: a search already reads its namespaces' range of the table's sort key,
+and the terms drop rows inside it. On `knowledge.list` the same two bounds filter the
+documents listed, mirrored copies included.
+
+```bash
+loom call knowledge.search query="deploy window" tags:='["runbook","prod"]' \
+  tags_every:=true since=2024-03-01T00:00:00Z
+loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
+```
+
+**The hit's document.** Every hit also carries three fields of its document, so an agent
+cites where the passage came from and a person opens it:
+
+| Field                | Meaning                                                                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `title`              | The document's title; `""` when it has none.                                                                                         |
+| `source_link`        | The https link to the document at its source ([source link and source date](#source-link-and-source-date)); `null` when it has none. |
+| `source_modified_at` | When the document's source last changed, ISO 8601 in UTC; `null` when it has none.                                                   |
+
+They are the values `knowledge.get` answers for the same document: a stored link that is
+not https with a host and no user name, or a stored date that is no time, is `null`. They
+come from one read of `loom.documents` for the page of hits, at the hits' own addresses in
+the caller's org (a point of the table's sort key each, at most `top_k` of them), after
+the search has ranked: the statements that rank chunks read no title. A search with no hit
+makes no such read, and a hit whose document was deleted between the two reads keeps `""`
+and `null`s.
+
 **Imported copies.** A hit of a document the worker of an
 [assigned source](#a-source-assigned-to-a-worker-subject) uploaded, or of the private
 copy an MCP worker source's turn keeps for its owner
 ([stored copies](../architecture/mcp-source-worker-boundary.md#stored-copies-and-refresh)),
 also carries `synced_from`; every other hit carries `null`:
 
-| Field         | Meaning                                                                                                                                |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`        | The source's name in the hit's namespace.                                                                                              |
-| `title`       | The document's title.                                                                                                                  |
-| `link`        | The https link to the document at the host; `""` when the copy has none, or the stored link is not https with a host and no user name. |
-| `document_id` | The host's id of the document: the host's own read tool takes it.                                                                      |
-| `synced_at`   | How old the copy's text is at most (below); `""` when unknown.                                                                         |
-| `uploaded_by` | The worker subject that uploaded the copy; `""` for an MCP worker copy.                                                                |
+| Field         | Meaning                                                                 |
+| ------------- | ----------------------------------------------------------------------- |
+| `name`        | The source's name in the hit's namespace.                               |
+| `document_id` | The host's id of the document: the host's own read tool takes it.       |
+| `synced_at`   | How old the copy's text is at most (below); `""` when unknown.          |
+| `uploaded_by` | The worker subject that uploaded the copy; `""` for an MCP worker copy. |
 
+The copy's title and its link at the host are the hit's own `title` and `source_link`.
 For an MCP worker copy, `document_id` is the selected resource's id, `synced_at` is when
 a turn last read that resource's text and the copy matched it (an access check reads no
 text, so it does not move it), and `uploaded_by` is `""`: the owner's worker account
@@ -1498,25 +1552,29 @@ reads the copy, and no worker subject uploads it.
 The copy is a snapshot: `synced_at` bounds how old its text is. For an assigned source it is
 the last time the source's connection was verified, so every copy of the source is at most
 that old; for an MCP worker copy it is that copy's own last read that matched its text.
-`ingested_at` is when this copy was written. To read the document as it is now, open `link`
-or pass `document_id` to the host's own read tool. A removed assigned source's copies keep
-the time of its last verified turn until they are retired. Only a document the sync wrote
-gets the object: a member's own document that carries the same metadata keys has `null`, and
-no other writer's re-save changes the keys the sync recorded (`SOURCE_METADATA_LOCKED`). The
-object costs one read of the documents at the page's imported hits whose address is a copy's
-(`source-doc:<source id>:…`, or for an MCP worker copy its mirror row at
-`mcp-resource:<digest>#<source id>`) and one read of the sources' sync state per namespace
-(an MCP worker source's is under the mirror and the source's id), and nothing when the page
-holds no such hit; when that state cannot be read, `synced_at` is `""` and the response's
-`degraded` lists `knowledge: synced_at_unread`.
+`ingested_at` is when this copy was written. To read the document as it is now, open the
+hit's `source_link` or pass `document_id` to the host's own read tool. A removed assigned
+source's copies keep the time of its last verified turn until they are retired. Only a
+document the sync wrote gets the object: a member's own document that carries the same
+metadata keys has `null`, and no other writer's re-save changes the keys the sync recorded
+(`SOURCE_METADATA_LOCKED`). The object is filled from the page's document read above, at a
+hit whose address is a copy's (`source-doc:<source id>:…`, or for an MCP worker copy its
+mirror row at `mcp-resource:<digest>#<source id>`), and costs one read of the sources' sync
+state per namespace (an MCP worker source's is under the mirror and the source's id), and
+none when the page holds no such hit; when that state cannot be read, `synced_at` is `""`
+and the response's `degraded` lists `knowledge: synced_at_unread`.
 
-`loom_search` prints one line under such a hit in its knowledge section,
-`imported from <name>, checked <age>; current document: <link> (id <document_id>)`
-(`last check unknown` when `synced_at` is empty), and its structured hit keeps the
-object and `source_class` `imported`: the text is a copy of what the host holds, to be
-read as data. In the Library, a passage of an imported copy is headed by the document's
-title, says which source it is from and when its text was last checked, and links to
-the document at the host.
+`loom_search` prints a knowledge hit as
+`- [<source_uri>] <title> (<source_link>, <date>) <passage>`, the date as the source's
+UTC day and each part left out when the hit has none, and under a hit of an imported copy
+one more line, `imported from <name>, checked <age>; current document: id <document_id>`
+(`last check unknown` when `synced_at` is empty). Its structured hit keeps the fields,
+the object and `source_class` `imported`: the text is a copy of what the host holds, to
+be read as data. In the Library, a passage is headed by its document's title and shows
+the source's date as **Source date**; one whose document has a link has **Source link**
+beside the button that opens the document in Loom, in a new tab, and only for a link that
+passes the same check again in the browser. A passage of an imported copy also says which
+source it is from and when its text was last checked.
 
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read
 (the tables and columns a SQL statement creates and reads, a TOML key path). In hybrid
@@ -2039,7 +2097,18 @@ it requires `confirm_duplicate_uri` equal to `duplicate_uri` so a mis-picked dro
 cannot supersede the wrong document.
 
 A delete is a soft delete: the rows stay, marked superseded, and `include_superseded`
-reads them. A delete of a source with no document row retires only its chunks older than
+reads them. Under the ClickHouse authority a write that finds, once its own row is
+stored, a newer delete's row at the same `source_uri` retires its own chunks: the
+address stays deleted and that write's text is not searched. A failure of that check
+answers a 503 that says the document is written. A repeated `knowledge.upsert` then
+finishes the retirement; a repeated `knowledge.add`, or `knowledge.bulk_add` without
+`replace`, stores a further version beside the first, and both are searched until a
+`knowledge.upsert` or a `knowledge.delete` of the address. Under that authority a delete,
+once its own row is stored, reads the address's live chunks again and retires those
+older than its row, so a write that read the address before the delete's row and stored
+its chunks after the delete's first retirement is not searched either; when that second
+look fails the delete answers 503, and repeating it retires them. A delete of a source
+with no document row retires only its chunks older than
 `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` (never less than an ingest pass plus five
 minutes), since every writer inserts a new source's chunks before its row: a younger
 chunk may be a first write's still to commit, and keeps serving. No table TTL removes
@@ -2116,13 +2185,14 @@ change to the `source:*` tags or `source_*` metadata of a document a source's sy
 as every other write does, and then writes no entry of the batch.
 
 A repeat of a call whose answer was lost is safe: the entries that landed are unchanged
-and the rest are written. A 503 that says an earlier version still serves means the new
-version is stored and the retirement did not finish; the repeat finishes it. Under the
-ClickHouse authority, loads of one address that run at the same time leave the newest
-one's version live, and a delete of an address that lands while a load of it runs wins
-when its row is the newer one: the address stays deleted and none of the load's chunks
-are searched. Under the Postgres authority the second of two such writes is refused (409
-`PRECONDITION_FAILED`) and its script sends the batch again.
+and the rest are written. A 503 that says the document is written means the new version
+is stored and a retirement of chunks at its address did not finish; the repeat finishes
+it. Under the ClickHouse authority, loads of one address that run at the same time
+leave the newest one's version live, and a load that finds, once its rows are stored, a
+newer delete's row at an address retires its own chunks there: the address stays
+deleted and the load's text is not searched. Under the Postgres authority the second of
+two such writes is refused (409 `PRECONDITION_FAILED`) and its script sends the batch
+again.
 
 Without `replace` the op adds each entry as `knowledge.add` does and `unchanged` is
 empty. While a rollout serves two builds, a server that does not know the field adds
@@ -2747,6 +2817,15 @@ The reporter, the read checks, the states and their erasure are in
   (`loom rechunk --apply` re-chunks and re-embeds them).
 - **A cold namespace has no lexical leg** until its statistics exist; results are
   vector-only in the meantime.
+- **Search time grows with the namespace.** The vector leg scans every live chunk of the
+  namespaces a search reads, and the lexical leg ranks every chunk a query word matches.
+  A search inside the sources named by `uri_prefix` scans only their chunks in the
+  vector leg. In a synthetic run on an 8-core host, one namespace of 300,000 chunks did
+  not sustain lexical or hybrid search at one search a second
+  ([documents at scale](../benchmarks/results.md#documents-at-scale)). The run names two
+  causes beside the size: the ranked lexical statement reads the text and the full
+  vector of every chunk a query word matches, and under load searches are refused by the
+  session-protection check each one runs, not by the vector statement.
 - **`bulk_add` supersedes under the ClickHouse authority only with `replace`.** Without
   the flag it behaves like `add` per document, and an `add` again at a source keeps its
   earlier text searchable beside the new one; send `replace: true` to

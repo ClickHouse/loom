@@ -111,7 +111,7 @@ current. Feed writers require SharedMergeTree storage or a single self-hosted se
 following the [read-your-writes guarantees](clickhouse.md#read-your-writes).
 The setting alone does not cover acknowledged writes on self-hosted replicated tables.
 Writer validation accepts only `ReplacingMergeTree` and `SharedReplacingMergeTree`
-for the seven feed tables in the connected record database. Replicated, distributed
+for every feed table in the connected record database. Replicated, distributed
 and unrecognized table engines are refused before the job can publish.
 
 Each GitHub repository has independent item, issue-comment and review-comment cursors; a
@@ -274,8 +274,10 @@ the public documents, a read that names no body, and then writes those keys agai
 in one statement that reads the bodies of the granules holding them. With no public
 document left, which is every turn of a Linear team, the key read is the whole cost
 and nothing is written. After a repository becomes public, the replay of its streams
-composes each issue again; a document stays private until its issue row and its
-comments carry the public observation.
+composes each issue again. A document stays private until a publication composes it
+from an issue row and comments that all carry a public observation: only a
+publication, which composes under its turn's observation the documents of the issues
+it wrote and of the issues whose comments it wrote, makes a document public.
 
 The definer view `documents` serves `item_id`, `repository`, `title`, `body`, `link`,
 `tags` (the labels and `state:<state>`), `created_at`, `updated_at`, `changed_at` (the
@@ -291,8 +293,34 @@ key of the repository's `cursors`, beside the stream cursors, and leaves the row
 the last batch. A cut rebuild resumes after that number and repeats at most the batch
 whose cursor was not written; a repeated document replaces itself. A rebuild makes no
 request: it takes the repository's stored privacy and the time of its last
-observation. A private-to-public reset clears the rebuild cursor with the stream
-cursors.
+observation.
+
+A rebuild observes nothing, so it publishes nothing. Each batch of a repository
+stored public reads which of its issues have a document stored private and writes
+those documents private again, whatever the issue rows and the comments carry. The
+read filters on the sort key in `PREWHERE` for the batch's numbers and names no body.
+A batch of a repository stored private, which is every batch of a Linear team, writes
+every document private and makes no such read. An issue row keeps the classification
+of the turn that wrote it, so a row stored while the repository was public still says
+public after the repository was private; the mark of the private turn is on the
+document, and a rebuild keeps it. An issue that has no document yet takes the
+classification of its stored rows and of the repository.
+
+A private-to-public reset clears the stream cursors and keeps the rebuild cursor, so a
+rebuild that waits or was cut still finishes, including for an issue the replay does
+not return, and in the turn that first observes the repository public. The rebuild
+runs before the replay has returned most issues. Their documents take the text the
+current lists leave and stay private until the replay returns the issue or one of its
+conversation comments and that publication composes the document again. The result is
+public once the issue row and every stored comment carry a public classification. A
+document stays private when the replay returns neither its issue nor any of its
+comments.
+
+A `sync` whose repository row holds a rebuild cursor after its streams goes on with
+that rebuild, batch by batch under the same lease. It starts no batch once the turn's
+120 seconds have passed and leaves the cursor for the next turn, so a turn runs at
+most one batch past its limit. A turn resumes a rebuild and never begins one: with no
+cursor in the row it composes only the issues it changed.
 
 A batch writes its cursor into the repository row it read under the lease and keeps
 that row's revision. The revision guards the credential, the visibility and the stream
@@ -307,30 +335,75 @@ most of its run, so a repository whose turns are all refused for the visibility
 interval of 15 minutes is hidden until its next turn succeeds. The operator bounds
 this by rebuilding one repository at a time (`--repo`).
 
-The record is the team's. `feed_documents` is outside Loom's stores, erasure and
-census, and the team erases it with the rest of the record.
+### Ignore lists
+
+`feed_filters` holds the record's two ignore lists, one row per value:
+`ReplacingMergeTree(version)` ordered by `(org, kind, value)`, with no partition and
+no TTL. Beside the identity columns and `version` it has `kind` (`label` or `login`),
+`value` and `deleted`. A value taken off its list is written again with `deleted = 1`
+under a later version, so the last write of a key decides. The lists hold at most
+`MAX_FILTERS` (1,000) values together, which one read takes.
+
+`document_row` applies the lists. An issue that carries a listed label, or whose
+stored author is a listed login, is composed as a retracted issue is: `deleted = 1`
+with an empty title and body and no label. A comment whose stored author is a listed
+login is left out of the text before the size bound is applied, so the count of
+comments left out for size does not include it and the hash is that of the text
+without it. A value matches whole and in its stored case. The row's `is_private`
+still takes the classification of every stored comment. The issue rows, the comment
+rows and the tracker views are not read through the lists and keep everything.
+
+`loom tracker-feed ignore` changes the lists under the record's writer lease. It
+compares the request with the stored lists and writes only the values that change, so
+a repeated command writes nothing. A change first writes every repository row of the
+organization again with its `documents` cursor at 0 and its revision kept, as a
+rebuild batch keeps it, and then writes the list rows. A run cut between the two
+leaves the lists as they were, so its repeat is a change again and sets every cursor.
+The command writes no document.
+
+Every publication and every rebuild batch reads the lists under its lease, before it
+composes. A change therefore reaches every document: a rebuild that was running reads
+the cursor at 0 at its next batch and goes back over the rows it composed before the
+change, and with no rebuild running the cursor waits for the repository's next `sync`
+or `documents --rebuild`. A document a turn composes between the change and the
+rebuild is already composed under the changed lists.
+
+The list read filters on `org` in `PREWHERE` and takes `kind`, `value` and `deleted`
+of the organization's rows. The report counts, for each value, the stored issues that
+carry the label or that the login wrote: two reads of `feed_issues` under `FINAL` with
+`org` in `PREWHERE`, which take the key columns and `labels` or `author` of every
+issue of the organization and no title or body.
+
+The record is the team's. `feed_documents` and `feed_filters` are outside Loom's
+stores, erasure and census, and the team erases them with the rest of the record. A
+reader of the `documents` view takes a row the lists mark deleted for a document that
+is gone, because the team's row says so.
 
 ## Record version
 
 The owner row carries the record's schema version. Version 2 marks a record that has
 `feed_providers`. Version 3 marks a record that may hold a repository with no sealed
 token, which an [application key](#application-key) syncs. Version 4 marks a record
-that has `feed_documents` and the `documents` view. A build reads every version from 1
-to its own and refuses a record ahead of it.
+that has `feed_documents` and the `documents` view. Version 5 marks a record that has
+`feed_filters`. A build reads every version from 1 to its own and refuses a record
+ahead of it.
 
 Rerunning `init` upgrades an older record: it creates every missing table and view
-first and then writes the owner row of the current version, 4. A cut upgrade therefore
+first and then writes the owner row of the current version, 5. A cut upgrade therefore
 leaves the older marker and the next `init` repeats it. Configuration writes a
-repository with no sealed token only into a record of version 3 or later, and a
-publication composes documents only in a record of version 4.
+repository with no sealed token only into a record of version 3 or later, a
+publication composes documents only in a record of version 4 or later, and the
+composer reads the ignore lists only in a record of version 5.
 
 A feed job one version behind refuses a newer record at its first read, before any
 request and any write. It therefore never takes a repository with no sealed token for
-one whose token was revoked, which it would hide, and never publishes an issue without
-its document. Its repositories' visibility expires after the bounded interval until the
-job runs the current build, so every scheduled feed job is upgraded before `init` is
-rerun. An older record keeps working under the current build: a version-2 record with
-sealed tokens, and a version-3 record without documents.
+one whose token was revoked, which it would hide, never publishes an issue without
+its document, and never composes a document without the ignore lists. Its
+repositories' visibility expires after the bounded interval until the job runs the
+current build, so every scheduled feed job is upgraded before `init` is rerun. An
+older record keeps working under the current build: a version-2 record with sealed
+tokens, a version-3 record without documents, and a version-4 record whose documents
+hold every issue and whose `ignore` command is refused until `init` is rerun.
 
 ## Validation and rollout
 
@@ -338,8 +411,9 @@ Fakes cover pagination ties, partial responses, rate limits, retries, visibility
 redirects and credential redaction. A scripted API and a key generated in the test cover
 the token mint, a token that can write, a missing key file and a token refused in the
 middle of a scan. A private ClickHouse verifies the contract, current
-views, replay, interrupted cursor publication and the issue documents as a reader's
-credential reads them. A read-only token, when available,
+views, replay, interrupted cursor publication, the issue documents as a reader's
+credential reads them, and the upgrade of a version-4 record with the ignore lists
+applied by the next turn. A read-only token, when available,
 checks a bounded public-repository slice; a write-capable CLI token is never substituted.
 The feed adds no Loom wire operation or automatic worker. Existing deployments and
 registered trackers are unchanged until an operator initializes and schedules a feed.
@@ -353,13 +427,14 @@ registered trackers are unchanged until an operator initializes and schedules a 
 - [Feed application](../../server/tracker/app/github_feed.py): `initialize`, `configure`,
   `sync` and `_publish` enforce ownership, stamp publication privacy and fence writes;
   `_scan` observes and scans one stream and mints the run's one further token;
-  `_compose` writes the documents of changed issues and `documents` reports and
-  rebuilds them.
+  `_compose` writes the documents of changed issues, `documents` reports and
+  rebuilds them, and `ignore` changes and reports the ignore lists.
 - [Record store](../../server/tracker/store/github_feed.py): `statements` defines the
   contract views and `document_view` the `documents` view; `repository`,
   `put_repository` and `put_items` read publication state consistently;
-  `document_sources`, `put_documents` and `mark_documents_private` read and write the
-  issue documents.
+  `document_sources`, `put_documents`, `mark_documents_private` and
+  `private_documents` read and write the issue documents; `filters`, `put_filters` and `hidden_counts` read and write the
+  ignore lists.
 - [API client](../../server/clients/github_feed.py): `pages` bounds upstream scans and
   `installation_token` mints a repository's token and refuses one that can write;
   [domain rules](../../server/tracker/domain/github_feed.py) validate identities,
@@ -378,7 +453,7 @@ registered trackers are unchanged until an operator initializes and schedules a 
 - Content and its privacy classification share one raw row version. Contract privacy
   and UUIDs include every stored component's classification, even when tables lag
   independently.
-- A private-to-public transition resets cursors before public publication, so retries
+- A private-to-public transition resets stream cursors before public publication, so retries
   replay retained content without dropping its private classification prematurely.
 - The record-wide writer lease covers publication and checkpoint writes. An uncertain
   send retains its claim until it settles; a cursor advances only after acknowledged writes.
@@ -393,5 +468,11 @@ registered trackers are unchanged until an operator initializes and schedules a 
 - An issue is one document at one address, composed only from stored rows. Its privacy
   is the most restrictive of the repository, the issue and its comments, and a private
   observation gives every document of the repository still stored public a later
-  version.
+  version. A rebuild writes a document stored private as private: only a publication
+  under a public observation, of the issue or of one of its conversation comments,
+  makes a document public.
+- The ignore lists reach the documents only: the issue rows, the comment rows and the
+  tracker views keep everything. A list change and every composition share the writer
+  lease, and the change sets every rebuild cursor before it writes the lists, so no
+  document composed under the earlier lists outlasts the rebuild.
 - The marker of a record version follows the tables and views that version needs.

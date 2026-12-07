@@ -1902,7 +1902,7 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
         f"user_id, {_meta('session_id')} AS session_id, {_meta('memory_key')} AS memory_key, "
         f"version, content_sha256, {_meta('redacted_at')} AS redacted_at, "
         "row->>'expires_at' AS expires_at, row->'tags' AS tags, "
-        "row->>'source_trace' AS source_trace "
+        "row->>'source_trace' AS source_trace, row->>'memory_type' AS memory_type "
         "FROM loom.memory_revisions WHERE org = $1 AND memory_id = $2 AND version = $3 LIMIT 1",
         org,
         mid,
@@ -2521,6 +2521,26 @@ async def redact(
             *args,
         )
     return [float(r["left_s"]) for r in leases], copies
+
+
+async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Version]:
+    """The journal's versions of `key` under `memory_ids`, each with its content hash:
+    `redaction.key_versions` for the revisions ClickHouse may not hold yet."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    rows = await pg.fetch(
+        "SELECT version, content_sha256 FROM loom.memory_revisions "
+        "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3 AND user_id = $4 "
+        f"AND {_meta('agent')} = $5 AND {_meta('session_id')} = $6 "
+        f"AND {_meta('memory_key')} = $7",
+        org,
+        [UUID(str(m)) for m in memory_ids],
+        namespace,
+        user_id,
+        agent,
+        session_id,
+        memory_key,
+    )
+    return [Version(int(r["version"]), r["content_sha256"]) for r in rows]
 
 
 async def revisions_since(

@@ -27,6 +27,7 @@ from server.identity.domain.read_scope import (
     read_filters_bound,
     scope_and,
 )
+from server.knowledge.domain.date_range import DateRange
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 
@@ -178,6 +179,7 @@ _FILL_INERT = frozenset(
     {
         "namespace_validate",
         "grants",
+        "_grants_invites",
         "context_offload",
         "knowledge",
         "_memory_consolidate",
@@ -243,6 +245,7 @@ HANDLER_MODULES = (
     ("_knowledge_reads", "server.knowledge.app.document_reads"),
     ("_knowledge_dedup", "server.knowledge.app.dedup"),
     ("grants", "server.identity.app.grants"),
+    ("_grants_invites", "server.identity.app.invites"),
     ("policy", "server.identity.app.history_policy_ops"),
     ("learnings", "server.memory.app.learnings"),
     ("blacklist", "server.memory.app.blacklist"),
@@ -656,12 +659,15 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
+    # The documents behind a page of search hits, by their addresses.
+    await D.page_documents(ORG, [(NS, "doc://a"), ("n2", "doc://b")], ch=ch)
     await D.current_document_counts(ORG, [NS, "n2"], ch=ch)
     await D.list_with_chunk_counts(
         ORG,
         [NS],
         include_superseded=f,
         tag_filter=TagFilter(("t",), "folded_any") if f else None,
+        dated=DateRange(_DT.replace(tzinfo=None), _DT.replace(tzinfo=None)) if f else None,
         uri_prefixes=["doc://"] if f else None,
         cursor=(_DT, NS, "doc://a") if f else None,
         ch=ch,
@@ -763,6 +769,13 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
+    # A redacted decision version's records: the two reads, then each purge and its count.
+    await R.key_versions(key, [_UUID], ch=ch)
+    await R.decision_records(key, ch=ch)
+    record_scrubs = R.decision_record_scrubs(ORG, NS, "k1", [_UUID])
+    await R.run_scrubs(record_scrubs, apply=False, ch=ch)
+    for s in record_scrubs:
+        await ch.execute(s.update_sql(), params=s.params)
     from server.memory.store import embeddings as E
 
     await E.live_vectors(ORG, NS, [(AGENT, "u1", "s1", "k1")], model="m", ch=ch)
@@ -1135,6 +1148,34 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
 
 
+async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The version read every invitation write takes (`grants.invite`, an accept, a cancel),
+    the maker read a user erasure's grant step takes, and two reads the handler cases never
+    reach, run without mail on input naming a handle no row holds and no invitation: the
+    membership read an emailed invitation takes and the kind read an invitation, a notice
+    and an accept take. The handlers read the rest."""
+    from datetime import UTC, datetime
+
+    from server.identity.domain.invites import Invite
+    from server.identity.store import invites as invites_repo
+    from server.identity.store import namespaces as namespaces_repo
+
+    made = Invite(
+        org=ORG,
+        namespace=NS,
+        invite_id="0" * 64,
+        email="a@example.com",
+        role="writer",
+        created_by="user:1",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        expires_at=1_800_000_000,
+    )
+    await invites_repo.put(made, ch=ch)
+    await invites_repo.made_by(ORG, "user:1", ch=ch)
+    await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
+    await namespaces_repo.active_kind(ORG, NS, ch=ch)
+
+
 async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The evidence ladder `mentor.brief` reads at each brief."""
     from server.insights.app import mentor_rules
@@ -1402,6 +1443,37 @@ async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await keys_search(query, ch=ch)
 
 
+async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The three legs of a knowledge.search narrowed by every tag, by the time Loom
+    wrote the chunk and by the document's date."""
+    from server.knowledge.app.search import (
+        HybridSearchQuery,
+        hybrid_search,
+        keys_search,
+        lexical_search,
+    )
+
+    at = _DT.replace(tzinfo=None)
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tags=["team"],
+        tags_every=True,
+        since_seconds=3600,
+        dated=DateRange(at, at),
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+        keys=["refund"],
+    )
+    await hybrid_search(query, ch=ch)
+    await lexical_search(query, ch=ch)
+    await keys_search(query, ch=ch)
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the read that says which origin runs still exist."""
@@ -1493,6 +1565,9 @@ def cases() -> list[Case]:
             {},
         )
     )
+    out.append(
+        Case("knowledge_search.dated_legs", "server.knowledge.app.search", _dated_search_legs, {})
+    )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(
         Case(
@@ -1522,6 +1597,15 @@ def cases() -> list[Case]:
     )
     out.append(Case("profiles", "server.memory.store.profile_sources", _profiles, {}))
     out.append(Case("grants_repo", "server.identity.store.grants", _grants_repo, {}))
+    out.append(
+        Case(
+            "invites_repo",
+            "server.identity.store.invites",
+            _invites_repo,
+            {},
+            rows=lambda sql, _p: [{"v": 1}] if "max(version)" in sql else [],
+        )
+    )
     out.append(
         Case("namespace_in_use", "server.identity.store.namespace_census", _namespace_in_use, {})
     )

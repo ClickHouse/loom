@@ -369,6 +369,15 @@
           "maxLength": 2048,
           "type": "string"
         },
+        "tags": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "text_sha256": {
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
@@ -419,6 +428,15 @@
         "claim": {
           "maxLength": 256,
           "type": "string"
+        },
+        "document_ids": {
+          "items": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 500,
+          "type": "array"
         },
         "limit": {
           "default": 500,

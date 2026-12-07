@@ -288,6 +288,14 @@ source changes its registration, and the worker subject never assigns one to its
 turn writes inside its source's key range (`source-doc:<source id>:`) and nowhere else.
 Every hit of a copy names the uploader as `uploaded_by` in its `synced_from`.
 
+A `put` sets a copy's text, title, link, source date, media type, tags and the host's id
+and revision in its metadata, and nothing else of the row. The server sets the address,
+the actor, the class and the three tags that mark the copy as its source's
+(`source-kind:design_doc`, `source:<name>`, `source-id:<source id>`), and refuses an
+upload whose `tags` hold one that starts with `source:`, `source-id:` or `source-kind:`,
+so a reader's tag never reads as another source's mark
+([what a turn uploads](document-sources.md#a-worker-subjects-turn)).
+
 The backend itself syncs the home namespace alone: a source of another namespace is
 refused `tool_not_allowed`, so a service account run beside a host is assigned sources
 in that one namespace.
@@ -655,9 +663,10 @@ as a connected source's turn. A copy is a document at the resource's address
 (`mcp_identity.resource_uri`), written by the sync actor with the source's `source-id`
 tag and a permission list naming the owner alone; its metadata carries the worker's
 `content_sha256` and revision, the selected resource's id as `source_document_id` and, as
-`source_link`, the document's link when `display_link` accepts it (`""` otherwise), which
-a search hit's `synced_from` reads. No worker subject uploads the copy, so its metadata
-names none and the hit's `uploaded_by` is `""`.
+`source_link`, the document's link when `display_link` accepts it (`""` otherwise). A
+search hit reads the id for its `synced_from` and the link as its `source_link`. No
+worker subject uploads the copy, so its metadata names none and the hit's `uploaded_by`
+is `""`.
 
 A turn reads the collection's current approval of the registration's mode and the owner's
 worker account at the registered generation first; one that no longer matches ends the

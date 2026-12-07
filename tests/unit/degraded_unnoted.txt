@@ -308,6 +308,7 @@ server/memory/app/edge_links.py::project_revised_edges::1                       
 server/memory/app/edge_repair.py::end_overtaken_edges::1                               write
 server/memory/app/edge_repair.py::end_overtaken_edges::2                               write
 server/memory/app/edge_repair.py::record_edges_closes::1                               write
+server/memory/app/embed_queue.py::queue_written::1                                     write
 server/memory/app/embedder_calibration.py::_read_shared::1                             logged_only_nonanswer
 server/memory/app/embedder_calibration.py::_served_model::1                            settings
 server/memory/app/embedder_calibration.py::calibrate_embedder::1                       logged_only_nonanswer

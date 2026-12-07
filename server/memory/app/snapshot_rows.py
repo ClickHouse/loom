@@ -189,14 +189,19 @@ async def insert_version_rows(
     """Commit restored version rows; whether some are not yet published. Under Postgres
     they commit in batches of LOOM_PG_RESTORE_BATCH_ROWS; once one's publication is
     pending, the rest are only committed, and the delivery worker publishes them.
-    ClickHouse batches keep Keeper admission within a holder's work budget."""
+    ClickHouse batches keep Keeper admission within a holder's work budget. A restore
+    writes no vector: each batch that reached ClickHouse is queued for the embedding
+    worker, and its orphan scan queues a row published later whose key holds no live
+    embedding row."""
     from server.memory.app import blacklist_guard
+    from server.memory.app.embed_queue import queue_written
 
     policy = await blacklist_guard.enforce_rows(rows)
     if not pg.enabled():
         step = settings.ch_restore_batch_rows
         for start in range(0, len(rows), step):
             await store.insert_memory_versions(rows[start : start + step], ch=ch)
+            await queue_written(rows[start : start + step], ch=ch)
         return False
     publish_now = True
     step = settings.pg_restore_batch_rows
@@ -205,6 +210,8 @@ async def insert_version_rows(
             await store.insert_memory_versions(
                 rows[start : start + step], ch=ch, publish_now=publish_now, policy=policy
             )
+            if publish_now:
+                await queue_written(rows[start : start + step], ch=ch)
         except pg_lease.PublicationPending:
             publish_now = False
         except pg_memory.MemoryErased:

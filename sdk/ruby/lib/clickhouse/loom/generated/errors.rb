@@ -320,6 +320,11 @@ module ClickHouse
       CODE = "CROSS_SITE_REQUEST"
     end
 
+    # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document: swap the two bounds.
+    class DateRangeEmpty < Error
+      CODE = "DATE_RANGE_EMPTY"
+    end
+
     # `DEDUP_PAIR_NOT_FOUND`: Server code
     class DedupPairNotFound < Error
       CODE = "DEDUP_PAIR_NOT_FOUND"
@@ -1050,7 +1055,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (209 codes); a code not
+    # The Error subclass for each server code (210 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1116,6 +1121,7 @@ module ClickHouse
       "CREDENTIAL_READONLY_MODE" => CredentialReadonlyMode,
       "CREDENTIAL_REFUSED" => CredentialRefused,
       "CROSS_SITE_REQUEST" => CrossSiteRequest,
+      "DATE_RANGE_EMPTY" => DateRangeEmpty,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,
       "DEFINITION_CEILING" => DefinitionCeiling,

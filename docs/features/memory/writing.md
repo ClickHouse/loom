@@ -555,13 +555,17 @@ scheduled job:
 
 ```console
 $ loom proposals list --namespace platform-team
-deploy_window  process:release-bot  3d  2 pass, 0 fail  <listed hash>
-1 pending
+deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  satisfied  <listed hash>
+standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       missing    <listed hash>
+2 pending
 $ loom proposals show deploy_window --namespace platform-team
 deploy_window
   proposer        process:release-bot
   proposed        2027-01-12 09:00:00.000 (3d ago)
   graded runs     2 pass, 0 fail
+  advice          accept
+    Meets the evidence thresholds
+  checks          refunds revision 3: satisfied; 4 passed, 0 failed, 0 unavailable; required
   content_sha256  <hash of the read>
 
 Deploys run on Tuesday mornings before ten
@@ -571,13 +575,41 @@ accept: 1 of 1 decided
   active: deploy_window
 ```
 
-`list` prints each pending proposal's key, proposer, age, graded runs and listed hash,
-and takes `--key` (repeatable), `--order`, `--limit` and `--json`. `show` prints each
-pending proposal under the key whole, with the `content_sha256` that `memory.get_by_id`
-answered for that read: the command computes no hash. `accept` and `reject` send the key
-with the hash given in `--sha256` and fill none from a read, so a key with no hash is
-not sent. Without `--apply` a decision prints the keys and hashes it would send, or with
-`--json` the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
+`list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
+`state` of its `checks` and listed hash, and takes `--key` (repeatable), `--order`,
+`--limit` and `--json`. The advice column is `-` for an empty `advice`, and the checks
+column is `-` where `checks` is null. `show` prints each pending proposal under the key
+whole, with the `content_sha256` that `memory.get_by_id` answered for that read: the
+command computes no hash. Above the hash it prints the `advice` with the `title` of each
+entry of `advice_reasons`, and the `checks`: the suite, its revision, the state, the
+cases by outcome, and `required` where the suite is required. For a proposal that
+recorded a contradiction while on trial it also prints how many rows `conflict_with`
+names, the first five ids and the command that reads one:
+
+```console
+$ loom proposals show standup_time --namespace platform-team
+standup_time
+  proposer        human:alice@example.com
+  proposed        2027-01-15 07:30:00.000 (4h ago)
+  graded runs     2 pass, 0 fail
+  advice          -
+    Meets the evidence thresholds
+    A conflict is recorded
+    Required checks not satisfied
+  contradicts     7 rows: <id>, <id>, <id>, <id>, <id> and 2 more
+    read one with: loom call memory.get_by_id memory_id=<id>
+  checks          refunds revision 3: missing; 0 passed, 0 failed, 0 unavailable; required
+  content_sha256  <hash of the read>
+
+Standup starts at half past nine
+```
+
+The advice, its reasons and the checks are the ones `memory.proposals` answered: the
+command derives none from the graded runs, and prints `-` for an advice or checks the
+server did not send. `accept` and `reject` send the key with the hash given in `--sha256`
+and fill none from a read, so a key with no hash is not sent.
+Without `--apply` a decision prints the keys and hashes it would send, or with `--json`
+the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
 input) decides a batch: JSON lines, each an object with `key` and `sha256`, sent in file
 order as one call. The server refuses a file with more keys than
 `memory.proposal_decide` takes, and decides none of them. The file is read whole first,

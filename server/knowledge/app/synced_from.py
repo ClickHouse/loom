@@ -1,21 +1,22 @@
 """Where a search hit's copy came from (`synced_from`): for a hit of a document a
-source's worker uploaded or an MCP worker source copied, the source, the document's
-title, link and id at the host, when the copy was last checked and who uploaded it.
+source's worker uploaded or an MCP worker source copied, the source, the document's id
+at the host, when the copy was last checked and who uploaded it.
 
-Two reads for the page of hits, each in the org and namespace that store the hit's
-document, after the search's read gate admitted the hit: the documents of the imported
-hits at a copy's address, then the sync state of the sources they name, one read per
-namespace. An assigned source's copy is at an address `is_copy_address` accepts in the
-hit's namespace and its state is under the source's name there; an MCP worker source's
-copy is in the namespace's mirror at an address `resource_address` parses and its state
-is under the mirror and the source's id. A page with no such hit reads nothing: an
-imported document at any other address, one a source's own sync wrote or one a writer
-declared, is no worker's copy.
+It is filled from the documents the page of hits already read (`hit_documents`), so it
+costs no document read of its own, and one read of the sync state of the sources the
+copies name per namespace, in the org and namespace that store the hit's document. An
+assigned source's copy is at an address `is_copy_address` accepts in the hit's namespace
+and its state is under the source's name there; an MCP worker source's copy is in the
+namespace's mirror at an address `resource_address` parses and its state is under the
+mirror and the source's id. A page with no such hit reads no state: an imported document
+at any other address, one a source's own sync wrote or one a writer declared, is no
+worker's copy.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,9 +25,9 @@ from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.mcp_identity import resource_address
 from server.knowledge.domain.mcp_worker_source import copied_at
-from server.knowledge.domain.source_fields import display_link
-from server.knowledge.domain.sources import json_object
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
 from server.knowledge.store import sources as store
+from server.knowledge.store.documents import PageDocument
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -90,35 +91,32 @@ async def _states(org: str, names: dict[str, set[str]]) -> dict[tuple[str, str],
     return found
 
 
-async def fill(org: str, hits: list[_SearchHit]) -> None:
+async def fill(
+    org: str, hits: list[_SearchHit], documents: Mapping[tuple[str, str], PageDocument]
+) -> None:
     """Set `synced_from` on each of `hits` that reads a copy a source's worker uploaded
     or an MCP worker source copied: a live document the sync wrote whose metadata names
-    the host's document id. The stored link is served only when it passes the upload's
-    own link rule."""
-    found = [c for h in hits if (c := _copy_of(h)) is not None]
-    if not found:
-        return
-    rows = await store.uploaded_copies(org, [(c.namespace, c.uri) for c in found])
-    metadata = {
-        (r["namespace"], r["source_uri"]): (r["title"], json_object(r["metadata"])) for r in rows
-    }
+    the host's document id. `documents` holds the page's live documents by the
+    `(namespace, source_uri)` that stores each; a document another actor wrote at a
+    copy's address is no copy: only the sync's own row says where a copy came from."""
     named = [
-        (c, *row)
-        for c in found
-        if (row := metadata.get((c.namespace, c.uri))) and _text(row[1].get("source_document_id"))
+        (c, meta)
+        for h in hits
+        if (c := _copy_of(h)) is not None
+        and (row := documents.get((c.namespace, c.uri))) is not None
+        and row["actor"] == SYNC_WORKER_ACTOR
+        and _text((meta := json_object(row["metadata"])).get("source_document_id"))
     ]
     if not named:
         return
     names: dict[str, set[str]] = {}
-    for c, _title, meta in named:
+    for c, meta in named:
         if name := c.state_name(meta):
             names.setdefault(c.namespace, set()).add(name)
     states = await _states(org, names)
-    for c, title, meta in named:
+    for c, meta in named:
         c.hit.synced_from = _SyncedFrom(
             name=_text(meta.get("source_name")),
-            title=title,
-            link=display_link(_text(meta.get("source_link"))) or "",
             document_id=_text(meta.get("source_document_id")),
             synced_at=c.synced_at(states.get((c.namespace, c.state_name(meta)))),
             uploaded_by=_text(meta.get("source_worker_subject")),

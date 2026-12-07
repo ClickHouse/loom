@@ -155,9 +155,13 @@ OpName = Literal[
     "facts.path",
     "facts.related",
     "facts.traverse",
+    "grants.accept_invite",
     "grants.approve",
+    "grants.cancel_invite",
     "grants.create",
+    "grants.invite",
     "grants.list",
+    "grants.list_invites",
     "grants.pending_for_me",
     "grants.revoke",
     "grants.share_agent",
@@ -586,9 +590,13 @@ OP_NAMES: tuple[str, ...] = (
     "facts.path",
     "facts.related",
     "facts.traverse",
+    "grants.accept_invite",
     "grants.approve",
+    "grants.cancel_invite",
     "grants.create",
+    "grants.invite",
     "grants.list",
+    "grants.list_invites",
     "grants.pending_for_me",
     "grants.revoke",
     "grants.share_agent",
@@ -2293,11 +2301,35 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "grants.accept_invite": OpSpec(
+        "grants.accept_invite",
+        "GrantsAcceptInviteInput",
+        "GrantsAcceptInviteBody",
+        "GrantsAcceptInviteOutput",
+        False,
+        "viewer",
+        "experimental",
+        150,
+        True,
+        False,
+    ),
     "grants.approve": OpSpec(
         "grants.approve",
         "GrantsApproveInput",
         "GrantsApproveBody",
         "GrantsApproveOutput",
+        True,
+        "admin",
+        "experimental",
+        80,
+        True,
+        False,
+    ),
+    "grants.cancel_invite": OpSpec(
+        "grants.cancel_invite",
+        "GrantsCancelInviteInput",
+        "GrantsCancelInviteBody",
+        "GrantsCancelInviteOutput",
         True,
         "admin",
         "experimental",
@@ -2317,6 +2349,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "grants.invite": OpSpec(
+        "grants.invite",
+        "GrantsInviteInput",
+        "GrantsInviteBody",
+        "GrantsInviteOutput",
+        False,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
+    ),
     "grants.list": OpSpec(
         "grants.list",
         "GrantsListInput",
@@ -2328,6 +2372,18 @@ OPS: dict[str, OpSpec] = {
         80,
         False,
         True,
+    ),
+    "grants.list_invites": OpSpec(
+        "grants.list_invites",
+        "GrantsListInvitesInput",
+        "GrantsListInvitesBody",
+        "GrantsListInvitesOutput",
+        True,
+        "admin",
+        "experimental",
+        80,
+        False,
+        False,
     ),
     "grants.pending_for_me": OpSpec(
         "grants.pending_for_me",
@@ -11271,6 +11327,28 @@ class TraversalNode(TypedDict, total=False):
     path: NotRequired[list[str]]
 
 
+class GrantsAcceptInviteInput(TypedDict, total=False):
+    "Accept an invitation link as the signed-in person."
+
+    org: Required[str]
+    namespace: Required[str]
+    secret: Required[str]
+
+
+class GrantsAcceptInviteBody(TypedDict, total=False):
+    "Accept an invitation link as the signed-in person."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    secret: Required[str]
+
+
+class GrantsAcceptInviteOutput(TypedDict, total=False):
+    namespace: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+    kind: Required[str]
+
+
 class GrantsApproveInput(TypedDict, total=False):
     "Approve (or reject) a pending grant request."
 
@@ -11299,6 +11377,26 @@ class GrantsApproveOutput(TypedDict, total=False):
     decided_at: Required[str]  # date-time as ISO-8601 text
 
 
+class GrantsCancelInviteInput(TypedDict, total=False):
+    "Cancel an open invitation, so its link admits nobody."
+
+    org: Required[str]
+    namespace: Required[str]
+    invite_id: Required[str]
+
+
+class GrantsCancelInviteBody(TypedDict, total=False):
+    "Cancel an open invitation, so its link admits nobody."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    invite_id: Required[str]
+
+
+class GrantsCancelInviteOutput(TypedDict, total=False):
+    cancelled: Required[bool]
+
+
 class GrantsCreateInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -11323,6 +11421,35 @@ class GrantsCreateOutput(TypedDict, total=False):
     subject: Required[str]
     role: Required[Literal["viewer", "writer", "admin"]]
     granted_at: Required[str]  # date-time as ISO-8601 text
+
+
+class GrantsInviteInput(TypedDict, total=False):
+    "Give a person a role on a namespace by login handle or email."
+
+    org: Required[str]
+    namespace: Required[str]
+    to: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+
+
+class GrantsInviteBody(TypedDict, total=False):
+    "Give a person a role on a namespace by login handle or email."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    to: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+
+
+class GrantsInviteOutput(TypedDict, total=False):
+    outcome: Required[Literal["granted", "invited"]]
+    role: Required[Literal["viewer", "writer", "admin"]]
+    subject: NotRequired[str]
+    invite_id: NotRequired[str]
+    link_path: NotRequired[str]
+    url: NotRequired[str]
+    expires_at: NotRequired[Optional[str]]
+    emailed: NotRequired[bool]
 
 
 class GrantsListInput(TypedDict, total=False):
@@ -11356,6 +11483,35 @@ class GrantEntry(TypedDict, total=False):
     granted_at: Required[str]  # date-time as ISO-8601 text
     granted_by: Required[str]
     also: NotRequired[list[str]]
+
+
+class GrantsListInvitesInput(TypedDict, total=False):
+    "List a namespace's open invitations."
+
+    org: Required[str]
+    namespace: Required[str]
+
+
+class GrantsListInvitesBody(TypedDict, total=False):
+    "List a namespace's open invitations."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+
+
+class GrantsListInvitesOutput(TypedDict, total=False):
+    rows: Required[list["InviteEntry"]]
+    truncated: NotRequired[bool]
+
+
+class InviteEntry(TypedDict, total=False):
+    invite_id: Required[str]
+    email: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+    created_by: Required[str]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    stopped: NotRequired[bool]
 
 
 class GrantsPendingForMeInput(TypedDict, total=False):
@@ -12633,6 +12789,8 @@ class KnowledgeListInput(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
     limit: NotRequired[int]
@@ -12648,6 +12806,8 @@ class KnowledgeListBody(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
     limit: NotRequired[int]
@@ -13209,7 +13369,10 @@ class KnowledgeSearchInput(TypedDict, total=False):
     namespace: Required[str]
     query: Required[str]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
     since_seconds: NotRequired[Optional[int]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
@@ -13230,7 +13393,10 @@ class KnowledgeSearchBody(TypedDict, total=False):
     namespace: NotRequired[str]
     query: Required[str]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
     since_seconds: NotRequired[Optional[int]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
@@ -13264,6 +13430,9 @@ class SearchHit(TypedDict, total=False):
     similarity: Required[float]
     namespace: NotRequired[str]
     ingested_at: NotRequired[Optional[str]]
+    title: NotRequired[str]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     section_path: NotRequired[list[str]]
     section: NotRequired[str]
     lexical_score: NotRequired[float]
@@ -13290,8 +13459,6 @@ class SyncedFrom(TypedDict, total=False):
     "Where a hit's copy came from: an assigned source's upload or an MCP worker copy."
 
     name: NotRequired[str]
-    title: NotRequired[str]
-    link: NotRequired[str]
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
@@ -13937,6 +14104,7 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     source_link: NotRequired[str]
     mime_type: Required[str]
     modified_at: NotRequired[str]
+    tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
 
@@ -13955,6 +14123,7 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     source_link: NotRequired[str]
     mime_type: Required[str]
     modified_at: NotRequired[str]
+    tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
 
@@ -13973,6 +14142,7 @@ class KnowledgeSourceWorkerStoredInput(TypedDict, total=False):
     claim: Required[str]
     after: NotRequired[str]
     limit: NotRequired[int]
+    document_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
@@ -13984,6 +14154,7 @@ class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
     claim: Required[str]
     after: NotRequired[str]
     limit: NotRequired[int]
+    document_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerStoredOutput(TypedDict, total=False):
@@ -18175,6 +18346,7 @@ class MemoryRedactOutput(TypedDict, total=False):
     redacted_at: NotRequired[Optional[str]]
     cache_rows_deleted: NotRequired[int]
     precedent_rows_deleted: NotRequired[int]
+    records_deleted: NotRequired[int]
 
 
 class MemoryReindexInput(TypedDict, total=False):
@@ -19229,6 +19401,7 @@ class MemoryUpdateInput(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19250,6 +19423,7 @@ class MemoryUpdateBody(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19284,6 +19458,7 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19296,6 +19471,7 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -20869,6 +21045,9 @@ class OpCapability(TypedDict, total=False):
     mcp_tier: Required[Literal["core", "code", "extended", "hidden"]]
     required_role: Required[str]
     budget_p99_ms: Required[int]
+    shape_budgets_p99_ms: NotRequired[dict[str, int]]
+    held_budget_ms: NotRequired[int]
+    held_shape_budgets_ms: NotRequired[dict[str, int]]
     idempotent: Required[bool]
     audit: Required[bool]
     request_fields: NotRequired[list[str]]

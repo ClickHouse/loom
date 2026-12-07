@@ -10,7 +10,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.knowledge.api.models_query import (
@@ -132,11 +139,6 @@ class _SyncedFrom(BaseModel):
 
     # The source's name in the hit's namespace.
     name: str = ""
-    # The document's title.
-    title: str = ""
-    # The https link to the document at the host; '' when it has none or the stored
-    # link is not one a reader may be shown.
-    link: str = ""
     # The host's id of the document: what the host's own read tool takes (an MCP worker
     # copy's selected resource id).
     document_id: str = ""
@@ -160,6 +162,14 @@ class _SearchHit(BaseModel):
     similarity: float  # 1 - distance (caller-friendly)
     namespace: str = ""  # source namespace; populated on cross-namespace search
     ingested_at: datetime | None = None  # when the document was written
+    # The document's title; '' when it has none or its row was not found.
+    title: str = ""
+    # The https link to the document at its source, as the document's `metadata` holds
+    # it under `source_link`; None when it holds none, or one that is not such a link.
+    source_link: str | None = None
+    # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
+    # it under `source_modified_at`; None when it holds none, or no such time.
+    source_modified_at: str | None = None
     # Where in the document this chunk sits: the heading
     # breadcrumb as a list and as "A > B > C". Empty for unstructured text.
     section_path: list[str] = Field(default_factory=list)
@@ -208,9 +218,9 @@ class _SearchHit(BaseModel):
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
     # For a chunk of a document a source's worker uploaded or an MCP worker source
-    # copied: the source, the document's title, link and id at the host, how old the
-    # copy's text is at most and who uploaded it (no one for an MCP worker copy). None
-    # for every other chunk.
+    # copied: the source, the document's id at the host, how old the copy's text is at
+    # most and who uploaded it (no one for an MCP worker copy). None for every other
+    # chunk.
     synced_from: _SyncedFrom | None = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
@@ -223,9 +233,22 @@ class KnowledgeSearchInput(BaseModel):
     namespace: str
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
     query: str
-    # Keep only chunks carrying at least one of these tags; empty = no tag filter.
+    # Keep only chunks carrying at least one of these tags, exact case; empty = no tag
+    # filter.
     tags: list[str] = Field(default_factory=list)
-    since_seconds: int | None = None  # optional recency filter
+    # Require every one of `tags` on the chunk's document instead of any one; default off.
+    tags_every: bool = False
+    # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
+    # the source's date. Unset = any age.
+    since_seconds: int | None = None
+    # Keep only chunks of documents dated at or after this time, ISO 8601 with an
+    # offset: a document's date is its `source_modified_at`, or its write time when it
+    # has none. Unset = no lower bound.
+    since: AwareDatetime | None = None
+    # Keep only chunks of documents dated at or before this time, by the date `since`
+    # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper
+    # bound.
+    until: AwareDatetime | None = None
     # At most this many hits are returned (1-100).
     top_k: int = Field(default=5, ge=1, le=MAX_SEARCH_TOP_K)
     # "this" → input.namespace only; "all_mine" → also the caller's own
@@ -612,6 +635,13 @@ class KnowledgeListInput(BaseModel):
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Documents dated at or after this time, ISO 8601 with an offset: a document's date
+    # is its `source_modified_at`, or its write time when it has none. Unset = no lower
+    # bound.
+    since: AwareDatetime | None = None
+    # Documents dated at or before this time, by the date `since` compares; one earlier
+    # than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
+    until: AwareDatetime | None = None
     # Directory scope: documents whose source_uri starts
     # with one of these prefixes; empty = no prefix filter.
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
@@ -685,9 +715,10 @@ class KnowledgeDeleteOutput(BaseModel):
     deleted: bool
     # The chunks the delete retired; 0 when it had none, or when a deleted source was
     # restored or written again before the delete took its claim. For a live document,
-    # those it held when the delete read it; with no document row, those older than the
-    # orphan age; already deleted, those up to its tombstone. A write committing beside
-    # the delete keeps its own chunks.
+    # those it held when the delete read it and, under the ClickHouse authority, those a
+    # write that stamped an older version stored while the delete ran; with no document
+    # row, those older than the orphan age; already deleted, those up to its tombstone.
+    # A write that stamped a later version keeps its own chunks.
     chunks_tombstoned: int
 
 
@@ -807,9 +838,11 @@ class KnowledgeBulkDeleteInput(BaseModel):
 
     One tombstone per live document, each retiring its source's older chunk versions.
     Symmetric with knowledge.bulk_add. The per-doc result counts the live chunks each
-    uri held when the delete read it (for one with no document row, only those older than
-    the orphan age; for one already deleted, only those up to its tombstone), 0 for one
-    restored or written again before the delete took its claim.
+    uri held when the delete read it and, under the ClickHouse authority, those a write
+    that stamped an older version stored while the delete ran (for one with no document
+    row, only those older than the orphan age; for one already deleted, only those up
+    to its tombstone), 0 for one restored or written again before the delete took its
+    claim. A write that stamped a later version keeps its own chunks.
     """
 
     org: str

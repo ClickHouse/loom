@@ -165,10 +165,12 @@ async def test_a_service_workers_documents_reach_a_shared_namespace(
         assert set(found) == {"harbour", "tides"}
         hit = found["harbour"]
         assert hit["source_class"] == "imported"
+        assert (hit["title"], hit["source_link"]) == (
+            "Harbour rules",
+            "https://docs.example.test/harbour",
+        )
         assert hit["synced_from"] == {
             "name": NAME,
-            "title": "Harbour rules",
-            "link": "https://docs.example.test/harbour",
             "document_id": "harbour",
             "synced_at": sync["verified_at"],
             "uploaded_by": SERVICE,
@@ -368,10 +370,12 @@ async def test_a_static_site_is_imported_edited_and_retired(
         assert waits == [0.2] * (len(carried.paths) - 1)
         hit = hits("quillfen valve")["/guide/quillfen.html"]
         assert hit["source_class"] == "imported"
+        assert (hit["title"], hit["source_link"]) == (
+            "The quillfen guide",
+            ORIGIN + "/guide/quillfen.html",
+        )
         assert hit["synced_from"] == {
             "name": NAME,
-            "title": "The quillfen guide",
-            "link": ORIGIN + "/guide/quillfen.html",
             "document_id": "/guide/quillfen.html",
             "synced_at": sync["verified_at"],
             "uploaded_by": SERVICE,

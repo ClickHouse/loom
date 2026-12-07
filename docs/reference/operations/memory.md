@@ -1867,6 +1867,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `redacted_at` | `datetime \| None` | UTC time of the scrub; None when nothing was redacted. |
 | `cache_rows_deleted` | `int` | The cached answers (the model response cache and code.ask's) whose window or quoted memory keys held the redacted key, a profile key the redact reached or a shared copy's key, deleted with it: the stored text that quoted the value. |
 | `precedent_rows_deleted` | `int` | Stored `memory.ask` precedents that quoted the redacted key, a profile key the redact reached or a shared copy's key, deleted with it, across the org for a profile key. |
+| `records_deleted` | `int` | The typed records of a decision deleted with the redacted versions they were written with: records, not rows. 0 for any other memory and on a repeat. |
 
 ## `memory.reindex`
 
@@ -2559,6 +2560,7 @@ Key-addressed update: the fact changed or got more specific.
 | `if_match_sha256` | `str` | `''` | Content hash the live row must still carry, else 409 PRECONDITION_FAILED; '' skips the check. |
 | `char_limit` | `int \| None` | `None` | Char cap on the new value (422 on exceed); None = no cap on the new version, so pass the row's cap back to keep it. |
 | `revive` | `bool` | `False` | Allow updating an expired row (else 409 EXPIRED); the update clears its expiry. |
+| `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
 
 | Output field | Type | Meaning |
@@ -2590,6 +2592,7 @@ Update a memory by UUID with an optimistic concurrency check.
 | `if_match_sha256` | `str` | `''` | No-clobber precondition; same shape as MemorySetInput.if_match_sha256. |
 | `char_limit` | `int \| None` | `None` | Char cap, same as MemorySetInput. |
 | `revive` | `bool` | `False` | An expired row answers 409 EXPIRED unless the caller says revive=True, which also clears the expiry. |
+| `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
 
 | Output field | Type | Meaning |
