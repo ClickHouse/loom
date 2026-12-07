@@ -520,19 +520,20 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
     unplaced = since.keys() - seen
     moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
     for h in hunks:
-        i, p, m = h.at, h.path, h.header
-        if i is None or p in unplaced:
+        if h.at is None or h.path in unplaced:
             continue
-        count = int(m.group(2) or 1)
-        start = indexed[p].moved_start(
-            int(m.group(1)), count, before=h.first == "+", after=h.last == "+"
+        count = int(h.header.group(2) or 1)
+        start = indexed[h.path].moved_start(
+            int(h.header.group(1)), count, before=h.first == "+", after=h.last == "+"
         )
         if start is None:
-            unplaced.add(p)
+            unplaced.add(h.path)
             continue
-        old_len = f",{m.group(2)}" if m.group(2) is not None else ""
-        new_len = f",{m.group(4)}" if m.group(4) is not None else ""
-        moved.append((i, p, f"@@ -{start}{old_len} +{m.group(3)}{new_len} @@{m.group(5)}"))
+        old, new = h.header.group(2), h.header.group(4)
+        old_len = f",{old}" if old is not None else ""
+        new_len = f",{new}" if new is not None else ""
+        header = f"@@ -{start}{old_len} +{h.header.group(3)}{new_len} @@{h.header.group(5)}"
+        moved.append((h.at, h.path, header))
     # a file is placed whole or not at all
     for i, p, header in moved:
         if p not in unplaced:

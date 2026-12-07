@@ -322,17 +322,17 @@ file over that cap, one whose added lines no brief would place (a file in a lang
 call graph is not built for, a test, or one the PR only deletes lines from), adds no note,
 and its functions and the call sites it adds are not in the overlay. `pr_files` takes a file
 over the cap within the request body's `LOOM_MAX_REQUEST_BYTES`. A build that replaces a
-brief of an older version is tried once (below).
+brief that is out of date is tried once (below).
 
 A change to what a brief stores or how its verdict reads it raises the payload version (`v`
-in the payload). A stored brief of the current version is served as it was built. A read of
-a brief of an older version builds it again, a merged PR's from its own merge commit and an
-open PR's at the same head, and stores the new brief in its place (`source` names the
-build); a read after that serves it as stored. A merged PR's brief of the current version
-stored with a drifted file by a build that does not place drifted lines (its payload has no
-`drift_placed`, which every build that places sets) is built again the same way. The old
-brief is served instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, or
-`symbols:drifted:<n>` for a drifted brief of the current version, and `degraded` names
+in the payload). A stored brief of the current version is served as it was built, unless it
+is a merged PR's brief stored with a drifted file by a build that does not place drifted
+lines (its payload has no `drift_placed`, which every build that places sets). A read of
+that brief, or of a brief of an older version, builds it again, a merged PR's from its own
+merge commit and an open PR's at the same head, and stores the new brief in its place
+(`source` names the build); a read after that serves it as stored. The old brief is served
+instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, or `symbols:drifted:<n>` for
+a drifted brief of the current version, and `degraded` names
 `code.review_brief: stale_brief_served` with the reason. That happens when:
 
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
