@@ -1276,6 +1276,22 @@ def test_a_long_report_places_no_class_for_a_name_written_without_an_owner() -> 
     ]
 
 
+def test_a_class_counts_among_the_definitions_of_a_name_before_a_long_report_drops_it() -> None:
+    repo = _Defined(
+        ("pkg/timing.py", "pkg.timing::Timer"),
+        ("pkg/compat.py", "pkg.compat::Timer"),
+        ("pkg/legacy.py", "pkg.legacy::Timer"),
+        ("pkg/shim.py", "pkg.shim::Timer"),
+        ("pkg/timing.py", "pkg.timing::stop_timer"),
+        kinds={"pkg.timing::Timer": "class"},
+    )
+    text = "A `Timer` started twice reports a negative time in stop_timer()."
+    # four definitions say nothing about where, and the three that are functions do
+    # not start to once the class is set aside: the name stays dropped
+    assert _framed_leg(repo, text, long_report=True)[0] == ["pkg.timing::stop_timer"]  # type: ignore[arg-type]
+    assert _framed_leg(repo, text, long_report=False)[0] == ["pkg.timing::stop_timer"]  # type: ignore[arg-type]
+
+
 def test_a_long_report_places_a_constant_or_a_macro_and_no_constructor_of_its_class() -> None:
     repo = _Defined(
         ("src/retry.ts", "src.retry::DEFAULT_RETRY_OPTIONS"),
@@ -1833,21 +1849,24 @@ def test_the_leg_reads_the_report_a_caller_sends_with_its_query() -> None:
     assert [u.unit_id for u in _search(_Repo(), query, report="").units] == ["a", "c", "b"]
 
 
+class _QuotaClass(_Repo):
+    """A namespace where `Quota` is a class, its skeleton the chunk `d`."""
+
+    async def symbols_named(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [_sym("Quota", "DB::Quota", "src/d.cpp", "class")]
+
+    async def definition_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        unit = {**_UNIT, "kind": "class_skeleton"}
+        return [{"chunk_id": "d", "path": "src/d.cpp", "scope": "DB::Quota", **unit}]
+
+
 def test_a_class_is_served_for_a_question_that_names_it_and_not_for_a_long_report(
     monkeypatch,
 ) -> None:
-    class _Class(_Repo):
-        async def symbols_named(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
-            return [_sym("Quota", "DB::Quota", "src/d.cpp", "class")]
-
-        async def definition_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
-            unit = {**_UNIT, "kind": "class_skeleton"}
-            return [{"chunk_id": "d", "path": "src/d.cpp", "scope": "DB::Quota", **unit}]
-
     monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
 
     def served(query: str, report: str = "") -> tuple[list[str], int]:
-        res = _search(_Class(), query, report=report)
+        res = _search(_QuotaClass(), query, report=report)
         return [u.unit_id for u in res.units], res.retrieval_work.get("named_definitions", 0)
 
     mention = "A `Quota` with no interval is never enforced."
@@ -1867,6 +1886,22 @@ def test_a_class_is_served_for_a_question_that_names_it_and_not_for_a_long_repor
     # as does a text that is the whole query, at either length
     assert served(mention) == (["a", "d", "c", "b"], 1)
     assert served(f"{body} {mention}") == (["a", "d", "c", "b"], 1)
+
+
+def test_a_long_text_with_a_pasted_block_sent_as_the_query_alone_keeps_its_class(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+    body = " ".join(f"word{i}" for i in range(50))  # as long as an issue body
+    text = f"{body}\n\nA `Quota` with no interval is never enforced.\n\n```python\nq = load()\n```"
+    # the block is read from `report`: a caller that sends the query alone, as the SDKs
+    # do, sent no report, whatever the query holds
+    res = _search(_QuotaClass(), text)
+    assert [u.unit_id for u in res.units] == ["a", "d", "c", "b"]
+    assert res.retrieval_work["named_definitions"] == 1
+    # the same text sent as `report` beside its one-line query is the long report
+    res = _search(_QuotaClass(), " ".join(text.split()), report=text)
+    assert [u.unit_id for u in res.units] == ["a", "c", "b"]
 
 
 def test_the_first_named_definition_is_served_after_the_first_unit() -> None:
