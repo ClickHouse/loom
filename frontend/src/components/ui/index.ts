@@ -1,9 +1,9 @@
 // Loom's primitives, on Click UI: the ones Click UI has no component for (chip, panel,
 // section heading, label/value grid) and the wrappers that work around its gaps
 // (docs/development/dashboard-design.md). ListToolbar, ListPager, RowMenu and ListState are
-// imported by path, not from here: they bring Click UI's Dropdown, Pagination and the
-// EmptyState's Accordion, and an export here would put them in the boot scripts for every
-// page (scripts/bundle_budget.mjs).
+// imported by path, not from here: they bring Click UI's Dropdown and Pagination, and
+// ListState the error wording, and an export here would put them in the boot scripts for
+// every page (scripts/bundle_budget.mjs).
 export { Chip, type ChipProps } from "./Chip";
 export { ExternalLink } from "./ExternalLink";
 export { MetaList, MetaRow, type MetaRowProps } from "./Meta";
