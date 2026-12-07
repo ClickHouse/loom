@@ -360,8 +360,8 @@ async def _diff_seeds(
     complete = within and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
     # held: the files whose rows are read, and every other file the request reads or changes,
     # one it deletes included: a file with no rows yet may get one before the diff merges
-    lent = {str(r["path"]) for r in [*definitions, *parsed]}
-    held_paths = _held(stage, [*seed_paths, *changes], prefixes, read=lent)
+    row_paths = {str(r["path"]) for r in [*definitions, *parsed]}
+    held_paths = _held(stage, [*seed_paths, *changes], prefixes, read=row_paths)
     structs = [r for r in parsed if str(r.get("kind")) == "struct"]
     signatures = {
         str(r["symbol_id"]): str(r.get("signature") or "")
