@@ -1680,7 +1680,8 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
         await _REAL_SLEEP(0)
 
     monkeypatch.setattr(asyncio, "sleep", sleep)
-    monkeypatch.setattr(pi_llm, "_monotonic", clock.monotonic)
+    # A harness with no clock seam still runs to the test's assertions.
+    monkeypatch.setattr(pi_llm, "_monotonic", clock.monotonic, raising=False)
     return clock
 
 

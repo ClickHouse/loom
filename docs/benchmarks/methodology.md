@@ -177,11 +177,11 @@ on one ingest, right after the last write and again once the store has settled
 ([corrections and time](./running.md#corrections-and-time)), and makes three
 comparisons:
 
-| Comparison                                             | Role        |
-| ------------------------------------------------------ | ----------- |
-| Two-fact minus one-fact questions, in the settled arm  | Gating      |
-| Two-fact minus one-fact questions, in the at-once arm  | Descriptive |
-| The settled arm minus the at-once arm, on one question | Descriptive |
+| Comparison                                                   | Role        |
+| ------------------------------------------------------------ | ----------- |
+| Two-fact minus one-fact questions, in the settled arm        | Gating      |
+| Two-fact minus one-fact questions, in the at-once arm        | Descriptive |
+| The settled arm minus the at-once arm, on the same questions | Descriptive |
 
 The third has no threshold and no verdict: it reports the delta and its
 interval. A row of the settled arm records whether a read found the store

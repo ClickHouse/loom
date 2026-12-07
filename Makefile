@@ -274,8 +274,8 @@ bench-quality-gate:
 # Corrections and time: four harnesses on one generated corpus, the episodes of
 # bench/pi_llm.py. A real-provider run, never CI: the defaults write 400
 # namespaces and send 8,400 memory.ask calls, each question once right after
-# the last write and once after the store settled, with at least 2,000
-# memory.statuses reads between them.
+# the last write and once after the store settled, and at least 2,000
+# memory.statuses reads.
 #   make bench-revision EPISODES=5        # what ran, before the full run
 #   make bench-revision OUT=/tmp/revision ORG=dev DEPTHS=1,2,5,10 REPEATS=3
 # The legs run in one shell that continues past a leg that exits non-zero,

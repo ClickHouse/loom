@@ -786,10 +786,10 @@ def _pair_key(row: dict[str, Any]) -> PairKey:
 def gate_pairs(
     rows: Iterable[dict[str, Any]], planned: Iterable[PairKey]
 ) -> tuple[dict[Any, list[str]], dict[Any, list[str]], dict[Any, str]]:
-    """The paired gate's arms from question rows: A the one-fact kind, B the
+    """The paired gate's sides from question rows: A the one-fact kind, B the
     two-fact kind of the same (episode, depth, time), where time is today or
     as-of, over the `planned` items. A row that errored has no label in its
-    arm: `gate_receipts` names it, so the gate counts a broken run and not an
+    side: `gate_receipts` names it, so the gate counts a broken run and not an
     unfinished item. The clusters are episodes: one coined entity serves every
     depth."""
     items = set(planned)
@@ -808,7 +808,7 @@ def gate_pairs(
 def gate_receipts(
     rows: Iterable[dict[str, Any]], planned: Iterable[PairKey]
 ) -> tuple[dict[Any, str], dict[Any, str]]:
-    """The failure receipts of arm A and arm B: each `planned` item whose row
+    """The failure receipts of side A and side B: each `planned` item whose row
     carries `error`, because a write of its episode or every ask of its
     question failed. The receipt is the error's `code`: `namespace_not_registered`
     when its episode's namespace registration was not confirmed, else the
@@ -940,7 +940,9 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     )
     add_gate_arguments(p)  # --repeats / --gate* / --credit / --judge-calibration
     p.add_argument(
-        "--out", default="", help="JSONL: a header line, then one line per namespace and question"
+        "--out",
+        default="",
+        help="JSONL: a header line, then one line per namespace, arm and question",
     )
     p.add_argument(
         "--audit-out",
