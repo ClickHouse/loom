@@ -3,7 +3,6 @@ parsed and checked with no target state, and the orgs it names. Pure."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -105,14 +104,23 @@ def _keyed(section: str, raw: Any) -> dict[str, Any]:
     return raw
 
 
-def _text(value: Any) -> bool:
-    """Whether `value` holds UTF-8 text only: a YAML escape may give a lone surrogate, which
-    no plan line, ledger row or response holds."""
-    try:
-        json.dumps(value, ensure_ascii=False, default=str, skipkeys=True).encode()
-    except UnicodeEncodeError:
-        return False
-    return True
+def _surrogate_at(rules: MapFile) -> str:
+    """The entry of `rules` whose key or target holds a lone surrogate, which a YAML escape
+    gives and no plan line, ledger row or response holds ('' for none). Each distinct
+    string is encoded once: a YAML alias may name one string in every entry. `orgs` is
+    checked by `org_refusal`."""
+    seen: set[str] = set()
+    for section, entries in (("namespaces", rules.namespaces), ("subjects", rules.subjects)):
+        for key, rule in entries.items():
+            for text in (key, rule.target):
+                if text in seen:
+                    continue
+                seen.add(text)
+                try:
+                    text.encode()
+                except UnicodeEncodeError:
+                    return f"{section}.{quoted(key)}"
+    return ""
 
 
 def parse_map(raw: Any) -> MapFile:
@@ -125,11 +133,6 @@ def parse_map(raw: Any) -> MapFile:
     if unknown:
         # Quoted first: YAML keys may be numbers too, which do not sort with names.
         raise MapError(f"unknown map keys: {', '.join(sorted(map(quoted, unknown)))}")
-    for section in ("orgs", "namespaces", "subjects"):
-        entries = raw.get(section)
-        if isinstance(entries, dict) and not _text(entries):
-            key = next((k for k, v in entries.items() if not (_text(k) and _text(v))), "")
-            raise MapError(f"{section}.{quoted(key)}: holds a lone surrogate, which no name may")
     orgs = {} if raw.get("orgs") is None else raw["orgs"]
     if not isinstance(orgs, dict) or not all(
         isinstance(k, str) and isinstance(v, str) and v for k, v in orgs.items()
@@ -138,7 +141,7 @@ def parse_map(raw: Any) -> MapFile:
     for k, v in orgs.items():
         if reason := org_refusal(k) or org_refusal(v):
             raise MapError(f"orgs.{quoted(k)}: names an org no cell may hold: {reason}")
-    return MapFile(
+    rules = MapFile(
         orgs=dict(orgs),
         namespaces={
             k: _ns_rule(k, v) for k, v in _keyed("namespaces", raw.get("namespaces")).items()
@@ -148,6 +151,9 @@ def parse_map(raw: Any) -> MapFile:
         },
         sso_same_issuer=_flag("sso_same_issuer", raw.get("sso_same_issuer", False)),
     )
+    if at := _surrogate_at(rules):  # after the shapes: each a string, not an alias's tree
+        raise MapError(f"{at}: holds a lone surrogate, which no name may")
+    return rules
 
 
 def load_map(text: str) -> MapFile:

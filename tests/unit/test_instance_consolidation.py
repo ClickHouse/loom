@@ -218,8 +218,9 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
             BundleError, match="^the bundle's manifest.json is not shaped as an export writes it"
         ):
             Bundle.open(out)
-    # An org no cell may hold, which the transfer's erasure read takes as a parameter, by name.
-    for org in ("\U0001f600" * 513, "\ud800", "b\x00c", "-"):
+    # An org no cell may hold, which the transfer's erasure read takes as a parameter, by name
+    # (one holding a lone surrogate refuses the manifest first).
+    for org in ("\U0001f600" * 513, "b\x00c", "-"):
         (out / "manifest.json").write_text(
             json.dumps({**shaped, "orgs": [org], "namespaces": {org: []}})
         )
@@ -587,6 +588,26 @@ async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch)
     bundle: Any = SimpleNamespace(manifest={"namespaces": {}}, arecords=lambda _: _aiter([]))
     await imp.plan_import(None, bundle, parse_map(None))
     assert planned_in and planned_in[0] is not threading.main_thread()
+
+
+def test_a_bundle_holding_a_lone_surrogate_is_refused(tmp_path: Path) -> None:
+    """A JSON escape gives a lone surrogate, which no row, plan line or response holds: a
+    record or a manifest holding one refuses the bundle, and an escaped pair is its
+    character."""
+    bundle = Bundle(tmp_path, {"sections": {"memories": {"file": "memories.jsonl.gz"}}}, "")
+    for lone in ("\\ud800", "\\uDC00"):
+        with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
+            fh.write('{"k": "ok"}\n{"user_id": "' + lone + '"}\n')
+        with pytest.raises(BundleError, match="^section 'memories' holds a record with a lone"):
+            list(bundle.records("memories"))
+    with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
+        fh.write('{"k": "\\ud83d\\ude00"}\n{"k": "\\uD83D\\uDE00"}\n')
+    assert list(bundle.records("memories")) == [{"k": "\U0001f600"}] * 2
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"format": "loom-instance-bundle", "version": 1, "source": {"x": "\ud800"}})
+    )
+    with pytest.raises(BundleError, match="^the bundle's manifest.json holds a lone surrogate$"):
+        Bundle.open(tmp_path)
 
 
 def test_a_record_past_its_bound_or_not_an_object_refuses_the_bundle(

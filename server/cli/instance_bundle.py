@@ -278,6 +278,16 @@ def unpack(stream: BinaryIO, dest: Path) -> None:
         raise BundleError(f"the bundle is not a readable tar: {e}") from None
 
 
+def _text(value: Any) -> bool:
+    """Whether every string a JSON value holds is UTF-8 text: a `\\u` escape may give a
+    lone surrogate, which no row, plan line or response holds."""
+    try:
+        json.dumps(value, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _names(v: Any) -> bool:
     return isinstance(v, list) and all(isinstance(n, str) and n for n in v)
 
@@ -351,6 +361,8 @@ class Bundle:
             raise BundleError(
                 f"the bundle is version {manifest.get('version')}; this build reads {VERSION}"
             )
+        if not _text(manifest):
+            raise BundleError(f"the bundle's {MANIFEST} holds a lone surrogate")
         # Its version's shape: a reader would otherwise fail on a field part way.
         if not _shaped(manifest):
             raise BundleError(
@@ -380,7 +392,8 @@ class Bundle:
 
     def records(self, name: str) -> Iterator[dict[str, Any]]:
         """The section's records in written order; one past `_RECORD_MAX`, which reading
-        would hold whole in memory, or one that is not a JSON object refuses the bundle."""
+        would hold whole in memory, one that is not a JSON object, or one holding a lone
+        surrogate refuses the bundle."""
         with gzip.open(self.path / self.manifest["sections"][name]["file"], "rb") as fh:
             while line := fh.readline(_RECORD_MAX + 1):
                 if len(line) > _RECORD_MAX:
@@ -391,6 +404,9 @@ class Bundle:
                     record = None
                 if not isinstance(record, dict):
                     raise BundleError(f"section {name!r} holds a record that is not a JSON object")
+                # An export writes none: only an escape gives one, so only its lines are read again.
+                if (b"\\ud" in line or b"\\uD" in line) and not _text(record):
+                    raise BundleError(f"section {name!r} holds a record with a lone surrogate")
                 yield record
 
     async def arecords(self, name: str) -> AsyncIterator[dict[str, Any]]:

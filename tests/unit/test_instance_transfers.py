@@ -852,6 +852,19 @@ async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_coul
     assert t.id not in ledger.mapped and ledger.pruned[t.id] == ledger.rows[t.id]["version"]
 
 
+def test_a_map_reads_a_yaml_alias_as_its_one_value() -> None:
+    """PyYAML reads an alias as a reference to its anchor's value. One a rule takes as a
+    list is refused like any list, however it refers to itself or chains, before any read
+    of the whole tree; one string named in every entry is read once."""
+    chain = "".join(f"  acme/u{i}: &a{i} [*a{i - 1}]\n" for i in range(1, 2000))
+    for text in ("subjects:\n  acme/x: &a [*a]\n", f"subjects:\n  acme/u0: &a0 [x]\n{chain}"):
+        with pytest.raises(MapError, match="^subjects.'acme/(x|u0)': expected a target subject"):
+            load_map(text)
+    shared = "\n".join(f"  acme/u{i}: *s" for i in range(1, 1000))
+    rules = load_map(f"subjects:\n  acme/u0: &s {'x' * 10_000}\n{shared}")
+    assert {r.target for r in rules.subjects.values()} == {"x" * 10_000}
+
+
 @pytest.mark.parametrize(
     ("text", "shown", "kept_out"),
     [
@@ -891,6 +904,11 @@ async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_coul
             'subjects:\n  acme/hal@example.com: "x\\ud800"',
             "subjects.'acme/hal@example.com': holds a lone surrogate",
             "hal@",
+        ),
+        (
+            'orgs:\n  acme: "ivy@example.com\\ud800"',
+            "orgs.'acme': names an org no cell may hold: ",
+            "ivy@",
         ),
         (
             'orgs:\n  gina@example.com: "-"',
@@ -986,7 +1004,7 @@ def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:
         named_orgs(["a"], load_map(f"subjects:\n{many}"))
     # Bytes, not characters: 2048 of a 4-byte character are 8192 bytes. An `orgs` entry,
     # source or target, is measured too, and no cell holds an org that names no tenant or
-    # holds a NUL or a lone surrogate (a YAML escape gives one).
+    # holds a NUL.
     wide = "\U0001f600" * 2048
     for rules, entry in (
         ({"subjects": {wide + "/bob": "keep"}}, "subjects.'\U0001f600"),
@@ -1002,10 +1020,8 @@ def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:
     assert named_orgs(["a"], parse_map({"orgs": {"a": "\U0001f600" * 512}}))[0] == "a"
     # A prefix that names no tenant, which no erasure is of, is passed over: an org whose
     # name starts with `/` takes entries.
-    with pytest.raises(ValidationError, match="^orgs.'a': holds a lone surrogate"):
-        parse_map({"orgs": {"a": "\ud800"}})
     rules = parse_map({"namespaces": {"/acme/notes": "skip"}, "subjects": {"-/bob": "drop"}})
-    assert named_orgs(["/acme"], rules) == ["/acme"]
+    assert named_orgs(["a"], rules) == ["/acme", "a"]
 
 
 @pytest.mark.parametrize("orgs", ["false", "no", "0", "''", "[]"])
