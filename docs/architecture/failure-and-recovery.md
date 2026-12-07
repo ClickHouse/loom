@@ -538,11 +538,13 @@ next write of that source; one that started before the restore stores its row un
 lower version, so the restored row hides it: write it again. Under that authority a
 delete's row hides a text write that started before the delete, and a write that finds
 that newer row once its own row is in retires its own chunks: write it again. The delete
-covers the other order: once its row is in, it reads the source's live chunks up to its
-tombstone with sequential consistency, and retires any it finds as a delete of an already
-deleted source does, under the source's claim and stamped at the delete. Those are the
-chunks of a write that stored them after the delete's first retirement and read the
-source before the delete's row. A write whose chunks land after that second look reads
+covers the other order: once its row is in, it reads the source's live chunks older than
+its tombstone with sequential consistency, and retires any it finds as a delete of an
+already deleted source does, under the source's claim and stamped at the delete. Those
+are the chunks of a write that stored them after the delete's first retirement and read
+the source before the delete's row. Chunks at the tombstone's own version stay: a write
+that stamped the same version as the delete is not the delete's to retire. A write whose
+chunks land after that second look reads
 the source after the delete's row, so one of the two checks retires them. A restore of
 the delete brings back the deleted revision's chunks and not that write's, which record
 a later revision. A second look that fails (its read, the claim or the retirement)

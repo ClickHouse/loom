@@ -195,17 +195,17 @@ async def _retire_orphans(
 
 
 async def _retire_leftovers(
-    org: str, namespace: str, source_uri: str, *, operation: str
+    org: str, namespace: str, source_uri: str, *, operation: str, below: int | None = None
 ) -> int | None:
     """Retire a deleted document's leftover chunks, under the source's claim, which
     restore holds from its read to its write-back, read again under it (the caller's
     reads are sequentially consistent): one restored or written again meanwhile is live
     then, keeps them, and this answers None. They go up to its version (a write that
-    inserted newer chunks and has not committed keeps them), stamped at its delete as its
-    tombstone retires them: under the Postgres authority that retirement may still be
-    owed, and restore finds the delete by that stamp. Answers how many it retired. A
-    claim another write holds answers a retryable 503. A source with no document row is
-    `_retire_orphans`'s."""
+    inserted newer chunks and has not committed keeps them), or with `below` only the
+    versions older than that one, stamped at its delete as its tombstone retires them:
+    under the Postgres authority that retirement may still be owed, and restore finds
+    the delete by that stamp. Answers how many it retired. A claim another write holds
+    answers a retryable 503. A source with no document row is `_retire_orphans`'s."""
     from server.knowledge.app import ingest_run
     from server.knowledge.store import chunks as knowledge_repo
     from server.knowledge.store import documents as documents_repo
@@ -218,15 +218,12 @@ async def _retire_leftovers(
         doc = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
         if doc is None or doc.superseded_at is None:
             return None  # restored or written since
+        before = doc.version + 1 if below is None else below
         counts = await knowledge_repo.count_active_by_uri(
-            org, namespace, [source_uri], before_version=doc.version + 1
+            org, namespace, [source_uri], before_version=before
         )
         await knowledge_repo.mark_doc_superseded(
-            org,
-            namespace,
-            source_uri,
-            before_version=doc.version + 1,
-            when=doc.superseded_at,
+            org, namespace, source_uri, before_version=before, when=doc.superseded_at
         )
     return counts.get(source_uri, 0)
 
@@ -238,21 +235,27 @@ async def _retire_late_chunks(
     (`tombstones`: the version of each source's): a write that stamped an older version
     can insert its chunks after the tombstone's retirement ran and read the source
     before the tombstone's row landed, so neither retires them. One read of the sources'
-    live chunks up to the newest of the tombstones, sequentially consistent as the
+    live chunks older than the newest of the tombstones, sequentially consistent as the
     caller's reads are (the insert may have landed on another replica); a source that
-    holds any has those up to its own tombstone retired as a second delete of it would
-    (`_retire_leftovers`). Answers how many went at each such source. A failure is the
-    delete's: its repeat retires them. Under the Postgres authority that write is
-    refused, and drops its own chunks."""
+    holds any has those older than its own tombstone retired under its claim, as a
+    second delete of it retires its leftovers (`_retire_leftovers`). Chunks at a
+    tombstone's own version stay, as its first retirement leaves them: a write that
+    stamped the same version is not the delete's to retire. Answers how many went at
+    each such source. A failure is the delete's: its repeat retires them. Under the
+    Postgres authority that write is refused, and drops its own chunks."""
     from server.knowledge.store import chunks as knowledge_repo
 
     if pg.enabled() or not tombstones:
         return {}
     late = await knowledge_repo.count_active_by_uri(
-        org, namespace, list(tombstones), before_version=max(tombstones.values()) + 1
+        org, namespace, list(tombstones), before_version=max(tombstones.values())
     )
     return {
-        uri: await _retire_leftovers(org, namespace, uri, operation=operation) or 0 for uri in late
+        uri: await _retire_leftovers(
+            org, namespace, uri, operation=operation, below=tombstones[uri]
+        )
+        or 0
+        for uri in late
     }
 
 

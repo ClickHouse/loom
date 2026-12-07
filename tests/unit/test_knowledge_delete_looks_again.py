@@ -280,6 +280,67 @@ def test_a_version_stamped_after_the_delete_is_left_alone(
     assert store.live(URI) == {newer[0]} and store.live_text(URI) == {"third text"}
 
 
+def _a_tied_write(monkeypatch: pytest.MonkeyPatch, store: _Deletes) -> list[int]:
+    """A write that stamped the version the delete's row takes stores its chunks as that
+    row lands. Answers the list that version is put in."""
+    tied: list[int] = []
+    insert_many = store.insert_many
+
+    async def a_tied_write_stores_its_chunks(rows: list[Any], **kw: Any) -> int:
+        written = await insert_many(rows, **kw)
+        own = [r for r in rows if r["source_uri"] == URI and r["superseded_at"] is not None]
+        if own and not tied:
+            tied.append(own[0]["version"])
+            await store.insert_chunks(
+                [{"source_uri": URI, "doc_version": tied[0], "content": "tied text"}]
+            )
+        return written
+
+    monkeypatch.setattr(documents_repo, "insert_many", a_tied_write_stores_its_chunks)
+    return tied
+
+
+@DELETES
+def test_a_version_tied_with_the_delete_is_left_to_its_write(
+    monkeypatch: pytest.MonkeyPatch, delete: Op
+) -> None:
+    """Fails when the second look retires chunks at the tombstone's own version, or
+    stops retiring the older ones a racing write stored: a write that stamped the same
+    version as the delete is not the delete's to retire, and when its row lands after
+    the delete's its document would have no chunk."""
+    store = _Deletes(monkeypatch)
+    tied = _a_tied_write(monkeypatch, store)
+
+    async def run() -> int:
+        await _upsert("first text")
+        deleting = await _raced(monkeypatch, store, _upsert, delete)
+        return deleting.result()
+
+    assert asyncio.run(run()) == 2  # the first version's chunk and the racing write's
+    assert tied == [store.documents[URI].version]
+    assert store.live(URI) == {tied[0]} and store.live_text(URI) == {"tied text"}
+
+
+def test_a_delete_that_raced_a_tied_version_alone_takes_no_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the second look of `knowledge.delete` counts chunks at the tombstone's
+    own version: the delete would take the address's claim for a write it leaves alone.
+    A bulk delete's one read is bounded by its newest tombstone, so it may take the
+    claim of an address with an older one, and retires nothing there."""
+    store = _Deletes(monkeypatch)
+    tied = _a_tied_write(monkeypatch, store)
+
+    async def run() -> int:
+        await _upsert("first text")
+        return await _delete()
+
+    assert asyncio.run(run()) == 1
+    assert store.after_the_row() == ["chunk versions read"]
+    assert "claimed" not in store.log and "retired" not in store.log
+    assert store.live(URI) == {tied[0]} and store.live_text(URI) == {"tied text"}
+
+
 @DELETES
 def test_restore_brings_back_the_deleted_version(
     monkeypatch: pytest.MonkeyPatch, delete: Op
