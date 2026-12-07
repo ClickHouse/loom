@@ -235,6 +235,19 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
         ],
         [_edit(), _run("+    2 passed in 0.03s", "git diff tests/unit/test_parse.py")],
         [_run("", "pytest -q"), _edit(), _POLL],
+        # Nor did a loop that waits for a background run to end and then shows its output.
+        *(
+            [_run("", "pytest -q"), _edit(), _run(_PASS, waits)]
+            for waits in (
+                'until grep -q "passed\\|failed" /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out',
+                "while ! grep -q passed /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out",
+                "while pgrep -f pytest >/dev/null; do sleep 5; done; cat /tmp/t.out",
+                "timeout 110 bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
+            )
+        ),
+        # A run made with the change stashed is no run of it, named or known by its summary.
+        [_edit(), _run(_PASS, "git stash -q; pytest -q tests | tail -2; git stash pop")],
+        [_edit(), _run(_PASS, "git stash -u && bin/test sympy/core; git stash pop")],
         # The command goes on after a run that failed and runs the tests again: the end
         # of its output is the verdict of the last run alone.
         *(
@@ -1359,6 +1372,24 @@ def test_a_script_that_prints_no_runner_summary_is_no_test_run() -> None:
     # Nor does the log of a failed run that a later command only shows.
     shown = _run(_FAIL, "cat /tmp/earlier.log")
     assert fix_record.session_activity([_edit(), _run(_PASS), shown]) == _ACTIVITY
+    # Nor does a command that only searches for a runner's name: it ran no test.
+    searched = _run("tox.ini:3:commands = pytest {posargs}", "grep -n pytest tox.ini")
+    assert fix_record.session_activity([_edit(), _run(_PASS), searched]) == _ACTIVITY
+    # Nor does a run made with the change stashed, which fails where the change is the fix.
+    without = _run(_FAIL, "git stash -q; pytest -q tests | tail -2; git stash pop")
+    assert fix_record.session_activity([_edit(), _run(_PASS), without]) == _ACTIVITY
+
+
+def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> None:
+    for command in (
+        # the loop runs the tests, and a stash after the run or one brought back before it
+        # leaves the change in the tree the run was made on
+        "while read t; do pytest $t -q; done < tests.txt",
+        "pytest -q tests | tail -2; git stash -q",
+        "git stash pop; pytest -q tests | tail -2",
+    ):
+        activity = fix_record.session_activity([_edit(), _run(_PASS, command)])
+        assert activity is not None and activity.commands == (command,)
 
 
 def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -> None:

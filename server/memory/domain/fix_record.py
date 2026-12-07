@@ -101,13 +101,19 @@ _SUMMARY = re.compile(
 # may hold a summary (the log of an earlier run, a test file, a diff) of a run that was
 # not made by it, nor after the session's last change. A quoted word is no part of its
 # own (`grep -E "passed|failed" t.log`), and the braces of a group are no command (`{ cat
-# t.log; } 2>&1 | tail -5`).
+# t.log; } 2>&1 | tail -5`). Nor are the words of a loop that waits for a background run
+# to end, or a time limit on it (`until grep -q passed t.log; do sleep 5; done`, `while
+# pgrep -f pytest; do sleep 5; done`, `timeout 60 bash -c '...'`).
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _PART = re.compile(r"&&|\|\||[;|\n]")
 _SHOWS = re.compile(
-    r"\s*(?:\{\s+)?(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait|\})"
+    r"\s*(?:\{\s+)?(?:(?:until|while|do|!|timeout\s+\S+)\s+)*"
+    r"(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait|pgrep|done|\})"
     r"(?:\s|$)"
 )
+# `git stash` where it puts the session's change away, not where it brings one back or
+# only reads the stash.
+_STASHED = re.compile(r"\bgit\s+stash\b(?!\s+(?:pop|apply|list|show|drop|branch)\b)")
 # Where a pipeline ends. Its stages, which `|` joins, run once, together.
 _PIPELINE_END = re.compile(r"&&|\|\||[;\n]")
 # A line end after `&&`, `||` or `|`, where the shell reads on: it joins nothing itself.
@@ -265,9 +271,20 @@ def _printed(narrative: str, failed: bool) -> str:
 
 def _shows_only(command: str) -> bool:
     """Whether `command` ran nothing: each part of it only shows text or waits (`tail -3
-    /tmp/t.log`, `cd repo && git diff`)."""
-    parts = _PART.split(_QUOTED.sub("''", command))
+    /tmp/t.log`, `cd repo && git diff`), the parts of a script a shell is handed among
+    them (`_HANDED`)."""
+    script = _HANDED.sub(lambda m: m[1] or m[2] or "", command)
+    parts = _PART.split(_QUOTED.sub("''", script))
     return all(_SHOWS.match(part) for part in parts if part.strip())
+
+
+def _put_away(command: str) -> bool:
+    """Whether `command` runs its tests with the session's change put away: it stashes
+    before the first runner it names, or anywhere when it names none (`git stash -q;
+    pytest -q; git stash pop`). Such a run says how the tree was without the change."""
+    script = _QUOTED.sub("''", " ".join(_script(command)))
+    ran = _TEST_RUNNER.search(script)
+    return bool(_STASHED.search(script, 0, ran.start() if ran else len(script)))
 
 
 def _runs_again(command: str, named: bool) -> bool:
@@ -302,10 +319,11 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     it passed (None when its output shows neither a clean summary nor a failure, and
     when a cut output shows no failure of a command that may have run the tests more
     than once: its end is the verdict of the last run alone); None for any other step.
-    A command is a test run when it names a runner, or when what it printed closes with
-    a runner's summary (`_SUMMARY`) and it does more than show text (`_shows_only`). A
-    tool input that is JSON and names no command ran none: a poll of a background
-    command's output."""
+    A command is a test run when it does more than show text (`_shows_only`: a runner's
+    name may be a word it searches for, `pgrep -f pytest`) and names a runner, or what it
+    printed closes with a runner's summary (`_SUMMARY`). A tool input that is JSON and
+    names no command ran none: a poll of a background command's output. Nor is a run
+    made with the change stashed one (`_put_away`)."""
     kind = str(step.get("kind") or "")
     narrative = str(step.get("narrative") or "")
     asked = _INPUT.search(narrative)
@@ -320,7 +338,8 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     output = _printed(narrative, failed)
     cuts = list(_CUT.finditer(output))
     closing = output[cuts[-1].end() :] if cuts else output
-    if not named and (polled or _shows_only(command) or not _SUMMARY.search(closing)):
+    ran = not polled and not _shows_only(command) and (named or _SUMMARY.search(closing))
+    if not ran or _put_away(command):
         return None
     listed = _listed(command, named)
     if failed or _FAILED.search(output):
