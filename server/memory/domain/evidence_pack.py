@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import label_part, one_item
 from server.memory.domain.cut_mark import cut_mark
+from server.memory.domain.use_guidance import UseGuidance
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class EvidenceItem:
     # there (`code_change.label`); "" for one that names none. The line shows it as
     # ` code_state=…` unless it is `fresh` (`code_change.shown`).
     code_state: str = ""
+    use_guidance: UseGuidance | None = None
     # The commit its worst link was anchored at (` rev=…` on a line that shows a state);
     # "" with no link.
     code_rev: str = ""
