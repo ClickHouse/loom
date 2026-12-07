@@ -973,8 +973,8 @@ in.
   none.
   **The test cost line.** Below those, or alone where the search sends no
   pointers, a prompt that reads as a bug report carries one more line where
-  an earlier session stored what a whole run of a slow test file costs in the
-  repository (**loom-test-report**, below, **The cost of a run**):
+  an earlier session stored what a whole run of a slow test file costs in
+  the repository (**loom-test-report**, below, **The cost of a run**):
   `Test cost in this repository (measured in earlier sessions): a whole run
 of <path> collects about <N> cases and takes about <S> s, longer than the
 default 120 s timeout of a shell call. A run filtered with -k takes about
@@ -1012,9 +1012,8 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   hold. It needs the memory plane and a session that has the test report.
   **The command conventions lines.** Below that line, with or without
   pointers as it is, the same prompt carries a line for each pair of a
-  program and a flag that the
-  repository's command conventions row hands (**loom-record, command
-  conventions**, below), two at most:
+  program and a flag that the repository's command conventions row hands
+  (**loom-record, command conventions**, below), two at most:
   `Command conventions in this repository (counted in earlier sessions, from
 the first that added the flag): of the <R> sessions that ran <program>, <C>
 first ran it without <flag> and then added that flag to a <program> command
