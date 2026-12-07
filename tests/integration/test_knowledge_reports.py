@@ -6,7 +6,9 @@ through the Python SDK against the server."""
 
 from __future__ import annotations
 
+import asyncio
 import sys
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,7 +19,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from server.core.ch import get_client  # noqa: E402
+from server.core.ch import CHClient, get_client  # noqa: E402
+from server.core.errors import LoomServerError, ValidationError  # noqa: E402
 from server.erasure.store import steps_ledgers  # noqa: E402
 from server.erasure.store.predicates import REPORT_PERSON  # noqa: E402
 from server.knowledge.api.models_reports import (  # noqa: E402
@@ -29,7 +32,9 @@ from server.knowledge.api.models_reports import (  # noqa: E402
 from server.knowledge.app import reports as reports_app  # noqa: E402
 from server.knowledge.store import reports as reports_store  # noqa: E402
 from server.memory.api.models_crud import MemoryGetInput, MemorySetInput  # noqa: E402
+from server.memory.api.models_lifecycle import MemoryPromoteInput  # noqa: E402
 from server.memory.app.handlers import handle_memory_get  # noqa: E402
+from server.memory.app.promote import handle_memory_promote  # noqa: E402
 from server.memory.app.write import handle_memory_set  # noqa: E402
 from server.tasks.api.models_run import RunBeginInput  # noqa: E402
 from server.tasks.app.run import handle_run_begin  # noqa: E402
@@ -394,3 +399,137 @@ async def test_a_namespace_erasure_deletes_the_namespace_s_reports() -> None:
         {"org": org, "ns": NS},
     )
     assert rows[0]["n"] == 0
+
+
+async def _served(key: dict[str, str]) -> str:
+    """The version `memory.get` serves at `key` now, as the decimal text a resolve names."""
+    read = await handle_memory_get(MemoryGetInput(**key))
+    assert read.version_text is not None
+    return read.version_text
+
+
+async def _report_on(key: dict[str, str], revision: str) -> str:
+    out = await reports_app.handle_knowledge_reports_submit(
+        KnowledgeReportsSubmitInput(
+            org=key["org"],
+            namespace=key["namespace"],
+            agent=key["agent"],
+            kind="outdated",
+            target_kind="memory",
+            target_key=key["memory_key"],
+            target_version=revision,
+            problem="The plan is $25 a month now.",
+        )
+    )
+    return out.report_id
+
+
+async def test_a_report_is_resolved_only_after_its_correction_is_promoted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A corrected source row closes no report while the shared copy promoted from it
+    still holds the reported text; the promotion of the correction does."""
+    org = unique_org("reportsp")
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
+    key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": "pricing/plan"}
+    await handle_memory_set(MemorySetInput(**key, value="The plan is $20 a month."))
+    await handle_memory_promote(MemoryPromoteInput(**key))
+    report_id = await _report_on(key, await _served(key))
+    await handle_memory_set(MemorySetInput(**key, value="The plan is $25 a month."))
+    head = await _served(key)
+    upd = {"org": org, "namespace": NS, "report_id": report_id, "action": "resolve"}
+
+    with pytest.raises(ValidationError) as refused:
+        await reports_app.handle_knowledge_reports_update(
+            KnowledgeReportsUpdateInput(**upd, resolution_revision=head)
+        )
+    assert refused.value.extra["reason"] == "awaits_promotion"
+    # A refused resolve writes no version.
+    row = await reports_store.latest(org, NS, report_id)
+    assert row is not None
+    assert (row["state"], row["version"], row["resolution_revision"]) == ("open", 1, "")
+
+    await handle_memory_promote(MemoryPromoteInput(**key))
+    # The reads of the target one resolve sends: the head, and the shared copy at its key.
+    reads: list[str] = []
+    send = CHClient._query_fail_open
+
+    async def counted(self: Any, op_name: str, sql: str, *args: Any, **kwargs: Any) -> Any:
+        reads.append(sql)
+        return await send(self, op_name, sql, *args, **kwargs)
+
+    monkeypatch.setattr(CHClient, "_query_fail_open", counted)
+    out = await reports_app.handle_knowledge_reports_update(
+        KnowledgeReportsUpdateInput(**upd, resolution_revision=head)
+    )
+    monkeypatch.setattr(CHClient, "_query_fail_open", send)
+    assert (out.state, out.version) == ("resolved", 2)
+    assert len([sql for sql in reads if "FROM loom.shared " in sql]) == 1
+    assert len([sql for sql in reads if "FROM loom.memory " in sql]) == 1
+    row = await reports_store.latest(org, NS, report_id)
+    assert row is not None
+    assert (row["state"], row["resolution_revision"]) == ("resolved", head)
+
+
+async def test_concurrent_resolves_during_revisions_store_one_served_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolves race new revisions of the reported row. One resolve is stored, and it
+    names a revision that was the head: two stored resolves would mean the checks or the
+    write left the report's claim, and a revision no write acknowledged that the head was
+    not read under it."""
+    org = unique_org("reportsc")
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
+    key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": "pricing/plan"}
+    await handle_memory_set(MemorySetInput(**key, value="The plan is $20 a month."))
+    report_id = await _report_on(key, await _served(key))
+    upd = {"org": org, "namespace": NS, "report_id": report_id, "action": "resolve"}
+    written: set[str] = set()
+    lost: list[str] = []
+
+    async def write() -> None:
+        try:
+            out = await handle_memory_set(
+                MemorySetInput(**key, value=f"The plan is {uuid.uuid4().hex} a month.")
+            )
+        except LoomServerError as e:
+            # Refused under contention, so no revision of this write was acknowledged.
+            assert e.status_code == 503, e
+            return
+        written.add(str(out.version))
+
+    async def resolve() -> int:
+        head = await _served(key)
+        try:
+            await reports_app.handle_knowledge_reports_update(
+                KnowledgeReportsUpdateInput(**upd, resolution_revision=head)
+            )
+        except ValidationError as e:
+            # The head moved on, or was the reported one; no reason: the report is closed.
+            lost.append(e.extra.get("reason", "closed"))
+            return 0
+        except LoomServerError as e:
+            assert e.status_code == 503, e  # the report's claim stayed held
+            lost.append("busy")
+            return 0
+        return 1
+
+    won = 0
+    for _ in range(20):
+        tasks = [*(write() for _ in range(16)), *(resolve() for _ in range(16))]
+        results = await asyncio.gather(*tasks)
+        won += sum(n or 0 for n in results)
+        if won:
+            break
+    assert won == 1
+    assert set(lost) <= {"not_newer", "not_served_revision", "closed", "busy"}
+    row = await reports_store.latest(org, NS, report_id)
+    assert row is not None
+    assert (row["state"], row["version"]) == ("resolved", 2)
+    assert row["resolution_revision"] in written
+    stored = await get_client().query_one(
+        "SELECT count() AS n FROM loom.knowledge_reports"
+        " WHERE org = {org:String} AND report_id = {id:String}",
+        {"org": org, "id": report_id},
+    )
+    assert stored is not None and stored["n"] == 2

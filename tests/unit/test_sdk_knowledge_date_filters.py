@@ -1,6 +1,7 @@
 """The Python SDK's `knowledge.search` and `knowledge.list` send `since`, `until` and
-`tags_every` when they are given and no key for one that is not, so a server that
-predates a field is not sent it by a call that does not use it."""
+`tags_every`, and `knowledge.search` its `order`, when they are given and no key for one
+that is not, so a server that predates a field is not sent it by a call that does not
+use it."""
 
 from __future__ import annotations
 
@@ -49,3 +50,12 @@ def test_a_call_without_the_filters_sends_none_of_their_keys(
 def test_search_sends_the_every_tag_switch() -> None:
     payload = _sent("search", "deploy", tags=["a", "b"], tags_every=True)
     assert payload["tags"] == ["a", "b"] and payload["tags_every"] is True
+
+
+def test_search_sends_the_order_only_when_it_is_recent() -> None:
+    """Fails when the client drops `order`, or sends the default to a server that
+    predates the field."""
+    payload = _sent("search", "deploy", order="recent", search_mode="lexical")
+    assert payload["order"] == "recent" and payload["search_mode"] == "lexical"
+    assert "order" not in _sent("search", "deploy")
+    assert "order" not in _sent("search", "deploy", order="relevance")

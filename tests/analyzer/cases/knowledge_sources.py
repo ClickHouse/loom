@@ -141,7 +141,7 @@ def cases() -> list[Case]:
             source_candidates.__name__,
             _candidates,
             {
-                "leg": ("semantic", "lexical", "keys"),
+                "leg": ("semantic", "lexical", "keys", "recent"),
                 "coarse": (False, True),
                 "filtered": (False, True),
             },
