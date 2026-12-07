@@ -607,8 +607,9 @@ Standup starts at half past nine
 The advice, its reasons and the checks are the ones `memory.proposals` answered: the
 command derives none from the graded runs, and prints `-` for an advice or checks the
 server did not send. `accept` and `reject` send the key with the hash given in `--sha256`
-and fill none from a read, so a key with no hash is not sent. Without `--apply` a decision prints the keys and hashes it would send, or with
-`--json` the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
+and fill none from a read, so a key with no hash is not sent.
+Without `--apply` a decision prints the keys and hashes it would send, or with `--json`
+the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
 input) decides a batch: JSON lines, each an object with `key` and `sha256`, sent in file
 order as one call. The server refuses a file with more keys than
 `memory.proposal_decide` takes, and decides none of them. The file is read whole first,
