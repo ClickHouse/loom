@@ -69,9 +69,10 @@ reply fills only what the ID token lacks, taking `email` together with
 `email_verified`, and counts only for the ID token's subject (how the claims
 merge: the OIDC and OAuth paragraph of [identity
 modes](../architecture/security.md#identity-modes)). A provider with no UserInfo
-endpoint, or one that refuses the read, leaves the ID token's claims as they
-are, and Loom logs why. A UserInfo endpoint that cannot be reached, answers 5xx
-or throttles the read with 429 counts as away: a sign-in that needs
+endpoint, one that refuses the read, or one that answers with a signed (JWT)
+reply, which Loom does not read, leaves the ID token's claims as they are, and
+Loom logs why. A UserInfo endpoint that cannot be reached, answers 5xx or
+throttles the read with 429 counts as away: a sign-in that needs
 `email_verified` from it offers to start again, one that needs only `groups`
 signs in without the platform-admin role, and a refresh answers 503 and is
 retried.
@@ -171,8 +172,8 @@ For a person with no account:
 
 A person signs in as a platform admin when `LOOM_PLATFORM_ADMINS` lists their
 verified email or the login handle of the password account they linked, or when
-the `groups` claim of their verified ID token, or of its UserInfo, holds the
-group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
+the `groups` claim of their verified ID token, or of its UserInfo when the ID
+token has none, holds the group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
 
 ```bash
 LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
