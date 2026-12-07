@@ -772,16 +772,17 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     return out
 
 
-async def _restricted_names(org: str) -> set[str] | None:
+async def _restricted_names(org: str, entries: set[str]) -> set[str] | None:
     """Every namespace of `org` restricted by its directory row or its repository
-    config; None when the directory cannot be read."""
+    config (`entries`, the repositories its entries restrict); None when the directory
+    cannot be read."""
     from server.auth.directory import ClassificationUnavailable, directory
 
     try:
         names = set(await directory().restricted_set(org))
     except ClassificationUnavailable:
         return None
-    return names | directory().restricted_code_namespaces(org)
+    return names | entries
 
 
 def _guide_shown(
@@ -815,10 +816,10 @@ async def handle_namespace_browse(
     row private). A `closed` row is omitted unless `include_closed`; a restricted namespace,
     by its row or a repository by its entry, is not listed (its existence is part of what is
     kept), except a restricted repository whose rule resolves to approval, which a person
-    may find and ask for. Each row carries the resolved
-    join policy and the caller's standing on it, so a client can render Join / Request /
-    Pending without a second call. Member counts come from a LEFT JOIN against `namespace_grants
-    FINAL`, so an empty namespace shows `0` rather than omitting the row.
+    may find and ask for. Each row carries the resolved join policy and the caller's
+    standing on it, so a client can render Join / Request / Pending without a second call.
+    Member counts come from a LEFT JOIN against `namespace_grants FINAL`, so an empty
+    namespace shows `0` rather than omitting the row.
     """
     where = [
         "n.org = {org:String}",
@@ -847,8 +848,9 @@ async def handle_namespace_browse(
 
     # the restricted names, then each code row is asked for its entry
     with derived_once():
-        hidden = await _restricted_names(input.org)
-        params["restricted_entries"] = sorted(directory().restricted_code_namespaces(input.org))
+        entries = directory().restricted_code_namespaces(input.org)
+        params["restricted_entries"] = sorted(entries)
+        hidden = await _restricted_names(input.org, entries)
         if input.query:
             match = [
                 "positionCaseInsensitive(n.namespace, {q:String}) > 0",
