@@ -282,14 +282,15 @@ async def test_the_report_names_the_revision_read_and_the_revision_that_resolved
     queue = (await first.call("reviewer", "knowledge.reports.list", **about))["reports"]
     assert [(r["report_id"], r["state"]) for r in queue] == [(report_id, "resolved")]
     # Only its reporter and an administrator read a report, and only an administrator
-    # reads the queue or changes a report: the curator holds `writer`.
+    # changes one. The curator holds `writer` and filed none: its queue is empty.
     hidden = await first.call("curator", "knowledge.reports.get", report_id=report_id)
     assert hidden["found"] is False
+    own = await first.call("curator", "knowledge.reports.list")
+    assert (own["reports"], own["truncated"]) == ([], False)
     reopen = {"report_id": report_id, "action": "reopen", "reason": "Not an administrator."}
-    for op, body in (("knowledge.reports.list", {}), ("knowledge.reports.update", reopen)):
-        refused = await first.send("curator", op, **body)
-        assert refused.status_code == 403, f"{op}: {refused.text}"
-        assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    refused = await first.send("curator", "knowledge.reports.update", **reopen)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
     after = (await first.call("reviewer", "knowledge.reports.get", report_id=report_id))["report"]
     assert (after["state"], after["version"]) == ("resolved", 3)
 

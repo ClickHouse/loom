@@ -2857,7 +2857,7 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeReportsListBody",
         "KnowledgeReportsListOutput",
         False,
-        "admin",
+        "viewer",
         "experimental",
         200,
         False,
@@ -12737,6 +12737,8 @@ class KnowledgeListInput(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
     limit: NotRequired[int]
@@ -12752,6 +12754,8 @@ class KnowledgeListBody(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
     limit: NotRequired[int]
@@ -13146,10 +13150,14 @@ class KnowledgeReportDetail(TypedDict, total=False):
     reason: NotRequired[str]
     resolution_revision: NotRequired[str]
     target_readable: NotRequired[bool]
+    filed_by_me: NotRequired[bool]
+    target_agent: NotRequired[str]
+    target_user_id: NotRequired[str]
+    target_session_id: NotRequired[str]
 
 
 class KnowledgeReportsListInput(TypedDict, total=False):
-    "The namespace's report queue for maintainers, newest change first. Rows carry no"
+    "The namespace's report queue, newest change first: every report for an admin, the"
 
     org: Required[str]
     namespace: Required[str]
@@ -13159,11 +13167,13 @@ class KnowledgeReportsListInput(TypedDict, total=False):
     target_key: NotRequired[str]
     assignee: NotRequired[str]
     reporter: NotRequired[str]
+    assigned_to_me: NotRequired[bool]
+    filed_by_me: NotRequired[bool]
     limit: NotRequired[int]
 
 
 class KnowledgeReportsListBody(TypedDict, total=False):
-    "The namespace's report queue for maintainers, newest change first. Rows carry no"
+    "The namespace's report queue, newest change first: every report for an admin, the"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -13173,11 +13183,14 @@ class KnowledgeReportsListBody(TypedDict, total=False):
     target_key: NotRequired[str]
     assignee: NotRequired[str]
     reporter: NotRequired[str]
+    assigned_to_me: NotRequired[bool]
+    filed_by_me: NotRequired[bool]
     limit: NotRequired[int]
 
 
 class KnowledgeReportsListOutput(TypedDict, total=False):
     reports: NotRequired[list["KnowledgeReport"]]
+    truncated: NotRequired[bool]
 
 
 class KnowledgeReport(TypedDict, total=False):
@@ -13313,7 +13326,10 @@ class KnowledgeSearchInput(TypedDict, total=False):
     namespace: Required[str]
     query: Required[str]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
     since_seconds: NotRequired[Optional[int]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
@@ -13327,6 +13343,14 @@ class KnowledgeSearchInput(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    live_sources: NotRequired[list["LiveSourceRef"]]
+
+
+class LiveSourceRef(TypedDict, total=False):
+    "One connected source, by the namespace that holds it and its name."
+
+    namespace: Required[str]
+    name: Required[str]
 
 
 class KnowledgeSearchBody(TypedDict, total=False):
@@ -13334,7 +13358,10 @@ class KnowledgeSearchBody(TypedDict, total=False):
     namespace: NotRequired[str]
     query: Required[str]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
     since_seconds: NotRequired[Optional[int]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
@@ -13348,6 +13375,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    live_sources: NotRequired[list["LiveSourceRef"]]
 
 
 class KnowledgeSearchOutput(TypedDict, total=False):
@@ -13356,6 +13384,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     embedding_model: Required[str]
     namespaces_skipped: NotRequired[list[str]]
     stale_dropped: NotRequired[int]
+    live: NotRequired[Optional["KnowledgeLiveResults"]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -13400,6 +13429,35 @@ class SyncedFrom(TypedDict, total=False):
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
+
+
+class KnowledgeLiveResults(TypedDict, total=False):
+    "The answer to a request's `live_sources`: the hits and one outcome per source."
+
+    results: NotRequired[list["KnowledgeLiveHit"]]
+    sources: NotRequired[list["LiveSourceOutcome"]]
+    reason: NotRequired[Literal["", "not_declared", "not_served"]]
+
+
+class KnowledgeLiveHit(TypedDict, total=False):
+    "One result a named source returned for this request; Loom stores none of it."
+
+    id: Required[str]
+    title: Required[str]
+    url: Required[str]
+    provider: Required[Literal["gdrive", "notion", "linear"]]
+    content: NotRequired[str]
+    source: Required["LiveSourceRef"]
+
+
+class LiveSourceOutcome(TypedDict, total=False):
+    "What happened to one named source, with the names as the request wrote them."
+
+    namespace: Required[str]
+    name: Required[str]
+    status: Required[Literal["searched", "skipped", "unavailable", "cut_off", "not_found"]]
+    hits: NotRequired[int]
+    reason: NotRequired[Literal["", "kind", "owner", "inactive", "limit", "hits", "time"]]
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
@@ -14080,6 +14138,7 @@ class KnowledgeSourceWorkerStoredInput(TypedDict, total=False):
     claim: Required[str]
     after: NotRequired[str]
     limit: NotRequired[int]
+    document_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
@@ -14091,6 +14150,7 @@ class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
     claim: Required[str]
     after: NotRequired[str]
     limit: NotRequired[int]
+    document_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerStoredOutput(TypedDict, total=False):
@@ -18282,6 +18342,7 @@ class MemoryRedactOutput(TypedDict, total=False):
     redacted_at: NotRequired[Optional[str]]
     cache_rows_deleted: NotRequired[int]
     precedent_rows_deleted: NotRequired[int]
+    records_deleted: NotRequired[int]
 
 
 class MemoryReindexInput(TypedDict, total=False):
@@ -19334,6 +19395,7 @@ class MemoryUpdateInput(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19355,6 +19417,7 @@ class MemoryUpdateBody(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19389,6 +19452,7 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 
@@ -19401,6 +19465,7 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     if_match_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     revive: NotRequired[bool]
+    entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
 
 

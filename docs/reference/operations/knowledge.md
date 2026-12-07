@@ -411,6 +411,8 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `namespaces` | `list[str]` | *(computed)* | Also list the documents of these namespaces (or `@me`), each read-checked (403 for the first refused), with a `next_cursor` that holds only for the same namespaces; empty = `namespace` alone. |
 | `tags` | `list[str]` | *(computed)* | Documents carrying any one of these tags, in any case. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
+| `since` | `AwareDatetime \| None` | `None` | Documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
+| `until` | `AwareDatetime \| None` | `None` | Documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |
 | `include_superseded` | `bool` | `False` | Also list soft-deleted and superseded documents (their `superseded` is True). |
 | `limit` | `int` | `50` | At most this many rows per page (1-500); `next_cursor` fetches the next page. |
@@ -617,9 +619,9 @@ One report, with the problem, the suggested correction and the evidence, when yo
 
 ## `knowledge.reports.list`
 
-The namespace's report queue for maintainers, newest change first.
+The namespace's report queue, newest change first: every report for an admin, the reports you filed for anyone else.
 
-`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `admin` · write · not listed under the MCP `all` toolset
+`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `viewer` · write · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -631,11 +633,14 @@ The namespace's report queue for maintainers, newest change first.
 | `target_key` | `str` | `''` |  |
 | `assignee` | `str` | `''` |  |
 | `reporter` | `str` | `''` |  |
+| `assigned_to_me` | `bool` | `False` | Only reports whose assignee is the person behind your token; not accepted beside `assignee`. |
+| `filed_by_me` | `bool` | `False` | Only reports the person behind your token filed; not accepted beside `reporter`. |
 | `limit` | `int` | `50` |  |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `reports` | `list[KnowledgeReport]` |  |
+| `truncated` | `bool` | True when more reports match than `limit`; narrow the filters to see the rest. |
 
 ## `knowledge.reports.submit`
 
@@ -724,8 +729,11 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `query` | `str` | required | Natural-language query; it is embedded for the vector leg and tokenized for BM25. |
-| `tags` | `list[str]` | *(computed)* | Keep only chunks carrying at least one of these tags; empty = no tag filter. |
-| `since_seconds` | `int \| None` | `None` | optional recency filter |
+| `tags` | `list[str]` | *(computed)* | Keep only chunks carrying at least one of these tags, exact case; empty = no tag filter. |
+| `tags_every` | `bool` | `False` | Require every one of `tags` on the chunk's document instead of any one; default off. |
+| `since_seconds` | `int \| None` | `None` | Keep only chunks Loom wrote in the last this many seconds: the write time, whatever the source's date. |
+| `since` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
+| `until` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `top_k` | `int` | `5` | At most this many hits are returned (1-100). |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "this" → input.namespace only; "all_mine" → also the caller's own namespaces, up to `knowledge_search_max_namespaces`. |
 | `namespaces` | `list[str]` | *(computed)* | Search `namespace` and exactly these (an agent's collection, `@me`) instead of a fan-out; each must be one the caller may read, else the call is refused (403). |
@@ -739,6 +747,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `formats` | `list[str]` | *(computed)* | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or '' for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
 | `block_types` | `list[str]` | *(computed)* | Only chunks of these block types (`sql_statement`, `toml_table`, `toml_key`, `heading`, `paragraph`, `code`, `mixed`, ...). |
 | `rerank` | `str` | `''` | Reranker for the fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]", "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL). |
+| `live_sources` | `list[LiveSourceRef]` | *(computed)* | Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -747,6 +756,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `embedding_model` | `str` | Embedding model the query was embedded with; only chunks of this model are searched. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search did not read because it stops at `memory_search_fanout_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Under the Postgres authority: the candidates left out because their document's current version does not serve them (an older version still being retired, a deleted document, a write not committed); 0 otherwise. |
+| `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
 
 ## `knowledge.source.add`
 
@@ -1161,6 +1171,7 @@ Read one page of what a claimed source holds: for each copy the host's document 
 | `claim` | `str` | required | The claim the turn was answered with. |
 | `after` | `str` | `''` | The `next` of the page before; '' for the first page. |
 | `limit` | `int` | `500` | Copies a page holds at most, 1-500; a page also stops at 1,000,000 bytes. |
+| `document_ids` | `list[str]` | *(computed)* | The host's ids of the documents to answer the copies of, at most 500; empty for every copy of the source. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

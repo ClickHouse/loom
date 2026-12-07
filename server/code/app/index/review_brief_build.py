@@ -4,6 +4,7 @@ or an open PR, and the tier budget it is served under."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -12,6 +13,7 @@ from typing import Any
 
 from server.code.app.index.pr_overlay import HEAD_MOVED, note_may_change
 from server.code.app.index.review_brief import (
+    DRIFT_PLACED,
     DRIFTED,
     EMPTY,
     FAILED,
@@ -54,6 +56,8 @@ from server.code.app.index.review_brief import (
     old_blobs,
     parse_diff,
     paths_verdict,
+    placed_old_side,
+    placed_runs,
     refused,
     reversed_diff,
     section,
@@ -65,6 +69,7 @@ from server.code.app.index.review_brief import (
 )
 from server.code.app.symbol.diff import Hunk, _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
+from server.code.domain import lines_since
 from server.code.domain.index.epistemic import (
     CAUSE_NEW_SIDE_FAILED,
     CAUSE_PLACEMENT_PENDING,
@@ -75,6 +80,21 @@ from server.code.domain.index.test_gate import is_test_path, run_first
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
+
+
+def _placed(inp: BriefInputs, facts: DiffFacts) -> tuple[str, DiffFacts, BriefInputs]:
+    """The diff `code.impact` maps, its old side the merge commit for a merged PR (the base
+    for an open one), with the files whose lines `inp.hunks_since_merge` places moved onto
+    the index rows' commit and taken out of `inp.drifted`, and `facts.added` moved the same
+    way (`placed_runs`)."""
+    diff = inp.diff if inp.open else reversed_diff(inp.diff)
+    if not inp.hunks_since_merge:
+        return diff, facts, inp
+    diff, unplaced = placed_old_side(diff, inp.hunks_since_merge)
+    placed = {p: h for p, h in inp.hunks_since_merge.items() if p not in unplaced}
+    facts = dataclasses.replace(facts, added=placed_runs(facts.added, placed))
+    inp = dataclasses.replace(inp, drifted=tuple(p for p in inp.drifted if p not in placed))
+    return diff, facts, inp
 
 
 async def build_brief(
@@ -93,10 +113,11 @@ async def build_brief(
     sections: dict[str, dict[str, Any]] = {}
     facts = parse_diff(inp.diff)
     paths = list(dict.fromkeys([*inp.changed_paths, *facts.paths]))
-    # A merged PR's diff is mapped reversed, its old side the merge commit; an open PR's
-    # as written, its old side the base. A file that differs between that side and the
-    # commit the index rows are at is drifted (`_drift`)
-    diff = inp.diff if inp.open else reversed_diff(inp.diff)
+    # A merged PR's diff is mapped reversed, its old side the merge commit; an open PR's as
+    # written, its old side the base. A file that differs between that side and the commit
+    # the index rows are at is drifted (`_drift`), unless its lines are placed there
+    # (`inp.hunks_since_merge`)
+    diff, facts, inp = _placed(inp, facts)
 
     impact: dict[str, Any] | None = None
     try:
@@ -1386,6 +1407,11 @@ async def build_for_merge(
             [*(changed_paths or []), *parse_diff(diff).paths],
             path_prefixes,
         )
+        # an unread diff has no line to place
+        since, since_failed = (
+            await _hunks_since(git_dir, merge_sha, rows_at or head, drifted) if diff else ({}, "")
+        )
+        drift_failed = drift_failed or since_failed
         inp = BriefInputs(
             org=org,
             ns=ns,
@@ -1400,8 +1426,10 @@ async def build_for_merge(
             author=author,
             drifted=drifted,
             drift_failed=drift_failed,
+            hunks_since_merge=since,
         )
         payload = await build_brief(inp, call=call, repo=repo)
+        payload[DRIFT_PLACED] = True
         if provenance:
             payload["provenance"] = dict(provenance)
         # A PR that changed files but whose diff could not be read (no mirror here
@@ -1458,10 +1486,11 @@ async def _drift(
     git_dir: str, side: str, rows_at: str, paths: list[str], prefixes: tuple[str, ...]
 ) -> tuple[tuple[str, ...], str]:
     """(the PR's changed paths inside the indexed `prefixes`, tests aside, that differ
-    between `side`, the commit its diff's old side is, and `rows_at`, the one the index
-    rows are at, by the mirror's `git diff --name-only`; the read's failure,
-    `failure_cause`). A line of such a file lands on a row of other code, so the symbols
-    section reads a source file among them as unread; no line is translated."""
+    between `side`, the commit its diff's old side is, and `rows_at`, the one the index rows
+    are at, by the mirror's `git diff --name-only`; the read's failure, `failure_cause`). A
+    line of such a file lands on a row of other code, so the symbols section reads a source
+    file among them as unread, unless a merged PR's lines are placed there
+    (`_hunks_since`)."""
     from server.code.app.index import gitrepo
 
     src = _drift_paths(paths, prefixes)
@@ -1487,6 +1516,55 @@ async def _drift(
         logger.info("review_brief: drift read %s..%s failed: %s", side[:12], rows_at[:12], e)
         return (), failure_cause("git_diff", e)
     return tuple(sorted(src & set(gitrepo.nul_fields(names)))), ""
+
+
+# A merged brief places the lines of at most this many drifted files, read this many at a
+# time; a file whose change since the merge has more hunks than this is not placed.
+# not a setting: bounds on the brief's git reads, not tunables
+_SINCE_FILES = 50
+_SINCE_READS = 8
+_SINCE_HUNKS = 10_000
+
+
+async def _hunks_since(
+    git_dir: str, side: str, rows_at: str, paths: tuple[str, ...]
+) -> tuple[dict[str, list[lines_since.Hunk]], str]:
+    """The `-U0` hunks from `side` to `rows_at` of each of the first `_SINCE_FILES` source
+    files of `paths` (`is_graphed_path`: only their lines are placed on rows), by path. A
+    path either commit holds no file at (deleted, renamed or added back since), or one whose
+    change has more than `_SINCE_HUNKS` hunks, is left out: its lines are not placed, and it
+    stays drifted. A read that fails places no file and is named, as `_drift`'s is
+    (`failure_cause`): the brief is not stored."""
+    from server.code.app.index import gitrepo
+    from server.code.domain.index.verdicts import is_graphed_path
+
+    wanted = [p for p in paths if is_graphed_path(p)][:_SINCE_FILES]
+    if not wanted:
+        return {}, ""
+    gate = asyncio.Semaphore(_SINCE_READS)
+
+    async def read(path: str) -> list[lines_since.Hunk] | None:
+        async with gate:
+            headers, cut = await gitrepo.file_hunk_headers(
+                git_dir, side, path, rows_at, path, max_headers=_SINCE_HUNKS
+            )
+        return None if cut else lines_since.hunks("\n".join(headers))
+
+    failed: list[Exception] = []
+    try:
+        held = await gitrepo.blob_ids_at(git_dir, [side, rows_at], set(wanted))
+        present = [p for p in wanted if all(p in held.get(c, {}) for c in (side, rows_at))]
+        # one failed read cancels the others
+        async with asyncio.TaskGroup() as group:
+            reads = [group.create_task(read(p)) for p in present]
+    except* (gitrepo.GitError, OSError) as e:
+        failed = list(e.exceptions)
+    if failed:
+        degradations.partial("git_mirror", "since_unread", failed[0])
+        logger.info("review_brief: lines since %s not read: %s", side[:12], failed[0])
+        return {}, failure_cause("git_diff_since", failed[0])
+    since = {p: h for p, r in zip(present, reads, strict=True) if (h := r.result()) is not None}
+    return since, ""
 
 
 async def _drift_of_sent(

@@ -131,7 +131,7 @@ the operations reference.
 | `knowledge.upsert`           | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                  |
 | `knowledge.search`           | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                     |
 | `knowledge.get`              | viewer | One document's full text and metadata by `source_uri`.                                                         |
-| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix.                         |
+| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag, date and URI prefix.                   |
 | `knowledge.outline`          | viewer | A document's table of contents, and optionally one section's assembled text.                                   |
 | `knowledge.synthesize`       | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                |
 | `knowledge.citations.check`  | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                          |
@@ -150,7 +150,7 @@ the operations reference.
 | `knowledge.gaps.list`        | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                |
 | `knowledge.reports.submit`   | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)). |
 | `knowledge.reports.get`      | viewer | One report, for its reporter or an admin.                                                                      |
-| `knowledge.reports.list`     | admin  | The namespace's report queue, without anyone's words.                                                          |
+| `knowledge.reports.list`     | viewer | The report queue without anyone's words: every report for an admin, the caller's own for anyone else.          |
 | `knowledge.reports.update`   | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                       |
 | `knowledge.reports.evidence` | writer | The reporter adds evidence references to their own report.                                                     |
 
@@ -1458,8 +1458,10 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `lexical_weight`    | `1.0`      | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
 | `namespace_scope`   | `all_mine` | `this` searches only `namespace`; `all_mine` fans out over the caller's namespaces.                                                                                                                                                              |
 | `uri_prefix`        | `[]`       | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
-| `tags`              | `[]`       | Keep chunks carrying any of these tags.                                                                                                                                                                                                          |
-| `since_seconds`     | unset      | Only chunks ingested in the window.                                                                                                                                                                                                              |
+| `tags`              | `[]`       | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
+| `tags_every`        | `false`    | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
+| `since_seconds`     | unset      | Only chunks Loom wrote in the window: the write time, whatever the source's date.                                                                                                                                                                |
+| `since`, `until`    | unset      | Only chunks of documents dated inside the range, both bounds inclusive ([filtering by date](#filtering-by-date)).                                                                                                                                |
 | `formats`           | `[]`       | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or `""` for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
 | `block_types`       | `[]`       | Only chunks of these block types (`sql_statement`, `toml_key`, `paragraph`, `mixed`, ...).                                                                                                                                                       |
 | `collapse_sections` | `true`     | One hit per (document, section); the survivor reports `siblings_folded`.                                                                                                                                                                         |
@@ -1474,6 +1476,65 @@ read: `revision` is the document revision the chunk was written as and `format` 
 document's format. A chunk of an [ingested file](#ingesting-files) also carries its
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
+
+### Searching named live sources
+
+`live_sources` on `knowledge.search` names up to three connected sources, each as
+`{namespace, name}`, to search now beside the stored documents, in the order given:
+
+```bash
+loom call knowledge.search query="deploy window" \
+  live_sources:='[{"namespace":"team-docs","name":"drive"},{"namespace":"team-docs","name":"wiki"}]'
+```
+
+The answer gains a `live` section. Its `results` are the sources' hits (`id`, `title`,
+`url`, `provider`, an excerpt in `content` and the `source` the request named), and
+Loom stores none of them. Its `sources` hold one outcome per named source, in the
+request's order: `searched` with its count of `hits`, `skipped`, `cut_off`,
+`unavailable` or `not_found`, with a `reason` where one applies. A source that had
+nothing reads `searched` with `hits: 0`, and one that was never reached reads
+`cut_off`. A source's namespace must be one the request reads, so name it in
+`namespaces` when it is not the addressed one. The filters on stored chunks (`tags`,
+the date and time fields, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
+`block_types`) are refused beside `live_sources` (422). Without `live_sources` the
+answer has no `live` key. The statuses, their reasons and what a caller may learn about
+a source are in [live-source search](../architecture/live-source-search.md#named-sources-on-knowledgesearch).
+
+### Filtering by date
+
+`since` and `until` on `knowledge.search` and `knowledge.list` keep the documents dated
+inside the range. Each is an ISO 8601 time with an offset (`2024-03-01T00:00:00Z`,
+`2024-03-01T09:00:00+02:00`); a time without one is refused (422). Both bounds are
+inclusive, either may be sent alone, and a range that holds no document answers an empty
+page. `until` earlier than `since` is refused with 422 `DATE_RANGE_EMPTY`: swap them.
+
+The date compared is the document's
+[`dated_at`](../architecture/clickhouse.md#the-final-write-rule): its
+[`source_modified_at`](#source-link-and-source-date) when the writer gave one, else the
+time Loom wrote the document. A namespace that mixes dated and undated documents is
+therefore filtered whole: an undated document is inside the range when it was written
+inside it. `since_seconds` on `knowledge.search` reads only the write time, and a search
+that sends it with `since` or `until` applies both.
+
+The date compared is not always the `source_modified_at` a read answers. A write that
+names `source_modified_at` only inside `metadata` is not checked, and `dated_at` also
+reads a time or a day there that has no offset (`2024-03-01T12:00:00`, `2024-03-01`), as
+UTC. That document is filtered by that date, while `knowledge.get` and `knowledge.list`
+answer its `source_modified_at` as `null`. Send the date in the `source_modified_at`
+field, which refuses a time without an offset.
+
+The range and `tags_every` are terms of the statements that select candidates, in every
+leg and in the pass over a [mirrored source's](#who-reads-a-sources-copies) copies, so a
+filtered search fills its page from the documents inside the filter. They read no
+index of their own: a search already reads its namespaces' range of the table's sort key,
+and the terms drop rows inside it. On `knowledge.list` the same two bounds filter the
+documents listed, mirrored copies included.
+
+```bash
+loom call knowledge.search query="deploy window" tags:='["runbook","prod"]' \
+  tags_every:=true since=2024-03-01T00:00:00Z
+loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
+```
 
 **The hit's document.** Every hit also carries three fields of its document, so an agent
 cites where the passage came from and a person opens it:
@@ -2065,8 +2126,12 @@ address stays deleted and that write's text is not searched. A failure of that c
 answers a 503 that says the document is written. A repeated `knowledge.upsert` then
 finishes the retirement; a repeated `knowledge.add`, or `knowledge.bulk_add` without
 `replace`, stores a further version beside the first, and both are searched until a
-`knowledge.upsert` or a `knowledge.delete` of the address. A delete of a source with no
-document row retires only its chunks older than
+`knowledge.upsert` or a `knowledge.delete` of the address. Under that authority a delete,
+once its own row is stored, reads the address's live chunks again and retires those
+older than its row, so a write that read the address before the delete's row and stored
+its chunks after the delete's first retirement is not searched either; when that second
+look fails the delete answers 503, and repeating it retires them. A delete of a source
+with no document row retires only its chunks older than
 `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` (never less than an ingest pass plus five
 minutes), since every writer inserts a new source's chunks before its row: a younger
 chunk may be a first write's still to commit, and keeps serving. No table TTL removes
@@ -2738,8 +2803,13 @@ An agent or client that finds a memory claim or a document wrong or outdated, or
 knowledge missing, files a report with `knowledge.reports.submit`. A report never edits
 its target. The namespace's admins read the queue with `knowledge.reports.list`, open a
 report with `knowledge.reports.get`, and take, resolve with the revision that fixed the
-target, or dismiss it with `knowledge.reports.update`. A reporter adds evidence to their
-own report with `knowledge.reports.evidence`.
+target, or dismiss it with `knowledge.reports.update`. A reporter lists the reports they
+filed with the same `knowledge.reports.list`, which serves anyone below admin their own
+reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
+
+Deleting a report's target deletes no report: the target then reads as gone, the reporter
+still reads their own words, and a maintainer's reason is shown to nobody while the target
+cannot be read.
 
 ```bash
 curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \
@@ -2777,11 +2847,13 @@ The reporter, the read checks, the states and their erasure are in
   vector-only in the meantime.
 - **Search time grows with the namespace.** The vector leg scans every live chunk of the
   namespaces a search reads, and the lexical leg ranks every chunk a query word matches.
-  In a synthetic run on an 8-core host, one namespace of 300,000 chunks answered a
-  vector search in 620 ms at p95 at one search a second, and did not sustain lexical or
-  hybrid search at that rate ([documents at scale](../benchmarks/results.md#documents-at-scale)).
-  Split a larger corpus over namespaces, or search one source at a time with
-  `uri_prefix`, which reads only that source's chunks.
+  A search inside the sources named by `uri_prefix` scans only their chunks in the
+  vector leg. In a synthetic run on an 8-core host, one namespace of 300,000 chunks did
+  not sustain lexical or hybrid search at one search a second
+  ([documents at scale](../benchmarks/results.md#documents-at-scale)). The run names two
+  causes beside the size: the ranked lexical statement reads the text and the full
+  vector of every chunk a query word matches, and under load searches are refused by the
+  session-protection check each one runs, not by the vector statement.
 - **`bulk_add` supersedes under the ClickHouse authority only with `replace`.** Without
   the flag it behaves like `add` per document, and an `add` again at a source keeps its
   earlier text searchable beside the new one; send `replace: true` to

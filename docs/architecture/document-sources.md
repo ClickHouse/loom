@@ -354,9 +354,28 @@ source is removed is retired by the queue, which waits out a turn's bound
 order: each copy's `document_id`, `revision`, `content_sha256` and whether it is
 `searchable`, never its text, title or link. A page holds at most 500 items and
 1,000,000 bytes; `next` is the cursor of the following page, empty at the end. A page
-reads its addresses first and then the chunks of that address range alone. The
-worker compares the pages with its listing to find what to upload and what to report
-removed.
+reads its addresses first and then the chunks of that address range alone.
+
+With `document_ids`, at most 500 host ids, `stored` answers the source's copies of those
+documents and no other. Each id is one address, built from the turn's own source id,
+so an id names a copy of this source or nothing. One statement reads the documents and
+their chunks with `source_uri IN` the addresses inside `(org, namespace)`. In
+`loom.documents` each address is a point of the sort key, so the documents read follow
+the ids a call names. `loom.chunks` sorts by embedding model before address, in
+granules of up to 8,192 rows, so each address selects the whole granules its chunks lie
+in: the chunks read are those granules, which is the source's whole chunk range once the
+addresses of a call reach every granule of it. The answer keeps the page bounds, and a
+`next` continues it among the same ids.
+
+The worker asks for the ids of each listing page before it decides what to upload and
+what to report removed, so a turn's `stored` calls follow what it lists: over a first
+import of N documents, 40 a turn, about N / 40 calls. It pages every copy once, in the
+turn that ends a full listing of a `listed` source, to find the copies the listing no
+longer names. That read stops 30 seconds before the claim ends: the turn then ends
+`partial` and reports no copy absent, so its last commit lands inside the claim. An
+answer that holds a copy the call did not name came from a build that does not read
+`document_ids`: the worker then pages every copy once and keeps the list for the rest of
+the turn.
 
 **What a reader is told of the range.** `knowledge.source.list` and `inspect` answer the
 start of the source's addresses, `source-doc:<source id>:`, as its `uri_prefix`, to
@@ -609,8 +628,10 @@ Three bounds decide how an org with thousands of assigned sources behaves:
 - **A first import is paced by the org's write bucket.** A turn of a source that lists D
   documents on one page sends D `put`s and two `commit`s, so N sources send N × (D + 2)
   requests of `source.worker.write`: 200 at once and 20 a second for the org at the
-  defaults, however many workers send them. A turn's polls, one `claim` and its `stored`
-  pages of up to 500 copies, draw `source.worker.poll`: 200 at once and 40 a second. A
+  defaults, however many workers send them. A turn's polls, one `claim` and one `stored`
+  for each listing page of up to 500 documents, and in the turn that ends a full
+  listing of a `listed` source one more for each 500 copies it holds, draw
+  `source.worker.poll`: 200 at once and 40 a second. A
   fleet that sends under those rates is never refused by the org. Every read of an
   agent's `claim` names its caller's home namespace; it still reads the whole index
   granule those rows are in, which the org's other sources share. The `claim` of a
@@ -1499,8 +1520,9 @@ need an operator (Keeper unreachable or its session expired, a read-only table, 
 insert of unknown status).
 
 A proof that ran past its 5-second deadline, or one of whose statements the store was
-too busy to run (every pooled connection of the process in use, ClickHouse short of the
-memory its queries share, or ClickHouse at its limit of simultaneous queries), ended
+too busy to run (ClickHouse short of the memory its queries share or at its limit of
+simultaneous queries, or, for the latch write a process sends between its two sessions,
+every pooled connection of the process in use), ended
 without a decision about the latch, whichever statement of the proof met it. The gate
 refuses that request too, before the body is read, with 503 `BACKEND_UNAVAILABLE`,
 `Retry-After: 5` and `retryable: true`; over MCP it is a JSON-RPC error with the same
@@ -1509,7 +1531,27 @@ cannot pass, while a busy store clears and the same request can then be admitted
 hint is the proof's own deadline, because a resend runs a whole new proof. Neither
 answer admits the request or caches an absence. Worker setup and a live source read,
 which require the same protection inside their handlers, answer the 503 for the same
-condition.
+condition. A proof's stages are timed, whatever it decides: the wait for a proof slot,
+the channel open and the statements are the `stage` of
+`loom.knowledge.session_proof.duration`
+([telemetry](../features/observability/telemetry.md#session-protection)), recorded after
+the decision, and a refusal's log line names the stage it ended in.
+
+Inside the process a proof waits on a gate of four proofs, held from its coordination
+session's entry to its exit. The wait counts inside the 5-second deadline,
+so a proof that gets no slot in time is refused with the 503 above. No other work holds
+those slots: streamed reads, which keep theirs for as long as their clients read, the
+request pool and the heartbeat each have a gate of their own
+([the client's gates](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
+Each statement of the session goes out on the session's own connection, with no
+request-pool slot and without its caller's traffic-class settings, so a proof waits
+neither for a pool full of slow reads nor behind reads of a class above its caller's.
+One read is the exception: the first statement of the process to find the
+pending-migration set a minute old, which may be a proof's, first reads the migration
+ledger through the request pool, under its caller's traffic class. It waits up to
+`LOOM_CH_POOL_WAIT_MS` for a slot, inside the proof's deadline, and goes on without the
+read when it gets none. A connection a proof returns is kept for the next, up to four,
+and a process that never runs a proof opens none.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant

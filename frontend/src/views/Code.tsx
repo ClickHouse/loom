@@ -2637,7 +2637,7 @@ function ExploreTab({ id }: { id: CodeId }) {
       {error && <div className="text-sm text-danger">{error}</div>}
 
       {sym && (
-        <div className="p-4 rounded-xl border border-accent/40 bg-surface space-y-4">
+        <div className="p-4 rounded-xl border border-border bg-surface space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="font-mono text-sm break-all inline-flex items-center gap-2 flex-wrap">
               {sym.name}

@@ -96,9 +96,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    `entity_triples`, which N-1 would replay by inserting the triples again. A replay of
    an `entity_triples` failure that inserts them and then fails its repair keeps the
    failure: one mutation records that they landed and moves its `entries` and `results`
-   to keys N-1 does not read, so N-1 refuses it (no entries) and leaves it active. N
-   writes a failure's `abandoned` status because N-1 reads that status as a plain string and
-   lists only `active` ones; the `status="abandoned"` list filter works only on N
+   to keys N-1 does not read, so N-1 refuses it (no entries) and leaves it active. An
+   `entity_edges` failure N records for a revision that kept the row's value names the
+   pairs the row already linked in `edges_linked_pairs`, and N's replay writes none of
+   them. N-1's repair does not read the key: it observes every pair of the list, so each
+   pair the row already linked gains one observation. N writes a failure's `abandoned`
+   status because N-1 reads that status as a plain string and lists only `active` ones;
+   the `status="abandoned"` list filter works only on N
    replicas. The conflict resolver's owed follow is `triples_follow_owed`, not
    `triples_follow_rows`, for the same reason: N-1's follow does not check that the
    loser is still retired. While N-1 leads, its repair re-reads every failure whose
@@ -193,18 +197,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     them) do not hold on an N-1 replica, which restores a deleted row or one retired
     behind another memory, and the `relations` of `memory.set`, `memory.update` and
     `memory.update_by_id` are dropped there, so that write graphs none of the facts it
-    names. `memory.get_by_id`'s `omit_high_value` does not hold there either: N-1 answers
-    a `high` row with its value and hash, and audits that read as a sensitive one.
-    `memory.verify`'s `if_match_sha256` does not hold on an N-1 replica, which attests or
-    revokes the row it reads. N's
-    conflict resolver does not read the `memory.unsupersede` record of an Undo
-    made on an N-1 replica, or before the upgrade: it carries neither the restored hash
-    nor the restore version. The restored row then reads as a statement made at the Undo,
-    newer than the memory it was retired behind, so a confident update verdict can retire
-    that memory although the person kept both. Pinning it prevents that.
+    names. The `entities` of `memory.update` and `memory.update_by_id` are dropped there
+    too: that revision copies the replaced value's list, pairs the names it mines from the
+    new text, and removes no link of an unchanged value. `memory.get_by_id`'s
+    `omit_high_value` does not hold there either: N-1 answers a `high` row with its value
+    and hash, and audits that read as a sensitive one. `memory.verify`'s `if_match_sha256`
+    does not hold on an N-1 replica, which attests or revokes the row it reads. N's conflict
+    resolver does not read the `memory.unsupersede` record of an Undo made on an N-1
+    replica, or before the upgrade: it carries neither the restored hash nor the restore
+    version. The restored row then reads as a statement made at the Undo, newer than the
+    memory it was retired behind, so a confident update verdict can retire that memory
+    although the person kept both. Pinning it prevents that.
     N-1's `knowledge.list` rows carry no `namespace`, on any list; one naming `namespaces`
     lists `namespace` alone there, and each build refuses the cursor the other wrote for
     such a list, so a client paging it starts again.
+    N-1 ignores `assigned_to_me` and `filed_by_me` on `knowledge.reports.list` and
+    names them in `ignored_args`, so an admin is answered the unfiltered queue there; its
+    answer carries no `truncated`, and it refuses a caller below admin with 403.
     `memory.set`'s `if_match_sha256='absent'` uses an existing, nonempty precondition
     field. A build without this meaning refuses it as a hash mismatch, including on a
     missing key, instead of storing an unconditional write. First creation may therefore
@@ -1734,28 +1743,31 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 103. **A review brief's payload version** (`PAYLOAD_VERSION` in
      `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
-     lower version on read and stores it under the same key; N-1 serves a brief of N's
-     higher version as it is, answering its verdict (where N-1 has one) by its own rules,
-     and never rewrites a row of its own version or higher, or one a newer build marked. So
-     a bump that adds a cause N-1 does not know ships N-1's reading of that cause first
-     (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief N-1's ingest writes
-     while both serve is of N-1's version, and N rebuilds it once. N rebuilds nothing, and
-     marks nothing, while `code.impact` may place no line of the files the brief lists, or
-     of any file when it lists none or may list only part (`placement_pending`: the recorded
-     symbol stage stamp is not N's, as while N-1 holds the ingest, or N re-extracts after a
-     parser change and has not healed those files), and a brief N builds then whose build
-     names `placement_pending` is not stored. On a rebuild, that replica then serves the old
-     brief for five minutes without building it; a later read once placement runs builds it.
-     Which files N holds during its re-extraction is rule 4's. A build that cannot store its
-     brief writes the old one again with `rebuilt_for` set to its version, with the replaced
-     row's `version` column plus one, so any build stored later replaces it, and neither
-     build tries that row again until a higher version serves, whatever made the build fail;
-     a row whose marker could not be written is built again by the next read. A rebuild's
-     `version` is its host's clock: on a host whose clock runs behind the stale row's writer
-     by more than the time since that write, the stored rebuild loses to the row, and reads
-     build again until the clock passes it. Both builds read the same rows, so a rollback
-     leaves rebuilt briefs as newer rows N-1 serves as they are
-     ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     lower version on read and stores it under the same key, and once, the same way, a
+     merged brief of its own version stored drifted without `drift_placed`, a key N-1 does
+     not read and every merged build of N writes (the change that raises the version deletes
+     it and this rebuild); N-1 serves a brief of N's higher version as it is, answering its
+     verdict (where N-1 has one) by its own rules, and never rewrites a row of its own
+     version or higher, or one a newer build marked. So a bump that adds a cause N-1 does
+     not know ships N-1's reading of that cause first (rule 3), or N-1 can settle a brief N
+     leaves `unsettled`. A brief N-1's ingest writes while both serve is of N-1's version,
+     and N rebuilds it once. N rebuilds nothing, and marks nothing, while `code.impact` may
+     place no line of the files the brief lists, or of any file when it lists none or may
+     list only part (`placement_pending`: the recorded symbol stage stamp is not N's, as
+     while N-1 holds the ingest, or N re-extracts after a parser change and has not healed
+     those files), and a brief N builds then whose build names `placement_pending` is not
+     stored. On a rebuild, that replica then serves the old brief for five minutes without
+     building it; a later read once placement runs builds it. Which files N holds during its
+     re-extraction is rule 4's. A build that cannot store its brief writes the old one again
+     with `rebuilt_for` set to its version, with the replaced row's `version` column plus
+     one, so any build stored later replaces it, and neither build tries that row again
+     until a higher version serves, whatever made the build fail; a row whose marker could
+     not be written is built again by the next read. A rebuild's `version` is its host's
+     clock: on a host whose clock runs behind the stale row's writer by more than the time
+     since that write, the stored rebuild loses to the row, and reads build again until the
+     clock passes it. Both builds read the same rows, so a rollback leaves rebuilt briefs as
+     newer rows N-1 serves as they are ([PR
+     history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
      `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
      gate does not check this rule.
 
@@ -1914,6 +1926,75 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      check does not count the table. After a rollback the table stays, its rows dropped
      by TTL a week after they expire. No gate holds the rollout, and the mixed-version
      gate does not check this rule.
+
+112. **A redacted decision version's record** (`records_deleted` on `memory.redact`;
+     no migration): N's `memory.redact` of a historical version of a decision deletes
+     the typed records written with the redacted versions from `loom.memory_records`,
+     `loom.memory_record_versions`, `loom.memory_record_fields` and
+     `loom.memory_record_conflicts`. N-1 scrubs the version rows and their other
+     derived rows, leaves the record, and answers without `records_deleted`. So a
+     redaction an N-1 replica serves during the rollout, and every redaction made
+     before the upgrade, keeps its record until the redaction is made again on N: a
+     repeat of `memory.redact` on the same `(memory_id, version)` reaches the same
+     versions and deletes their records (`memory.history` lists the versions that
+     carry `redacted_at`). `loom reconcile` runs again the redactions recorded after
+     its restore point, through the same path, so each of those deletes its records
+     too; it does not run every recorded redaction again. N-1 needs nothing for a
+     record N deleted: its record reads no longer find it. After a rollback N-1
+     leaves the records of the redactions it serves.
+     `tests/unit/test_redact_decision_records.py` checks the purge and the replay
+     of a recorded redaction; the mixed-version gate does not check this rule.
+
+113. **The copies a turn names** (`document_ids` on `knowledge.source.worker.stored`):
+     the server is upgraded before the worker. N-1 ignores the field, names it in
+     `ignored_args` and answers a page of every copy of the source. A worker of N reads
+     such an answer by its content: at the first copy of a document it did not name it
+     pages every copy once and keeps the list for the rest of the turn, which is what a
+     worker of N-1 does every turn, so a turn routed to N-1 sends one `stored` call more
+     than it did and decides the same uploads and removals. A worker of N-1 sends no
+     `document_ids`, and N pages the source for it as N-1 does. Nothing is stored, so a
+     rollback of either leaves nothing behind. No gate holds the rollout, and the
+     mixed-version gate does not check this rule:
+     `source_worker/tests/test_sync_engine.py` runs the worker against a server that
+     ignores the field.
+
+114. **A date range and an every-tag switch on document reads** (`since` and `until` on
+     `knowledge.search` and `knowledge.list`, `tags_every` on `knowledge.search`; no
+     migration): N keeps the documents dated inside the range and, with the switch, the
+     chunks carrying every tag. N-1 does not know the fields: it answers as it does
+     without them and names each in `ignored_args`, so a page from an N-1 replica is
+     not filtered, and N-1 does not refuse `until` earlier than `since`. A client that
+     filters during a rollout reads `ignored_args` on each answer and sends the call
+     again, or filters the page itself by `source_modified_at`, until no answer names
+     the fields. N's terms read the `dated_at` columns of rule 106, which N's schema
+     holds before N serves. The change adds no column and no gate holds the rollout;
+     after a rollback N-1 ignores the fields again.
+     `tests/unit/test_knowledge_search_filters.py` and
+     `tests/unit/test_knowledge_list_filters.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+115. **A memory stored without its vector through N-1** (no migration): N's
+     `memory.copy_to`, `memory.cross_promote` and `namespace.restore` queue an
+     `embedding_dim = 0` stub in the same call. On N-1 these ops store the `loom.memory`
+     row at a fresh version and no embedding row, so the orphan scan of
+     `embedding_worker` is that row's only way to a vector. N's scan takes a head only
+     once it is older than
+     `orphan_vector_reconcile_grace_seconds` (600), since a younger one may be a write
+     between its memory insert and its embedding insert. So while the worker runs on N,
+     a row `memory.copy_to` or `memory.cross_promote` stored through an N-1 replica
+     cannot be searched until it is older than the grace, where N-1's worker embeds it
+     within a pass (5 to 30 seconds). A restored row keeps its snapshot's `created_at`,
+     so one created more than `embedding_worker_orphan_recent_seconds` (900) ago is
+     found only by the full scan (every
+     `embedding_worker_orphan_full_scan_seconds`, 1800) on either build; N's full scan
+     takes it once it is older than the grace. This ends when no N-1 replica serves.
+     While N-1 runs the worker (rule 6) it embeds a copied row within a pass and also
+     stubs a write in flight, which can
+     replace that write's vector and conflict mark. A copy rule's run is served by N
+     alone (rule 92) and queues its stub. No stored shape differs, so a rollback leaves
+     nothing behind. No gate holds the rollout, and the mixed-version gate does not
+     check this rule: `tests/integration/test_embedding_worker.py` checks that N's scan
+     embeds a head older than the grace and leaves a younger one alone.
 
 ## What checks them
 

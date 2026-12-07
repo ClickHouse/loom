@@ -134,6 +134,20 @@ async def _maintainer(org: str, namespace: str) -> bool:
     return await row_in_scope(org, namespace, Role.ADMIN)
 
 
+async def _administers(org: str, namespace: str) -> bool:
+    """Whether the caller administers the namespace now, for the queue, where the answer
+    decides whose reports are listed. A role that could not be verified fails the call:
+    read as admin it would list other people's reports, and read as less it would answer a
+    maintainer a short queue. `_maintainer` hides instead, for a read addressed by an id."""
+    from server.auth.authz import row_reach
+    from server.operations.base import Role
+
+    verdict = await row_reach(org, namespace, Role.ADMIN)
+    if verdict is None:
+        raise BackendUnavailableError("the caller's role could not be verified; retry")
+    return verdict
+
+
 class _Target(NamedTuple):
     """A target as the caller reads it: its version or revision and `content_sha256`, a
     memory target's row identity, and a document's copy (`document_copy`) and doc_id."""
@@ -478,6 +492,8 @@ async def handle_knowledge_reports_get(
         return KnowledgeReportsGetOutput(found=False)
     target = await _target_now(row, publish=True)
     readable = target is not None
+    # The memory row's identity as this read found it, never the stored one unread.
+    agent, user_id, session_id = (target.identity if target else None) or ("", "", "")
     changed = _changed(row, target)
     # A mirrored copy's access list can change with each revision: reading it now proves
     # access to the reported revision only while the copy still holds that revision.
@@ -508,15 +524,53 @@ async def handle_knowledge_reports_get(
         reason=row["reason"] if quotable else "",
         resolution_revision=row["resolution_revision"] if known else "",
         target_readable=readable,
+        filed_by_me=mine,
+        target_agent=agent,
+        target_user_id=user_id,
+        target_session_id=session_id,
     )
     return KnowledgeReportsGetOutput(found=True, report=detail)
+
+
+async def _listed_people(input: KnowledgeReportsListInput) -> tuple[str, str] | None:
+    """The (reporter, assignee) the queue filters on for this caller, None when no report
+    is theirs to list. A caller below admin lists only the reports they filed, so naming
+    another reporter answers nothing, as for a person who filed none. The person is
+    resolved only where the answer depends on it: a directory outage does not close the
+    queue to an admin who sent no person filter. With auth off the person is empty and
+    filters nothing."""
+    admin = await _administers(input.org, input.namespace)
+    reporter, assignee = input.reporter, input.assignee
+    if admin and not (input.assigned_to_me or input.filed_by_me):
+        return reporter, assignee
+    person = await _person(input.org)
+    if not admin:
+        # The store reads an empty reporter as no filter.
+        if not person:
+            raise AuthInsufficientError(
+                "the token names no person; only an admin lists every report"
+            )
+        if reporter and reporter != person:
+            return None
+        reporter = person
+    elif input.filed_by_me:
+        reporter = person
+    if input.assigned_to_me:
+        assignee = person
+    return reporter, assignee
 
 
 async def handle_knowledge_reports_list(
     input: KnowledgeReportsListInput,
 ) -> KnowledgeReportsListOutput:
-    """The namespace's queue, newest change first, without anyone's words. A row about a
-    document the caller may not know of carries no address."""
+    """The namespace's queue for an admin and the caller's own reports for anyone else,
+    newest change first, without anyone's words. A row about a document the caller may not
+    know of carries no address, also when the caller filed it. Every refusal is decided
+    before a report is read, so none says whether one exists."""
+    people = await _listed_people(input)
+    if people is None:
+        return KnowledgeReportsListOutput()
+    reporter, assignee = people
     copies: list[str] | None = None
     if input.target_key and input.target_kind != "memory":
         # The address's copies the caller may know of, applied before the limit: a report on
@@ -530,18 +584,22 @@ async def handle_knowledge_reports_list(
         kinds=list(input.kinds),
         target_kind=input.target_kind,
         target_key=input.target_key,
-        assignee=input.assignee,
-        reporter=input.reporter,
-        limit=input.limit,
+        assignee=assignee,
+        reporter=reporter,
+        limit=input.limit + 1,
         copies=copies,
     )
+    # One row more than the page says whether more match. It leaves before the copies are
+    # checked, so it keeps no proof with the response.
+    truncated = len(rows) > input.limit
+    rows = rows[: input.limit]
     # Checked again for the page's own copies, with proofs: a copy the page leaves out never
     # holds the response, and a filtered page drops a copy the caller stopped knowing.
     known = await _known_documents(input.org, input.namespace, rows)
     if copies is not None:
         rows = [r for r in rows if _addressed(r, known)]
     return KnowledgeReportsListOutput(
-        reports=[_summary(r, known=_addressed(r, known)) for r in rows]
+        reports=[_summary(r, known=_addressed(r, known)) for r in rows], truncated=truncated
     )
 
 

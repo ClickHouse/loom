@@ -5890,6 +5890,8 @@ type KnowledgeListInput struct {
 	Namespaces        *[]string          `json:"namespaces,omitempty"`
 	Tags              *[]string          `json:"tags,omitempty"`
 	TagsEvery         *bool              `json:"tags_every,omitempty"`
+	Since             Optional[string]   `json:"since,omitempty"`
+	Until             Optional[string]   `json:"until,omitempty"`
 	URIPrefix         *[]string          `json:"uri_prefix,omitempty"`
 	IncludeSuperseded *bool              `json:"include_superseded,omitempty"`
 	Limit             *int64             `json:"limit,omitempty"`
@@ -5905,6 +5907,23 @@ type KnowledgeListOutput struct {
 	Degraded    *[]string            `json:"degraded,omitempty"`
 	Rows        []KnowledgeListEntry `json:"rows"`
 	NextCursor  Optional[string]     `json:"next_cursor,omitempty"`
+}
+
+// KnowledgeLiveHit is a model used by Loom operations.
+type KnowledgeLiveHit struct {
+	ID       string        `json:"id"`
+	Title    string        `json:"title"`
+	URL      string        `json:"url"`
+	Provider string        `json:"provider"`
+	Content  *string       `json:"content,omitempty"`
+	Source   LiveSourceRef `json:"source"`
+}
+
+// KnowledgeLiveResults is a model used by Loom operations.
+type KnowledgeLiveResults struct {
+	Results *[]KnowledgeLiveHit  `json:"results,omitempty"`
+	Sources *[]LiveSourceOutcome `json:"sources,omitempty"`
+	Reason  *string              `json:"reason,omitempty"`
 }
 
 // KnowledgeMoveInput is the request to knowledge.move.
@@ -6062,6 +6081,10 @@ type KnowledgeReportDetail struct {
 	Reason              *string   `json:"reason,omitempty"`
 	ResolutionRevision  *string   `json:"resolution_revision,omitempty"`
 	TargetReadable      *bool     `json:"target_readable,omitempty"`
+	FiledByMe           *bool     `json:"filed_by_me,omitempty"`
+	TargetAgent         *string   `json:"target_agent,omitempty"`
+	TargetUserID        *string   `json:"target_user_id,omitempty"`
+	TargetSessionID     *string   `json:"target_session_id,omitempty"`
 }
 
 // KnowledgeReportsEvidenceInput is the request to knowledge.reports.evidence.
@@ -6102,15 +6125,17 @@ type KnowledgeReportsGetOutput struct {
 
 // KnowledgeReportsListInput is the request to knowledge.reports.list.
 type KnowledgeReportsListInput struct {
-	Org        string    `json:"org"`
-	Namespace  string    `json:"namespace"`
-	States     *[]string `json:"states,omitempty"`
-	Kinds      *[]string `json:"kinds,omitempty"`
-	TargetKind *string   `json:"target_kind,omitempty"`
-	TargetKey  *string   `json:"target_key,omitempty"`
-	Assignee   *string   `json:"assignee,omitempty"`
-	Reporter   *string   `json:"reporter,omitempty"`
-	Limit      *int64    `json:"limit,omitempty"`
+	Org          string    `json:"org"`
+	Namespace    string    `json:"namespace"`
+	States       *[]string `json:"states,omitempty"`
+	Kinds        *[]string `json:"kinds,omitempty"`
+	TargetKind   *string   `json:"target_kind,omitempty"`
+	TargetKey    *string   `json:"target_key,omitempty"`
+	Assignee     *string   `json:"assignee,omitempty"`
+	Reporter     *string   `json:"reporter,omitempty"`
+	AssignedToMe *bool     `json:"assigned_to_me,omitempty"`
+	FiledByMe    *bool     `json:"filed_by_me,omitempty"`
+	Limit        *int64    `json:"limit,omitempty"`
 }
 
 // KnowledgeReportsListOutput is the response from knowledge.reports.list.
@@ -6120,6 +6145,7 @@ type KnowledgeReportsListOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Reports     *[]KnowledgeReport `json:"reports,omitempty"`
+	Truncated   *bool              `json:"truncated,omitempty"`
 }
 
 // KnowledgeReportsSubmitInput is the request to knowledge.reports.submit.
@@ -6200,37 +6226,42 @@ type KnowledgeRestoreOutput struct {
 
 // KnowledgeSearchInput is the request to knowledge.search.
 type KnowledgeSearchInput struct {
-	Org              string          `json:"org"`
-	Namespace        string          `json:"namespace"`
-	Query            string          `json:"query"`
-	Tags             *[]string       `json:"tags,omitempty"`
-	SinceSeconds     Optional[int64] `json:"since_seconds,omitempty"`
-	TopK             *int64          `json:"top_k,omitempty"`
-	NamespaceScope   *string         `json:"namespace_scope,omitempty"`
-	Namespaces       *[]string       `json:"namespaces,omitempty"`
-	SearchMode       *string         `json:"search_mode,omitempty"`
-	LexicalWeight    *float64        `json:"lexical_weight,omitempty"`
-	NarrowSpans      *bool           `json:"narrow_spans,omitempty"`
-	CollapseSections *bool           `json:"collapse_sections,omitempty"`
-	URIPrefix        *[]string       `json:"uri_prefix,omitempty"`
-	SessionIds       *[]string       `json:"session_ids,omitempty"`
-	SourceClasses    *[]string       `json:"source_classes,omitempty"`
-	Formats          *[]string       `json:"formats,omitempty"`
-	BlockTypes       *[]string       `json:"block_types,omitempty"`
-	Rerank           *string         `json:"rerank,omitempty"`
+	Org              string           `json:"org"`
+	Namespace        string           `json:"namespace"`
+	Query            string           `json:"query"`
+	Tags             *[]string        `json:"tags,omitempty"`
+	TagsEvery        *bool            `json:"tags_every,omitempty"`
+	SinceSeconds     Optional[int64]  `json:"since_seconds,omitempty"`
+	Since            Optional[string] `json:"since,omitempty"`
+	Until            Optional[string] `json:"until,omitempty"`
+	TopK             *int64           `json:"top_k,omitempty"`
+	NamespaceScope   *string          `json:"namespace_scope,omitempty"`
+	Namespaces       *[]string        `json:"namespaces,omitempty"`
+	SearchMode       *string          `json:"search_mode,omitempty"`
+	LexicalWeight    *float64         `json:"lexical_weight,omitempty"`
+	NarrowSpans      *bool            `json:"narrow_spans,omitempty"`
+	CollapseSections *bool            `json:"collapse_sections,omitempty"`
+	URIPrefix        *[]string        `json:"uri_prefix,omitempty"`
+	SessionIds       *[]string        `json:"session_ids,omitempty"`
+	SourceClasses    *[]string        `json:"source_classes,omitempty"`
+	Formats          *[]string        `json:"formats,omitempty"`
+	BlockTypes       *[]string        `json:"block_types,omitempty"`
+	Rerank           *string          `json:"rerank,omitempty"`
+	LiveSources      *[]LiveSourceRef `json:"live_sources,omitempty"`
 }
 
 // KnowledgeSearchOutput is the response from knowledge.search.
 type KnowledgeSearchOutput struct {
-	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored          *bool              `json:"mirrored,omitempty"`
-	Degraded          *[]string          `json:"degraded,omitempty"`
-	Results           []SearchHit        `json:"results"`
-	RerankedBy        *string            `json:"reranked_by,omitempty"`
-	EmbeddingModel    string             `json:"embedding_model"`
-	NamespacesSkipped *[]string          `json:"namespaces_skipped,omitempty"`
-	StaleDropped      *int64             `json:"stale_dropped,omitempty"`
+	IgnoredArgs       *[]string                      `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string             `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                          `json:"mirrored,omitempty"`
+	Degraded          *[]string                      `json:"degraded,omitempty"`
+	Results           []SearchHit                    `json:"results"`
+	RerankedBy        *string                        `json:"reranked_by,omitempty"`
+	EmbeddingModel    string                         `json:"embedding_model"`
+	NamespacesSkipped *[]string                      `json:"namespaces_skipped,omitempty"`
+	StaleDropped      *int64                         `json:"stale_dropped,omitempty"`
+	Live              Optional[KnowledgeLiveResults] `json:"live,omitempty"`
 }
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
@@ -6798,12 +6829,13 @@ type KnowledgeSourceWorkerRegisterOutput = WorkerRegisterOutput
 
 // KnowledgeSourceWorkerStoredInput is the request to knowledge.source.worker.stored.
 type KnowledgeSourceWorkerStoredInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Name      string  `json:"name"`
-	Claim     string  `json:"claim"`
-	After     *string `json:"after,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
+	Org         string    `json:"org"`
+	Namespace   string    `json:"namespace"`
+	Name        string    `json:"name"`
+	Claim       string    `json:"claim"`
+	After       *string   `json:"after,omitempty"`
+	Limit       *int64    `json:"limit,omitempty"`
+	DocumentIds *[]string `json:"document_ids,omitempty"`
 }
 
 // KnowledgeSourceWorkerStoredItem is a model used by Loom operations.
@@ -7234,6 +7266,21 @@ type LiveSearchHit struct {
 type LiveSearchResults struct {
 	Live    *bool            `json:"live,omitempty"`
 	Results *[]LiveSearchHit `json:"results,omitempty"`
+}
+
+// LiveSourceOutcome is a model used by Loom operations.
+type LiveSourceOutcome struct {
+	Namespace string  `json:"namespace"`
+	Name      string  `json:"name"`
+	Status    string  `json:"status"`
+	Hits      *int64  `json:"hits,omitempty"`
+	Reason    *string `json:"reason,omitempty"`
+}
+
+// LiveSourceRef is a model used by Loom operations.
+type LiveSourceRef struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
 }
 
 // LostName is a model used by Loom operations.
@@ -9320,6 +9367,7 @@ type MemoryRedactOutput struct {
 	RedactedAt           Optional[string]   `json:"redacted_at,omitempty"`
 	CacheRowsDeleted     *int64             `json:"cache_rows_deleted,omitempty"`
 	PrecedentRowsDeleted *int64             `json:"precedent_rows_deleted,omitempty"`
+	RecordsDeleted       *int64             `json:"records_deleted,omitempty"`
 }
 
 // MemoryReindexInput is the request to memory.reindex.
@@ -10158,6 +10206,7 @@ type MemoryUpdateByIDInput struct {
 	IfMatchSHA256 *string            `json:"if_match_sha256,omitempty"`
 	CharLimit     Optional[int64]    `json:"char_limit,omitempty"`
 	Revive        *bool              `json:"revive,omitempty"`
+	Entities      Optional[[]string] `json:"entities,omitempty"`
 	Relations     *[][3]string       `json:"relations,omitempty"`
 }
 
@@ -10202,6 +10251,7 @@ type MemoryUpdateInput struct {
 	IfMatchSHA256 *string            `json:"if_match_sha256,omitempty"`
 	CharLimit     Optional[int64]    `json:"char_limit,omitempty"`
 	Revive        *bool              `json:"revive,omitempty"`
+	Entities      Optional[[]string] `json:"entities,omitempty"`
 	Relations     *[][3]string       `json:"relations,omitempty"`
 }
 

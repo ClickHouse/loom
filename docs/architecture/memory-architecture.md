@@ -188,9 +188,23 @@ substitute a query vector when a document batch is malformed or unavailable.
 the call and writes nothing. Writers that store a memory without its vector
 (`memory.promote` on an embed failure, `namespace.rollback`, `memory.copy_to`,
 `memory.cross_promote`, a copy rule's run, `namespace.restore`) write a stub in the same
-call: `embedding_dim = 0` and a zero vector. The orphan scan of `embedding_worker`
+call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore
+batch its request did not publish is queued by the delivery worker when it publishes the
+batch. The orphan scan of `embedding_worker`
 queues a memory whose key holds no live embedding row, such as a write that stopped
-before its stub.
+before its stub, once the memory is older than `orphan_vector_reconcile_grace_seconds`:
+a younger one may be a write between its memory insert and its embedding insert, and a
+stub over that writer's vector would be filled without the write's conflict mark.
+Among the memories created in the last `embedding_worker_orphan_recent_seconds` the scan
+also queues one whose key holds live embedding rows, none of them the memory's text
+under the served model (a copy over a key that held a vector, whose stub write failed):
+the statement compares the head's content hash with the hash on the served row. The scan
+queues a stub and retires nothing, and a `high` row, a type that is never embedded and
+an empty value get none. Its slower pass over every memory joins on the key alone, so a
+vector of other text under a memory created before that window stays until the key is
+written again or `memory.reindex` runs with `force`. So does every such vector when no
+pass reads the window (`embedding_worker_orphan_full_scan_seconds` or
+`embedding_worker_orphan_recent_seconds` at 0) or the window is at or below the grace.
 Observation rows are `episodic` and
 are never embedded. `embedding_worker` fills a stub at the stub's version plus one, so a
 later real write still wins. A row that keeps failing accrues `embed_attempts` and is
@@ -504,18 +518,18 @@ the later of two statements of one attribute in a batch retires the earlier.
 `memory.set_from_messages` runs a step pipeline over a `WorkflowState`
 (`memory/app/pipeline.py`, `DEFAULT_PIPELINE`) and writes through the bulk path:
 
-| Step                              | What it does                                                                            |
-| --------------------------------- | --------------------------------------------------------------------------------------- |
-| `loom.fetch_namespace_categories` | Loads the namespace's tag taxonomy.                                                     |
-| `loom.fetch_existing_memories`    | Shows the extractor the nearest stored memories so it does not repeat them.             |
-| `loom.llm_extract`                | The extraction call; long transcripts are split and merged.                             |
-| `loom.drop_recall_echoes`         | Drops facts that restate memories the session was served (`recalled_keys`).             |
-| `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote or read.               |
-| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                               |
-| `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping and plans.                        |
-| `loom.verify_durable`             | Coding sessions: a model pass drops non-durable and already stored facts. Fails open.   |
-| `loom.hash_dedup`                 | Drops facts whose canonical hash is already stored.                                     |
-| `loom.bulk_write`                 | Files bot rules to the learnings queue, then writes the rest through `memory.bulk_set`. |
+| Step                              | What it does                                                                                                                                                               |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.fetch_namespace_categories` | Loads the namespace's tag taxonomy.                                                                                                                                        |
+| `loom.fetch_existing_memories`    | Shows the extractor the nearest stored memories so it does not repeat them.                                                                                                |
+| `loom.llm_extract`                | The extraction call; long transcripts are split and merged.                                                                                                                |
+| `loom.drop_recall_echoes`         | Drops facts that restate memories the session was served (`recalled_keys`).                                                                                                |
+| `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote or read.                                                                                                  |
+| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                                                                                                                  |
+| `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping and plans.                                                                                                           |
+| `loom.verify_durable`             | Coding sessions: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open. |
+| `loom.hash_dedup`                 | Drops facts whose canonical hash is already stored.                                                                                                                        |
+| `loom.bulk_write`                 | Files bot rules to the learnings queue, then writes the rest through `memory.bulk_set`.                                                                                    |
 
 A request may reorder or skip steps, or name steps an operator registered
 (`register_step`); see the [extraction pipeline guide](../guides/extraction-pipeline.md).
@@ -1527,6 +1541,70 @@ Naive datetimes are UTC; equivalent timezone representations have the same cutof
 Triples, records, summaries and aggregates
 are rebuilt by their workers (`memory/domain/rollback.py` plans the rollback,
 `memory/app/namespace_rollback.py` applies it, `identity/app/namespace_rollback.py` is the handler).
+
+### A decision's record in a redaction
+
+`decision.record` writes a version's memory row and a typed record of the same fields,
+under one key and writer. The record is the version's derived copy, as its embedding and
+chunk rows are, so `memory.redact` of a historical decision version deletes it: one
+lightweight `DELETE` on each of `loom.memory_records`, `loom.memory_record_versions`,
+`loom.memory_record_fields` and `loom.memory_record_conflicts`, bounded by org, namespace,
+the `decision` schema and, where the sort key has it, the key. A conflict row goes when it
+names a deleted record as its prior or incoming one, since it holds that record's value of
+the field. The purge runs after the version rows are scrubbed and before the key's
+embedding and chunk purges; a failed read or purge fails the redaction, and
+`records_deleted` counts the records. The mirror `loom.memory_record_versions` is purged
+last, because the purge finds a record by its version rows: a repeat reaches what a failed
+run left.
+
+A record carries no memory version. `redaction_lineage.records_of_versions` names the
+records of the redacted versions (the named one and its later copies) among the decision
+records the key's writer wrote under the key, by either rule:
+
+- **written with it**: the record's first version stamp is at or after the version's and
+  before the key's next version. One call stamps the row and then the record on the same
+  wall clock, so a record sits between its row and the key's next write. A record that
+  states the text of a version that is not redacted, and of no redacted one, is that
+  version's whatever its stamp: the other call's record of two overlapping writes, or
+  the head's when its row was stamped above a head from a faster clock.
+- **states it**: the record's statement, built as `decision.record` builds the row's text
+  from the same fields, has the version's `content_sha256`. Two overlapping writes of one
+  key can land a record after the other call's row; its text still names its version.
+  A record that states the redacted text is deleted whichever version of the key it
+  was written with, the live head's aside.
+
+The live head is not redacted, and its record stays. A pin, a touch or an entity pass
+copies the head without a new record, so the head's record is one first written at or
+after the first version of the head's unbroken run of copies. It is kept unless it states
+a redacted version's text and not the head's, which makes it an overlapping write's late
+record or a copy a racing write left. The version stamps come from `loom.memory_versions`
+by the key; under the Postgres authority the journal's versions of the redacted and the
+live memory ids are added, so a version not yet delivered to ClickHouse still bounds a
+record. A version of a memory that is neither typed nor tagged as a decision reads no
+record table.
+
+The record is deleted, not blanked, because it is a derived copy and the redacted version
+row already is the marker of who redacted what, when and why. The alternatives cost more
+for the same result:
+
+- blanking the record's fields behind a marker column needs a migration on the record
+  tables, a change to the mirror view and a filter on every record read, for a marker the
+  version row already carries;
+- a memory version column on the record tables needs the same migration and view change
+  and names no version for the records already stored, which would still be matched by
+  stamp and text;
+- deleting every record of the key that is not active removes the records of versions
+  nobody asked to redact;
+- a filter at read time joins every record read to the version history and leaves the
+  fields stored.
+
+Only the `decision` schema's records of the key's writer that carry no `memory_id` are
+read: `decision.record` sets none. A record a caller wrote with `memory.record.write`
+under its own schema, or under the `decision` schema with a `memory_id`, is the caller's
+content, and a record `memory.set_from_messages` projected from a transcript is erased
+with its source transcript: a redaction reaches neither. A record written under the
+`decision` schema with the decision's key and writer and no `memory_id` is read as the
+version's.
 
 ## Erasure saga
 

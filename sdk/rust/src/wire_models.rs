@@ -3226,6 +3226,104 @@ pub struct KnowledgeSearchHit {
     pub synced_from: Option<SyncedFrom>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeLiveHitProvider {
+    #[serde(rename = "gdrive")]
+    Gdrive,
+    #[serde(rename = "notion")]
+    Notion,
+    #[serde(rename = "linear")]
+    Linear,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceRef {
+    pub namespace: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeLiveHit {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub provider: KnowledgeLiveHitProvider,
+    #[serde(default = "default_knowledge_live_hit_content")]
+    pub content: String,
+    pub source: LiveSourceRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceOutcomeStatus {
+    #[serde(rename = "searched")]
+    Searched,
+    #[serde(rename = "skipped")]
+    Skipped,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "cut_off")]
+    CutOff,
+    #[serde(rename = "not_found")]
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceOutcomeReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "kind")]
+    Kind,
+    #[serde(rename = "owner")]
+    Owner,
+    #[serde(rename = "inactive")]
+    Inactive,
+    #[serde(rename = "limit")]
+    Limit,
+    #[serde(rename = "hits")]
+    Hits,
+    #[serde(rename = "time")]
+    Time,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceOutcome {
+    pub namespace: String,
+    pub name: String,
+    pub status: LiveSourceOutcomeStatus,
+    #[serde(default = "default_live_source_outcome_hits")]
+    pub hits: Integer,
+    #[serde(default = "default_live_source_outcome_reason")]
+    pub reason: LiveSourceOutcomeReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeLiveResultsReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "not_declared")]
+    NotDeclared,
+    #[serde(rename = "not_served")]
+    NotServed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeLiveResults {
+    #[serde(default = "default_knowledge_live_results_results")]
+    pub results: Vec<KnowledgeLiveHit>,
+    #[serde(default = "default_knowledge_live_results_sources")]
+    pub sources: Vec<LiveSourceOutcome>,
+    #[serde(default = "default_knowledge_live_results_reason")]
+    pub reason: KnowledgeLiveResultsReason,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchOutput {
@@ -3237,6 +3335,8 @@ pub struct KnowledgeSearchOutput {
     pub namespaces_skipped: Vec<String>,
     #[serde(default = "default_knowledge_search_output_stale_dropped")]
     pub stale_dropped: Integer,
+    #[serde(default = "default_knowledge_search_output_live")]
+    pub live: Option<KnowledgeLiveResults>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3257,6 +3357,21 @@ pub enum KnowledgeSearchInputSearchMode {
     Semantic,
     #[serde(rename = "lexical")]
     Lexical,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSearchInputLiveSourceRef {
+    pub namespace: String,
+    pub name: String,
+}
+impl KnowledgeSearchInputLiveSourceRef {
+    pub fn new(namespace: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            namespace: namespace.into(),
+            name: name.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3284,9 +3399,27 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tags_every: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub since_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -3365,6 +3498,12 @@ pub struct KnowledgeSearchInput {
         deserialize_with = "present_value"
     )]
     pub rerank: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub live_sources: Option<Vec<KnowledgeSearchInputLiveSourceRef>>,
 }
 impl KnowledgeSearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -3373,7 +3512,10 @@ impl KnowledgeSearchInput {
             namespace: None,
             query: query.into(),
             tags: None,
+            tags_every: None,
             since_seconds: None,
+            since: None,
+            until: None,
             top_k: None,
             namespace_scope: None,
             namespaces: None,
@@ -3387,6 +3529,7 @@ impl KnowledgeSearchInput {
             formats: None,
             block_types: None,
             rerank: None,
+            live_sources: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -3401,12 +3544,32 @@ impl KnowledgeSearchInput {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
         self
     }
+    pub fn tags_every(mut self, tags_every: bool) -> Self {
+        self.tags_every = Some(tags_every);
+        self
+    }
     pub fn since_seconds(mut self, since_seconds: impl Into<Integer>) -> Self {
         self.since_seconds = Some(Some(since_seconds.into()));
         self
     }
     pub fn since_seconds_null(mut self) -> Self {
         self.since_seconds = Some(None);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
@@ -3462,6 +3625,10 @@ impl KnowledgeSearchInput {
     }
     pub fn rerank(mut self, rerank: impl Into<String>) -> Self {
         self.rerank = Some(rerank.into());
+        self
+    }
+    pub fn live_sources(mut self, live_sources: Vec<KnowledgeSearchInputLiveSourceRef>) -> Self {
+        self.live_sources = Some(live_sources);
         self
     }
     pub async fn send(
@@ -27251,6 +27418,18 @@ pub struct KnowledgeListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub uri_prefix: Option<Vec<String>>,
@@ -27292,6 +27471,8 @@ impl KnowledgeListInput {
             namespaces: None,
             tags: None,
             tags_every: None,
+            since: None,
+            until: None,
             uri_prefix: None,
             include_superseded: None,
             limit: None,
@@ -27317,6 +27498,22 @@ impl KnowledgeListInput {
     }
     pub fn tags_every(mut self, tags_every: bool) -> Self {
         self.tags_every = Some(tags_every);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub fn uri_prefix(mut self, uri_prefix: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -28600,6 +28797,14 @@ pub struct KnowledgeReportDetail {
     pub resolution_revision: String,
     #[serde(default = "default_knowledge_report_detail_target_readable")]
     pub target_readable: bool,
+    #[serde(default = "default_knowledge_report_detail_filed_by_me")]
+    pub filed_by_me: bool,
+    #[serde(default = "default_knowledge_report_detail_target_agent")]
+    pub target_agent: String,
+    #[serde(default = "default_knowledge_report_detail_target_user_id")]
+    pub target_user_id: String,
+    #[serde(default = "default_knowledge_report_detail_target_session_id")]
+    pub target_session_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28716,6 +28921,8 @@ pub struct KnowledgeReport {
 pub struct KnowledgeReportsListOutput {
     #[serde(default = "default_knowledge_reports_list_output_reports")]
     pub reports: Vec<KnowledgeReport>,
+    #[serde(default = "default_knowledge_reports_list_output_truncated")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28811,6 +29018,18 @@ pub struct KnowledgeReportsListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub assigned_to_me: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub filed_by_me: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub limit: Option<Integer>,
 }
 impl Default for KnowledgeReportsListInput {
@@ -28829,6 +29048,8 @@ impl KnowledgeReportsListInput {
             target_key: None,
             assignee: None,
             reporter: None,
+            assigned_to_me: None,
+            filed_by_me: None,
             limit: None,
         }
     }
@@ -28862,6 +29083,14 @@ impl KnowledgeReportsListInput {
     }
     pub fn reporter(mut self, reporter: impl Into<String>) -> Self {
         self.reporter = Some(reporter.into());
+        self
+    }
+    pub fn assigned_to_me(mut self, assigned_to_me: bool) -> Self {
+        self.assigned_to_me = Some(assigned_to_me);
+        self
+    }
+    pub fn filed_by_me(mut self, filed_by_me: bool) -> Self {
+        self.filed_by_me = Some(filed_by_me);
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
@@ -31305,6 +31534,12 @@ pub struct KnowledgeSourceWorkerStoredInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub document_ids: Option<Vec<String>>,
 }
 impl KnowledgeSourceWorkerStoredInput {
     pub fn new(name: impl Into<String>, claim: impl Into<String>) -> Self {
@@ -31315,6 +31550,7 @@ impl KnowledgeSourceWorkerStoredInput {
             claim: claim.into(),
             after: None,
             limit: None,
+            document_ids: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -31331,6 +31567,13 @@ impl KnowledgeSourceWorkerStoredInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn document_ids(
+        mut self,
+        document_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.document_ids = Some(document_ids.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -45878,6 +46121,8 @@ pub struct MemoryRedactOutput {
     pub cache_rows_deleted: Integer,
     #[serde(default = "default_memory_redact_output_precedent_rows_deleted")]
     pub precedent_rows_deleted: Integer,
+    #[serde(default = "default_memory_redact_output_records_deleted")]
+    pub records_deleted: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -49419,6 +49664,12 @@ pub struct MemoryUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entities: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub relations: Option<Vec<(String, String, String)>>,
@@ -49441,6 +49692,7 @@ impl MemoryUpdateInput {
             if_match_sha256: None,
             char_limit: None,
             revive: None,
+            entities: None,
             relations: None,
         }
     }
@@ -49514,6 +49766,14 @@ impl MemoryUpdateInput {
     }
     pub fn revive(mut self, revive: bool) -> Self {
         self.revive = Some(revive);
+        self
+    }
+    pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.entities = Some(Some(entities.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn entities_null(mut self) -> Self {
+        self.entities = Some(None);
         self
     }
     pub fn relations(mut self, relations: Vec<(String, String, String)>) -> Self {
@@ -49594,6 +49854,12 @@ pub struct MemoryUpdateByIdInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entities: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub relations: Option<Vec<(String, String, String)>>,
@@ -49609,6 +49875,7 @@ impl MemoryUpdateByIdInput {
             if_match_sha256: None,
             char_limit: None,
             revive: None,
+            entities: None,
             relations: None,
         }
     }
@@ -49650,6 +49917,14 @@ impl MemoryUpdateByIdInput {
     }
     pub fn revive(mut self, revive: bool) -> Self {
         self.revive = Some(revive);
+        self
+    }
+    pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.entities = Some(Some(entities.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn entities_null(mut self) -> Self {
+        self.entities = Some(None);
         self
     }
     pub fn relations(mut self, relations: Vec<(String, String, String)>) -> Self {
@@ -69061,6 +69336,27 @@ fn default_knowledge_search_output_namespaces_skipped() -> Vec<String> {
 fn default_knowledge_search_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_live_hit_content() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_live_results_results() -> Vec<KnowledgeLiveHit> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_source_outcome_hits() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_live_source_outcome_reason() -> LiveSourceOutcomeReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_live_results_sources() -> Vec<LiveSourceOutcome> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_live_results_reason() -> KnowledgeLiveResultsReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_search_output_live() -> Option<KnowledgeLiveResults> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_delete_output_found() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -72782,6 +73078,18 @@ fn default_knowledge_report_detail_resolution_revision() -> String {
 fn default_knowledge_report_detail_target_readable() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
+fn default_knowledge_report_detail_filed_by_me() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_report_detail_target_agent() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_target_user_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_target_session_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_reports_get_output_report() -> Option<KnowledgeReportDetail> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -72802,6 +73110,9 @@ fn default_knowledge_report_assignee() -> String {
 }
 fn default_knowledge_reports_list_output_reports() -> Vec<KnowledgeReport> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_reports_list_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_restore_output_reason() -> KnowledgeRestoreOutputReason {
     serde_json::from_str("\"\"").expect("schema default")
@@ -75158,6 +75469,9 @@ fn default_memory_redact_output_cache_rows_deleted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_redact_output_precedent_rows_deleted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_redact_output_records_deleted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_reject_output_rejected_at() -> Option<String> {

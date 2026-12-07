@@ -10,9 +10,19 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
     KnowledgeQueryOutput,
@@ -226,9 +236,22 @@ class KnowledgeSearchInput(BaseModel):
     namespace: str
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
     query: str
-    # Keep only chunks carrying at least one of these tags; empty = no tag filter.
+    # Keep only chunks carrying at least one of these tags, exact case; empty = no tag
+    # filter.
     tags: list[str] = Field(default_factory=list)
-    since_seconds: int | None = None  # optional recency filter
+    # Require every one of `tags` on the chunk's document instead of any one; default off.
+    tags_every: bool = False
+    # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
+    # the source's date. Unset = any age.
+    since_seconds: int | None = None
+    # Keep only chunks of documents dated at or after this time, ISO 8601 with an
+    # offset: a document's date is its `source_modified_at`, or its write time when it
+    # has none. Unset = no lower bound.
+    since: AwareDatetime | None = None
+    # Keep only chunks of documents dated at or before this time, by the date `since`
+    # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper
+    # bound.
+    until: AwareDatetime | None = None
     # At most this many hits are returned (1-100).
     top_k: int = Field(default=5, ge=1, le=MAX_SEARCH_TOP_K)
     # "this" → input.namespace only; "all_mine" → also the caller's own
@@ -288,6 +311,23 @@ class KnowledgeSearchInput(BaseModel):
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
     # "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
+    live_sources: list[LiveSourceRef] = Field(
+        default_factory=list,
+        max_length=3,
+        description=(
+            "Live connected sources to search now, in this order (at most 3, each "
+            "`{namespace, name}`); the answer's `live` section reports one outcome for "
+            "each. Empty runs no live search."
+        ),
+    )
+
+    @field_validator("live_sources")
+    @classmethod
+    def _named_once(cls, v: list[LiveSourceRef]) -> list[LiveSourceRef]:
+        named = [(ref.namespace, ref.name) for ref in v]
+        if len(set(named)) != len(named):
+            raise ValueError("live_sources names a source more than once")
+        return v
 
     @field_validator("source_classes")
     @classmethod
@@ -332,6 +372,16 @@ class KnowledgeSearchOutput(BaseModel):
     # current version does not serve them (an older version still being retired, a
     # deleted document, a write not committed); 0 otherwise.
     stale_dropped: int = 0
+    # What the request's `live_sources` returned and one outcome per source; absent
+    # when the request named none.
+    live: KnowledgeLiveResults | None = None
+
+    @model_serializer(mode="wrap")
+    def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("live") is None:
+            data.pop("live", None)
+        return data
 
 
 class _KnowledgeBulkEntry(BaseModel):
@@ -615,6 +665,13 @@ class KnowledgeListInput(BaseModel):
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Documents dated at or after this time, ISO 8601 with an offset: a document's date
+    # is its `source_modified_at`, or its write time when it has none. Unset = no lower
+    # bound.
+    since: AwareDatetime | None = None
+    # Documents dated at or before this time, by the date `since` compares; one earlier
+    # than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
+    until: AwareDatetime | None = None
     # Directory scope: documents whose source_uri starts
     # with one of these prefixes; empty = no prefix filter.
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
@@ -688,9 +745,10 @@ class KnowledgeDeleteOutput(BaseModel):
     deleted: bool
     # The chunks the delete retired; 0 when it had none, or when a deleted source was
     # restored or written again before the delete took its claim. For a live document,
-    # those it held when the delete read it; with no document row, those older than the
-    # orphan age; already deleted, those up to its tombstone. A write committing beside
-    # the delete keeps its own chunks.
+    # those it held when the delete read it and, under the ClickHouse authority, those a
+    # write that stamped an older version stored while the delete ran; with no document
+    # row, those older than the orphan age; already deleted, those up to its tombstone.
+    # A write that stamped a later version keeps its own chunks.
     chunks_tombstoned: int
 
 
@@ -810,9 +868,11 @@ class KnowledgeBulkDeleteInput(BaseModel):
 
     One tombstone per live document, each retiring its source's older chunk versions.
     Symmetric with knowledge.bulk_add. The per-doc result counts the live chunks each
-    uri held when the delete read it (for one with no document row, only those older than
-    the orphan age; for one already deleted, only those up to its tombstone), 0 for one
-    restored or written again before the delete took its claim.
+    uri held when the delete read it and, under the ClickHouse authority, those a write
+    that stamped an older version stored while the delete ran (for one with no document
+    row, only those older than the orphan age; for one already deleted, only those up
+    to its tombstone), 0 for one restored or written again before the delete took its
+    claim. A write that stamped a later version keeps its own chunks.
     """
 
     org: str

@@ -24,9 +24,17 @@ class KeeperWorld:
         self.detached_stores = set()
 
     @asynccontextmanager
-    async def coordination_session(self):
+    async def coordination_session(self, *, stage=None):
         self.sessions += 1
+        # The real client names each part of the entry as it begins.
+        for name in ("gate", "channel", "ready"):
+            if stage is not None:
+                stage(name)
+            self.entering(name)
         yield
+
+    def entering(self, name):
+        """A test's seam: the time a part of the entry takes, or its failure."""
 
     def route(self, stage):
         self.calls.append(stage)

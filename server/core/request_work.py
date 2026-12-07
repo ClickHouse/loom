@@ -157,6 +157,11 @@ def admitted_scope() -> tuple[str, str] | None:
     return bag.admitted if bag is not None else None
 
 
+def bound() -> bool:
+    """Whether a request bag is bound, so that `mark_mirrored` would mark it."""
+    return _current.get() is not None
+
+
 def mark_mirrored() -> bool:
     """Mark a leg; False means no outer request bag exists and it must serve no mirror."""
     bag = _current.get()

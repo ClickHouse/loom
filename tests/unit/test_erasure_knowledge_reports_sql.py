@@ -155,3 +155,33 @@ async def test_a_targetless_resolution_goes_with_its_author(tmp_path: Path) -> N
         ("r4", 2, "7", "", ""),
     ]
     assert rows[2]["related"] == ["r4"]
+
+
+class _Counted:
+    """Every count finds one row, so each step submits its mutation."""
+
+    async def query_one(self, sql: str, **_: Any) -> dict[str, int]:
+        return {"n": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("unfenced")
+async def test_no_report_erasure_is_keyed_by_a_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deleting a memory, a document or a source deletes no report: a report leaves with
+    its reporter's erasure or its namespace's, so no step selects rows by what they are
+    about. What the scrub assigns is not a selection."""
+    from server.erasure.store import mutations
+
+    wheres: list[str] = []
+
+    async def record(table: str, *, mutation: str = "", where: str, **kw: Any) -> None:
+        wheres.append(where)
+
+    monkeypatch.setattr(mutations, "run_mutation", record)
+    monkeypatch.setattr(mutations, "run_lightweight_delete", record)
+    ch: Any = _Counted()
+    await ledger_steps.delete_knowledge_reports_by_user("o", ["erin"], ch=ch)
+    await ledger_steps.delete_knowledge_reports_by_namespace("o", "ns", ch=ch)
+    # The user's delete and scrub, and the namespace's delete.
+    assert len(wheres) == 3
+    assert not [w for w in wheres if "target_" in w]

@@ -2249,6 +2249,11 @@ fn memory_redact() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.redact:precedent_rows_deleted"
     );
+    assert_eq!(
+        encoded["records_deleted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.redact:records_deleted"
+    );
 }
 #[test]
 fn memory_digests() {
@@ -3449,6 +3454,11 @@ fn knowledge_search() {
         encoded["stale_dropped"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.search:stale_dropped"
+    );
+    assert_eq!(
+        encoded["live"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:live"
     );
 }
 #[test]
@@ -5086,6 +5096,11 @@ fn knowledge_reports_list() {
         encoded["reports"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.reports.list:reports"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.reports.list:truncated"
     );
 }
 #[test]

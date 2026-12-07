@@ -21,7 +21,8 @@ from server.core.hashing import hash_text, sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.observability.store.event_reads import MASKED_EVENTS
 
 
@@ -616,13 +617,15 @@ async def list_with_chunk_counts(
     *,
     include_superseded: bool = False,
     tag_filter: TagFilter | None = None,
+    dated: DateRange | None = None,
     uri_prefixes: list[str] | None = None,
     cursor: tuple[datetime, str, str] | None = None,
     limit: int = 50,
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
-    with per-doc live-chunk counts.
+    with per-doc live-chunk counts. `dated` keeps the documents whose `dated_at` (the
+    source's date, or the write time of a document without one) is inside the range.
 
     Keyset cursor on (ingested_at DESC, namespace DESC, source_uri DESC) — pass the
     last row's (ingested_at, namespace, source_uri) to skip past it.
@@ -638,6 +641,12 @@ async def list_with_chunk_counts(
         extra_where += " AND superseded_at IS NULL"
     if tag_filter is not None:
         extra_where += f" AND {tag_where(tag_filter, params)}"
+    if dated is not None and dated.since is not None:
+        extra_where += " AND dated_at >= {dated_since:DateTime}"
+        params["dated_since"] = dated.since
+    if dated is not None and dated.until is not None:
+        extra_where += " AND dated_at <= {dated_until:DateTime}"
+        params["dated_until"] = dated.until
     live_prefixes = [p for p in (uri_prefixes or []) if p]
     if live_prefixes:
         # Directory scope: OR of startsWith over the (org, namespace,
@@ -695,11 +704,16 @@ async def _live_chunk_counts(
         FROM loom.chunks
         WHERE org = {{org:String}}
           AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
-          AND {LIVE_CHUNK_SQL}
+          AND {live_chunk_sql(namespaces="nss")}
         GROUP BY namespace, source_uri
         LIMIT {{n:UInt32}}
         """,
-        params={"org": org, "keys": keys, "n": len(keys)},
+        params={
+            "org": org,
+            "keys": keys,
+            "nss": sorted({namespace for namespace, _ in keys}),
+            "n": len(keys),
+        },
     )
     return {(r["namespace"], r["source_uri"]): int(r["chunk_count"]) for r in rows}
 

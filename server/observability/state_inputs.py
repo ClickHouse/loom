@@ -40,7 +40,8 @@ class CompilerTier(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class StateInputs:
-    # `loom.chunks` rows that are live (the knowledge plane's predicate)
+    # `loom.chunks` rows that are live, in every namespace (the knowledge plane's
+    # unscoped predicate: the invariant census reads all of them in one statement)
     live_chunk_sql: str
     # the memory types that never get an embedding row (the memory plane's)
     unembedded_memory_types: tuple[str, ...]

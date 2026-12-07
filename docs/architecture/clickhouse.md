@@ -354,6 +354,41 @@ Sort and partition keys are `CREATE`-only. A migration that changes one declares
 empty table for its twin and refuses a table with rows, naming
 `scripts/ops/table_rebuild.py` (twin, copy, `EXCHANGE TABLES`) (`server/core/schema/table_rebuild.py`).
 
+### The live-chunk predicate
+
+A chunk of `loom.chunks` is live when its `doc_superseded_at` is NULL and its ingestion
+`(org, namespace, embedding_model, source_uri, doc_version)` has no row in
+`loom.chunk_supersessions`, which holds one row per retired ingestion under that same
+sort key. Every reader of `loom.chunks` takes the test from
+`server/knowledge/domain/live_chunks.py`, in one of two forms:
+
+- **Scoped**, `live_chunk_sql(...)`: the subquery over `loom.chunk_supersessions` names
+  the org and the namespaces the statement reads, and the embedding model when the
+  statement reads one model.
+
+  ```sql
+  doc_superseded_at IS NULL
+  AND (org, namespace, embedding_model, source_uri, doc_version) NOT IN (
+    SELECT org, namespace, embedding_model, source_uri, doc_version
+    FROM loom.chunk_supersessions
+    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+      AND embedding_model = {model:String})
+  ```
+
+  Its `WHERE` is a prefix of the table's sort key, so the statement reads the retired
+  ingestions of its own namespaces and no other tenant's. Every statement that reads the
+  chunks of named namespaces uses this form: the search legs, `knowledge.list`,
+  `knowledge.get`, `knowledge.inspect`, `knowledge.restore`, the lexical statistics, the
+  source reads and the writes that retire an ingestion. The parameters are the ones the
+  statement already binds for its own `org`, namespace and model terms.
+
+- **Unscoped**, `LIVE_CHUNK_SQL_ALL`: the subquery reads every retired ingestion. Three
+  statements use it, each of which reads every namespace at once: the erasure census
+  (`server/erasure/store/census.py`), the orphan-graph statement of the erasure health
+  check (`server/erasure/store/health.py`) and the state probe's invariant census
+  (`server/observability/otel_probes.py`, handed the text by `server/wiring.py`).
+  `tests/unit/test_live_chunk_scope.py` fails when another module of the server uses it.
+
 ## Partitioning and TTL
 
 Most time-series tables are `PARTITION BY toYYYYMM(<time column>)`. Tenant directory tables
@@ -693,7 +728,8 @@ with `purge=true`, stale vector caches, runner state, and the supersession rows
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
   the `superseded_at` the delete stamped on its row (`server/knowledge/store/restore.py`).
-  The chunks then read as live through `LIVE_CHUNK_SQL`, on builds N-1 and N alike. No
+  The chunks then read as live through
+  [the live-chunk predicate](#the-live-chunk-predicate), on builds N-1 and N alike. No
   materialized view writes the table, and a row another retirement wrote stays. When it
   takes itself back under a purge that may cover the document, it also deletes the one
   `loom.documents` row it wrote (by its `version`), so the purge leaves no copy of the
@@ -909,6 +945,23 @@ errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
 
+The request pool is one of four gates in the client. Each of the other three keeps one
+kind of work from waiting behind requests, and requests from waiting behind it:
+
+| Gate         | Slots per process      | What waits on it                                                                           | When it is full                                 |
+| ------------ | ---------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| Request pool | `LOOM_CH_POOL_MAXSIZE` | every statement not named below, for as long as it runs                                    | 503 `OVERLOADED` after `LOOM_CH_POOL_WAIT_MS`   |
+| Streams      | 4 (`STREAM_SLOTS`)     | a read whose body the client pulls at its own pace (`raw_stream`), until the stream closes | the same 503                                    |
+| Heartbeats   | 1 (`HEARTBEAT_SLOTS`)  | the instance heartbeat's statements (`heartbeat_slot()`)                                   | the same 503                                    |
+| Proofs       | 4 (`PROOF_SLOTS`)      | a coordination session (`coordination_session`), from its entry to its exit                | the session waits, inside its caller's deadline |
+
+The pool, the streams and the heartbeat share one connector with room for the three. A
+coordination session, in which a
+[session-protection proof](document-sources.md#the-session-rule) runs, sends on a
+connection of its own, and a connection a session returns is kept for the next one, up
+to four. Its statements take no request-pool slot, so a proof finishes while the pool is
+full of slow reads, and a slow download holds no slot a proof needs.
+
 Best-effort work a request adds beside its own reads, such as the code ops' `lead`
 block, runs in a lane of its own (`best_effort()`). Its statements hold at most their
 kind's share of the pool and never wait for a pool slot: a statement past the share, or
@@ -937,7 +990,8 @@ best-effort work.
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for
 background work a filesystem-cache bypass. They apply only to `SELECT`/`WITH` and never
-change the rows returned.
+change the rows returned. A statement of a coordination session carries none of them: a
+proof a `bench` or `background` caller starts is not queued behind production reads.
 
 **Schema guard.** A server built from a branch can be migrations ahead of the database.
 A statement naming a table a pending migration would
@@ -1106,7 +1160,8 @@ rows. When any replica is older, every Loom session turns the cache off when it 
 - Vector statements order by a bare ascending distance with one sort key and no `JOIN`,
   window or `LIMIT BY`; every vector leg filters `embedding_dim > 0`.
 - Vector tables are written as new versions.
-- Every statement carries a `log_comment`, a class deadline and a pool slot.
+- Every statement carries a `log_comment` and a class deadline, and runs under a slot of
+  one of the client's four gates.
 - `memory_versions` receives every `memory` row, and the column lists match.
 - No table that holds memory content has a schema TTL.
 - Every `loom.*` table is in `_CENSUS`, `STEP_ONLY_TABLES`, `CANONICAL_OWNER_TABLES` or
@@ -1130,6 +1185,7 @@ rows. When any replica is older, every Loom session turns the cache off when it 
 - `server/core/vectors/codes_state.py`, `patch_parts.py`:
   vector read policy.
 - `server/memory/store/rows.py`, `inserts.py`: the version-row builders.
+- `server/knowledge/domain/live_chunks.py`: `live_chunk_sql`, `LIVE_CHUNK_SQL_ALL`.
 - `server/erasure/store/census.py`: `_CENSUS`, `STEP_ONLY_TABLES`, `CANONICAL_OWNER_TABLES`,
   `NO_MEMORY_CONTENT`;
   `server/erasure/store/mutations.py`: `LIGHTWEIGHT_PURGE_TABLES`.

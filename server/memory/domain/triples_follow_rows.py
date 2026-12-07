@@ -132,6 +132,14 @@ def entity_in(text: str, entity: str) -> bool:
     return _named(_tokens(text), entity)
 
 
+def named_in(text: str, entities: Sequence[str]) -> list[str]:
+    """Those of `entities` named in `text` (`entity_in`), in their order. The first
+    person (`SELF_SUBJECT`) stays, as a carried relation's subject does: a first-person
+    value never spells it."""
+    words = _tokens(text)
+    return [e for e in entities if e == SELF_SUBJECT or _named(words, e)]
+
+
 def _named(words: Sequence[str], entity: str) -> bool:
     """`entity_in` over a text's `_tokens`."""
     ents = [t for t in _tokens(entity) if len(t) >= 2]

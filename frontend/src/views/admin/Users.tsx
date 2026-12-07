@@ -24,7 +24,7 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { PageContainer } from "../../layout/PageContainer";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
-import { Alert, PageHeader, TipTarget } from "../../components/ui";
+import { Alert, PageHeader, PathSteps, TipTarget } from "../../components/ui";
 import { isCollectionName } from "../../lib/namespace";
 import {
   collectionPlace,
@@ -476,7 +476,19 @@ function GrantBadges({ grants, read }: { grants: AdminUserRow["grants"]; read: C
         // Titles repeat: a collection's place and address are in its tip.
         const place = collectionPlace(g.namespace, collections);
         return (
-          <TipTarget key={key} tip={place ? `${place} · ${g.namespace}` : g.namespace}>
+          <TipTarget
+            key={key}
+            tip={
+              place.length > 0 ? (
+                <>
+                  <PathSteps steps={place} />
+                  {` · ${g.namespace}`}
+                </>
+              ) : (
+                g.namespace
+              )
+            }
+          >
             {badge}
           </TipTarget>
         );

@@ -468,6 +468,10 @@ Raised in `server/knowledge/app/connected_sources.py`, `server/knowledge/app/cra
 
 Raised in `server/main.py`.
 
+#### `DATE_RANGE_EMPTY`
+
+HTTP 422, raised as `server.core.errors.DateRangeEmptyError`. 422 — a read names `until` earlier than `since`, a date range that holds no document: swap the two bounds. Category `input`, retryable: no.
+
 #### `DEDUP_PAIR_NOT_FOUND`
 
 Raised in `server/memory/app/dedup.py`.

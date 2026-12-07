@@ -280,6 +280,12 @@
           },
           "revive": {
             "type": "boolean"
+          },
+          "entities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [

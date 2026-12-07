@@ -124,7 +124,7 @@ pagination only affect the directory rows on screen.
 
 The directory assigns an installation to its sole reported email domain,
 including personal email providers. When several domains are reported, it uses
-the sole company domain if one is present. The `—` row collects installations
+the sole company domain if one is present. The **No domain assigned** row collects installations
 with authentication off or without an unambiguous domain. A report from a build
 that does not say whether authentication is required is assigned by its domain.
 The active-domain count excludes this row. An installation stays unassigned in a
@@ -445,6 +445,40 @@ first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots
 | `loom.auth.agents_provisioned`      | counter | first exchanges of a trust's agents, by `loom.org`, `loom.trust` and `outcome`: `made` (its namespace was made) or `at_cap` (refused: the trust has made `--max-agents`) |
 | `loom.auth.trust_agents`            | gauge   | live agents of an active trust (a released one does not count), as the cap counts them; computed by the workers-lease holder every five minutes                          |
 | `loom.auth.trust_agents_used_ratio` | gauge   | `loom.auth.trust_agents` over the trust's `--max-agents`; at 1 every new agent is refused                                                                                |
+
+### Session protection
+
+A request to an op that reads session content, sent without the session-protection
+declaration, runs one proof against ClickHouse before it is admitted
+([the session rule](../../architecture/document-sources.md#the-session-rule)). With
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request runs no proof and
+records nothing. A process with it on runs `ensure` at startup, on its heartbeat and for
+every request to such an op, declared or not.
+
+| Metric                                  | Type      | Meaning                                                                                                   |
+| --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
+| `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage |
+
+- `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
+  proofs hold), `channel_open` (opening the coordination session's channel, with its
+  ready check) and `statements` (everything after, a refused proof's cleanup of its own
+  key included).
+- `outcome`: `absent` (the request is admitted), `set` (the latch is set: a 409 for a
+  request, the confirmed write for `ensure`), `unreadable` (503: the proof passed its
+  deadline or met a store too busy to run a statement) and `unavailable` (409: every
+  other refusal). A cancelled proof reached no decision and records nothing.
+- `proof`: `enabled` (the check a request runs) or `ensure` (a process writing the latch
+  and confirming it, which enters two sessions and adds them up).
+
+The 5-second deadline bounds the sum of a proof's stages, the cleanup aside. A high
+`gate_wait` under `unreadable` is a process with more proofs at once than proof slots; a
+high `channel_open` or `statements` is a busy ClickHouse, since a proof's statements go
+out on its session's own connection and wait for no pooled one. At most once a minute
+per process, either stage also counts one read of the migration ledger, which waits up
+to `LOOM_CH_POOL_WAIT_MS` for a pooled connection: the first statement to find the
+pending-migration set a minute old makes it, and that statement may be a proof's. Under
+`ensure`, `statements` also counts the latch write between its two sessions, which does
+wait for a pooled connection.
 
 ### Retrieval quality
 

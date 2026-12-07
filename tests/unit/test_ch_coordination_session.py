@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -10,6 +12,15 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import ch
+from server.core.traffic_context import traffic_class_var
+
+
+class _Stream:
+    async def __aenter__(self) -> _Stream:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
 
 
 class _Driver:
@@ -33,6 +44,10 @@ class _Driver:
         self.calls.append((sql, dict(settings), kwargs))
         if self.error is not None:
             raise self.error
+
+    async def raw_stream(self, sql: str, *, parameters: Any, settings: Any, **kwargs: Any) -> Any:
+        self.calls.append((sql, dict(settings), kwargs))
+        return _Stream()
 
     async def close(self) -> None:
         self.closed = True
@@ -210,7 +225,7 @@ async def test_concurrent_protocols_have_distinct_sessions_without_leaking_to_ot
     await asyncio.gather(proof(), proof())
     await client.query_one("SELECT 3")
     assert len(client.proofs) == 2
-    assert sum(not driver.closed for driver in client.proofs) <= 1
+    assert not any(driver.closed for driver in client.proofs)
     sessions = [
         settings["session_id"] for driver in client.proofs for _, settings, _ in driver.calls
     ]
@@ -246,15 +261,17 @@ async def test_schema_refresh_stays_advisory_before_and_during_a_checked_session
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["schema", "pool"])
+@pytest.mark.parametrize("failure", ["schema", "heartbeat"])
 async def test_preflight_refusal_invalidates_the_scope_without_sending(
     client: Any, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     async with client.coordination_session():
         refused = AsyncMock(side_effect=RuntimeError("bounded preflight refused"))
-        target = "guard_pending_schema" if failure == "schema" else "_acquire_slot"
-        monkeypatch.setattr(ch if failure == "schema" else client, target, refused)
-        with pytest.raises(RuntimeError, match="bounded preflight refused"):
+        target = "guard_pending_schema" if failure == "schema" else "acquire_slot"
+        monkeypatch.setattr(ch, target, refused)
+        # A session's statement waits for no request-pool slot; inside `heartbeat_slot()`
+        # it still takes the heartbeat gate, the one slot wait left to refuse it.
+        with pytest.raises(RuntimeError, match="bounded preflight refused"), ch.heartbeat_slot():
             await client.query_one("SELECT 2")
         with pytest.raises(ch.CoordinationSessionLost):
             await client.query_one("SELECT 3")
@@ -263,25 +280,27 @@ async def test_preflight_refusal_invalidates_the_scope_without_sending(
 
 
 @pytest.mark.asyncio
-async def test_cancelled_pool_waiter_invalidates_the_scope_without_leaking_a_slot(
+async def test_cancelled_heartbeat_slot_waiter_invalidates_the_scope_without_leaking_a_slot(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def waiting(_op_name: str) -> bool:
+    async def waiting(_slots: asyncio.Semaphore, _what: str) -> None:
         entered.set()
         await release.wait()
-        return False
 
     async with client.coordination_session():
-        monkeypatch.setattr(client, "_acquire_slot", waiting)
+        monkeypatch.setattr(ch, "acquire_slot", waiting)
         before = ch._POOL_IN_USE
-        pending = asyncio.create_task(client.query_one("SELECT 2"))
+        capacity = client._heartbeat_slots._value
+        with ch.heartbeat_slot():
+            pending = asyncio.create_task(client.query_one("SELECT 2"))
         await entered.wait()
         pending.cancel()
         with pytest.raises(asyncio.CancelledError):
             await pending
         assert pending.done() and ch._POOL_IN_USE == before
+        assert client._heartbeat_slots._value == capacity
         with pytest.raises(ch.CoordinationSessionLost):
             await client.query_one("SELECT 3")
     assert len(client.proofs[0].calls) == 1
@@ -491,7 +510,7 @@ async def test_cancelled_reuse_bootstrap_discards_the_transport_and_returns_capa
         pass
     original = client.proofs[0]
     original.release = asyncio.Event()
-    capacity = client._stream_slots._value
+    capacity = client._proof_slots._value
 
     async def proof() -> None:
         async with client.coordination_session():
@@ -503,7 +522,7 @@ async def test_cancelled_reuse_bootstrap_discards_the_transport_and_returns_capa
         pending.cancel()
         with pytest.raises(asyncio.CancelledError):
             await pending
-        assert original.closed and client._stream_slots._value == capacity
+        assert original.closed and client._proof_slots._value == capacity
         async with client.coordination_session():
             await client.query_one("SELECT 2")
         assert len(client.proofs) == 2
@@ -546,7 +565,7 @@ async def test_disconnect_cannot_receive_an_idle_channel_from_an_active_proof(
         release.set()
         closed.set()
         await asyncio.gather(pending, *([disconnect] if disconnect is not None else []))
-    assert not client.connected and client._coordination_idle is None
+    assert not client.connected and client._coordination_idle == []
 
 
 @pytest.mark.asyncio
@@ -567,3 +586,173 @@ async def test_reused_channel_keeps_the_service_principal_for_each_fresh_session
         assert "Authorization" in client.client.calls[0][2]["transport_settings"]
     finally:
         await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_the_session_reports_its_slot_wait_and_its_channel_open(client: Any) -> None:
+    """Fails when the wait for a slot, the channel open or the ready check is not named
+    to the caller as it begins: a caller times a refused entry by the last name it got."""
+    seen: list[tuple[str, int, int]] = []
+
+    def stage(name: str) -> None:
+        sent = sum(len(channel.calls) for channel in client.proofs)
+        seen.append((name, len(client.proofs), sent))
+
+    async def proof() -> None:
+        async with client.coordination_session(stage=stage):
+            seen.append(("entered", len(client.proofs), len(client.proofs[0].calls)))
+
+    for _ in range(ch.PROOF_SLOTS):
+        await client._proof_slots.acquire()
+    pending = asyncio.create_task(proof())
+    try:
+        for _ in range(3):
+            await asyncio.sleep(0)
+        # Every slot is held: the session waits, with no channel and no statement.
+        assert seen == [("gate", 0, 0)]
+        client._proof_slots.release()
+        await pending
+        assert seen == [("gate", 0, 0), ("channel", 0, 0), ("ready", 1, 0), ("entered", 1, 1)]
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        for _ in range(ch.PROOF_SLOTS - 1):
+            client._proof_slots.release()
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["gate", "channel", "ready"])
+async def test_a_stage_report_that_raises_refuses_the_session_and_returns_its_slot(
+    client: Any, failing: str
+) -> None:
+    """Fails when a caller's report that raises admits the session, keeps its slot or
+    leaves its channel for the next proof."""
+
+    def stage(name: str) -> None:
+        if name == failing:
+            raise RuntimeError("report failed")
+
+    capacity = client._proof_slots._value
+    with pytest.raises(RuntimeError, match="^report failed$"):
+        async with client.coordination_session(stage=stage):
+            pytest.fail("a failed report admitted a proof")
+    assert client._proof_slots._value == capacity
+    assert client._coordination_idle == []
+    assert all(channel.closed for channel in client.proofs)
+    await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_proof_is_admitted_while_four_streams_are_held_open(client: Any) -> None:
+    """Fails when a session waits on the slots streamed reads hold: downloads their
+    clients read slowly would then refuse every proof until one of them ends."""
+    try:
+        async with AsyncExitStack() as streams:
+            for _ in range(ch.STREAM_SLOTS):
+                await streams.enter_async_context(client.raw_stream("SELECT data"))
+            assert client._stream_slots.locked()
+            # The bound only ends a session that waits; an admitted one never reaches it.
+            async with asyncio.timeout(1), client.coordination_session():
+                assert await client.query_one("SELECT 2") == {"value": 1}
+            assert client._stream_slots.locked()
+        assert [sql for sql, _, _ in client.proofs[0].calls][1:] == ["SELECT 2"]
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_proof_finishes_while_the_request_pool_is_full(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a statement of a session waits for a request-pool slot: a pool full of
+    slow reads would then spend the proof's deadline, though the session owns its
+    transport."""
+    monkeypatch.setattr(ch.settings, "ch_pool_wait_ms", 20)
+    client._slots = asyncio.Semaphore(0)
+    in_use = ch._POOL_IN_USE
+    try:
+        async with client.coordination_session():
+            assert await client.query_one("SELECT 2") == {"value": 1}
+            await client.execute("SELECT 3")
+            assert ch._POOL_IN_USE == in_use
+        assert len(client.proofs[0].calls) == 3
+        # The pool is full for everything else.
+        with pytest.raises(ch.OverloadedError):
+            await client.query_one("SELECT 4")
+        assert client.client.calls == [] and ch._POOL_IN_USE == in_use
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_proof_statement_carries_no_traffic_class_setting(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a statement of a session takes its caller's class settings: a proof a
+    `bench` caller starts would then run at that class's priority, behind production
+    reads."""
+    by_class = {"priority": 10, "max_threads": 4, "max_memory_usage": 1_000_000}
+    monkeypatch.setattr(
+        ch.settings, "ch_settings_by_traffic_class", '{"bench": ' + json.dumps(by_class) + "}"
+    )
+    token = traffic_class_var.set(("bench", ""))
+    shared = client.client
+    try:
+        await client.query_one("SELECT 1")
+        async with client.coordination_session():
+            await client.query_one("SELECT 2")
+            await client.query_all("SELECT 3", settings={"max_threads": 2})
+        await client.query_one("SELECT 4")
+    finally:
+        traffic_class_var.reset(token)
+        await client.disconnect()
+    # The class settings reach the caller's own reads, before and after the session.
+    assert len(shared.calls) == 2
+    for _, sent, _ in shared.calls:
+        assert {name: sent[name] for name in by_class} == by_class
+    ready, plain, own = (sent for _, sent, _ in client.proofs[0].calls)
+    assert not by_class.keys() & ready.keys() and not by_class.keys() & plain.keys()
+    # What the statement sets itself and the session's own settings are unchanged.
+    assert own["max_threads"] == 2 and not {"priority", "max_memory_usage"} & own.keys()
+    for sent in (ready, plain, own):
+        assert sent["max_execution_time"] and sent["session_id"] and sent["session_timeout"]
+        assert sent["use_query_cache"] == sent["use_query_condition_cache"] == 0
+
+
+@pytest.mark.asyncio
+async def test_no_more_than_the_gate_runs_at_once(client: Any) -> None:
+    """Fails when sessions are not bounded by `PROOF_SLOTS`: with the stream slots out
+    of the way, every waiting proof would open a transport of its own."""
+    client._stream_slots = asyncio.Semaphore(100)
+    proofs = ch.PROOF_SLOTS + 2
+    release = asyncio.Event()
+    running = peak = finished = 0
+
+    async def proof() -> None:
+        nonlocal running, peak, finished
+        async with client.coordination_session():
+            running += 1
+            peak = max(peak, running)
+            await release.wait()
+            await client.query_one("SELECT 2")
+            running -= 1
+        finished += 1
+
+    tasks = [asyncio.create_task(proof()) for _ in range(proofs)]
+    try:
+        for _ in range(50):
+            await asyncio.sleep(0)
+        assert running == ch.PROOF_SLOTS and len(client.proofs) == ch.PROOF_SLOTS
+        assert client._proof_slots.locked()
+        release.set()
+        await asyncio.gather(*tasks)
+        assert finished == proofs and peak == ch.PROOF_SLOTS
+        # The waiting proofs took the transports the first ones returned.
+        assert len(client.proofs) == ch.PROOF_SLOTS
+        assert client._proof_slots._value == ch.PROOF_SLOTS
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await client.disconnect()
+    assert all(driver.closed for driver in client.proofs)

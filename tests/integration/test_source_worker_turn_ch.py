@@ -470,6 +470,46 @@ def test_an_uploaded_document_is_found_by_search_and_read_by_get(
     listed = first["items"] + rest["items"]
     assert sorted(i["document_id"] for i in listed) == ["page-1", "page-2", "page-3"]
     assert all(i["searchable"] for i in listed) and rest["next"] == ""
+    # A call that names documents is answered the source's copies of them as the pages
+    # list them, and no other: `page-2` is not named, the source holds no `page-8`,
+    # and the document at the address of `page-7` is a member's.
+    named = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": ["page-3", "page-7", "page-1", "page-8", "page-1"]},
+    )
+    assert named.status_code == 200, named.text[:300]
+    assert named.json()["next"] == "" and "ignored_args" not in named.json()
+    assert sorted(named.json()["items"], key=lambda i: i["document_id"]) == sorted(
+        (i for i in listed if i["document_id"] in ("page-1", "page-3")),
+        key=lambda i: i["document_id"],
+    )
+    cut = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": ["page-1", "page-2", "page-3"], "limit": 2},
+    ).json()
+    following = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": ["page-1", "page-2", "page-3"], "after": cut["next"]},
+    ).json()
+    assert len(cut["items"]) == 2 and len(following["items"]) == 1 and following["next"] == ""
+    assert sorted(i["document_id"] for i in cut["items"] + following["items"]) == [
+        "page-1",
+        "page-2",
+        "page-3",
+    ]
+    too_many = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": [f"page-{n}" for n in range(501)]},
+    )
+    assert too_many.status_code == 422, too_many.text[:300]
     # The next claim counts the copies against the source's cap.
     done = _post(
         control_plane_url,
@@ -818,11 +858,11 @@ def test_a_retired_copy_is_absent_from_every_read(
 
 def _live_chunk_versions(ch_client: Any, org: str, uri: str) -> list[int]:
     """The document versions whose chunks at `uri` a search still reads."""
-    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+    from server.knowledge.domain.live_chunks import live_chunk_sql
 
     rows = ch_client.query(
         "SELECT DISTINCT doc_version FROM loom.chunks WHERE org = {org:String} "
-        f"AND namespace = {{ns:String}} AND source_uri = {{uri:String}} AND {LIVE_CHUNK_SQL} "
+        f"AND namespace = {{ns:String}} AND source_uri = {{uri:String}} AND {live_chunk_sql(namespace='ns')} "
         "ORDER BY doc_version",
         parameters={"org": org, "ns": HOME, "uri": uri},
     ).result_rows
