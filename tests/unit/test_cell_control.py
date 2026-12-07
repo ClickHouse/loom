@@ -14,12 +14,12 @@ from tests.unit.test_cell_attach import FakeConn
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_uncertain_commit_closes_before_cancelling_work(monkeypatch, pg_clock):
+@pytest.mark.usefixtures("pg_clock")
+async def test_uncertain_commit_closes_before_cancelling_work(monkeypatch):
     class Stalled(FakeConn):
         async def execute(self, sql: str, *args: Any) -> str:
             answer = await super().execute(sql, *args)
             if sql == "COMMIT":
-                pg_clock.advance(0.03)
                 try:
                     await asyncio.Future()
                 finally:
@@ -228,7 +228,6 @@ async def test_expired_phase_does_not_receive_another_exit_allowance(monkeypatch
         async def close(self, **kwargs):
             self.timeouts = [kwargs["timeout"]]
             self.executed.append("CLOSE START")
-            pg_clock.advance(kwargs["timeout"])
             await asyncio.Future()
 
     conn = StalledClose()
@@ -240,7 +239,6 @@ async def test_expired_phase_does_not_receive_another_exit_allowance(monkeypatch
     monkeypatch.setattr(cell_control, "TRANSACTION_S", 0.04)
 
     async def stalled():
-        pg_clock.advance(0.03)
         await asyncio.Future()
 
     async def body(owned):
