@@ -395,7 +395,8 @@ async def take_free(names: list[str], *, ttl_s: float, ch: Any = None) -> list[L
         for lease in wave:
             lease._sent = True
         try:
-            await client.execute(LOCK_INSERT_WAVE, params=wave[0]._params(names=names))
+            params = {"names": names, "me": holder, "ttl": math.ceil(ttl_s), "commit": ""}
+            await client.execute(LOCK_INSERT_WAVE, params=params)
         except Exception as e:
             if not key_exists(e):
                 raise

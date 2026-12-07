@@ -596,7 +596,8 @@ class _WaveStore:
 
     async def query_one(self, sql: str, params: dict) -> dict | None:
         self.sent.append("holders")
-        return {"name": n} if (n := next(iter(self.held & set(params["names"])), None)) else None
+        held = self.held & set(params["names"])
+        return {"name": min(held)} if held else None
 
     async def execute(self, sql: str, params: dict) -> None:
         if sql.startswith("INSERT"):
@@ -654,3 +655,37 @@ async def test_a_wave_with_a_held_key_is_taken_key_by_key(
     # every key goes through take; keys the wave's insert may have landed are deleted
     assert sorted(taken) == names and store.sent == statements
     assert store.held == held
+
+
+class _SecondWaveFails(_WaveStore):
+    """The first wave's insert lands; the second's raises `error` once sent."""
+
+    def __init__(self, error: BaseException) -> None:
+        super().__init__()
+        self.error = error
+
+    async def execute(self, sql: str, params: dict) -> None:
+        await super().execute(sql, params)
+        if sql.startswith("INSERT") and "memory_insert/0" not in params["names"]:
+            raise self.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "raised"),
+    [
+        (RuntimeError("Timeout exceeded"), writes.leases.LeaseUnavailable),
+        (asyncio.CancelledError(), asyncio.CancelledError),
+    ],
+    ids=["the store fails", "the caller is cancelled"],
+)
+async def test_a_wave_insert_that_fails_releases_every_wave(monkeypatch, error, raised):
+    store = _SecondWaveFails(error)
+    monkeypatch.setattr(writes.leases, "take_free", _take_free)
+    monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
+    names = [f"memory_insert/{n}" for n in range(20)]  # a wave of 16, then one of 4
+    with pytest.raises(raised):
+        async with writes.fenced_many(names, ch=store):
+            pytest.fail("the fence was entered")
+    # the failed wave deletes what it may have landed; the first wave is released too
+    assert store.sent.count("release") == 2 and store.held == set()
