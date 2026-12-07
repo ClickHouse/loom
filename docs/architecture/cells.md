@@ -1133,7 +1133,7 @@ read-only scope, lists any tenancy row the directory does not place.
   that keeps a row's org, and a delete, are not refused. The org triggers' cost is one
   setting lookup per marked row, and one read of the state and a `loom.tenancy` lookup per
   unmarked row; the gate they ship under is a `memory.set` p99 rise whose paired interval
-  is not wholly above 10 ms ([what a run resolves](../benchmarks/results.md#a-cells-org-triggers))
+  is not wholly above 10 ms ([what the gate resolves](../benchmarks/results.md#a-cells-org-triggers))
   and a delivery pass's rows per second at `LOOM_PG_DELIVERY_BATCH_ROWS` at most 10% lower, in
   `enforced` with the orgs held. Every Loom write on a cell is marked, so it pays the
   setting lookup alone, measured on the statements with the triggers on and off (no cost
