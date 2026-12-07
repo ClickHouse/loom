@@ -138,6 +138,7 @@ def test_build_rows_marks_touch_from_tracker_and_summarises() -> None:
         tracker_edges=edges,
         frames=["loadDataParts"],
         qa_ok=True,
+        qualified_name="DB::MergeTreeData::loadDataParts",
     )
     by = {r.pr_number: r for r in rows}
     assert [r.pr_number for r in rows] == [900, 850, 800, 700]
@@ -326,6 +327,7 @@ def test_build_rows_keep_the_files_a_pr_changed() -> None:
         tracker_edges=[],
         frames=[],
         qa_ok=False,
+        qualified_name="items.load",
     )
     assert rows[0].files == ["app/items.py", "tests/test_items.py"]
 
@@ -340,6 +342,7 @@ def test_without_tracker_rows_stay_file_level_and_the_note_says_so() -> None:
         tracker_edges=[],
         frames=["loadDataParts"],
         qa_ok=False,
+        qualified_name="DB::MergeTreeData::loadDataParts",
     )
     by = {r.pr_number: r for r in rows}
     assert (
@@ -622,9 +625,9 @@ def test_a_template_that_does_not_format_counts_as_no_recipe() -> None:
 
 def test_a_pr_names_the_function_only_as_a_whole_identifier_of_its_own_scope() -> None:
     """With no tracker row, a PR's title names a definition when it holds the bare name as a
-    whole identifier, unqualified or qualified by a scope of the definition's own: a longer
-    identifier or another class's member of the same name is not it, and no title names a
-    constructor."""
+    whole identifier, unqualified, reached through an instance or qualified by a scope of
+    the definition's own: a longer identifier or another scope's name is not it, and no
+    title names a constructor."""
     owners = {"DB", "Exception"}
     assert sh.names_in_text("Exception() keeps the stack trace", "Exception", owners)
     assert sh.names_in_text("Fix DB::Exception message", "Exception", owners)
@@ -632,11 +635,12 @@ def test_a_pr_names_the_function_only_as_a_whole_identifier_of_its_own_scope() -
     assert not sh.names_in_text("Fix ParsingException::displayText()", "Exception", owners)
     assert not sh.names_in_text('Fix "no space left" for Poco::Exception', "Exception", owners)
     assert not sh.names_in_text("ExceptionHandler cleanup", "Exception", owners)
-    assert sh.names_in_text("fix items.load_all", "load_all", {"items"})
-    assert not sh.names_in_text("fix orders.load_all", "load_all", {"items"})
+    assert sh.names_in_text("fix self.flush_buffer", "flush_buffer", {"items"})
+    assert sh.names_in_text("fix part->loadDataParts()", "loadDataParts", {"DB"})
     prs = [
-        {"pr_number": 2, "title": "Fix ParsingException::displayText()"},
-        {"pr_number": 1, "title": "Fix crash in DB::Exception::what"},
+        {"pr_number": 3, "title": "Fix ParsingException::displayText()"},
+        {"pr_number": 2, "title": "Fix crash in DB::Exception::displayText"},
+        {"pr_number": 1, "title": "Fix crash in tokenize"},
     ]
 
     def touch(qualified_name: str, frame: str) -> list[str]:
@@ -653,6 +657,9 @@ def test_a_pr_names_the_function_only_as_a_whole_identifier_of_its_own_scope() -
         )
         return [r.touches_symbol for r in rows]
 
-    assert touch("DB::Exception::what", "what") == ["unknown", "named"]
-    # a constructor's name is its class's: no title names it
-    assert touch("DB::Exception::Exception", "Exception") == ["unknown", "unknown"]
+    assert touch("DB::Exception::displayText", "displayText") == ["unknown", "named", "unknown"]
+    # a constructor's name is its class's, also for a class template's: no title names it
+    assert touch("DB::Exception::Exception", "Exception") == ["unknown"] * 3
+    assert touch("DB::Holder<std::vector<T>>::Holder", "Holder") == ["unknown"] * 3
+    # a Python function named after its module is no constructor
+    assert touch("pkg.tokenize::tokenize", "tokenize") == ["unknown", "unknown", "named"]
