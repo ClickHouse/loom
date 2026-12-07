@@ -802,6 +802,8 @@ async def _parse_post_image(
     over_cap_paths: set[str] = set()
     calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:
+        # adds p to over_cap_paths when it is over the cap (a tuple result would push this
+        # function past the statement limit)
         source = await _capped_read(read, p, over_cap_paths)
         if source is None:
             continue
