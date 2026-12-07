@@ -38,7 +38,9 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 
 MODEL = "embed-a"
 ORDER = "ORDER BY dated_at DESC, namespace DESC, source_uri DESC, doc_version DESC, chunk_idx ASC"
-CUT = "LIMIT 1 BY namespace, source_uri, doc_version"
+# The order statement's one-row-per-version cut, to its line end: the read of answered
+# documents cuts by the revision too.
+CUT = "LIMIT 1 BY namespace, source_uri, doc_version\n"
 MIRROR = "acl-" + "1" * 24  # the namespace that holds a mirrored source's copies
 SID = "11111111-1111-4111-8111-111111111111"
 

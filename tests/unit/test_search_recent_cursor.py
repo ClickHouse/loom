@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -27,6 +28,8 @@ from server.knowledge.app.search import answered_before, recent_page
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import search_cursor
 from server.knowledge.domain.search_cursor import PageEdge, cut_page
+from server.knowledge.domain.serving import Serving
+from server.knowledge.store import pg_documents
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import LocalCH, ddl
@@ -72,14 +75,17 @@ class _Corpus:
         rows.sort(key=lambda r: (_place(r), r["doc_version"], -r["chunk_idx"]), reverse=True)
         return rows[: params["page_k"]]
 
-    def answered(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    def answered(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         after = (params["c_at"], params["c_ns"], params["c_uri"])
         wanted = {tuple(address) for address in params["addresses"]}
-        first: dict[tuple[str, str], dict[str, Any]] = {}
+        cut = re.search(r"LIMIT 1 BY ([a-z_, ]+)\n", sql)
+        assert cut is not None
+        columns = cut.group(1).split(", ")  # the statement's own one-row-per cut
+        first: dict[tuple[Any, ...], dict[str, Any]] = {}
         for row in self.rows:
             address = (row["namespace"], row["source_uri"])
             if address in wanted and _place(row) >= after:
-                first.setdefault(address, row)
+                first.setdefault(tuple(row[column] for column in columns), row)
         return list(first.values())[: params["limit"]]
 
 
@@ -369,6 +375,41 @@ async def test_a_document_with_two_live_versions_answers_on_one_page(
     ]
 
 
+@pytest.mark.parametrize("refused_first", [True, False])
+async def test_a_document_answered_before_is_left_out_beside_a_version_its_head_refuses(
+    monkeypatch: pytest.MonkeyPatch, refused_first: bool
+) -> None:
+    """Under the Postgres authority the head of `twice` is at revision 7 and records no
+    chunks of it, so it serves every live version written as revision 7 and refuses the
+    one written as revision 5. The first page answers `twice` at its version dated the
+    20th. At or before the position the document holds that version and the refused
+    one, and after it another served version, dated the 5th. The later page leaves the
+    document out whichever of the two rows the corpus holds first. Fails when the read
+    of answered documents keeps one row per document and the head check judges the
+    refused version alone, so `twice` answers on two pages."""
+    served = _page_row("twice", 20, version=3) | {"revision": 7}
+    refused = _page_row("twice", 18, version=2) | {"revision": 5}
+    rows = [
+        *((refused, served) if refused_first else (served, refused)),
+        _page_row("b", 15),
+        _page_row("c", 12),
+        _page_row("twice", 5, version=1) | {"revision": 7},
+        _page_row("d", 3),
+    ]
+    head = Serving(deleted=False, revision=7, chunks_revision=None, chunks_version=None)
+
+    async def heads(org: str, addresses: list[tuple[str, str]]) -> dict[tuple[str, str], Serving]:
+        return {address: head for address in addresses if address == ("n", "twice")}
+
+    _ch, _corpus = _paged(monkeypatch, rows)
+    monkeypatch.setattr(pg_serving.pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "serving", heads)
+    assert await _pages(2) == [
+        [("n", "twice"), ("n", "b")],
+        [("n", "c"), ("n", "d")],
+    ]
+
+
 async def test_a_document_rewritten_or_deleted_between_two_pages_is_not_served_twice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -398,8 +439,11 @@ async def test_a_document_rewritten_or_deleted_between_two_pages_is_not_served_t
 async def test_the_order_statement_gains_one_comparison_on_its_sort_keys() -> None:
     """A later page's order statement holds one tuple comparison on the three columns it
     orders by first, with the position bound, and the first page's holds none; the read
-    of answered documents is bounded by the page's addresses. Fails when the position
-    is applied after the statement, or formatted into its text."""
+    of answered documents is bounded by the page's addresses and keeps one row per
+    version and revision, eight for each address at most. Fails when the position is
+    applied after the statement or formatted into its text, or when the read keeps one
+    row per document, so a version the head refuses can stand for a document it serves.
+    """
     after = (datetime(2024, 3, 9, 9), "ns", "it's")
     ch = RecordingCH().on(CUT, [])
     assert (await recent_page(_q(after=after), ch=ch)).cut_at is None
@@ -418,8 +462,8 @@ async def test_the_order_statement_gains_one_comparison_on_its_sort_keys() -> No
     )
     [check] = answered.calls
     assert "(namespace, source_uri) IN {addresses:Array(Tuple(String, String))}" in check.sql
-    assert check.params["addresses"] == [("ns", "a"), ("ns", "b")] and check.params["limit"] == 2
-    assert "LIMIT 1 BY namespace, source_uri\n" in check.sql
+    assert check.params["addresses"] == [("ns", "a"), ("ns", "b")] and check.params["limit"] == 16
+    assert "LIMIT 1 BY namespace, source_uri, doc_version, revision\n" in check.sql
     assert await answered_before(_q(), [("ns", "a")], ch=RecordingCH()) == []  # no position
 
 
@@ -559,9 +603,11 @@ def test_the_digest_is_of_the_filters_in_a_canonical_form() -> None:
 def test_the_position_bounds_the_statement_on_the_real_table() -> None:
     """The two statements run on clickhouse-local: a later page returns the rows that
     sort after the position, by date, then namespace, then address, and none at or
-    before it; the read of answered documents returns the page's documents that hold
-    a matching live version at or before the position. Fails when the comparison
-    orders the three keys otherwise than the statement's ORDER BY."""
+    before it; the read of answered documents returns, for the page's documents, one
+    row for each matching live version at or before the position, whatever its chunks
+    number. Fails when the comparison orders the three keys otherwise than the
+    statement's ORDER BY, or when the read returns one version of a document that holds
+    two there."""
     setup = [
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
@@ -573,6 +619,8 @@ def test_the_position_bounds_the_statement_on_the_real_table() -> None:
         _chunk("newer", 12),
         _chunk("older", 3),
         _chunk("twice", 20, version=2),
+        _chunk("twice", 15, version=3),
+        _chunk("twice", 15, version=3, idx=1),
         _chunk("twice", 5, version=1),
         _chunk("off-topic", 4, content="The keeper trims the lamp."),
     ]
@@ -592,5 +640,8 @@ def test_the_position_bounds_the_statement_on_the_real_table() -> None:
     answered = asyncio.run(
         answered_before(_q(namespaces=nss, after=after), addresses, ch=LocalCH(*setup))
     )
-    assert [(h.namespace, h.source_uri, h.doc_version) for h in answered] == [("ns", "twice", 2)]
+    assert sorted((h.namespace, h.source_uri, h.doc_version, h.revision) for h in answered) == [
+        ("ns", "twice", 2, 2),
+        ("ns", "twice", 3, 3),
+    ]
     assert MODEL  # the fixture's rows are of the query's model

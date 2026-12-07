@@ -115,6 +115,10 @@ _TOKEN_MATCH = (
 # A document's place in a search ordered by date, and the bound position of a cursor.
 _POSITION = "(dated_at, namespace, source_uri)"
 _AFTER = "({c_at:DateTime}, {c_ns:String}, {c_uri:String})"
+# The live versions of one document the read of answered documents returns, as an
+# average over a page's documents (`answered_statement`). A document holds one live
+# version, and others only while a retirement is owed or a write did not commit.
+_ANSWERED_VERSIONS = 8
 
 
 def recent_statement(
@@ -180,17 +184,30 @@ def answered_statement(
     after: tuple[datetime, str, str],
     addresses: list[tuple[str, str]],
 ) -> tuple[str, dict[str, Any]]:
-    """For a later page's documents (`addresses`): one matching live chunk of each that
-    sorts at or before the position `after`, where an earlier page answered it. The
-    order statement dates a document once per live version, so a document answered at
-    its newest version would answer again at an older one; the page leaves out the
-    documents this read returns. The addresses and the position come first in PREWHERE:
-    it reads the key ranges of the page's own addresses, and the text columns only of
-    their rows at or before the position."""
+    """For a later page's documents (`addresses`): one matching live chunk of each
+    version of each that sorts at or before the position `after`, where an earlier page
+    answered it. The order statement dates a document once per live version, so a
+    document answered at its newest version would answer again at an older one; the
+    page leaves out the documents of which this read returns a version the head
+    serves. One row per version and revision, not per document: a head can serve one
+    live version of a document and refuse another, so one row says nothing about the
+    rest. The addresses and the position come first in PREWHERE: it reads the key
+    ranges of the page's own addresses, and the text columns only of their rows at or
+    before the position.
+
+    The statement returns at most `_ANSWERED_VERSIONS` rows times the number of
+    addresses. Where the page's documents hold more live versions than that at or
+    before the position, it returns some and not the others, and a document whose
+    served version is cut answers again on this page; a cut never leaves a document
+    out."""
     params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
     addresses = sorted(set(addresses))
     params.update(
-        c_at=after[0], c_ns=after[1], c_uri=after[2], addresses=addresses, limit=len(addresses)
+        c_at=after[0],
+        c_ns=after[1],
+        c_uri=after[2],
+        addresses=addresses,
+        limit=len(addresses) * _ANSWERED_VERSIONS,
     )
     return (
         f"""
@@ -200,7 +217,7 @@ def answered_statement(
         PREWHERE (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}
             AND {_POSITION} >= {_AFTER} AND {_TOKEN_MATCH}
         WHERE {" AND ".join(where)}
-        LIMIT 1 BY namespace, source_uri
+        LIMIT 1 BY namespace, source_uri, doc_version, revision
         LIMIT {{limit:UInt32}}
         SETTINGS query_plan_direct_read_from_text_index = 0""",
         params,

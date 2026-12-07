@@ -463,10 +463,12 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
 async def answered_before(
     q: HybridSearchQuery, addresses: list[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> list[ChunkHit]:
-    """For the documents of a later page (`addresses`): one live chunk of each that
-    matches the query at or before the position `q.after`, as a key with no text
-    (`source_candidates.answered_statement`). A document that holds one the head check
-    serves answered on an earlier page. Nothing without a position."""
+    """For the documents of a later page (`addresses`): one live chunk of each version
+    of each that matches the query at or before the position `q.after`, as a key with
+    no text (`source_candidates.answered_statement`). A document that holds one the
+    head check serves answered on an earlier page; a version the head refuses says
+    nothing about the document's other versions, so the caller judges every one.
+    Nothing without a position."""
     if q.after is None or not addresses or not q.tokens:
         return []
     ch = ch or _default_client()

@@ -1639,8 +1639,11 @@ while True:
   on a later page; a deleted one is on none; a document rewritten with a date older than
   the position is read again at its new date.
 - **Several live versions.** A document answers on one page, at its live version dated
-  latest. A later page reads, for its own documents only, whether one holds a matching
-  live version at or before the position, and leaves that document out.
+  latest. A later page reads, for its own documents only, their matching live versions
+  at or before the position, and leaves out a document that holds one; under the
+  Postgres memory authority, one its head serves. The read returns eight versions for
+  each document of the page at most. Where the page's documents hold more than that
+  between them, a document can answer on a second page; none is left out.
 - **Live sources.** The `live` section is not paged. A request that sends `cursor` and
   [`live_sources`](#searching-named-live-sources) searches the live sources again and
   answers their section whole; leave `live_sources` out of the later pages to search
