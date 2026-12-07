@@ -5,6 +5,8 @@ was asked to look at, the revision of each input it read, under whose identity a
 which limits. A host, an agent or a client program, opens one with
 `knowledge.corrections.open` and reads it with `knowledge.corrections.get`. A host that
 stopped opens the same inputs again and gets the same record back.
+`knowledge.corrections.list` lists a namespace's corrections with the stopped ones
+marked, and `knowledge.corrections.cancel` ends an open one with a reason.
 
 A correction changes no memory and no document. It is the record a later write names as
 its reason; the fix itself is an ordinary memory or document write. It is not a
@@ -16,8 +18,10 @@ documents.
 flowchart LR
     H["host"] -->|"knowledge.corrections.open"| C["loom.corrections"]
     H -->|"the same inputs again"| C
-    C -->|"knowledge.corrections.get"| H
-    C -->|"knowledge.corrections.get"| A["admins of the namespace"]
+    C -->|"knowledge.corrections.get, list"| H
+    C -->|"knowledge.corrections.get, list"| A["admins of the namespace"]
+    H -->|"knowledge.corrections.cancel"| C
+    A -->|"knowledge.corrections.cancel"| C
 ```
 
 ## References
@@ -71,16 +75,70 @@ token, and one the reader cannot read now is served with its `kind` alone: `ref`
 `revision_text` carries `revision` as a decimal string: a memory version is above 2^53,
 which a JavaScript number rounds.
 
+## Listing
+
+`knowledge.corrections.list` answers one page of the namespace's corrections, newest
+change first. An admin of the namespace lists every correction of the namespace; any
+other caller lists the ones they opened. The caller needs the writer role.
+
+| Filter        | Keeps                                                               |
+| ------------- | ------------------------------------------------------------------- |
+| `states`      | corrections in one of the states `open`, `closed`, `cancelled`      |
+| `plan_states` | corrections whose change plan is in one of the states listed        |
+| `interrupted` | `true`: the interrupted ones; `false`: the others; omitted: both    |
+| `report_id`   | corrections opened on that [knowledge report](knowledge-reports.md) |
+
+The plan states are `awaiting_review`, `partly_applied`, `applied`, `rejected` and
+`stale`. Every filter is part of the one statement that reads the page, so a page holds
+`limit` rows while more match. `limit` is 1 to 100 and defaults to 50.
+
+Each row carries `correction_id`, `version`, `state`, `result`, `plan_state`,
+`plan_items`, `applied_items`, `opened_by`, `report_ids`, `attempt`, `cost_usd`,
+`interrupted`, `opened_at` and `updated_at`. `plan_state` is empty and the two counts are
+0 while the correction has no plan. A row carries no input: read the correction for them.
+
+`next_cursor` is empty on the last page. Otherwise pass it back as `cursor` for the next
+page. A cursor reads back only for the org and the namespace it was issued for; any other
+value is refused with 422 `VALIDATION_FAILED`. An empty namespace and a filter nothing
+matches answer no items and an empty `next_cursor`.
+
 ## States and `interrupted`
 
 A correction is `open`, `closed` or `cancelled`. `interrupted` is true when it is `open`
-and has had no write for longer than its `max_idle_s`: its host stopped. The server
-computes it from its own clock on each read; nothing is stored and no worker marks rows.
-Opening the same inputs again resumes it.
+and has had no write for longer than its `max_idle_s`: its host stopped. Nothing is
+stored and no worker marks rows. `knowledge.corrections.get` computes it from the
+server's clock, and the listing computes it in its statement from the store's clock, so a
+correction within the two clocks' skew of its bound can read differently on the two for
+that long. Opening the same inputs again resumes it.
 
 `actions` lists the review calls the caller may make on the correction now, each named
 by its op's last word, and `action_reasons` gives one reason code for each review call
-that is not offered. The host's own steps are never listed.
+that is not offered. `cancel` is offered while the correction is `open`; on a closed or
+cancelled one `action_reasons.cancel` is `state`. The host's own steps are never listed.
+
+## Cancelling
+
+`knowledge.corrections.cancel` ends an open correction. Its opener and the admins of the
+namespace may call it. Anyone else gets 404 `RESOURCE_NOT_FOUND`, the answer for an id
+that does not exist, before any claim is taken.
+
+`reason` is required: 1 to 500 characters once trimmed. Text that reads as a credential,
+a card or identity number or a stated PIN is refused with 422 `VALIDATION_FAILED`,
+`reason: "sensitive_text"` and `field: "reason"`, and nothing is stored.
+
+| The correction is | The call                                                                  |
+| ----------------- | ------------------------------------------------------------------------- |
+| `open`            | writes the next version: `state` `cancelled`, the reason and `decided_by` |
+| `cancelled`       | answers the stored correction and writes nothing, whatever its reason     |
+| `closed`          | is refused with 409 `PRECONDITION_FAILED`, `reason: "state"` and `state`  |
+
+`decided_by` is the person behind the cancelling token, folded onto one spelling, also
+when the opener cancels. A token no person stands behind (an agent's own account) stores
+its own subject, and a call with no token stores `-`. The answer is the
+correction as `knowledge.corrections.get` serves it to the caller. The call is audited.
+
+A cancelled correction is not resumed: the next open of the same inputs by the same
+opener creates the next attempt.
 
 ## Bounds
 
@@ -99,7 +157,10 @@ that is not offered. The host's own steps are never listed.
 `(org, namespace, correction_id)`. A correction is one row: the open writes version 1
 and each change writes the next version of the whole row, so a read takes the latest
 with `FINAL`. A get is a point read on the full sort key; the open reads the newest
-attempt of its id base, a key range that holds at most 20 rows. The table has no
+attempt of its id base, a key range that holds at most 20 rows. A listing is one
+statement over the namespace's key range that reads no JSON column (`inputs`, `limits`,
+`stages`, `plan`, `outcomes`), ordered by `(updated_at, correction_id)` and cut at one
+row more than the page, whose presence says another page follows. The table has no
 partition and no TTL: a correction is the record of why a later revision exists. The
 table is in ClickHouse under either storage authority; a correction is not live memory.
 
@@ -113,20 +174,22 @@ them in lower case with every spelling of the user.
 ### Writes
 
 One writer at a time opens an opener's input set: the open holds a claim on the id base
-for the read of the newest attempt and the insert. A claim that stays held answers 503
-`OVERLOADED` with `retry_after_s: 1`.
+for the read of the newest attempt and the insert. A cancel holds the same claim for its
+read of the correction and its insert, so two cancels at once write one version. A claim
+that stays held answers 503 `OVERLOADED` with `retry_after_s: 1`.
 
 Every correction write of one organisation runs inside one write fence,
 `corrections.writer/<org>`, which both correction erasure steps also take. The writes of
 an organisation therefore run one at a time. A fence that stays contended answers 503
-`BACKEND_UNAVAILABLE`; resend the same call, which is safe for both ops.
+`BACKEND_UNAVAILABLE`; resend the same call, which is safe for the open and the cancel.
 
 ## Erasure
 
-Inside the fence, before the insert, the open checks the erasure ledger for the namespace
-and every person the row names. An erasure that reaches the row and is unfinished, or
-finished after the request began, refuses the open with 409 `ERASURE_RUNNING`, and
-nothing is stored. A ledger that cannot be read counts as an erasure.
+Inside the fence, before the insert, the open and the cancel check the erasure ledger for
+the namespace and every person the row names, the canceller among them. An erasure that
+reaches the row and is unfinished, or finished after the request began, refuses the call
+with 409 `ERASURE_RUNNING`, and nothing is stored. A ledger that cannot be read counts as
+an erasure.
 
 - A namespace erasure deletes every version of the namespace's corrections
   (`corrections.delete`).
@@ -143,19 +206,34 @@ counts the table in both scopes.
 
 A build one release behind has no op, no reader and no erasure step for the table. While
 any live replica of any deployment sharing the database has a schema version below the
-table's migration, or no heartbeat has been read, `knowledge.corrections.open` answers 503
-`OVERLOADED` with `retry_after_s: 30`. Before a rollback, delete the table's rows, and
+table's migration, or no heartbeat has been read, `knowledge.corrections.open` and
+`knowledge.corrections.cancel` answer 503 `OVERLOADED` with `retry_after_s: 30`. Before a
+rollback, delete the table's rows, and
 delete again after the first older replica serves, or accept no erasure request until
 this build serves again: an erasure the older build completes leaves the table
 ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 ## Without the dashboard
 
-No dashboard page shows corrections. The generated SDKs carry both ops
-(`agent.client.knowledge.corrections_open(...)` and `.corrections_get(...)` in Python),
-and `loom call` reaches them:
+No dashboard page shows corrections. The generated SDKs carry the four ops
+(`agent.client.knowledge.corrections_open(...)`, `.corrections_get(...)`,
+`.corrections_list(...)` and `.corrections_cancel(...)` in Python). `loom corrections`
+lists, reads and cancels, and `loom call` opens:
 
 ```console
 $ loom call knowledge.corrections.open --namespace <ns> --data @open.json
-$ loom call knowledge.corrections.get --namespace <ns> correction_id=<id>
+$ loom corrections list --namespace <ns> --state open --interrupted
+$ loom corrections show <correction_id> --namespace <ns>
+$ loom corrections cancel <correction_id> --namespace <ns> --reason "The host stopped." --apply
 ```
+
+`list` prints one line per correction: its id, its state (`open, interrupted` for a
+stopped one), its result, the plan state with the applied and planned counts, its opener
+and the age of its last write, then the `--cursor` of the next page when there is one.
+`--state` and `--plan-state` repeat, and `--report <id>` keeps the corrections opened on
+one report. `show` prints the correction with each input's kind, reference and revision
+(an input the caller cannot read prints as its kind and "not readable by you"), who
+cancelled it, and each review call with the reason for one that is not offered. `cancel`
+is a dry run that sends nothing unless it is given `--apply`. Each command takes `--json`
+for the operation's answer and exits 1 when the server refuses the call or no correction
+the caller can read has the id.

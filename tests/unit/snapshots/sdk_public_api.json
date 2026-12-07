@@ -908,7 +908,15 @@
               "body",
               "options"
             ],
+            "corrections_cancel": [
+              "body",
+              "options"
+            ],
             "corrections_get": [
+              "body",
+              "options"
+            ],
+            "corrections_list": [
               "body",
               "options"
             ],

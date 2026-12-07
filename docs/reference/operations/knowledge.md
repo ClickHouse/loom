@@ -101,6 +101,23 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
 | `note` | `str` | What the verdicts mean and do not mean; fixed text. |
 
+## `knowledge.corrections.cancel`
+
+End an open correction, as its opener or an admin of the namespace; anyone else is answered as for an id that does not exist.
+
+`POST /v1/knowledge.corrections.cancel` · MCP `loom_knowledge_corrections_cancel` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `reason` | `str` | required | Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+
 ## `knowledge.corrections.get`
 
 One correction, for its opener or an admin of the namespace; anyone else is answered as for an id that does not exist.
@@ -117,6 +134,28 @@ One correction, for its opener or an admin of the namespace; anyone else is answ
 | --- | --- | --- |
 | `found` | `bool` |  |
 | `correction` | `Correction \| None` |  |
+
+## `knowledge.corrections.list`
+
+The namespace's corrections, newest change first: all of them for an admin of the namespace, your own for anyone else.
+
+`POST /v1/knowledge.corrections.list` · MCP `loom_knowledge_corrections_list` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `states` | `list[Literal['open', 'closed', 'cancelled']] \| None` | `None` | Only corrections in one of these states; empty means any. |
+| `plan_states` | `list[Literal['awaiting_review', 'partly_applied', 'applied', 'rejected', 'stale']] \| None` | `None` | Only corrections whose change plan is in one of these states; empty means any. |
+| `interrupted` | `bool \| None` | `None` | true: only open corrections with no write for longer than their max_idle_s. false: only the others. |
+| `report_id` | `str` | `''` | Only corrections opened on this knowledge report. |
+| `limit` | `int` | `50` | Rows in one page. |
+| `cursor` | `str` | `''` | The next_cursor of the page before, for the same org and namespace. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `items` | `list[CorrectionListItem]` |  |
+| `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page. |
 
 ## `knowledge.corrections.open`
 

@@ -219,7 +219,9 @@ class PreconditionFailedError(LoomServerError):
     copy rule's refusal carries no hash: delete the rule and save another, or delete a
     rule first. `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
-    correction on another set of inputs."""
+    correction on another set of inputs. `knowledge.corrections.cancel` answers it with
+    `reason: "state"` and the `state` of a correction that is closed: only an open
+    correction is cancelled."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
