@@ -2,8 +2,8 @@
 
 Scans for two kinds of row: stubs (`embedding_dim = 0`), written by paths that
 can wait for a vector (such as `memory.promote` after a failed embed, or a copy
-into another namespace), and memories with no embedding row, which a write that
-failed before its stub leaves. It computes the embedding and writes a
+into another namespace), and memories whose key holds no live embedding row, which a
+write that failed before its stub can leave. It computes the embedding and writes a
 replacement row that wins under ReplacingMergeTree FINAL. `memory.search`
 filters `embedding_dim > 0`, so stubs are hidden until filled.
 
@@ -453,16 +453,16 @@ async def run_pass(
         # the insert pads it to the width a coded column takes.
         stub_embedding: list[float] = []
 
-        # Reconcile memories that have NO embedding row at all, so the stub drain
+        # Reconcile memories whose key holds no live embedding row, so the stub drain
         # below picks them up. `find_embedding_stubs` only sees `embedding_dim = 0`
         # rows; a memory with no sibling row is invisible to it, so nothing would
         # ever embed it and it would stay unsearchable while the embed gauge reads 0.
         #
         # This is the repair, not the path: a writer that stores a memory without its
         # vector queues the stub itself (`queue_for_embedding`), and this scan covers a
-        # write that failed between its memory insert and its stub. The stub is the one
-        # a writer queues, under the model this embedder fills it with
-        # (`embedding_stub_row`).
+        # write that failed between its memory insert and its stub and left the key with
+        # no live embedding row. The stub is the one a writer queues, under the model
+        # this embedder fills it with (`embedding_stub_row`).
         try:
             orphans = await memory_repo.find_memories_without_embedding_rows(
                 batch_size=cfg.batch_size,

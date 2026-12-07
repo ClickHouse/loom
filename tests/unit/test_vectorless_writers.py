@@ -1,10 +1,11 @@
 """Every module that inserts loom.memory rows says what happens to the row's vector.
 
-A searchable row stored with no loom.memory_embeddings row is not in the embedding
-worker's queue: only the worker's orphan scan finds it, and the embed backlog reads 0
-while the row cannot be searched. A writer therefore writes the vector, queues a stub
-(`queue_for_embedding`), or writes rows that need neither. The table below fails on a
-module it does not list, so a new writer is classified when it is added.
+A searchable row stored with no loom.memory_embeddings row of its own is not in the
+embedding worker's queue: the worker's orphan scan finds it only when its key holds no
+live embedding row, and the embed backlog reads 0 while the row cannot be searched. A
+writer therefore writes the vector, queues a stub (`queue_for_embedding`), or writes
+rows that need neither. The table below fails on a module it does not list, so a new
+writer is classified when it is added.
 """
 
 from __future__ import annotations
