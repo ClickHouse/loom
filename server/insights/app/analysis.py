@@ -530,9 +530,9 @@ async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, str]:
             # The write is CREATE USER IF NOT EXISTS: it never changes a password.
             return (
                 f"ClickHouse refused {boundary.ANALYST_USER}'s login: the user does not exist, "
-                "or its password is not the one in loom.analysis_secrets, which a write never "
-                f"changes (`DROP USER IF EXISTS {boundary.ANALYST_USER}`, and the next write "
-                "creates it)",
+                "or its password is not the one in loom.analysis_secrets; a write never changes "
+                "an existing user's password, so drop the user "
+                f"(`DROP USER IF EXISTS {boundary.ANALYST_USER}`) and the next write creates it",
                 error_line(e),
             )
         cause, _ = shown_cause(e)

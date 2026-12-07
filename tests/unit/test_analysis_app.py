@@ -1178,8 +1178,9 @@ _REFUSED_READ = "Code: 497. DB::Exception: Not enough privileges"
             _REFUSED_LOGIN,
             (
                 "ClickHouse refused loom_analyst's login: the user does not exist, or its "
-                "password is not the one in loom.analysis_secrets, which a write never changes "
-                "(`DROP USER IF EXISTS loom_analyst`, and the next write creates it)",
+                "password is not the one in loom.analysis_secrets; a write never changes an "
+                "existing user's password, so drop the user (`DROP USER IF EXISTS loom_analyst`) "
+                "and the next write creates it",
                 True,
                 _REFUSED_LOGIN,
             ),
