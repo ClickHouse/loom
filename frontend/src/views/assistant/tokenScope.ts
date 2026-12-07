@@ -28,3 +28,9 @@ export function tokenReadScope(jwt: string | null | undefined): TokenReadScope |
     json.read_scope === "own_session" ? "own_session" : json.read_scope === "own_user" || pinned ? "own_user" : null;
   return { readScope, readUserId: pinned || null };
 }
+
+/** Whether the server narrows the token to one user or session, by its claims or as an end
+ *  user's: it refuses such a token every op that cannot keep inside that scope. */
+export function narrowedToken(jwt: string | null | undefined): boolean {
+  return endUserToken(jwt) || !!tokenReadScope(jwt)?.readScope;
+}

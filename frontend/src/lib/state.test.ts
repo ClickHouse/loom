@@ -1,8 +1,8 @@
 import { renderHook } from "../test/rtl";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
+import { closeEntryThread } from "../views/conversationsEntry";
 import {
-  closeEntryThread,
   navigationHref,
   pathnameView,
   pathToView,

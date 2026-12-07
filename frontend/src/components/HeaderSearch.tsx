@@ -105,6 +105,18 @@ export function HeaderSearch({
   const [searching, setSearching] = useState(false);
   const [docs, setDocs] = useState<KnowledgeEntry[]>([]);
   const [profileSections, setProfileSections] = useState<ProfileEntry[]>([]);
+  // A row opens under the header's namespace, so the rows read in another are not this
+  // one's to open: they go during render, before a click could open the old namespace's
+  // key, document or profile section under the new one.
+  const namespaceKey = identity ? `${identity.org}/${identity.namespace}` : "";
+  const [rowsFor, setRowsFor] = useState(namespaceKey);
+  if (rowsFor !== namespaceKey) {
+    setRowsFor(namespaceKey);
+    setRecent([]);
+    setHits([]);
+    setDocs([]);
+    setProfileSections([]);
+  }
   const [nsRows, setNsRows] = useState<NsRow[]>([]);
   // Once asked, the card leads the popover, above the listbox (a listbox holds options
   // alone), and the results stay under it; other text is another question.
@@ -119,6 +131,11 @@ export function HeaderSearch({
   // (palette closed mid-flight) clears its stamp so the next open retries.
   const catalogFor = useRef<string | null>(null);
   const nsFor = useRef<string | null>(null);
+  // The rows went with the namespace they were read in, so the next open reads again: a
+  // switch away and back with the palette closed leaves no stamp for rows that are gone.
+  useEffect(() => {
+    catalogFor.current = null;
+  }, [namespaceKey]);
 
   useAbortableEffect(
     (signal, live) => {

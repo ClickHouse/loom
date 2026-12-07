@@ -1,10 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../lib/state";
 import { HeaderSearch } from "./HeaderSearch";
 import { sharedMine } from "../lib/sharedReads";
-import { listMemories } from "../api";
+import { listMemories, searchMemory } from "../api";
 
 // The header search is a WAI-ARIA combobox: focus stays in the input while ↑↓ move the
 // highlighted option, which the input names through aria-activedescendant.
@@ -340,5 +340,63 @@ describe("HeaderSearch", () => {
       await user.click(option);
     }
     expect(inspect).not.toHaveBeenCalled();
+  });
+
+  // A row is read in one namespace and opens under the header's: after a switch the rows
+  // of the namespace left are gone at once, before the new namespace's reads answer.
+  describe("after a namespace switch", () => {
+    const never = () => new Promise<never>(() => {});
+    const switchTo = (namespace: string) =>
+      act(() => useStore.setState({ identity: { org: "dev", namespace, agent: "dashboard" } }));
+
+    it("offers none of the previous namespace's recent memories", async () => {
+      catalog.recent = [{ ...written, memory_key: "notes/one" }];
+      const user = userEvent.setup();
+      render(<HeaderSearch />);
+      await user.tab();
+      await screen.findByRole("option", { name: /notes\/one/ });
+      vi.mocked(listMemories).mockImplementationOnce(never);
+      switchTo("other");
+      expect(screen.queryByRole("option", { name: /notes\/one/ })).toBeNull();
+      expect(inspect).not.toHaveBeenCalled();
+    });
+
+    it("reads the recent memories again after a switch away and back with the palette closed", async () => {
+      catalog.recent = [{ ...written, memory_key: "notes/one" }];
+      const user = userEvent.setup();
+      render(<HeaderSearch />);
+      const input = screen.getByRole("combobox", { name: "Search Loom" });
+      await user.click(input);
+      await screen.findByRole("option", { name: /notes\/one/ });
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("option", { name: /notes\/one/ })).toBeNull());
+      switchTo("other");
+      switchTo("team");
+      await user.click(input);
+      expect(await screen.findByRole("option", { name: /notes\/one/ })).toBeInTheDocument();
+    });
+
+    it("offers none of the previous namespace's documents or profile sections", async () => {
+      catalog.profile = [{ label: "timezone", value: "UTC" }];
+      const user = userEvent.setup();
+      render(<HeaderSearch />);
+      await user.tab();
+      await screen.findByRole("option", { name: /timezone/ });
+      const { listProfile } = await import("../api");
+      vi.mocked(listProfile).mockImplementationOnce(never);
+      switchTo("other");
+      expect(screen.queryByRole("option", { name: /timezone/ })).toBeNull();
+    });
+
+    it("offers none of the previous namespace's hits", async () => {
+      const user = userEvent.setup();
+      render(<HeaderSearch />);
+      await user.type(screen.getByRole("combobox", { name: "Search Loom" }), "coffee");
+      await screen.findByRole("option", { name: /coffee\/order/ });
+      vi.mocked(searchMemory).mockImplementationOnce(never);
+      switchTo("other");
+      expect(screen.queryByRole("option", { name: /coffee\/order/ })).toBeNull();
+      expect(screen.queryByRole("option", { name: /coffee\/shop/ })).toBeNull();
+    });
   });
 });

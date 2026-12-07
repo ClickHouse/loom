@@ -145,7 +145,7 @@ function pageNamespace(): string {
 }
 
 /** `params` as a query string with `namespace` first, or without it when empty. */
-function withNamespace(params: URLSearchParams, namespace = pageNamespace()): string {
+export function withNamespace(params: URLSearchParams, namespace = pageNamespace()): string {
   params.delete(NAMESPACE_KEY);
   const rest = params.toString();
   if (!namespace || isAuthDisabled()) return rest;
@@ -280,7 +280,7 @@ export function setViewParam(key: string, value: string | null, state: Record<st
 
 // The URL keys that name an object of one namespace: a switch drops them. The Runs page's
 // agent filter goes with them: another namespace's list starts on every agent.
-const SWITCH_CLEARS = ["memory", "thread", "doc", "task", "key", "run", "suite", "agent", ...HANDOFF_QUERY_KEYS];
+export const SWITCH_CLEARS = ["memory", "thread", "doc", "task", "key", "run", "suite", "agent", ...HANDOFF_QUERY_KEYS];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
 // and only the person's own switch of namespace leaves it.
 const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];
@@ -321,7 +321,7 @@ export function entryNamesThread(view: View): boolean {
 
 /** Whether what the current entry names belongs to `namespace`: an entry made in another
  *  reopens nothing (a memory, a document, a thread) under this one. */
-function entryHere(namespace: string | null): boolean {
+export function entryHere(namespace: string | null): boolean {
   const ns = entryNamespace();
   return ns === null || ns === namespace;
 }
@@ -339,30 +339,6 @@ export function addressPageNamespace(): void {
   // reopens after a reload, and what it remembered of the other never does.
   if (!here || want !== window.location.pathname + window.location.search + window.location.hash)
     patchEntry(here ? {} : stampFor(namespace), want);
-}
-
-/** The open thread joins the address (Conversations opened its replay), in the entry as it
- *  is. A thread read in another namespace than the page's (a search hit's) names that
- *  namespace with it, as `openConversationThread` makes its entry: a reload reads the thread
- *  there, and Back and Forward reopen it there (`entryThread`). */
-export function openEntryThread(threadId: string, namespace?: string): void {
-  if (!namespace || namespace === useStore.getState().identity?.namespace) return setViewParam("thread", threadId);
-  const params = new URLSearchParams(window.location.search);
-  for (const key of SWITCH_CLEARS) params.delete(key);
-  params.set("thread", threadId);
-  const qs = withNamespace(params, namespace);
-  patchEntry(
-    { loomNamespace: namespace, loomThread: threadId },
-    `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
-  );
-}
-
-/** The open thread leaves the address (Conversations closed its replay). An entry made for a
- *  thread of another namespace names the page's again: the next thread opened on it is one
- *  of the page's, and a reload reads it there. */
-export function closeEntryThread(): void {
-  setViewParam("thread", null);
-  if (!entryHere(useStore.getState().identity?.namespace ?? null)) addressPageNamespace();
 }
 
 /** The entry state that makes the current entry `namespace`'s: stamped with it, and

@@ -11,7 +11,8 @@ import {
   type ConversationHit,
   type ConversationThreadSummary,
 } from "../api";
-import { closeEntryThread, openEntryThread, useStore, useIdentity } from "../lib/state";
+import { useStore, useIdentity } from "../lib/state";
+import { closeEntryThread, openEntryThread } from "./conversationsEntry";
 import { callReason } from "../lib/callReason";
 import { canWrite, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { RowSkeleton, Skeleton } from "../components/Skeleton";

@@ -46,13 +46,14 @@ vi.mock("../api", async (importOriginal) => {
     getMemory: vi.fn(),
     pinMemory: vi.fn(async () => ({ version: 2, pinned: true })),
     deleteMemoryVersion: vi.fn(async () => ({ tombstoned: false })),
+    storedToken: vi.fn(() => null),
     bulkGetMemories: vi.fn(async () => ({ results: {}, missing: [] })),
     conflictKeys: vi.fn(async (): Promise<string[]> => ["c/conflicted"]),
     listMine: vi.fn(async () => []),
     isAuthDisabled: () => false,
   };
 });
-import { conflictKeys, deleteMemoryVersion, getMemory, listMemories, pinMemory } from "../api";
+import { conflictKeys, deleteMemoryVersion, getMemory, listMemories, pinMemory, storedToken } from "../api";
 
 const owner: WhoAmI = {
   authenticated: true,
@@ -582,6 +583,29 @@ describe("Memories list chrome", () => {
         expect(getMemory).not.toHaveBeenCalled();
       } finally {
         confirm.mockRestore();
+      }
+    });
+
+    // The server refuses `memory.delete_version` to a token narrowed to one user or session.
+    it("shows a narrowed token Delete unavailable with why, sends nothing, and still pins", async () => {
+      const claims = { read_scope: "own_user", read_user_id: "alice" };
+      vi.mocked(storedToken).mockReturnValue(`h.${btoa(JSON.stringify(claims))}.s`);
+      try {
+        const boxes = await show(two());
+        const user = userEvent.setup();
+        await user.click(boxes[1]!);
+        const del = within(toolbar()).getByRole("button", { name: "Delete" });
+        expect(del).toHaveAttribute("aria-disabled", "true");
+        expect(del).toHaveAccessibleDescription(
+          "This token is narrowed to one user or session, and Delete here needs one that reads the whole namespace. Open the memory to delete it.",
+        );
+        await user.click(del);
+        expect(deleteMemoryVersion).not.toHaveBeenCalled();
+        expect(toolbar()).toHaveTextContent("1 selected");
+        await user.click(within(toolbar()).getByRole("button", { name: "Pin" }));
+        await waitFor(() => expect(pinMemory).toHaveBeenCalledTimes(1));
+      } finally {
+        vi.mocked(storedToken).mockReturnValue(null);
       }
     });
 

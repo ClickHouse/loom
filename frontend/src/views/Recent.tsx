@@ -20,6 +20,7 @@ import {
   restoreMemory,
   conflictKeys as fetchConflictKeys,
   isAuthDisabled,
+  storedToken,
   type MemoryListEntry,
 } from "../api";
 import { useStore, useIdentity } from "../lib/state";
@@ -50,12 +51,16 @@ import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
 import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
+import { narrowedToken } from "./assistant/tokenScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
 import { sameFilter, useMemoryListRead, useMemorySearch, useSameFilter, type TagAgentFilter } from "./memoryListReads";
+
+const NARROWED_DELETE =
+  "This token is narrowed to one user or session, and Delete here needs one that reads the whole namespace. Open the memory to delete it.";
 
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
 
@@ -130,9 +135,13 @@ function MemoryList() {
   // Restore stays in view for a role that cannot call it, unavailable with why; Pin and Delete
   // live in the selection, which waits for a role that can.
   const pinReason = why("memory.pin");
-  const deleteReason = why("memory.delete");
+  // Delete tombstones the listed revision (`memory.delete_version`), which the server refuses
+  // to a token narrowed to one user or session: it stays in the selection, unavailable with
+  // why. The drawer's Delete (`memory.delete`) is open to such a token.
+  const deleteRoleReason = why("memory.delete_version");
+  const deleteReason = deleteRoleReason ?? (narrowedToken(storedToken()) ? NARROWED_DELETE : null);
   const restoreReason = why("memory.restore");
-  const selectable = !pinReason && !deleteReason;
+  const selectable = !pinReason && !deleteRoleReason;
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
   const inspect = useStore((s) => s.inspect);
   const inspectedAgent = useStore((s) => s.inspectedAgent);
@@ -554,7 +563,7 @@ function MemoryList() {
     for (const k of keys) {
       const entry = rowById(k);
       const rowId = entry && actionIdentity(entry);
-      if (!entry?.version_text || !rowId || rowReason("memory.delete", entry)) {
+      if (!entry?.version_text || !rowId || rowReason("memory.delete_version", entry)) {
         fail++;
         continue;
       }
@@ -804,6 +813,7 @@ function MemoryList() {
                     icon: "trash",
                     danger: true,
                     disabled: busy,
+                    reason: deleteReason,
                     onClick: bulkDelete,
                   },
                 ],
