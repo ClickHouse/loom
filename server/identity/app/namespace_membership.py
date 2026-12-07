@@ -41,13 +41,14 @@ async def handle_namespace_join(
 
     Under the namespace's resolved rule (`join_policy.join_gate`), `viewer` on an open
     namespace is active at once and any other join waits for an admin: a caller holding
-    no grant has no access meanwhile, and a member keeps the role they hold. A closed
+    no grant has no access meanwhile, and a member keeps the role they hold. A request
+    for more stays on file when `viewer` is granted at once beside it. A closed
     namespace refuses the join; to a caller holding no grant it answers as an absent name
     does, as a restricted one does unless it is a repository that takes requests. A
     collection and a repository `writer` join are refused. A new request emails the
     namespace's admins (`invites.tell_admins`).
     Idempotent where the namespace takes the join: asking for a role at or below one held,
-    or for the role already asked for, changes nothing.
+    or again for the role a request waits on while that join still waits, changes nothing.
     """
     from server.core.errors import ValidationError
 
@@ -124,31 +125,28 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
     now = datetime.now(UTC).replace(tzinfo=None)
 
     if existing is not None:
-        current_role = existing.role
-        existing_pending = existing.pending_role
         # A pending row holds no role: it asks for its own.
         held = existing.status != "pending"
+        asked = existing.pending_role if held else existing.role
         # A role held at or above the one asked for → no-op.
-        if held and grant_rank(current_role) >= grant_rank(input.role):
+        if held and grant_rank(existing.role) >= grant_rank(input.role):
             return NamespaceJoinOutput(
                 joined=False,
                 namespace=input.namespace,
-                role=current_role,
-                status=existing.status or "active",
-                requested_role=existing_pending or None,
+                role=existing.role,
+                status="pending" if asked else "active",
+                requested_role=asked,
                 pending_admins=(
-                    await _list_namespace_admins(ch, input.org, input.namespace)
-                    if existing_pending
-                    else []
+                    await _list_namespace_admins(ch, input.org, input.namespace) if asked else []
                 ),
                 joined_at=now,
             ), None
         # Same pending request already on file → no-op, return pending state.
-        if gated and (existing_pending if held else current_role) == input.role:
+        if gated and asked == input.role:
             return NamespaceJoinOutput(
                 joined=False,
                 namespace=input.namespace,
-                role=current_role,
+                role=existing.role,
                 status="pending",
                 requested_role=input.role,
                 pending_admins=await _list_namespace_admins(
@@ -218,7 +216,9 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             joined_at=now,
         ), kind
 
-    # Ungated path — single row, exact role requested.
+    # Ungated path — single row, exact role requested. Only a pending row gets here (any
+    # held role is at least viewer), and its request for more stays on file.
+    waiting = existing if existing is not None and existing.role != input.role else None
     await grants_repo.insert_row(
         {
             "org": input.org,
@@ -226,8 +226,8 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             "subject": caller,
             "role": input.role,
             "status": "active",
-            "pending_role": None,
-            "pending_since": None,
+            "pending_role": waiting.role if waiting else None,
+            "pending_since": waiting.pending_since if waiting else None,
             "granted_at": now,
             "granted_by": caller,
             "revoked_at": None,
@@ -238,7 +238,11 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
         joined=True,
         namespace=input.namespace,
         role=input.role,
-        status="active",
+        status="pending" if waiting else "active",
+        requested_role=waiting.role if waiting else None,
+        pending_admins=(
+            await _list_namespace_admins(ch, input.org, input.namespace) if waiting else []
+        ),
         joined_at=now,
     ), None
 

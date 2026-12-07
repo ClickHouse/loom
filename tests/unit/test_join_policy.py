@@ -271,7 +271,7 @@ async def test_a_waiting_request_does_not_hold_back_an_open_viewer_join(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A pending row grants nothing, so a viewer join on an open namespace still
-    grants viewer at once."""
+    grants viewer at once, and the request for more stays on file beside it."""
     import server.identity.app.namespace_membership as ns
     from server.identity.domain.grants import GrantState
     from server.identity.store import grants as grants_repo
@@ -283,9 +283,42 @@ async def test_a_waiting_request_does_not_hold_back_an_open_viewer_join(
 
     monkeypatch.setattr(grants_repo, "find_any_grant", _pending_writer)
     out = await ns.handle_namespace_join(_join("viewer"))
-    assert (out.joined, out.status, out.role) == (True, "active", "viewer")
+    assert (out.joined, out.role, out.status, out.requested_role) == (
+        True,
+        "viewer",
+        "pending",
+        "writer",
+    )
     (row,) = ch.inserted
-    assert (row["status"], row["role"], row["pending_role"]) == ("active", "viewer", None)
+    assert (row["status"], row["role"], row["pending_role"]) == ("active", "viewer", "writer")
+
+
+@pytest.mark.asyncio
+async def test_a_member_whose_request_waits_is_answered_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Asking for less than a held role changes nothing, and the answer says the
+    request for more still waits."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.domain.grants import GrantState
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(monkeypatch, _row(kind="memory", join_policy="approval"))
+
+    async def _writer_asking_admin(*_: Any, **__: Any) -> GrantState:
+        return GrantState.from_row(
+            {"role": "writer", "status": "active", "pending_role": "admin", "granted_by": "ann"}
+        )
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _writer_asking_admin)
+    out = await ns.handle_namespace_join(_join("viewer"))
+    assert (out.joined, out.role, out.status, out.requested_role) == (
+        False,
+        "writer",
+        "pending",
+        "admin",
+    )
+    assert ch.inserted == []
 
 
 @pytest.mark.asyncio
@@ -307,6 +340,8 @@ async def test_a_waiting_request_does_not_hold_back_an_open_viewer_join(
         ),
         ("approval", {"role": "writer", "status": "active"}, "viewer", False),  # held already
         ("open", None, "viewer", False),  # an ungated join, granted at once
+        # Granted at once beside a waiting request, which the admins were told of.
+        ("open", {"role": "writer", "status": "pending"}, "viewer", False),
     ],
 )
 async def test_a_new_request_tells_the_admins_after_the_claim(

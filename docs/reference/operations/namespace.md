@@ -38,7 +38,7 @@ Usage report for one namespace: is it being used as a memory, or as an object st
 
 ## `namespace.browse`
 
-Discover public namespaces in the org; anyone can join returned rows via namespace.join.
+Discover the namespaces in the org a person can join or ask for: public ones and repositories, each with the caller's standing.
 
 `POST /v1/namespace.browse` · MCP `loom_namespace_browse` · role `viewer` · read
 
@@ -224,7 +224,7 @@ What one namespace holds and who appears in it, with what was not counted.
 
 ## `namespace.join`
 
-Self-join a namespace, or ask its admins for a role. viewer on an open namespace is granted at once; any other join waits for an admin's grants.approve.
+Self-join a namespace or ask its admins for a role: viewer on an open namespace is granted at once, a closed one refuses, and any other join waits for an admin's grants.approve.
 
 `POST /v1/namespace.join` · MCP `loom_namespace_join` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -232,7 +232,7 @@ Self-join a namespace, or ask its admins for a role. viewer on an open namespace
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for. viewer on an open namespace is active at once; any other join waits for an admin's grants.approve. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for: viewer on an open namespace is active at once, a closed one refuses, and any other join waits for an admin's grants.approve. |
 | `subject` | `str \| None` | `None` | Dev-mode override; ignored when a JWT is present. |
 
 | Output field | Type | Meaning |

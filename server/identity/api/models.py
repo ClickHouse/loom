@@ -419,9 +419,9 @@ class NamespaceBrowseOutput(BaseModel):
 class NamespaceJoinInput(BaseModel):
     org: str
     namespace: str
-    # Role to self-grant or ask for. viewer on an open namespace is active at once; any
-    # other join waits for an admin's grants.approve. The creator is auto-granted admin at
-    # register time.
+    # Role to self-grant or ask for: viewer on an open namespace is active at once, a closed
+    # one refuses, and any other join waits for an admin's grants.approve. The creator is
+    # auto-granted admin at register time.
     role: GrantRoleStr = "writer"
     # Dev-mode override; ignored when a JWT is present.
     subject: str | None = None

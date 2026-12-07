@@ -353,16 +353,19 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "request — never as cleanup."
     ),
     "namespace.browse": (
-        "Discover public namespaces in the org; anyone can join "
-        "returned rows via namespace.join. Call on 'what's shared in "
-        "my org' / 'any team spaces I can join'. Private namespaces "
-        "are excluded; access to those requires grants.create."
+        "Discover the namespaces in the org a person can join or ask for: "
+        "public ones and repositories, each with the caller's standing. "
+        "Call on 'what's shared in my org' / 'any team spaces I can join', "
+        "then namespace.join a row. A private memory namespace is not "
+        "listed: ask for it by name with namespace.join, or have an admin "
+        "add the user via grants.create."
     ),
     "namespace.join": (
-        "Self-join a namespace, or ask its admins for a role. viewer on "
-        "an open namespace is granted at once; any other join waits for "
-        "an admin's grants.approve. Refuses a closed namespace — there, "
-        "an admin adds the user via grants.create."
+        "Self-join a namespace or ask its admins for a role: viewer on an "
+        "open namespace is granted at once, a closed one refuses, and any "
+        "other join waits for an admin's grants.approve. A collection and "
+        "a repository writer join are refused; to a closed namespace an "
+        "admin adds the user via grants.create."
     ),
     "namespace.leave": (
         "Drop the caller's grant on a namespace. Call when the user "
