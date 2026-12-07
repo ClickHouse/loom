@@ -118,6 +118,13 @@ def test_an_alias_is_verified_like_a_column_and_falls_back_in_order() -> None:
     rep = rc.diff("qa", DB, described)
     assert rep.ok and rep.aliased["github_prs"] == {"has_test": "toUInt8(tests_added > 0)"}
     assert rep.defaulted["github_prs"]["upstream_pr_number"] == "0"
+    # an incidents table without the JSON column reads `has_test` as unknown
+    del described["core_incidents"]["metadata"]
+    rep = rc.diff("qa", DB, described)
+    assert rep.ok and rep.defaulted["core_incidents"] == {
+        "severity_level": "''",
+        "has_test": "CAST(NULL AS Nullable(UInt8))",
+    }
     # the alias's own column with the wrong family is no alias
     described["github_prs"]["tests_added"] = "String"
     rep = rc.diff("qa", DB, described)
@@ -337,7 +344,7 @@ def _source_on_clickhouse(
     described: rc.Described,
     rows: list[str],
     tables: tuple[str, ...] = ("github_issues", "github_prs"),
-    ns: str = "",
+    ns: str | None = None,
 ):
     """A tracker source whose `tables` are tables on clickhouse-local with the columns
     `described` names, holding `rows`; every read goes through the contract check and
