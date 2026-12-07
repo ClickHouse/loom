@@ -248,6 +248,19 @@ of 500 issues. Each batch takes the later of the record clock and one millisecon
 beyond every stored document of the organization as its version, so the versions of an
 organization's documents only rise.
 
+A batch reads its issue rows by key and then their conversation comments. `item_number`
+is outside the sort key of `feed_comments`, so a filter on it does not narrow what a
+`FINAL` read takes from disk. The batch therefore first reads the keys of those
+comments, a read that names no body and takes the key columns of every conversation
+comment of the repository. It then reads the rows by key in ascending order, 500 keys
+in one statement whose filter is in `PREWHERE`. The bodies read are those of the
+granules that hold the keys: at most one granule for each comment and one more for
+each statement after the first. A granule holds at most 8,192 rows or about 10 MB of
+rows by the ClickHouse defaults. An issue whose comments were written together reads
+one or two granules. An issue whose comments are spread through a repository of few
+granules reads most of them, as a batch of a rebuild does. With no comment on the
+batch's issues the key read is the whole cost.
+
 A row's `is_private` is the most restrictive of the turn's observation, the issue row
 and its comments, and `visibility_checked_at` is the time of that observation. A turn
 that observes the repository private also writes every document of the repository that

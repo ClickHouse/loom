@@ -441,16 +441,46 @@ async def test_a_record_without_the_document_table_syncs_without_documents(recor
 async def test_the_comments_read_names_the_issues_found_and_no_pull_request():
     ch = RecordingCH()
     ch.on("FROM feed_issues FINAL", [_issue(1), _issue(4)])
+    ch.on("SELECT comment_id FROM feed_comments FINAL", [{"comment_id": 8}])
     ch.on("FROM feed_comments FINAL", [_comment(8, NOW, "reply", number=4)])
     # 2 and 3 are pull requests: they name no issue row.
     issues, comments = await store.document_sources(ch, "team", "widgets/repo", [1, 2, 3, 4])
     assert [row["number"] for row in issues] == [1, 4] and len(comments) == 1
-    (read,) = ch.statements("FROM feed_comments FINAL")
-    assert read.params["numbers"] == [1, 4]
+    (keys,) = ch.statements("SELECT comment_id FROM feed_comments FINAL")
+    assert keys.params["numbers"] == [1, 4]
     # With no issue among the numbers, no comment is read.
     pulls = RecordingCH().on("FROM feed_issues FINAL", [])
     assert await store.document_sources(pulls, "team", "widgets/repo", [2, 3]) == ([], [])
     assert not pulls.statements("FROM feed_comments")
+
+
+@pytest.mark.asyncio
+async def test_the_comment_bodies_are_read_by_the_keys_found_and_not_by_issue_number(monkeypatch):
+    monkeypatch.setattr(store, "COMMENT_BATCH", 2)
+    ch = RecordingCH()
+    ch.on("FROM feed_issues FINAL", [_issue(1)])
+    ch.on("SELECT comment_id FROM feed_comments FINAL", [{"comment_id": n} for n in (9, 3, 7)])
+    ch.on(
+        "FROM feed_comments FINAL",
+        lambda sql, params: [_comment(n, NOW, f"reply-{n}") for n in params["ids"]],
+    )
+    _issues, comments = await store.document_sources(ch, "team", "widgets/repo", [1])
+    keys, *rows = ch.statements("FROM feed_comments FINAL")
+    # `item_number` is outside the sort key: the read filtered on it names no body.
+    assert "item_number IN {numbers:Array(UInt64)}" in keys.sql and "body" not in keys.sql
+    # The bodies are read by key, filtered before the merge, in ascending batches.
+    assert [read.params["ids"] for read in rows] == [[3, 7], [9]]
+    assert [read.params["limit"] for read in rows] == [2, 1]
+    for read in rows:
+        filtered = read.sql.split("PREWHERE", 1)[1]
+        assert "body" in read.sql and "comment_id IN {ids:Array(UInt64)}" in filtered
+        assert "review = 0" in filtered and "item_number" not in filtered
+    assert [comment["comment_id"] for comment in comments] == [3, 7, 9]
+    # With no comment on the issues found, no body is read.
+    bare = RecordingCH().on("FROM feed_issues FINAL", [_issue(1)])
+    bare.on("SELECT comment_id FROM feed_comments FINAL", [])
+    assert (await store.document_sources(bare, "team", "widgets/repo", [1]))[1] == []
+    assert len(bare.statements("FROM feed_comments")) == 1
 
 
 @pytest.mark.asyncio
@@ -567,6 +597,27 @@ async def test_a_pull_request_is_not_a_document(local):
             number=1,
         )
     ]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_the_comments_of_an_issue_are_read_at_their_latest_version(local, monkeypatch):
+    monkeypatch.setattr(store, "COMMENT_BATCH", 2)
+    await local.insert("feed_issues", [_issue() | IDENTITY, _issue(2) | IDENTITY])
+    stored = [_comment(n, NOW, f"reply-{n}") for n in (4, 5, 6)]
+    # A review comment has its own key space, and another issue's comment its own issue.
+    inline = _comment(5, NOW, "inline") | {"review": 1}
+    other = _comment(7, NOW, "on the other issue", number=2)
+    await local.insert(
+        "feed_comments", [row | IDENTITY | {"version": NOW} for row in (*stored, inline, other)]
+    )
+    # A later version of two of the keys: an edit, and a rewrite without text.
+    later = [stored[1] | {"body": "edited"}, stored[2] | {"body": "", "author": ""}]
+    version = NOW + timedelta(seconds=1)
+    await local.insert("feed_comments", [row | IDENTITY | {"version": version} for row in later])
+    _issues, comments = await store.document_sources(local, "team", "widgets/repo", [1])
+    read = sorted((int(row["comment_id"]), row["body"], row["author"]) for row in comments)
+    assert read == [(4, "reply-4", "octo"), (5, "edited", "octo"), (6, "", "")]
 
 
 @needs_clickhouse

@@ -339,6 +339,10 @@ async def issue_numbers(ch: _CHClient, org: str, repo: str, after: int, limit: i
     return [int(row["number"]) for row in rows]
 
 
+# not a setting: the comments whose rows one statement reads by key.
+COMMENT_BATCH = 500
+
+
 async def document_sources(
     ch: _CHClient, org: str, repo: str, numbers: Sequence[int]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -358,16 +362,33 @@ async def document_sources(
     )
     if not issues:
         return [], []
-    # No row limit: a document holds every comment. The read of one issue's comments is
-    # not bounded; the composer bounds the text it keeps of them.
-    comments = await ch.query_all(
-        "SELECT comment_id, item_number, body, author, created_at, updated_at, is_private "
-        "FROM feed_comments FINAL "
+    # `item_number` is outside the sort key, so a filter on it does not narrow what a
+    # FINAL read takes from disk: this read names no body, and the reads below take
+    # bodies only in the granules of the keys it found. No row limit: a document holds
+    # every comment, and the composer bounds the text it keeps of them.
+    found = await ch.query_all(
+        "SELECT comment_id FROM feed_comments FINAL "
         "WHERE org = {org:String} AND repository = {repo:String} AND review = 0 "
         "AND item_number IN {numbers:Array(UInt64)} "
         "SETTINGS select_sequential_consistency = 1",
-        params | {"numbers": [int(issue["number"]) for issue in issues]},
+        {"org": org, "repo": repo, "numbers": [int(issue["number"]) for issue in issues]},
     )
+    # Ascending, so each statement names one range of the key and two statements share
+    # at most the granule between their ranges.
+    ids = sorted(int(row["comment_id"]) for row in found)
+    comments: list[dict[str, Any]] = []
+    for start in range(0, len(ids), COMMENT_BATCH):
+        batch = ids[start : start + COMMENT_BATCH]
+        # PREWHERE names sort key columns only, which every version of a row shares, so
+        # it is exact before the merge.
+        comments += await ch.query_all(
+            "SELECT comment_id, item_number, body, author, created_at, updated_at, is_private "
+            "FROM feed_comments FINAL "
+            "PREWHERE org = {org:String} AND repository = {repo:String} AND review = 0 "
+            "AND comment_id IN {ids:Array(UInt64)} "
+            "LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+            {"org": org, "repo": repo, "ids": batch, "limit": len(batch)},
+        )
     return issues, comments
 
 

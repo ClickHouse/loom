@@ -450,9 +450,9 @@ def _record(env):
                 rows |= {row[key]: row for row in items}
         return [row for _key, row in sorted(rows.items())]
 
-    def among(table, key, column):
+    def among(table, key, column, named="numbers"):
         return lambda sql, params: [
-            row for row in published(table, key) if row[column] in params["numbers"]
+            row for row in published(table, key) if row[column] in params[named]
         ]
 
     def public(sql, params):
@@ -461,7 +461,10 @@ def _record(env):
         return [{"number": n} for n in numbers if n > params["after"]][: params["limit"]]
 
     ch.on("FROM feed_issues FINAL", among("feed_issues", "number", "number"))
-    ch.on("FROM feed_comments FINAL", among("feed_comments", "comment_id", "item_number"))
+    # The comments of an issue are read as keys by issue number, then as rows by key.
+    comments = "feed_comments", "comment_id"
+    ch.on("SELECT comment_id FROM feed_comments FINAL", among(*comments, "item_number"))
+    ch.on("FROM feed_comments FINAL", among(*comments, "comment_id", "ids"))
     ch.on("AS now_ms", lambda sql, params: [{"now_ms": len(ch.calls), "prior_ms": 0}])
     ch.on("SELECT number FROM feed_documents FINAL", public)
     return ch
