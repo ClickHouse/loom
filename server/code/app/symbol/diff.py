@@ -270,7 +270,8 @@ def changed_line_names(diff: str) -> list[str]:
     """One `path:line` per run of changed lines of a unified diff, on its old side (the
     revision the index holds, or a commit it is read at), the file under its old path:
     the first line a run removes or rewrites, or for lines it adds the old line they
-    follow (line 1 at the top of the file). In the diff's order, each name once. A file
+    follow (line 1 at the top of the file), or the line after it for a run of decorators,
+    which decorates the definition there. In the diff's order, each name once. A file
     the diff adds, copies or deletes names no line, and neither does a path a name cannot
     spell as a location (`Makefile`)."""
     from server.code.app.symbol.resolve import _parse_location
@@ -284,7 +285,10 @@ def changed_line_names(diff: str) -> list[str]:
             continue
         for hunk in hunks:
             lines = [start for start, _ in hunk.removed]
-            lines += [max(insertion.after, 1) for insertion in hunk.inserted]
+            lines += [
+                insertion.after + 1 if insertion.decorates else max(insertion.after, 1)
+                for insertion in hunk.inserted
+            ]
             for line in sorted(lines):
                 names.setdefault(f"{path}:{line}")
     return list(names)

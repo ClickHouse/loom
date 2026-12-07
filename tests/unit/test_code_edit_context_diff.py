@@ -75,6 +75,12 @@ def test_two_runs_of_a_hunk_are_two_names_and_a_rename_names_the_old_path() -> N
     assert changed_line_names(diff) == ["old/x.py:5", "old/x.py:7", "y.py:5"]
 
 
+def test_a_run_of_decorators_names_the_definition_it_decorates() -> None:
+    # old line 9 ends `f`, line 10 is `def g():`; the decorator added between is `g`'s
+    diff = "--- a/m.py\n+++ b/m.py\n@@ -9,0 +10 @@\n+@cache\n@@ -20,0 +22 @@\n+    x = 1\n"
+    assert changed_line_names(diff) == ["m.py:10", "m.py:20"]
+
+
 def test_a_file_the_diff_adds_names_no_line() -> None:
     added = "--- /dev/null\n+++ b/new.py\n@@ -0,0 +1,2 @@\n+a\n+b\n"
     assert changed_line_names(added + "--- a/y.py\n+++ b/y.py\n@@ -3 +3 @@\n-a\n+b\n") == ["y.py:3"]
