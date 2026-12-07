@@ -107,6 +107,21 @@ block too. `explain=true` keeps everything.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 
+### One issue, one entry
+
+An issue can be a tracker record and a document at once: the document's `source_link` is the issue's address. When a
+general tracker match (`mode="search"`) has the `url` of a knowledge hit the answer serves, the tracker row is left out
+and the knowledge hit stays. The hit carries the passage that matched, the link and the source date; the tracker row
+carries a title and a link. The two links are compared without a fragment and without a trailing slash, so a link to
+one comment of an issue names the issue.
+
+- `tracker.duplicate_dropped` counts the rows left out and is absent when there are none. The section is not refilled:
+  it can hold fewer than `top_k` rows, or none, and the text summary lists the rows that remain.
+- A knowledge hit that a rule above withheld, or one with no `source_link`, stands for no issue: its tracker row stays.
+- A duplicate-check verdict is served whole, because its rows answer whether the defect is already reported.
+- `explain=true` serves the same tracker rows; the count says how many were left out.
+- The knowledge section is never changed, and a tracker leg that failed or timed out drops nothing.
+
 ### Reading the memory section
 
 The memory section has one paragraph per hit, `[date] [key] (type) excerpt`, in the order `memory.ask` would read

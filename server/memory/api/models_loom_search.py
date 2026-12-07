@@ -134,9 +134,11 @@ class SearchOutput(BaseModel):
                 data.pop(key, None)
         return data
 
-    # Cited issue/PR matches, or a duplicate-check verdict for a scoped defect report
-    # even with no matches; absent for empty general search or an unavailable, failed
-    # or timed-out tracker leg.
+    # Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit
+    # names, or a scoped defect report's duplicate-check verdict even with no matches;
+    # absent for empty general search or an unavailable, failed or timed-out leg. A match
+    # is left out when its `url` is the hit's `source_link`; `duplicate_dropped` is absent
+    # when none was.
     tracker: dict[str, Any] | None = None
     # Ephemeral connected-source hits; absent unless the optional live leg answered.
     live: LiveSearchResults | None = None
