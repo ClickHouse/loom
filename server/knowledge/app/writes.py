@@ -358,6 +358,19 @@ def _chunk_text(content: str) -> list[Chunk]:
     return chunk_document(content, size=size, stride=stride)
 
 
+async def _duplicate_of(input: KnowledgeUpsertInput) -> str:
+    """The live document under another `source_uri` with this title and content, or ''."""
+    from server.knowledge.store import chunks as knowledge_repo
+
+    found = await knowledge_repo.find_doc_by_content_sha256(
+        input.org,
+        input.namespace,
+        _content_sha256(f"{input.title}\n{input.content}"),
+        excluding_source_uri=input.source_uri,
+    )
+    return str(found["source_uri"]) if found else ""
+
+
 async def handle_knowledge_upsert(
     input: KnowledgeUpsertInput,
     *,
@@ -414,15 +427,7 @@ async def handle_knowledge_upsert(
     doc_id = str(uuid.uuid4())
     now = datetime.now(UTC).replace(tzinfo=None)
 
-    duplicate_of_uri = ""
-    if duplicate_hints:
-        dup_doc_row = await knowledge_repo.find_doc_by_content_sha256(
-            input.org,
-            input.namespace,
-            _content_sha256(f"{input.title}\n{input.content}"),
-            excluding_source_uri=input.source_uri,
-        )
-        duplicate_of_uri = str(dup_doc_row["source_uri"]) if dup_doc_row else ""
+    duplicate_of_uri = await _duplicate_of(input) if duplicate_hints else ""
 
     superseded_count = await knowledge_repo.count_active_for_doc(
         input.org,
