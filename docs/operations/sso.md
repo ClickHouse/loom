@@ -209,8 +209,8 @@ Loom reads it from either. Each refresh, at most one access-token lifetime apart
 token the provider issues with it, completed from its UserInfo endpoint as at
 sign-in: the role lasts while those claims list the group. A refresh that
 brings no ID token Loom can verify for the same email refreshes without the
-role; while discovery, the provider's keys or its UserInfo endpoint cannot be
-reached, the refresh answers 503 and is retried with the role kept.
+role; while discovery or the provider's keys cannot be fetched, or UserInfo is
+away (above), the refresh answers 503 and is retried with the role kept.
 A refresh never adds the role: a person added to the group signs in again to
 get it. The group confers `platform_admin` alone and maps to no namespace
 grant. Taking someone out of the group leaves the `--platform-admin` bots

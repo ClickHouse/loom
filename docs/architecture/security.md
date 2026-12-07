@@ -258,9 +258,10 @@ Each op declares `required_role`.
   same verified email and still lists the group (`_still_in_admin_group` in
   `server/auth/oauth.py`); that ID token is checked without a nonce, since it answers
   Loom's own back-channel token request.
-  While discovery, the provider's keys or its UserInfo endpoint cannot be reached the
-  refresh answers 503 and puts its token back, so an outage ends no role; a key the cache
-  lacks is fetched at once (`oidc.signing_key`), so a key rotation ends none either.
+  While discovery or the provider's keys cannot be fetched, or its UserInfo endpoint is
+  unreachable or answers a 5xx or 429, the refresh answers 503 and puts its token back, so
+  an outage ends no role; a key the cache lacks is fetched at once (`oidc.signing_key`), so
+  a key rotation ends none either.
   A bot registered `--platform-admin` gets it in every machine token, as a flat token over
   every namespace (`_machine_tokens` in `server/auth/oauth.py`); such a bot names no
   namespace, tells no agents apart and, as a trust, matches every claim exactly.
