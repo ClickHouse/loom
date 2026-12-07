@@ -502,6 +502,16 @@ fn memory_list() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.list:hidden_hint"
     );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.list:coverage"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.list:next_cursor"
+    );
 }
 #[test]
 fn memory_related() {

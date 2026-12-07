@@ -7,6 +7,12 @@ that reads the aggregate (`bounds_and_heads`), which also reads the namespace's
 directory row for the retention window. One more statement reads the erasure ledger and
 the sizes of the refusal probe (`ledger_and_sizes`). Every statement is bounded to the
 caller's read scope and binds every value.
+
+A list names its keys with one more statement (`scope_reduction`): one row a key of the
+scope, in key order after a cursor, holding the head the history had at the record
+bound. It reads without `FINAL` (measured at half again the rows and the time with it),
+so it flags a key whose head version holds rows that differ and leaves that key to the
+statements above, which do read with `FINAL`.
 """
 
 from __future__ import annotations
@@ -18,7 +24,9 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import sequential_reads
+from server.core.past_time import settle_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.tag_sql import TagFilter, tag_where
 from server.erasure.domain.ledger_sql import UNFINISHED_REACHING, unfinished_reaching_params
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.store import pg_memory
@@ -292,6 +300,186 @@ async def bounds_and_heads(
         else:
             bounds[_key_id(r)] = _key_bounds(r)
     return bounds, heads, registration
+
+
+@dataclass(frozen=True, slots=True)
+class HeadFilters:
+    """What a list about the record alone tests on each key's head at the record bound,
+    as the list with no time field tests it on the head of now."""
+
+    # The statuses the list serves (`domain.past_time.list_served_statuses`).
+    served: tuple[str, ...]
+    memory_type: str | None = None
+    tag_filter: TagFilter | None = None
+    source_trace: str | None = None
+    pinned_only: bool = False
+    conflicted_only: bool = False
+    # Only a head whose world start its writer stated.
+    stated_dates_only: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeQuery:
+    """The keys of a namespace a list at a record bound reduces."""
+
+    org: str
+    namespace: str
+    # `*` on an axis drops it, as in the list with no time field.
+    agent: str
+    user_id: str
+    session_id: str
+    prefix: str | None = None
+    # None for a list about a world time: every key whose head at the bound is not a
+    # delete is a candidate, and the rule judges each over its versions.
+    head: HeadFilters | None = None
+
+
+# The rule's test of a version at the record bound (`domain.past_time._counts`): stamped
+# at or below it, and a judged retirement only once its `invalid_at` second had come.
+_COUNTED = (
+    "version <= {k:UInt64} AND (invalid_at IS NULL"
+    " OR toUInt64(toUnixTimestamp(assumeNotNull(invalid_at))) * 1000000000 <= {k:UInt64})"
+)
+
+# The keys after a position, in the mirror's sort order. Written out column by column:
+# a tuple comparison does not narrow the primary-key range, and this form does.
+_AFTER = """
+          AND (agent > {c_agent:String} OR (agent = {c_agent:String}
+           AND (user_id > {c_user:String} OR (user_id = {c_user:String}
+            AND (session_id > {c_session:String} OR (session_id = {c_session:String}
+             AND memory_key > {c_key:String}))))))"""
+
+
+# A row's state, as one number: rows that share a key and a version and differ in status,
+# delete stamp or content hash differ in it. The delete stamp goes in as two values that
+# are never NULL: the hash of a NULL argument is NULL, which compares as nothing.
+_STATE = (
+    "cityHash64(toString(status), isNull(tombstoned_at),"
+    " ifNull(toUnixTimestamp(tombstoned_at), 0), content_sha256)"
+)
+
+
+def _head_of(column: str, order: str = _STATE) -> str:
+    """`column` of the key's newest counted version. Where rows share that version, the
+    one with the highest `order`, so every column is read from one row."""
+    return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
+
+
+def scope_reduction(
+    query: ScopeQuery,
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    after: KeyId | None,
+    limit: int,
+) -> tuple[str, dict[str, Any]]:
+    """The statement that reduces a namespace's versions to the keys held at
+    `record_ns`, in key order after `after`, with each key's head version then, and its
+    parameters. It is the rule about the record alone (`domain.past_time.decide` with no
+    world time) written in SQL: a key is returned when its newest counted version is not
+    a delete and passes `query.head`. One aggregation over the namespace's range of the
+    mirror after the position, which no setting stops early; `created_at` prunes the
+    monthly partitions written after the bound, since a key's first write is never
+    later than the settle window after its first stamp.
+
+    The mirror is read without `FINAL`, which costs more than a quarter of the
+    statement. Two rows may share a key and a version with different state, so a key
+    whose head version holds rows that differ (`head_differs`) is returned whatever
+    its head passes: the caller judges it over the versions it reads with `FINAL`."""
+    params: dict[str, Any] = {
+        "org": query.org,
+        "ns": query.namespace,
+        "k": int(record_ns),
+        "k_settle": int(record_ns) // 1_000_000_000 + int(settle_seconds()) + 1,
+        "page": int(limit),
+    }
+    where = ""
+    for column, name, value in (
+        ("agent", "agent", query.agent),
+        ("user_id", "uid", query.user_id),
+        ("session_id", "sid", query.session_id),
+    ):
+        if value != "*":
+            where += f" AND {column} = {{{name}:String}}"
+            params[name] = value
+    if query.prefix:
+        where += " AND startsWith(memory_key, {prefix:String})"
+        params["prefix"] = query.prefix
+    where += scope_and(scope, params)
+    if after is not None:
+        where += _AFTER
+        params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
+    heads = {"head_version": "version", "head_deleted": "isNotNull(tombstoned_at)"}
+    having = ["counted_rows > 0", "NOT head_deleted"]
+    head = query.head
+    if head is not None:
+        heads["head_status"] = "toString(status)"
+        having.append("head_status IN {served:Array(String)}")
+        params["served"] = list(head.served)
+        if head.conflicted_only:
+            having.append("head_status = 'conflicted'")
+        if head.memory_type is not None:
+            heads["head_type"] = "toString(memory_type)"
+            having.append("head_type = {mt:String}")
+            params["mt"] = head.memory_type
+        if head.source_trace is not None:
+            heads["head_trace"] = "source_trace"
+            having.append("head_trace = {st:String}")
+            params["st"] = head.source_trace
+        if head.pinned_only:
+            heads["head_pinned"] = "pinned"
+            having.append("head_pinned = 1")
+        if head.tag_filter is not None:
+            heads["head_tags"] = "tags"
+            having.append(tag_where(head.tag_filter, params, "head_tags"))
+        if head.stated_dates_only:
+            heads["head_stated"] = "isNotNull(valid_at)"
+            having.append("head_stated")
+    columns = ",\n               ".join(f"{_head_of(c)} AS {name}" for name, c in heads.items())
+    passes = " AND ".join(having[1:])
+    sql = f"""
+        SELECT {_KEY_COLS},
+               {columns},
+               {_head_of(_STATE)} != {_head_of(_STATE, f"bitNot({_STATE})")} AS head_differs,
+               countIf({_COUNTED}) AS counted_rows
+        FROM loom.memory_versions
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}{where}
+          AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
+        GROUP BY {_KEY_COLS}
+        HAVING counted_rows > 0 AND (head_differs OR ({passes}))
+        ORDER BY {_KEY_COLS}
+        LIMIT {{page:UInt32}}
+        """
+    return sql, params
+
+
+@dataclass(frozen=True, slots=True)
+class ReducedKey:
+    """One key the reduction returned."""
+
+    key: KeyId
+    # The key's newest counted version at the bound.
+    head_version: int
+    # Rows of that version differ in state: the reduction did not test the key's head.
+    head_differs: bool
+
+
+async def keys_at(
+    query: ScopeQuery,
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    after: KeyId | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[ReducedKey]:
+    """The first `limit` keys `scope_reduction` returns after `after`."""
+    ch = ch or _default_client()
+    sql, params = scope_reduction(query, record_ns, scope=scope, after=after, limit=limit)
+    return [
+        ReducedKey(_key_id(r), int(r["head_version"]), bool(r["head_differs"]))
+        for r in await ch.query_all(sql, params)
+    ]
 
 
 async def ledger_and_sizes(

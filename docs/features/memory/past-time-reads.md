@@ -6,10 +6,10 @@ seo:
 
 # Past-time reads
 
-`memory.get`, `memory.get_by_id` and `memory.bulk_get` answer for another time when the
-request carries a time field. The answer comes from the key's version history, not from
-today's row, and says two things a plain read does not: a `verdict` for the key and a
-`coverage` block for the answer as a whole.
+`memory.get`, `memory.get_by_id`, `memory.bulk_get` and `memory.list` answer for another
+time when the request carries a time field. The answer comes from the key's version
+history, not from today's row, and says two things a plain read does not: a `verdict`
+for the key and a `coverage` block for the answer as a whole.
 
 A request with no time field is today's read. Its answer has none of the fields on this
 page.
@@ -92,6 +92,9 @@ call and a `verdict` for each key; `missing` lists the keys with `found: false`.
 | `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                         |
 | `cut`                     | A key has more versions at or below the record time than one read counts.                                  |
 | `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                               |
+| `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.      |
+
+A gap of a list carries `count`, the number of the page's keys it applies to.
 
 `retained_from` is the time of the oldest version the namespace holds. Computing it reads
 the namespace's whole version range, so a server reports it only with
@@ -139,15 +142,79 @@ alike, coverage included. `memory.history` applies the same rules: it lists a re
 a delete aside, only where a read of that version would serve it or answer with its
 marker.
 
+## Lists
+
+`memory.list` with `known_as_of`, `as_of` or both lists what the scope held then. Each
+entry is judged as a read of its key is, so it carries a `verdict` (`value` or
+`redacted`) with the fields of a `value` answer, and `actor`, `source_class` and
+`valid_to` of the version served. The scope fields and `prefix`, `memory_type`, `tags`,
+`tags_every`, `source_trace`, `pinned_only`, `conflicted_only`, `include_duplicates`,
+`include_superseded`, `include_proposed`, `fields` and `preview_chars` apply as on
+today's list, to the version each entry serves. An entry whose text is redacted or
+withheld is a marker with no text, and a key labelled `high` in any version is listed
+with no value, hash or entities.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/memory.list" \
+  -H "Authorization: Bearer $LOOM_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"org":"dev","namespace":"local","agent":"*","user_id":"*","session_id":"*",
+       "prefix":"customer/","known_as_of":"<YYYY-MM-DD>T09:00:00Z","limit":100}'
+```
+
+Entries come in key order: `agent`, `user_id`, `session_id`, then `memory_key`. While
+more keys follow, the answer carries `next_cursor` and `truncated: true`; send the same
+request with `cursor` set to it for the next page. The cursor holds the last key of the
+page and the record time the first page read, so every page of one list reads one
+instant, on any server, whatever is written between the pages. It reads back only with
+the scope, time fields and filters it was issued for; any other request with it is a
+`VALIDATION_FAILED`. A list with `as_of` and no `known_as_of` reads the record time of
+its first page on every later page.
+
+With `known_as_of` alone a page holds `limit` entries while keys remain. With `as_of`
+the world time is judged after the page's keys are named, so a page may hold fewer
+entries than `limit`, or none, while `next_cursor` continues: follow the cursor until
+the answer has none.
+
+The list reads the scope's version history after the cursor to name a page's keys, so
+its cost grows with the versions the scope holds, not with `limit`. A scope with more
+version rows than the server's limit on a caller-shaped read
+([`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`](../../reference/configuration.md)) is refused
+with a 422 before it is read; the message says to narrow it with a prefix, an agent, a
+user or a session.
+
+Measured on a namespace of 25,000 keys with ten versions each (275,000 stored version
+rows in one monthly partition), for pages of 100 at a record time by which 12,960 of
+the keys had been written, as the median of three requests:
+
+| Request                             | Rows read naming the keys | Bytes read | Statement time | Request time |
+| ----------------------------------- | ------------------------- | ---------- | -------------- | ------------ |
+| First page of the namespace         | 194,600                   | 20.7 MB    | 225 ms         | 0.54 s       |
+| Second page, by `cursor`            | 203,304                   | 22.0 MB    | 176 ms         | 0.49 s       |
+| One agent of five                   | 34,944                    | 3.8 MB     | 115 ms         | 0.52 s       |
+| A prefix of 80 keys across 23 users | 10,240                    | 1.0 MB     | 66 ms          | 1.32 s       |
+
+The other statements of a request read the page's own keys: about 1,700 version rows
+and 1,300 rows for the bounds and heads on the first three requests. The refusal check
+runs for each user whose keys are on the page, which is what the last request spends
+its time on. The figures come from `system.query_log`, one request at a time:
+
+```sql
+SELECT read_rows, read_bytes, query_duration_ms
+FROM system.query_log
+WHERE type = 'QueryFinish' AND position(log_comment, '<request id>') > 0
+ORDER BY event_time_microseconds
+```
+
 ## Refusals
 
-| Code                    | When                                                                                                            |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `PAST_TIME_UNSUPPORTED` | A time field on an op that has none, over HTTP or MCP. `unsupported_args` names it.                             |
-| `PAST_TIME_UNSUPPORTED` | A time field with `follow`, `if_version` or `include_recall_breakdown` on `memory.get`, or with a `chunk:` key. |
-| `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                        |
-| `KNOWN_AS_OF_IN_FUTURE` | A record time after now.                                                                                        |
-| `VALIDATION_FAILED`     | `stated_dates_only` with no time field.                                                                         |
+| Code                    | When                                                                                                                                                |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PAST_TIME_UNSUPPORTED` | A time field on an op that has none, over HTTP or MCP. `unsupported_args` names it.                                                                 |
+| `PAST_TIME_UNSUPPORTED` | A time field with `follow`, `if_version` or `include_recall_breakdown` on `memory.get`, or with a `chunk:` key.                                     |
+| `PAST_TIME_UNSUPPORTED` | A time field on `memory.list` with `offset`, `sort_by: score`, `quotas`, `count_only`, `known_version`, `include_tombstoned` or `contains`.         |
+| `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                                                            |
+| `KNOWN_AS_OF_IN_FUTURE` | A record time after now.                                                                                                                            |
+| `VALIDATION_FAILED`     | `stated_dates_only` with no time field; a `cursor` with no time field, or with a scope, time field or filter other than the ones it was issued for. |
 
 A read of the past writes nothing: it counts no recall and refreshes no expiry.
 `memory.bulk_get` with a time field reads each key under the identity the request names,
@@ -166,6 +233,24 @@ if not answer["coverage"]["complete"]:
     print(answer["coverage"]["summary"])
 ```
 
+`list` takes the same time fields and `cursor`:
+
+```python
+page = await agent.memory.list(prefix="customer/", known_as_of=moment)
+while True:
+    for entry in page["entries"]:
+        print(entry["memory_key"], entry["verdict"], entry["since"])
+    if not page.get("next_cursor"):
+        break
+    page = await agent.memory.list(
+        prefix="customer/", known_as_of=moment, cursor=page["next_cursor"]
+    )
+```
+
+`loom history list --namespace <ns> --known-as-of <time>` prints a page with its
+coverage, `--all` follows the cursor to the end, and `--fail-incomplete` exits 3 when
+the answer has a gap.
+
 ## A client checks the coverage
 
 Every SDK raises when a request with a time field gets an answer without `coverage`:
@@ -178,7 +263,7 @@ retryable. An op whose answer has no `coverage` block, such as `memory.search` w
 `as_of`, is not checked. The Java and .NET clients take the two time fields on their
 typed `get` and reach every other op through their generic call.
 
-Search and listing over another time are described in
+Search over another time is described in
 [validity time](./writing.md#validity-time-valid_at-and-valid_to); the version list of
 one key is in [history and provenance](./history-and-provenance.md#versions-memoryhistory).
 

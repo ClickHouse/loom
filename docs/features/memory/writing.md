@@ -213,8 +213,8 @@ source (a path, document id or URL). The values are in
 | `knowledge_time`       | What Loom knew then: `created_at` at or before `as_of`, and not retired (`invalid_at`) or deleted (`tombstoned_at`) by then. |
 
 `memory.timeline` orders by `coalesce(valid_at, created_at)`. `memory.get`,
-`memory.get_by_id` and `memory.bulk_get` answer `as_of` and `known_as_of` from the
-key's version history, with a verdict ([past-time reads](./past-time-reads.md)).
+`memory.get_by_id`, `memory.bulk_get` and `memory.list` answer `as_of` and `known_as_of`
+from the version history, with a verdict ([past-time reads](./past-time-reads.md)).
 
 ## Tags, entities and files
 

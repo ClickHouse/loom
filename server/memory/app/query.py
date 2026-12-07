@@ -110,15 +110,21 @@ async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     """memory.list, then one exposure-ledger row for the keys it returned: the list op is the
     widest read a token can make. Under Postgres it reads once ClickHouse holds every memory
     row the namespace committed (503 PROJECTION_BEHIND past the wait): a write answers at
-    its commit, and the caller's own write is listed."""
+    its commit, and the caller's own write is listed. With a time field the list is read
+    from the version history (`past_time_list`), behind the same wait."""
     from server.core.ch import own_write_reads
+    from server.memory.app import past_time_list
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
     input = _cap_viewer_list_limit(input)
+    at = past_time_list.asked(input)
     await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
-    with own_write_reads():
-        out = await _handle_memory_list(input)
+    if at is not None:
+        out = await past_time_list.list_at(input, *at)
+    else:
+        with own_write_reads():
+            out = await _handle_memory_list(input)
     _record_read_exposure("memory.list", input, [e.memory_key for e in out.entries])
     return out
 
@@ -217,7 +223,6 @@ async def _hidden_under_prefix(
         pinned_only=input.pinned_only,
         conflicted_only=input.conflicted_only,
         include_tombstoned=input.include_tombstoned,
-        as_of=input.as_of,
         include_duplicates=True,
         include_superseded=True,
         include_proposed=True,
@@ -303,7 +308,6 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             limit=input.limit + 1,
             offset=input.offset,
             include_tombstoned=input.include_tombstoned,
-            as_of=input.as_of,
             preview=True,  # The stored 2 KB preview, not the value
             **_served,
             scope=scope,
@@ -412,7 +416,6 @@ async def _list_counts(
         bool(input.pinned_only),
         bool(input.conflicted_only),
         bool(input.include_tombstoned),
-        str(input.as_of or ""),
         tuple(sorted(_served.items())),
         namespace_version,
         _today_start.date().isoformat(),
@@ -431,7 +434,6 @@ async def _list_counts(
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
             include_tombstoned=input.include_tombstoned,
-            as_of=input.as_of,
             **_served,
             scope=scope,
         )
@@ -471,7 +473,7 @@ async def _served_by_authority(
         return await memory_repo.served_rows(rows)
     hidden = frozenset(status for status, flag in _STATUS_FLAGS if not served[flag]) | {"rejected"}
     return await memory_repo.recovered_rows(
-        rows, source_trace=input.source_trace or None, hidden_statuses=hidden, as_of=input.as_of
+        rows, source_trace=input.source_trace or None, hidden_statuses=hidden
     )
 
 
@@ -528,12 +530,6 @@ async def _list_by_score(
         where.append("pinned = 1")
     if input.conflicted_only:
         where.append("status = 'conflicted'")
-    if input.as_of is not None:
-        where.append(
-            "(valid_at IS NOT NULL AND valid_at <= {as_of:DateTime} "
-            "OR valid_at IS NULL AND created_at <= {as_of:DateTime})"
-        )
-        params["as_of"] = input.as_of
     # Wider pool so per-type quota trimming has rows to choose from.
     if input.quotas:
         params["lim"] = sum(input.quotas.values()) * 4 + 1

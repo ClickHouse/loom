@@ -3654,6 +3654,68 @@ def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scop
     assert bulk.json()["missing"] == ["note"]
 
 
+def test_past_time_list_other_namespace(control_plane_url, seed, tokens) -> None:
+    """Tenant A lists its canary at another time; a caller of another namespace or
+    another org lists none of it."""
+    asked = datetime.now(UTC).isoformat()
+    for field in ("known_as_of", "as_of"):
+        body = {
+            "org": seed.org,
+            "namespace": seed.ns_a,
+            "agent": "*",
+            "user_id": "*",
+            "session_id": "*",
+            field: asked,
+        }
+        own = _post(control_plane_url, tokens["a_writer"], "memory.list", body)
+        assert own.status_code == 200, own.text
+        assert seed.leaked(own.text), f"tenant A cannot list its own canary with {field}"
+        for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+            r = _post(control_plane_url, tokens[who], "memory.list", body)
+            assert r.status_code in _OK_STATUSES, (who, field, r.status_code, r.text)
+            assert not seed.leaked(r.text), (who, field, r.text)
+
+
+@pytest.mark.parametrize("scope", ["own_user", "own_session"])
+def test_past_time_list_other_user_and_session(control_plane_url, ch_client, scope: str) -> None:
+    """A token narrowed to one user's rows, or to one session's, lists nothing of
+    another's at another time, whether it names its own identity or every one."""
+    from server.auth.jwt import mint_token
+
+    org, ns = unique_org("leak-past-list"), "past"
+    nonce = _canary()
+    row = _past_row(org, ns, "note", f"{nonce} private note", "u-1", "s-1")
+    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
+    asked = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+    def listed(user: str, named: tuple[str, str], **extra: Any) -> httpx.Response:
+        """A list by a token of `user` that names the user and session `named`."""
+        token = mint_token(
+            subject=f"sa:past-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            ttl_seconds=900,
+            is_service_account=True,
+            read_scope=scope,
+            read_user_id=user,
+        )
+        body = {"org": org, "namespace": ns, "agent": "a", **extra}
+        body |= {"user_id": named[0], "session_id": named[1]}
+        return _post(control_plane_url, token, "memory.list", body)
+
+    own = listed("u-1", ("u-1", "s-1"), known_as_of=asked)
+    assert own.status_code == 200 and nonce in own.text, own.text
+    other = ("u-2", "s-1") if scope == "own_user" else ("u-1", "s-2")
+    for field in ("known_as_of", "as_of"):
+        for named in (other, ("*", "*"), ("u-1", "s-1")):
+            if scope == "own_session" and named == ("u-1", "s-1"):
+                continue  # the session a request names is the one the token reads
+            theirs = listed(other[0], named, **{field: asked})
+            assert theirs.status_code in {200, 403, 422}, (named, field, theirs.text)
+            assert nonce not in theirs.text, (named, field, theirs.text)
+
+
 def _shared_memory_canary(shared: _Shared, ch_client, user: str) -> tuple[str, str, str]:
     """A memory of `user` in the shared collection, written hours ago: its key, its
     nonce and a record time after the write. An end user's token reads its own

@@ -1515,6 +1515,9 @@ class MemoryClient:
         tags: builtins.list[str] | None = None,
         tags_every: bool = False,
         fields: builtins.list[str] | None = None,
+        known_as_of: datetime | None = None,
+        stated_dates_only: bool = False,
+        cursor: str | None = None,
     ) -> dict[str, Any]:
         """List memory entries under this identity tuple.
 
@@ -1525,9 +1528,18 @@ class MemoryClient:
             DESC. The "hot memory" view. Optional `quotas: dict[memory_type, int]`
             caps per-type slot counts.
 
-        `as_of` keeps the rows whose `coalesce(valid_at, created_at)` is at or
-        before it, among the rows held now; it does not read the version history
-        as `get(as_of=...)` does.
+        A time field reads the version history, as on `get`. `known_as_of` is a
+        record time: the keys a list at that instant would have returned. `as_of`
+        is a world time: for each key the version whose content held on that
+        date, among those held at `known_as_of` (now when it is not sent).
+        `stated_dates_only=True` leaves out an entry whose writer stated no date.
+        Such a list is in key order, carries a `coverage` block and no counts,
+        and is paged by `cursor`: while the answer has a `next_cursor`, call
+        again with the same time fields and filters and `cursor=next_cursor`.
+        Every page then reads the record time of the first, so an export is one
+        instant. `offset`, `sort_by="score"` and `quotas` are refused with a
+        time field. `PastTimeNotAnswered` is raised when the server's answer
+        carries no `coverage`.
         `include_duplicates=True` also lists `status='duplicate'` rows, which
         are skipped by default (their canonical is listed).
 
@@ -1554,8 +1566,9 @@ class MemoryClient:
             payload["memory_type"] = memory_type
         if quotas:
             payload["quotas"] = quotas
-        if as_of is not None:
-            payload["as_of"] = as_of.isoformat()
+        _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
+        if cursor is not None:
+            payload["cursor"] = cursor
         if include_duplicates:
             payload["include_duplicates"] = True
         if tags:

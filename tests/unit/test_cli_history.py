@@ -201,3 +201,94 @@ def test_a_withheld_or_redacted_version_prints_no_text(
         "  redacted: 2030-01-01T00:00:00Z",
         "  redaction reason: pii\\nx",
     ]
+
+
+# ------------------------------------------------------------------ loom history list
+
+ENTRY: dict[str, Any] = {
+    "memory_key": "deploy/window",
+    "verdict": "value",
+    "value": "ship on Tuesday\nafter the freeze",
+    "recorded_at": "2029-12-30T10:00:00Z",
+    "since": "changed",
+}
+
+
+class _Pages:
+    """A server that answers each call with the next page and keeps what it was sent."""
+
+    def __init__(self, *pages: Any) -> None:
+        self.pages = list(pages)
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/memory.list"
+        self.calls.append(json.loads(request.content))
+        return httpx.Response(200, json=self.pages[len(self.calls) - 1])
+
+
+def _run_list(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = cli.main(["history", "list", "--namespace", "team", *args, "--org", "acme"])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_history_list_prints_coverage_and_exits_3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One line an entry and the coverage sentence last; a page that is not complete
+    names its gaps and, with `--fail-incomplete`, exits 3. A list that printed today's
+    rows for a server with no coverage, or exited 0 on a gap, fails."""
+    gaps = [{"kind": "memory", "reason": "retention_window", "count": 2}]
+    withheld = {**ENTRY, "memory_key": "deploy/secret", "value": None, "withheld": "refused"}
+    page = {
+        "entries": [ENTRY, withheld],
+        "truncated": True,
+        "next_cursor": "c-2",
+        "coverage": {**COVERAGE, "complete": False, "gaps": gaps, "summary": "Incomplete."},
+    }
+    args = ("--known-as-of", "2030-01-01T09:00:00Z", "--prefix", "deploy/", "--tag", "ops")
+    wire = _wired(monkeypatch, tmp_path, _Pages(page, page, {"entries": []}))
+    code, out, err = _run_list(capsys, *args, "--type", "semantic", "--limit", "2")
+    assert (code, err) == (0, "")
+    [body] = wire.calls
+    assert (body["org"], body["namespace"], body["agent"]) == ("acme", "team", "*")
+    assert (body["prefix"], body["tags"], body["limit"]) == ("deploy/", ["ops"], 2)
+    assert body["memory_type"] == "semantic" and body["known_as_of"] == "2030-01-01T09:00:00Z"
+    assert "cursor" not in body and "as_of" not in body and "stated_dates_only" not in body
+    assert out.splitlines() == [
+        "deploy/window  2029-12-30T10:00:00Z  changed  ship on Tuesday\\nafter the freeze",
+        "deploy/secret  2029-12-30T10:00:00Z  changed  (text withheld: refused)",
+        "  not covered: retention_window (2)",
+        "more: --cursor c-2",
+        "Incomplete.",
+    ]
+    code, out, _ = _run_list(capsys, *args, "--fail-incomplete", "--json")
+    assert code == 3 and [json.loads(line) for line in out.splitlines()] == [page]
+    # An answer with no coverage is not an answer for the time asked.
+    code, out, err = _run_list(capsys, *args)
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    code, _, err = _run_list(capsys)
+    assert code == 2 and "--known-as-of or --as-of" in err
+
+
+def test_history_list_all_follows_the_cursor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--all` sends each page's cursor with the same times and filters until a page
+    has none; a follow that dropped a time field would read today's rows."""
+    covered = {"coverage": COVERAGE}
+    first = {"entries": [ENTRY], "truncated": True, "next_cursor": "c-2", **covered}
+    second = {"entries": [], "truncated": True, "next_cursor": "c-3", **covered}
+    last = {"entries": [{**ENTRY, "memory_key": "z"}], "truncated": False, **covered}
+    wire = _wired(monkeypatch, tmp_path, _Pages(first, second, last))
+    code, out, err = _run_list(
+        capsys, "--as-of", "2029-06-01", "--stated-only", "--cursor", "c-1", "--all"
+    )
+    assert (code, err) == (0, "")
+    assert [call.get("cursor") for call in wire.calls] == ["c-1", "c-2", "c-3"]
+    for call in wire.calls:
+        assert call["as_of"] == "2029-06-01" and call["stated_dates_only"] is True
+    lines = out.splitlines()
+    assert [line.split("  ")[0] for line in lines[:2]] == ["deploy/window", "z"]
+    assert lines[2:] == [COVERAGE["summary"]]

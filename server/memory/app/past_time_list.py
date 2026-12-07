@@ -1,0 +1,253 @@
+"""memory.list at a past record time or about a world time.
+
+The keys a scope held at one record time are reduced by one statement
+(`server.memory.store.past_time.scope_reduction`), in key order, and each key of a page
+is judged as a read of that key is (`server.memory.app.past_time.read_scope`): the head
+check, the retention window, the erasure fence, the rule and the refusal probe. An entry
+therefore carries no text, hash or label a read of its key at that time would withhold.
+
+A page is paged by a cursor that holds a position and the record time of the first
+page, bound to the request's scope, time fields and filters: every page of one list
+reads one instant, on any server. The list writes nothing but the exposure-ledger row
+of the keys it returned.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import replace
+from typing import Any
+
+from server.core.cursors import decode_bound_cursor, encode_bound_cursor
+from server.core.datetimes import as_aware_utc
+from server.core.errors import ValidationError
+from server.core.past_time import Instants, bound_time
+from server.core.tag_sql import TagFilter, list_tag_filter, tags_match
+from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
+from server.memory.app import past_time
+from server.memory.app.get_output import item_fields
+from server.memory.app.past_time import KeyAnswer, ReadRule
+from server.memory.app.served_superseded import served_flags
+from server.memory.domain import trust
+from server.memory.domain.entity_sentinels import public_entities
+from server.memory.domain.past_time import list_served_statuses
+from server.memory.store.past_time import HeadFilters, KeyId, ScopeQuery
+from server.memory.store.rows import MemoryRow
+
+# The entry fields a projection never drops on a list at another time.
+_ENTRY_ALWAYS = frozenset({"verdict", "withheld", "since"})
+_STORED_PREVIEW_CHARS = 2048
+
+
+def _sent(at: Any) -> str:
+    return "" if at is None else as_aware_utc(at).isoformat()
+
+
+def _cursor_scope(input: MemoryListInput) -> list[str]:
+    """What a cursor of this request is bound to: the op, the scope listed, the time
+    fields as sent and a digest of the filters. A cursor reads back only under them."""
+    filters = {
+        "prefix": input.prefix or "",
+        "memory_type": input.memory_type or "",
+        "tags": list(input.tags),
+        "tags_every": bool(input.tags_every),
+        "source_trace": input.source_trace or "",
+        "pinned_only": bool(input.pinned_only),
+        "conflicted_only": bool(input.conflicted_only),
+        "include_duplicates": bool(input.include_duplicates),
+        "include_superseded": bool(input.include_superseded),
+        "include_proposed": bool(input.include_proposed),
+        "stated_dates_only": bool(input.stated_dates_only),
+    }
+    digest = hashlib.sha256(
+        json.dumps(filters, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return [
+        "memory.list",
+        input.org,
+        input.namespace,
+        input.agent,
+        input.user_id,
+        input.session_id,
+        _sent(input.known_as_of),
+        _sent(input.as_of),
+        digest,
+    ]
+
+
+def _position(extra: str) -> KeyId:
+    """The key a cursor continues after. The cursor's MAC covers it, so a position that
+    does not parse was not issued here."""
+    try:
+        agent, user_id, session_id, memory_key = json.loads(extra)
+    except ValueError:
+        raise ValidationError("cursor is not one this op issued for this request") from None
+    return (str(agent), str(user_id), str(session_id), str(memory_key))
+
+
+def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
+    """The instants a list is asked at and the key it continues after, or None for a
+    list with no time field. A cursor needs the time fields and filters of the request
+    it was issued for; an argument only today's state answers is refused beside a time
+    field."""
+    known_as_of, after = input.known_as_of, None
+    if input.cursor is not None:
+        if input.known_as_of is None and input.as_of is None:
+            raise ValidationError("cursor is not one this op issued for this request")
+        known_as_of, extra = decode_bound_cursor(input.cursor, _cursor_scope(input))
+        after = _position(extra)
+    instants = past_time.instants_of(
+        "memory.list",
+        known_as_of=known_as_of,
+        as_of=input.as_of,
+        stated_dates_only=input.stated_dates_only,
+        todays={
+            "offset": input.offset,
+            "sort_by": input.sort_by == "score",
+            "quotas": input.quotas,
+            "count_only": input.count_only,
+            "known_version": input.known_version is not None,
+            "include_tombstoned": input.include_tombstoned,
+            "contains": input.contains,
+        },
+    )
+    if instants is None:
+        return None
+    if input.cursor is not None and input.known_as_of is None:
+        # The first page read at its own now: this one reads that instant and says, as
+        # the first did, that the request named no record time.
+        instants = replace(instants, clock="world", record_defaulted=True)
+    return instants, after
+
+
+def _matches(input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRow) -> bool:
+    """The list's content filters on the version an entry serves."""
+    if input.memory_type and row.memory_type != input.memory_type:
+        return False
+    if input.source_trace and row.source_trace != input.source_trace:
+        return False
+    if input.pinned_only and not row.pinned:
+        return False
+    if input.conflicted_only and row.status != "conflicted":
+        return False
+    return tag_filter is None or tags_match(tag_filter, row.tags or [])
+
+
+def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryListEntry:
+    """One entry. A version whose text is redacted or refused is a marker with the
+    fields a read of the key gives its marker; a key that is `high` in any version is
+    listed as today's list lists a `high` row, with no value, hash or entities."""
+    from server.memory.app.query import _preview_for_list
+
+    marker: dict[str, Any] = {
+        "memory_key": row.memory_key,
+        "memory_type": row.memory_type,
+        "confidence": row.confidence,
+        "version": row.version,
+        "created_at": row.created_at,
+        "agent": row.agent or "",
+        "user_id": row.user_id or "",
+        "session_id": row.session_id or "",
+        "status": row.status or "active",
+        "actor": row.actor,
+        "source_class": row.source_class,
+        "valid_to": row.valid_to,
+        "sensitivity": answer.sensitivity,
+        "value_truncated": True,
+        **item_fields(answer),
+    }
+    if not answer.serves_value:
+        return _MemoryListEntry(**marker)
+    high = answer.sensitivity == "high"
+    sha = trust.row_content_sha256(row)
+    value, cut = (None, True) if high else _preview_for_list(row, preview_chars)
+    return _MemoryListEntry(
+        **marker
+        | {
+            "updated_at": row.updated_at or row.created_at,
+            "expires_at": row.expires_at,
+            "valid_at": row.valid_at,
+            "pinned": row.pinned,
+            "verified_by": row.verified_by,
+            "verification": trust.verification_state(row.verified_by, row.verified_sha256, sha),
+            "evidence_count": row.evidence_count,
+            "recall_count": row.recall_count,
+            "last_recalled_at": row.last_recalled_at,
+            "tags": list(row.tags or []),
+            "entities": [] if high else public_entities(row.entities),
+            "source_trace": row.source_trace,
+            "value": value,
+            "value_truncated": cut,
+            "content_sha256": "" if high else sha,
+            "char_limit": row.char_limit,
+        }
+    )
+
+
+async def list_at(
+    input: MemoryListInput, instants: Instants, after: KeyId | None
+) -> MemoryListOutput:
+    """One page of memory.list at `instants`, in key order after `after`, with what it
+    covers. A page about a world time lists the keys of its page that the rule serves,
+    so it may hold fewer entries than `limit`, or none, while `next_cursor` continues."""
+    from server.memory.app.query import _project_entries
+    from server.operations import read_projection
+
+    keep = read_projection.resolve(
+        _MemoryListEntry,
+        list(input.fields or []),
+        always=read_projection.LIST_ENTRY_ALWAYS | _ENTRY_ALWAYS,
+    )
+    tag_filter = list_tag_filter(input.tags, every=input.tags_every)
+    served = list_served_statuses(**served_flags(input))
+    head = None
+    if instants.world is None:
+        head = HeadFilters(
+            served=served,
+            memory_type=input.memory_type or None,
+            tag_filter=tag_filter,
+            source_trace=input.source_trace or None,
+            pinned_only=input.pinned_only,
+            conflicted_only=input.conflicted_only,
+            stated_dates_only=input.stated_dates_only,
+        )
+    query = ScopeQuery(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+        prefix=input.prefix or None,
+        head=head,
+    )
+    page = await past_time.read_scope(
+        query,
+        instants,
+        after=after,
+        limit=input.limit,
+        stated_dates_only=input.stated_dates_only,
+        rule=ReadRule(served, served, expiry_applies=False),
+    )
+    listed = {
+        key: (answer, answer.row)
+        for key, answer in page.answers.items()
+        if answer.found and answer.row is not None and _matches(input, tag_filter, answer.row)
+    }
+    next_cursor = None
+    if page.more:
+        next_cursor = encode_bound_cursor(
+            _cursor_scope(input),
+            bound_time(instants.record_ns),
+            json.dumps(list(page.answers)[-1]),
+        )
+    preview_chars = min(_STORED_PREVIEW_CHARS, int(input.preview_chars or _STORED_PREVIEW_CHARS))
+    return _project_entries(
+        MemoryListOutput(
+            entries=[_entry(answer, row, preview_chars) for answer, row in listed.values()],
+            truncated=page.more,
+            coverage=page.coverage(instants, input.namespace, list(listed)),
+            next_cursor=next_cursor,
+        ),
+        keep,
+    )

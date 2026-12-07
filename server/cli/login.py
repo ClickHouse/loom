@@ -27,8 +27,8 @@ SDK_COMMANDS = {
     "(`loom copy-rule --help`).",
     "proposals": "List a namespace's pending proposals, read one whole, and accept or reject "
     "by the hash of the text that was read (`loom proposals --help`).",
-    "history": "Read what a memory key held at another time, with what the answer covers "
-    "(`loom history --help`).",
+    "history": "Read what a memory key or a namespace held at another time, with what the "
+    "answer covers (`loom history --help`).",
 }
 
 

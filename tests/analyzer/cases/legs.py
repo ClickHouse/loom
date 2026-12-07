@@ -294,7 +294,6 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         pinned_only=c["as_of"],
         key_prefix="user_" if c["as_of"] else None,
         order_by=c["order_by"],
-        as_of=as_of,
         # memory.list's tag match (every tag, both sides lowercased), or memory.search's exact one.
         tag_filter=(
             TagFilter(("kind:lesson", "kind:fact"), "folded_all")
@@ -315,7 +314,6 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         key_prefix="user_" if c["as_of"] else None,
         source_trace="s" if c["as_of"] else None,
         tag_filter=TagFilter(("kind:lesson", "kind:fact"), "folded_all") if c["as_of"] else None,
-        as_of=as_of,
         created_since=as_of,
         ch=ch,
         include_duplicates=c["as_of"],
@@ -355,6 +353,25 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.namespaces_of_id(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
     await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
     await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
+    # a list's keys: the first page of a whole namespace by its head at the record time,
+    # and a later page of one identity under a prefix, for a world time
+    head = past_time.HeadFilters(
+        served=("active", "conflicted"),
+        memory_type="preference",
+        tag_filter=TagFilter(("kind:lesson", "kind:fact"), "folded_all"),
+        source_trace="s",
+        pinned_only=True,
+        conflicted_only=True,
+        stated_dates_only=True,
+    )
+    listed = (
+        past_time.ScopeQuery(ORG, NS, "bot", "u1", "s1", prefix="user_")
+        if c["narrowed"]
+        else past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=head)
+    )
+    await past_time.keys_at(
+        listed, record_ns, scope=scope, after=ids[0] if c["narrowed"] else None, limit=101, ch=ch
+    )
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -379,6 +379,7 @@ class Scenario:
         ids = self.memories_read_across()
         self.absence_precondition_across()
         self.past_time_get_across()
+        self.past_time_list_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -435,6 +436,34 @@ class Scenario:
             old.get("value") == "by N" and "verdict" not in old,
             "N-1 serves today's row for a read at another time, with no coverage",
         )
+
+    def past_time_list_across(self) -> None:
+        """A list at another time on each build. N answers from the version history with
+        a `coverage` block. A base build that lists only today's rows refuses
+        `known_as_of` or names it in `ignored_args`, and answers `as_of` with no
+        `coverage`, which is how a caller tells that the time asked was not answered."""
+        asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        for field in ("known_as_of", "as_of"):
+            body = {**self.ident, field: asked}
+            new = self.call("N", "memory.list", body)
+            self.check(
+                isinstance(new.get("coverage"), dict),
+                f"N answers a list with {field} with a coverage block",
+            )
+            try:
+                old = self.call("N-1", "memory.list", body)
+            except AssertionError as refusal:
+                self.check(
+                    field == "known_as_of" and "PAST_TIME_UNSUPPORTED" in str(refusal),
+                    f"N-1 refuses a list with {field} only as a time field it cannot read",
+                )
+                continue
+            if "coverage" in old:
+                continue
+            self.check(
+                field == "as_of" or field in (old.get("ignored_args") or []),
+                f"N-1 answers a list with {field} with no coverage, or names the field",
+            )
 
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field

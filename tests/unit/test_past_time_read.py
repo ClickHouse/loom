@@ -1104,3 +1104,235 @@ async def test_under_the_postgres_authority_the_heads_are_cut_to_the_callers_sco
     assert sorted(key[3] for key in heads) == sorted(kept)
     assert asked == [([("o", "ns", *i) for i in ids], {"include_tombstoned": True})]
     assert heads[("a", "u-1", "s-1", "mine")] == Head(7, NOW, None, NOW - timedelta(days=1))
+
+
+# ------------------------------------------------------------------ a list at another time
+
+
+def test_list_served_statuses_from_flags() -> None:
+    """The list's served set is every status but `rejected`, less the three a flag asks
+    for: a set that served `rejected`, or hid `duplicate` under its flag, fails."""
+    from server.memory.domain.past_time import list_served_statuses
+
+    assert set(list_served_statuses()) == {"active", "conflicted", "tombstoned"}
+    for flag, status in (
+        ("include_duplicates", "duplicate"),
+        ("include_superseded", "superseded"),
+        ("include_proposed", "proposed"),
+    ):
+        assert set(list_served_statuses(**{flag: True})) == {
+            "active",
+            "conflicted",
+            "tombstoned",
+            status,
+        }
+    every = list_served_statuses(
+        include_duplicates=True, include_superseded=True, include_proposed=True
+    )
+    assert "rejected" not in every and len(every) == 6
+
+
+_LIST_RULE = past_time.ReadRule(("active",), ("active",), expiry_applies=False)
+
+
+async def _page(limit: int = 10) -> past_time.PastPage:
+    from server.memory.store.past_time import ScopeQuery
+
+    return await past_time.read_scope(
+        ScopeQuery("o", "ns", "a", "-", "-"),
+        INSTANTS,
+        after=None,
+        limit=limit,
+        stated_dates_only=False,
+        rule=_LIST_RULE,
+    )
+
+
+def _stub_page(monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
+    """A scope that holds one served key, with `failing` raising."""
+    _stub(monkeypatch, failing, served=True)
+    version = INSTANTS.record_ns - 1
+
+    async def _keys(*_a: Any, **_k: Any) -> Any:
+        if failing == "keys_at":
+            raise _Down(failing)
+        return [past_time.store.ReducedKey(KEY, version, False)]
+
+    monkeypatch.setattr(past_time.store, "keys_at", _keys)
+
+
+async def test_list_fence_read_failure_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The erasure ledger is read after the page's content: when that read fails the
+    list fails, and no entry read before it is returned."""
+    _stub_page(monkeypatch, "ledger")
+    with pytest.raises(_Down, match="ledger"):
+        await _page()
+
+
+@pytest.mark.parametrize("failing", ["keys_at", "versions_at", "bounds_and_heads", "refusals"])
+async def test_list_store_failure_mid_page_is_503_no_partial(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Each statement of a page failing in turn fails the list: a page built from the
+    statements that succeeded would be a partial answer."""
+    _stub_page(monkeypatch, failing)
+    with pytest.raises(_Down, match=failing):
+        await _page()
+
+
+async def test_a_list_page_judges_each_key_as_a_read_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page's key answers with the list's rule: a version of a status the list does
+    not serve is `withdrawn`, where a read by key at the record time serves it."""
+    _stub_page(monkeypatch, "none")
+    page = await _page()
+    assert [a.verdict for a in page.answers.values()] == ["value"] and not page.more
+    version = INSTANTS.record_ns - 1
+    proposed = {KEY: [_row(version, status="proposed")]}
+
+    async def _versions(*_a: Any, **_k: Any) -> Any:
+        return proposed
+
+    monkeypatch.setattr(past_time.store, "versions_at", _versions)
+    page = await _page()
+    assert [a.verdict for a in page.answers.values()] == ["withdrawn"]
+    by_key = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+    assert by_key.answers["k"].verdict == "value"
+
+
+async def test_a_page_counts_its_gaps_and_only_the_entries_it_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key whose head is above its history is left out and counted under `pending`;
+    a page that listed it, or dropped the count, fails."""
+    _stub_page(monkeypatch, "none")
+    version = INSTANTS.record_ns - 1
+    behind = ({KEY: _bounds(version)}, {KEY: _head(version + 5)}, None)
+
+    async def _bounds_and_heads(*_a: Any, **_k: Any) -> Any:
+        return behind
+
+    monkeypatch.setattr(past_time.store, "bounds_and_heads", _bounds_and_heads)
+    page = await _page()
+    assert [a.found for a in page.answers.values()] == [False]
+    coverage = page.coverage(INSTANTS, "ns", [])
+    assert [(g.reason, g.count) for g in coverage.gaps] == [("pending", 1)]
+    assert not coverage.complete
+
+
+def _list_input(**fields: Any) -> Any:
+    from server.memory.api.models_crud import MemoryListInput
+
+    return MemoryListInput(**{"org": "o", "namespace": "ns", "agent": "a", **fields})
+
+
+def test_a_cursor_reads_back_the_record_time_and_position_of_its_request() -> None:
+    """A continuation reads the first page's record time, also when the request named
+    none, and reports `record_defaulted` as the first page did; a cursor that carried
+    a scope or let the record time drift would fail this."""
+    import json
+
+    from server.core.cursors import encode_bound_cursor
+    from server.core.past_time import bound_time
+    from server.memory.app import past_time_list
+
+    world = datetime(2020, 1, 1, tzinfo=UTC)
+    first = past_time_list.asked(_list_input(as_of=world))
+    assert first is not None and first[1] is None and first[0].record_defaulted
+    k = first[0].record_ns
+    cursor = encode_bound_cursor(
+        past_time_list._cursor_scope(_list_input(as_of=world)),
+        bound_time(k),
+        json.dumps(["a", "-", "-", "k7"]),
+    )
+    again = past_time_list.asked(_list_input(as_of=world, cursor=cursor, limit=7))
+    assert again is not None
+    instants, after = again
+    assert (instants.record_ns, after) == (k, ("a", "-", "-", "k7"))
+    assert instants.clock == "world" and instants.record_defaulted
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {},  # no time field
+        {"as_of": datetime(2020, 1, 2, tzinfo=UTC)},  # another instant
+        {"as_of": datetime(2020, 1, 1, tzinfo=UTC), "prefix": "p/"},  # another filter
+        {"as_of": datetime(2020, 1, 1, tzinfo=UTC), "namespace": "other"},
+        {"as_of": datetime(2020, 1, 1, tzinfo=UTC), "user_id": "u2"},
+        {"as_of": datetime(2020, 1, 1, tzinfo=UTC), "include_proposed": True},
+    ],
+)
+def test_cursor_needs_its_time_fields_and_filters(other: dict[str, Any]) -> None:
+    """A cursor is refused with no time field, another instant, another filter or
+    another scope: accepted, it would page one request's position through another's."""
+    import json
+
+    from server.core.cursors import encode_bound_cursor
+    from server.core.errors import ValidationError
+    from server.memory.app import past_time_list
+
+    issued_for = _list_input(as_of=datetime(2020, 1, 1, tzinfo=UTC))
+    cursor = encode_bound_cursor(
+        past_time_list._cursor_scope(issued_for), NOW, json.dumps(["a", "-", "-", "k"])
+    )
+    with pytest.raises(ValidationError, match="cursor is not one this op issued"):
+        past_time_list.asked(_list_input(**{**other, "cursor": cursor}))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("offset", 5),
+        ("sort_by", "score"),
+        ("quotas", {"semantic": 2}),
+        ("count_only", True),
+        ("known_version", "12"),
+        ("include_tombstoned", True),
+        ("contains", "word"),
+    ],
+)
+def test_unsupported_options_refused_with_time_field(field: str, value: Any) -> None:
+    """Each argument only today's state answers is refused beside a time field, by
+    name; silently ignoring one would answer another question than the one asked."""
+    from server.core.errors import PastTimeUnsupportedError
+    from server.memory.app import past_time_list
+
+    with pytest.raises(PastTimeUnsupportedError, match=field):
+        past_time_list.asked(
+            _list_input(known_as_of=datetime(2020, 1, 1, tzinfo=UTC), **{field: value})
+        )
+
+
+def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() -> None:
+    """The statement carries no caller value as text, and a content filter is tested on
+    the aggregate of the head at the bound, never on a row of any version."""
+    from server.core.tag_sql import TagFilter
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import HeadFilters, ScopeQuery, scope_reduction
+
+    query = ScopeQuery(
+        "o'rg",
+        "n's",
+        "*",
+        "u'1",
+        "-",
+        prefix="p'/",
+        head=HeadFilters(
+            served=("active",),
+            memory_type="semantic",
+            tag_filter=TagFilter(("t'ag",), "folded_any"),
+            source_trace="tr'ace",
+            pinned_only=True,
+        ),
+    )
+    sql, params = scope_reduction(
+        query, 1_000, scope=WHOLE_NAMESPACE, after=("a'", "u'", "s'", "k'"), limit=11
+    )
+    assert "'" not in sql.replace("'UTC'", "")
+    assert "agent = {agent:String}" not in sql and "user_id = {uid:String}" in sql
+    where, having = sql.split("GROUP BY")[0].split("WHERE")[1], sql.split("HAVING")[1]
+    for name in ("mt", "st", "tags", "served"):
+        assert f"{{{name}:" in having and f"{{{name}:" not in where
+    assert params["page"] == 11 and params["c_key"] == "k'" and params["prefix"] == "p'/"

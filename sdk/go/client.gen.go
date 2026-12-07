@@ -10531,4 +10531,5 @@ var pastTimeOperations = map[string]pastTimeOperation{
 	"memory.bulk_get":  {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.get":       {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
 	"memory.get_by_id": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.list":      {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 }

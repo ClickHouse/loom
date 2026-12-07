@@ -2084,6 +2084,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      checks that it reads as empty and is counted; the mixed-version gate does not check
      this rule.
 
+121. **A list of memory at another time** (`known_as_of`, `stated_dates_only` and
+     `cursor` on `memory.list`, and `as_of` there; no migration and no setting): N
+     answers such a request from `loom.memory_versions`, which both builds fill, and
+     stores nothing: the cursor holds the whole state of a list, so any replica of N
+     serves any page. N-1 refuses `known_as_of` on `memory.list`
+     (`PAST_TIME_UNSUPPORTED`), names `stated_dates_only` and `cursor` in
+     `ignored_args`, and applies `as_of` as a date filter on today's rows, with no
+     `coverage`. An answer for another time always carries `coverage`, and every SDK
+     raises on one without it (`PastTimeNotAnswered`, retryable). A continuation
+     repeats its time fields, so N-1 gives it one of those two answers and never serves
+     it as the first page of today's list. A caller sends the request again and reaches
+     N. After a rollback N-1 answers as before; no row needs repair.
+     `tests/integration/test_past_time_list.py::test_export_is_one_instant` checks
+     that every page reads the first page's record time; `past_time_list_across` in the
+     mixed-version gate checks what each build answers to a list with `known_as_of`
+     and with `as_of`.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

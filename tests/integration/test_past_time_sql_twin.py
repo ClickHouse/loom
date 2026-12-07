@@ -1,0 +1,291 @@
+"""The statement that reduces a scope to the keys held at a record time, against the
+rule it is the SQL form of, and against the row ceiling of one request.
+
+Both tests send the statement the server sends (`store.past_time.keys_at`) from this
+process to the ClickHouse the run started.
+"""
+
+from __future__ import annotations
+
+import itertools
+import random
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from tests.integration._resources import unique_org
+
+pytestmark = pytest.mark.usefixtures("ch_target_required")
+
+_STATUSES = (
+    "active",
+    "conflicted",
+    "tombstoned",
+    "duplicate",
+    "superseded",
+    "rejected",
+    "proposed",
+)
+_HISTORIES = 1_000
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+@pytest.fixture
+async def store_client() -> AsyncIterator[Any]:
+    from server.core.ch import CHClient
+
+    client = CHClient()
+    await client.connect()
+    yield client
+    await client.disconnect()
+
+
+def _stamp(at: datetime) -> int:
+    delta = at - _EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1_000
+
+
+def _history(rng: random.Random, start: datetime) -> list[SimpleNamespace]:
+    """One key's versions: writes, edits, deletes, restores, judged retirements,
+    redactions and expiries, in every status."""
+    rows: list[SimpleNamespace] = []
+    at = start + timedelta(seconds=rng.randrange(0, 3_000), microseconds=rng.randrange(1_000_000))
+    for _ in range(rng.randrange(1, 7)):
+        at += timedelta(seconds=rng.randrange(1, 900), microseconds=rng.randrange(1_000_000))
+        version = _stamp(at)
+        invalid_at = None
+        if rows and rng.random() < 0.15:
+            # A judged retirement: stamped one above the version it retires, and
+            # counted from the second it names, which may lie well after its stamp.
+            version = rows[-1].version + 1
+            invalid_at = (at + timedelta(seconds=rng.randrange(0, 2_000))).replace(microsecond=0)
+        deleted = rng.random() < 0.2
+        redacted = rng.random() < 0.1
+        rows.append(
+            SimpleNamespace(
+                version=version,
+                invalid_at=invalid_at,
+                tombstoned_at=at.replace(microsecond=0) if deleted else None,
+                expires_at=at.replace(microsecond=0) if rng.random() < 0.15 else None,
+                valid_at=None,
+                valid_to=None,
+                temporal_anchor=None,
+                created_at=start,
+                status=rng.choice(_STATUSES) if rng.random() < 0.5 else "active",
+                redacted_at=at.replace(microsecond=0) if redacted else None,
+                redaction_reason=rng.choice(["pii", "expired:anonymize"]) if redacted else "",
+                source_trace="",
+            )
+        )
+    return rows
+
+
+def _insert(ch: Any, org: str, histories: dict[str, list[SimpleNamespace]]) -> None:
+    columns = [
+        "org",
+        "namespace",
+        "agent",
+        "user_id",
+        "session_id",
+        "memory_key",
+        "memory_id",
+        "memory_type",
+        "value",
+        "version",
+        "created_at",
+        "status",
+        "tombstoned_at",
+        "invalid_at",
+        "expires_at",
+        "redacted_at",
+        "redaction_reason",
+    ]
+    data = [
+        [
+            org,
+            "twin",
+            "a",
+            "-",
+            "-",
+            key,
+            str(uuid.uuid5(uuid.NAMESPACE_URL, f"{org}/{key}")),
+            "semantic",
+            "" if r.redacted_at else f"text {r.version}",
+            r.version,
+            r.created_at,
+            r.status,
+            r.tombstoned_at,
+            r.invalid_at,
+            r.expires_at,
+            r.redacted_at,
+            r.redaction_reason,
+        ]
+        for key, rows in histories.items()
+        for r in rows
+    ]
+    ch.insert("loom.memory_versions", data, column_names=columns)
+
+
+def _instants(rng: random.Random, histories: dict[str, list[SimpleNamespace]]) -> list[int]:
+    """Record bounds at a stamp, one microsecond before it, and between stamps; and at
+    the second a judged retirement names, and just before it."""
+    stamps = sorted({r.version for rows in histories.values() for r in rows})
+    bounds: set[int] = set()
+    for version in rng.sample(stamps, 6):
+        micro = version // 1_000 * 1_000
+        bounds |= {micro + 999, micro - 1}
+    low, high = stamps[0], stamps[-1]
+    bounds |= {rng.randrange(low, high) // 1_000 * 1_000 + 999 for _ in range(4)}
+    retired = [r.invalid_at for rows in histories.values() for r in rows if r.invalid_at]
+    for at in rng.sample(retired, 3):
+        bounds |= {_stamp(at) + 999, _stamp(at) - 1}
+    return sorted(bounds)
+
+
+async def test_sql_reduction_agrees_with_function(store_client, ch_client) -> None:
+    """For seeded random histories, every record bound and every combination of the
+    three include flags, the keys the statement returns and the version it names for
+    each are those `decide` serves about the record alone."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain.past_time import decide, list_served_statuses
+    from server.memory.store.past_time import HeadFilters, ScopeQuery, keys_at
+
+    seed = random.SystemRandom().randrange(2**32)
+    rng = random.Random(seed)
+    org = unique_org("past-twin")
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=2)
+    histories = {f"k{i:04d}": _history(rng, start) for i in range(_HISTORIES)}
+    _insert(ch_client, org, histories)
+    for record_ns, flags in itertools.product(
+        _instants(rng, histories), itertools.product((False, True), repeat=3)
+    ):
+        served = list_served_statuses(
+            include_duplicates=flags[0], include_superseded=flags[1], include_proposed=flags[2]
+        )
+        expected: dict[str, int] = {}
+        for key, rows in histories.items():
+            decision = decide(
+                rows, record_ns, None, served=served, ends_apply=False, expiry_applies=False
+            )
+            if decision.verdict in ("value", "redacted") and decision.row is not None:
+                expected[key] = decision.row.version
+        query = ScopeQuery(org, "twin", "a", "-", "-", head=HeadFilters(served=served))
+        got = await keys_at(
+            query,
+            record_ns,
+            scope=WHOLE_NAMESPACE,
+            after=None,
+            limit=_HISTORIES + 1,
+            ch=store_client,
+        )
+        listed = {r.key[3]: r.head_version for r in got}
+        assert listed == expected, f"seed {seed}, record bound {record_ns}, flags {flags}"
+        assert [r.key[3] for r in got] == sorted(expected), f"seed {seed}: not in key order"
+        assert not any(r.head_differs for r in got), f"seed {seed}"
+
+
+async def test_scope_too_large_refused_before_reading(
+    store_client, ch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope that holds more rows than one request may read is refused before a row
+    of it is read, with the way to ask for less; under the ceiling it is served."""
+    from server.core.ch import caller_shaped, query_tag
+    from server.core.errors import ValidationError
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain.past_time import list_served_statuses
+    from server.memory.store.past_time import HeadFilters, ScopeQuery, keys_at
+    from server.settings import settings
+
+    rng = random.Random(7)
+    org = unique_org("past-cap")
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=2)
+    histories = {f"k{i:05d}": _history(rng, start) for i in range(20_000)}
+    _insert(ch_client, org, histories)
+    rows = sum(len(h) for h in histories.values())
+    query = ScopeQuery(org, "twin", "a", "-", "-", head=HeadFilters(list_served_statuses()))
+    record_ns = _stamp(datetime.now(UTC))
+    tag = f"past-list-cap-{uuid.uuid4().hex}"
+
+    async def page() -> list[Any]:
+        with query_tag(tag), caller_shaped(narrow="a prefix, an agent, a user or a session"):
+            return await keys_at(
+                query, record_ns, scope=WHOLE_NAMESPACE, after=None, limit=10, ch=store_client
+            )
+
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 4)
+    with pytest.raises(ValidationError, match=r"narrow it \(a prefix, an agent"):
+        await page()
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    logged = ch_client.query(
+        "SELECT type, read_rows FROM system.query_log WHERE position(log_comment, {tag:String}) > 0"
+        " AND type != 'QueryStart'",
+        parameters={"tag": tag},
+    ).result_rows
+    assert logged and all(str(kind).startswith("Exception") for kind, _ in logged), logged
+    assert [read for _, read in logged] == [0] * len(logged), logged
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows * 4)
+    assert len(await page()) == 10
+
+
+async def test_a_key_whose_head_rows_differ_is_returned_for_the_caller_to_judge(
+    store_client, ch_client
+) -> None:
+    """The statement reads without FINAL, so a key whose head version holds two rows of
+    different state is returned and flagged whatever its head passes; a statement that
+    tested one of the rows would drop a key a read serves, or miss that it cannot tell.
+    A merge may fold the two rows into one, which then holds no difference: the test
+    asserts on the rows the history held at the call."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain.past_time import list_served_statuses
+    from server.memory.store.past_time import HeadFilters, ScopeQuery, keys_at
+
+    org = unique_org("past-differs")
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=3)
+    version = _stamp(start)
+
+    def row(status: str, deleted: bool = False) -> SimpleNamespace:
+        return SimpleNamespace(
+            version=version,
+            invalid_at=None,
+            tombstoned_at=start if deleted else None,
+            expires_at=None,
+            created_at=start,
+            status=status,
+            redacted_at=None,
+            redaction_reason="",
+        )
+
+    # One insert a row: rows of one insert are folded before they are stored.
+    for histories in (
+        {"same": [row("active")], "status": [row("active")], "delete": [row("active")]},
+        {"same": [row("active")], "status": [row("rejected")], "delete": [row("active", True)]},
+    ):
+        _insert(ch_client, org, histories)
+
+    def held() -> dict[str, int]:
+        rows = ch_client.query(
+            "SELECT memory_key, count() FROM loom.memory_versions WHERE org = {org:String}"
+            " GROUP BY memory_key",
+            parameters={"org": org},
+        ).result_rows
+        return {str(key): int(n) for key, n in rows}
+
+    query = ScopeQuery(org, "twin", "a", "-", "-", head=HeadFilters(list_served_statuses()))
+    for _ in range(5):
+        before = held()
+        got = await keys_at(
+            query, version + 999, scope=WHOLE_NAMESPACE, after=None, limit=10, ch=store_client
+        )
+        if before == held():  # no merge folded rows while the statement ran
+            break
+    differs = {r.key[3]: r.head_differs for r in got}
+    assert differs["same"] is False
+    for key in ("status", "delete"):
+        if before[key] == 2:
+            assert differs[key] is True, (key, differs)
+        else:
+            assert not differs.get(key), (key, differs)

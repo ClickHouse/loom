@@ -176,25 +176,36 @@ async def test_the_list_waits_for_the_namespaces_memory_rows(
 ) -> None:
     """Under Postgres a write answers at its commit: memory.list reads ClickHouse once it
     holds the memory rows the namespace committed, so the caller's own write is listed;
-    an `as_of` replay too, since the history it reads holds a write only once flushed."""
+    a list at another time too, since the history it reads holds a write only once
+    flushed."""
     from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import past_time_list
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
     admitted: list[tuple[Any, ...]] = []
+    read: list[str] = []
 
     async def _admit(org: str, namespaces: list[str], **kw: Any) -> bool:
+        assert not read, "the list read before the wait"
         admitted.append((org, namespaces, kw.get("owed")))
         return False
 
     async def _listed(input: Any) -> Any:
+        read.append("today")
+        return mq.MemoryListOutput(entries=[], truncated=False)
+
+    async def _listed_at(input: Any, instants: Any, after: Any) -> Any:
+        read.append("history")
         return mq.MemoryListOutput(entries=[], truncated=False)
 
     monkeypatch.setattr(pg_validation, "admit", _admit)
     monkeypatch.setattr(mq, "_handle_memory_list", _listed)
+    monkeypatch.setattr(past_time_list, "list_at", _listed_at)
     monkeypatch.setattr(mq, "_record_read_exposure", lambda *a: None)
     await mq.handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a", as_of=as_of))
     assert admitted == [("o", ["n"], pg_memory.MEMORY_ROW)]
+    assert read == ["today" if as_of is None else "history"]
 
 
 def _empty_history(monkeypatch: pytest.MonkeyPatch) -> None:
