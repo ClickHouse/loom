@@ -205,24 +205,94 @@ async def test_a_restricted_namespace_answers_a_stranger_as_an_absent_one(
     assert out.status == "pending" and ch.inserted[0]["status"] == "pending"
 
 
-@pytest.mark.asyncio
-async def test_a_repository_restricted_by_its_entry_alone_grants_a_stranger_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The repository's entry says restricted before an ingest pass writes it to the row,
-    which still reads standard and open: the join answers as for an absent name meanwhile."""
+def _restricted_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The repository's entry says restricted, before an ingest pass writes it to the row."""
     import server.code.domain.index.repos as repos
-    import server.identity.app.namespace_membership as ns
-    from server.core.errors import NotFoundError
 
     class _Entry:
         classification = "restricted"
 
-    ch = _wire(monkeypatch, _row(kind="code", join_policy="open", classification="standard"))
     monkeypatch.setattr(repos, "config_entry", lambda org, namespace: _Entry())
+
+
+@pytest.mark.asyncio
+async def test_a_repository_restricted_by_its_entry_alone_grants_a_stranger_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its row still reads standard: on `open`, the join answers as for an absent name
+    meanwhile; on `approval`, it takes the stranger's request, as for a restricted row."""
+    import server.identity.app.namespace_membership as ns
+    from server.core.errors import NotFoundError
+
+    _restricted_entry(monkeypatch)
+    ch = _wire(monkeypatch, _row(kind="code", join_policy="open", classification="standard"))
     with pytest.raises(NotFoundError):
         await ns.handle_namespace_join(_join("viewer"))
     assert ch.inserted == []
+
+    ch = _wire(monkeypatch, _row(kind="code", join_policy="approval", classification="standard"))
+    out = await ns.handle_namespace_join(_join("viewer"))
+    assert out.status == "pending" and ch.inserted[0]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_repository_restricted_by_its_entry_alone_holds_a_request_for_an_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller whose request for maintainer waits there asks for reader on its `open`
+    row: that waits for an admin too."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.store import grants as grants_repo
+
+    _restricted_entry(monkeypatch)
+    ch = _wire(monkeypatch, _row(kind="code", join_policy="open", classification="standard"))
+
+    async def _pending_admin(*_: Any, **__: Any) -> GrantState:
+        return GrantState.from_row({"role": "admin", "status": "pending", "granted_by": "alice"})
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _pending_admin)
+    out = await ns.handle_namespace_join(_join("viewer"))
+    assert (out.joined, out.status, out.requested_role) == (False, "pending", "viewer")
+    (row,) = ch.inserted
+    assert (row["status"], row["role"]) == ("pending", "viewer")
+
+
+def test_browse_leaves_out_a_repository_restricted_by_its_entry_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its row still reads standard, so the SQL keeps it: listed on `open`, it would
+    offer a join that answers as for an absent name. On `approval` it is listed."""
+    import asyncio
+
+    from server.identity.api.models import NamespaceBrowseInput
+    from server.identity.app import namespace as ns_app
+    from tests.unit.ch_fake import RecordingCH
+
+    _restricted_entry(monkeypatch)
+    rows = [
+        {
+            "namespace": name,
+            "description": "",
+            "kind": "code",
+            "owner_email": "",
+            "requires_approval": False,
+            "visibility": "private",
+            "join_policy": policy,
+            "created_at": datetime(2026, 1, 1),
+            "member_count": 0,
+        }
+        for name, policy in (("code-open", "open"), ("code-asked", "approval"))
+    ]
+    (
+        RecordingCH()
+        .on("FROM (SELECT * FROM loom.namespaces FINAL)", rows)
+        .on("classification = 'restricted'", [])
+        .on("LIMIT 1 BY namespace", [])
+        .install(monkeypatch, "server.identity.app.namespace")
+    )
+    monkeypatch.setattr(ns_app, "resolve_subject", lambda _: None)
+    out = asyncio.run(ns_app.handle_namespace_browse(NamespaceBrowseInput(org="o")))
+    assert [r.namespace for r in out.rows] == ["code-asked"]
 
 
 @pytest.mark.asyncio

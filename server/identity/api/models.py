@@ -420,7 +420,7 @@ class NamespaceJoinInput(BaseModel):
     org: str
     namespace: str
     # Role to self-grant or ask for: viewer on an open, unrestricted namespace is active at
-    # once, and any other join the namespace takes waits for an admin's grants.approve. A
+    # once, and a join for more than the caller holds waits for an admin's grants.approve. A
     # closed namespace takes none, nor does a restricted one from a caller with no grant or
     # request there, unless it is a repository whose rule is approval. The creator is
     # auto-granted admin at register time.

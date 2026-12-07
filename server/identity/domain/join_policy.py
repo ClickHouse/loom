@@ -72,6 +72,14 @@ def role_word(kind: str | None, role: str) -> str:
     return role
 
 
+def listed_when_restricted(kind: str, policy: str) -> bool:
+    """Whether a restricted namespace is still listed and takes a stranger's request: only
+    a repository whose rule is approval, whose contents stay behind the grant. Any other is
+    kept out of the directory, and answers a caller with no grant or request there as an
+    absent name does."""
+    return kind == CODE_KIND and policy == APPROVAL
+
+
 def join_gate(*, policy: str, role: str) -> str:
     """Decide a self-join under a RESOLVED policy: 'active', 'pending' or 'closed'.
 

@@ -639,7 +639,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.guide_history`](operations/namespace.md#namespaceguide_history) | The guide's revisions, newest first, with summary, note, writer and length. | viewer | read | no |  |
 | [`namespace.guide_set`](operations/namespace.md#namespaceguide_set) | Save a new revision of the namespace's guide after you change one of its conventions: the whole text, a `note`, and `expected_revision` = the revision you read. | writer | idempotent | no | yes |
 | [`namespace.inventory`](operations/namespace.md#namespaceinventory) | What one namespace holds and who appears in it, with what was not counted. | viewer | read | no |  |
-| [`namespace.join`](operations/namespace.md#namespacejoin) | Self-join a namespace or ask its admins for a role: viewer on an open, unrestricted namespace is granted at once, and any other join it takes waits for an admin's grants.approve. | viewer | idempotent | no | yes |
+| [`namespace.join`](operations/namespace.md#namespacejoin) | Self-join a namespace or ask its admins for a role: viewer on an open, unrestricted namespace is granted at once, and a join for more than the caller holds waits for an admin's grants.approve. | viewer | idempotent | no | yes |
 | [`namespace.leave`](operations/namespace.md#namespaceleave) | Drop the caller's grant on a namespace. | viewer | idempotent | no | yes |
 | [`namespace.list`](operations/namespace.md#namespacelist) | Enumerate every namespace the caller can see (own + granted + public). | org_admin | idempotent | hidden |  |
 | [`namespace.list_categories`](operations/namespace.md#namespacelist_categories) | Enumerate registered categories with item counts. | viewer | read | no |  |

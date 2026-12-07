@@ -112,7 +112,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
         str(row.get("classification") or "") == RESTRICTED
         or config_classification(input.org, input.namespace) == RESTRICTED
     )
-    hidden = restricted and not (kind == "code" and policy == "approval")
+    hidden = restricted and not _jp.listed_when_restricted(kind, policy)
     if (decision == "closed" or hidden) and existing is None:
         # A closed namespace is joined by an admin's grant only; to a caller with no grant or
         # request there, a distinct refusal would confirm the name, so it answers as an
@@ -129,7 +129,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             join_policy=policy,
         )
     # A restricted namespace grants nothing by itself, whatever its rule says.
-    gated = decision == "pending" or hidden
+    gated = decision == "pending" or restricted
     now = datetime.now(UTC).replace(tzinfo=None)
 
     if existing is not None:
@@ -506,11 +506,7 @@ async def _inherited_rows(ch: Any, org: str, caller: str, skip: set[str]) -> lis
         return []
     try:
         from server.auth.aliases import subject_aliases
-        from server.identity.app.namespace_classification import (
-            RESTRICTED,
-            config_classification,
-            restricted_set,
-        )
+        from server.identity.app.namespace_classification import restricted_set
 
         subjects = await subject_aliases(org, creator, ch=ch)
         rows = await _membership_rows(ch, org, subjects)
@@ -671,11 +667,7 @@ async def taken_up(org: str, namespaces: Sequence[str], *, ch: Any | None = None
     from server.auth.context import current_auth
     from server.auth.default_namespace import auth_off_subject
     from server.auth.service_accounts import inheriting_creator
-    from server.identity.app.namespace_classification import (
-        RESTRICTED,
-        config_classification,
-        restricted_set,
-    )
+    from server.identity.app.namespace_classification import restricted_set
 
     auth = current_auth()
     taken = {ns for ns in namespaces if auth is not None and names_namespace(auth, org, ns)}

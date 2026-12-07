@@ -44,6 +44,7 @@ from server.identity.api.models import (
     _NamespaceEntry,
 )
 from server.identity.app import registration
+from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
@@ -891,8 +892,15 @@ async def handle_namespace_browse(
             policy = _jp.effective_join_policy(r)
             if policy == _jp.CLOSED and not input.include_closed:
                 continue
+            kind = str(r.get("kind") or "memory")
+            # A repository's entry can say restricted before an ingest pass writes it to the
+            # row the SQL reads; the join answers a stranger there as an absent name does.
+            if config_classification(
+                input.org, r["namespace"]
+            ) == RESTRICTED and not _jp.listed_when_restricted(kind, policy):
+                continue
             standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
-            is_code = str(r.get("kind") or "memory") == "code"
+            is_code = kind == "code"
             try:  # a label: none until the registry is read and skipped entries are known
                 cfg = repo_for_namespace(input.org, r["namespace"]) if is_code else None
             except RegistryUnread:
@@ -900,7 +908,7 @@ async def handle_namespace_browse(
             guide = guides.get(r["namespace"]) if _guide_shown(r, standing, hidden) else None
             out.append(
                 _BrowseEntry(
-                    kind=str(r.get("kind") or "memory"),
+                    kind=kind,
                     namespace=r["namespace"],
                     description=r["description"],
                     owner_email=r["owner_email"],
