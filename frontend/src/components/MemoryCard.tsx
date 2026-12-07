@@ -61,6 +61,9 @@ interface MemoryCardProps {
   identity: Identity;
   entry: MemoryListEntry;
   onSelect: (entry: MemoryListEntry) => void;
+  /** Why the card opens nothing (a search's passage preview): its button is unavailable, and
+   *  the reason reads on the card and in its description. */
+  readOnly?: string;
   /** Space on the card: the Memories list selects it instead of opening it. */
   onToggle?: (key: string) => void;
   active: boolean;
@@ -98,6 +101,7 @@ export const MemoryCard = memo(function MemoryCard({
   identity,
   entry,
   onSelect,
+  readOnly,
   onToggle,
   active,
   hasConflict = false,
@@ -161,7 +165,9 @@ export const MemoryCard = memo(function MemoryCard({
           type="button"
           data-memory-open=""
           data-row-open=""
-          onClick={() => onSelect(entry)}
+          // Unavailable, not disabled: the card keeps its place in the list's arrow keys.
+          aria-disabled={readOnly ? "true" : undefined}
+          onClick={() => !readOnly && onSelect(entry)}
           // A button clicks on Space's keyup, so both halves are taken.
           onKeyDown={
             onToggle &&
@@ -174,8 +180,8 @@ export const MemoryCard = memo(function MemoryCard({
           onKeyUp={onToggle && ((e) => e.key === " " && e.preventDefault())}
           // Named by its key; its state, writer, time and value are its description.
           aria-label={entry.memory_key}
-          aria-describedby={`${id}-meta ${id}-value`}
-          className="list-row-open block min-w-0 flex-1"
+          aria-describedby={`${id}-meta ${id}-value${readOnly ? ` ${id}-why` : ""}`}
+          className={`list-row-open block min-w-0 flex-1${readOnly ? " cursor-default" : ""}`}
         >
           {/* Line 1: what it is, its state, who wrote it and when. */}
           <span id={`${id}-meta`} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
@@ -243,6 +249,11 @@ export const MemoryCard = memo(function MemoryCard({
             <span id={`${id}-value`} className="mt-1 text-sm text-text leading-normal line-clamp-2 break-words">
               {/* Cut before the clamp, so a 2 KB preview never lands in the DOM. */}
               {value === null ? <span className="text-text-muted">…</span> : truncate(value, CARD_VALUE_CHARS)}
+            </span>
+          )}
+          {readOnly && (
+            <span id={`${id}-why`} className="mt-1 block text-xs text-text-muted">
+              {readOnly}
             </span>
           )}
         </button>

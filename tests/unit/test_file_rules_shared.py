@@ -652,7 +652,104 @@ async def test_all_mine_serves_the_rows_the_caller_wrote_in_their_other_namespac
     # the removal footer is the team rule's, and names the team namespace alone
     assert 'memory.delete(namespace="code-x"' in lines[-1]
     assert sum("memory.delete" in ln for ln in lines) == 1
-    assert out._served_rows == [("code-x", "rule"), ("session", "mine"), ("records", "lesson")]
+    assert [(p.namespace, p.memory_key) for p in out.printed] == [
+        ("code-x", "rule"),
+        ("session", "mine"),
+        ("records", "lesson"),
+    ]
+    assert [p.line for p in out.printed] == lines[1:4]
+
+
+@pytest.mark.asyncio
+async def test_a_row_of_another_namespace_whose_postgres_head_is_redacted_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    ident = {"agent": "a", "user_id": "-", "session_id": "-", "version": 1}
+    ch = _OwnCH(
+        {
+            "records": [
+                _row("kept", "v", actor=_ME, **ident, content_sha256="h"),
+                _row("redacted", "stale mirror text", actor=_ME, **ident, content_sha256="h"),
+            ]
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+
+    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+        head = {"version": 1, "content_sha256": "h", "status": "active"}
+        return {
+            k: head
+            | {
+                "memory_id": f"id-{k[-1]}",
+                "redacted_at": "2026-09-25" if k[-1] == "redacted" else None,
+            }
+            for k in keys
+        }
+
+    monkeypatch.setattr(mff.pg, "enabled", lambda: True)
+    monkeypatch.setattr(mff.memory_reads, "guidance_heads", heads)
+    out = await mff.handle_memory_for_file(_request())
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "kept")]
+    assert "stale mirror text" not in out.rendered
+
+
+@pytest.mark.asyncio
+async def test_a_row_behind_its_postgres_head_is_not_served_as_current(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """ClickHouse behind the head carries the old text and links: serving them under the
+    newer revision would state a claim the head no longer holds, so the row waits."""
+    ident = {"agent": "a", "user_id": "-", "session_id": "-"}
+    ch = _OwnCH(
+        {
+            "records": [
+                _row("kept", "v", actor=_ME, **ident, version=1, content_sha256="h"),
+                _row("behind", "old text", actor=_ME, **ident, version=1, content_sha256="h"),
+            ]
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+
+    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+        return {
+            k: {"version": 2 if k[-1] == "behind" else 1, "content_sha256": "h"}
+            | {"status": "active", "memory_id": f"id-{k[-1]}"}
+            for k in keys
+        }
+
+    monkeypatch.setattr(mff.pg, "enabled", lambda: True)
+    monkeypatch.setattr(mff.memory_reads, "guidance_heads", heads)
+    out = await mff.handle_memory_for_file(_request())
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "kept")]
+    assert "old text" not in out.rendered
+
+
+@pytest.mark.asyncio
+async def test_a_failing_head_check_of_the_other_namespaces_leaves_the_requests_own_rows(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    ident = {"agent": "a", "user_id": "-", "session_id": "-", "version": 1}
+    ch = _OwnCH(
+        {
+            "session": [_row("mine", "v", **ident, content_sha256="h")],
+            "records": [_row("lesson", "v", actor=_ME, **ident, content_sha256="h")],
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+
+    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+        if any(k[1] == "records" for k in keys):
+            raise RuntimeError("postgres is down")
+        head = {"version": 1, "content_sha256": "h", "status": "active", "memory_id": "id-mine"}
+        return {k: head for k in keys}
+
+    monkeypatch.setattr(mff.pg, "enabled", lambda: True)
+    monkeypatch.setattr(mff.memory_reads, "guidance_heads", heads)
+    out = await mff.handle_memory_for_file(_request())
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [("session", "mine")]
 
 
 @pytest.mark.asyncio
@@ -771,12 +868,15 @@ async def test_the_other_rows_print_only_in_the_room_the_requests_rows_left(
     used = len(alone.rendered)
     _fan_out(monkeypatch, "all_mine", ["records"])
     # a budget the four rows fill: the fifth row has no room and costs none of them its
-    # line. It is on no "… more" line: the call that line names would not list it
+    # line. It is on no "… more" line: the call that line names would not list it, so
+    # the header does not count it
     tight = await mff.handle_memory_for_file(_request(token_budget=(used + 3) // 4))
     assert [h.memory_key for h in tight.hits] == ["s0", "s1", "s2", "s3", "lesson"]
     assert tight.rendered.splitlines()[1:] == alone.rendered.splitlines()[1:]
-    assert tight.rendered.splitlines()[0].startswith("Loom: 5 memories") and tight.truncated
-    assert tight._served_rows == [("session", f"s{i}") for i in range(4)]
+    assert tight.rendered.splitlines()[0].startswith("Loom: 4 memories") and tight.truncated
+    assert [(p.namespace, p.memory_key) for p in tight.printed] == [
+        ("session", f"s{i}") for i in range(4)
+    ]
     roomy = await mff.handle_memory_for_file(_request(token_budget=180 + 60))
     assert roomy.rendered.splitlines()[-1].startswith('- lesson (namespace "records"): yyy')
     assert not roomy.truncated
@@ -888,7 +988,7 @@ async def test_a_row_of_another_own_namespace_reached_only_by_its_link_is_served
             {
                 "memory_id": "id-lesson",
                 "code_namespace": "code-x",
-                "state": "fresh",
+                "state": "changed",
                 "anchored_commit": "0123456789abcdef",
             }
         ]
@@ -912,9 +1012,9 @@ async def test_a_row_of_another_own_namespace_reached_only_by_its_link_is_served
     # the links of the caller's other namespaces are read, and the row comes with its state
     assert ["records"] in asked_for
     assert [(h.namespace, h.memory_key, h.code_state) for h in out.hits] == [
-        ("records", "lesson", "fresh")
+        ("records", "lesson", "changed")
     ]
-    assert "code_state=fresh rev=0123456789ab" in out.rendered.splitlines()[-1]
+    assert "code_state=changed rev=0123456789ab" in out.rendered.splitlines()[-1]
 
 
 @pytest.mark.asyncio

@@ -60,9 +60,19 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         ),
     ),
     DefaultChange(
-        version="1.3.1",
+        version="1.3.0",
         name="mcp_always_load_tools",
         old="code.search,code.symbol",
+        new="",
+        why=(
+            "Leave tool loading to the host so sessions do not need unused code schemas "
+            "upfront. Set an explicit operation list to request eager loading."
+        ),
+    ),
+    DefaultChange(
+        version="1.4.0",
+        name="mcp_always_load_tools",
+        old="",
         new="search.query,code.search,code.symbol,loom_op",
         why=(
             "Expose search and operation discovery without a preliminary tool lookup; "
@@ -71,7 +81,7 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         ),
     ),
     DefaultChange(
-        version="1.3.1",
+        version="1.4.0",
         name="code_ask_token_budget",
         old=4000,
         new=0,
@@ -81,7 +91,7 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         ),
     ),
     DefaultChange(
-        version="1.3.1",
+        version="1.4.0",
         name="code_result_lessons_tokens",
         old=250,
         new=0,
@@ -91,7 +101,7 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         ),
     ),
     DefaultChange(
-        version="1.3.1",
+        version="1.4.0",
         name="memory_ask_code_symbol_token_budget",
         old=400,
         new=0,
@@ -101,7 +111,7 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         ),
     ),
     DefaultChange(
-        version="1.3.1",
+        version="1.4.0",
         name="memory_ask_code_search_token_budget",
         old=1400,
         new=0,
@@ -111,14 +121,14 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         ),
     ),
     DefaultChange(
-        version="1.3.1",
+        version="1.4.0",
         name="code_review_brief_rationale_tokens",
         old=250,
         new=0,
         why="Return selected review rationale without an implicit token cap.",
     ),
     DefaultChange(
-        version="1.3.1",
+        version="1.4.0",
         name="mcp_always_load_tools",
         old="search.query,code.search,code.symbol,loom_op",
         new="search.query,code.search,code.symbol,code.grep,loom_op",
@@ -129,7 +139,7 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         ),
     ),
     DefaultChange(
-        version="1.3.1",
+        version="1.4.0",
         name="mcp_always_load_tools",
         old="search.query,code.search,code.symbol,code.grep,loom_op",
         new="auto",
@@ -140,7 +150,7 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         ),
     ),
     DefaultChange(
-        version="1.3.1",
+        version="1.4.0",
         name="code_ingest_enabled",
         old=False,
         new=True,
@@ -152,7 +162,7 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         ),
     ),
     DefaultChange(
-        version="1.3.1",
+        version="1.4.0",
         name="code_search_medium_risk_from",
         old=0.4,
         new=0.35,
@@ -165,7 +175,7 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         ),
     ),
     DefaultChange(
-        version="1.3.1",
+        version="1.4.0",
         name="code_search_low_risk_from",
         old=0.55,
         new=0.7,
@@ -175,6 +185,18 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "one in five sent to another repository's index still read low. A deployment "
             "that set the variable for the old scale should unset it, and one that set "
             "the plugins' `LOOM_PROMPT_PACK_MIN_CONF` should pick a value on the new scale."
+        ),
+    ),
+    DefaultChange(
+        version="1.5.0",
+        name="namespace_autoregister_skip_prefixes",
+        old="namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.",
+        new="namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship.",
+        why=(
+            "A refused `stewardship.assign` on a name nobody registered no longer registers "
+            "the namespace: assigning a steward is an act on a namespace, as a grant is. A "
+            "deployment that sets the variable keeps its own list and should add "
+            "`stewardship.`."
         ),
     ),
 )

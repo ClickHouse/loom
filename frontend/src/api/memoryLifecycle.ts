@@ -1,6 +1,6 @@
 // The memory drawer's lifecycle actions and its Evidence and Links reads. Imported by the
 // lazy drawer directly, not through `api.ts`, so the boot chunk does not carry them.
-import { post } from "../api";
+import { LONG_CALL_MS, post } from "../api";
 import type { Identity } from "../api";
 
 export type LockMode = "read_only" | "no_delete";
@@ -91,6 +91,26 @@ export async function recordMemoryOutcome(
   return post("/v1/memory.outcome", { ...id, memory_id: memoryId, outcome, source: "dashboard" });
 }
 
+/** POST /v1/memory.update_by_id: `value` as a new version of the row whose live content
+ *  hashes to `ifMatchSha256` (409 PRECONDITION_FAILED once it moved). The row keeps its
+ *  tags, pin, files and expiry; `charLimit` is the row's cap, which a write that leaves it
+ *  out drops. `updated: false` means the id reaches no one live row the caller can write:
+ *  none carries it, or two namespaces the caller writes both do. */
+export async function reviseMemoryById(
+  org: string,
+  memoryId: string,
+  value: unknown,
+  opts: { ifMatchSha256: string; charLimit?: number | null },
+): Promise<{ updated: boolean; new_version: number; content_sha256: string }> {
+  return post("/v1/memory.update_by_id", {
+    org,
+    memory_id: memoryId,
+    value,
+    if_match_sha256: opts.ifMatchSha256,
+    ...(opts.charLimit != null ? { char_limit: opts.charLimit } : {}),
+  });
+}
+
 /** POST /v1/memory.redact (ADMIN): scrub one past version's value, keeping its row and
  *  audit trail. The live version is refused (`refused_head`); `redacted: false` otherwise
  *  means the version is not recorded or the caller is not admin of its namespace. */
@@ -100,5 +120,11 @@ export async function redactMemoryVersion(
   versionText: string,
   reason: string,
 ): Promise<{ redacted: boolean; refused_head: boolean }> {
-  return post("/v1/memory.redact", { org, memory_id: memoryId, version: versionText, reason });
+  // Under the Postgres storage authority the redaction first waits until no server process can
+  // still be copying the version into ClickHouse, which can outlast the 60 s default.
+  return post(
+    "/v1/memory.redact",
+    { org, memory_id: memoryId, version: versionText, reason },
+    AbortSignal.timeout(LONG_CALL_MS),
+  );
 }

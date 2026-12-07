@@ -63,29 +63,38 @@ def test_cell_cli_exposes_explicit_distinct_bot_key_inputs():
     assert (args.automation_key, args.recovery_key) == (Path("/automation"), Path("/recovery"))
 
 
-@pytest.fixture
-def store(monkeypatch):
+class BreakGlassConn(_Conn):
+    """The fake directory connection with the administration write."""
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        if "SET break_glass = $2" in sql:
+            self._count()
+            self.s.cells[args[0]]["break_glass"] = copy.deepcopy(args[1])
+            return "UPDATE 1"
+        return await super().execute(sql, *args)
+
+
+def operator_store(monkeypatch, state: _Store, conn: type[_Conn] = BreakGlassConn) -> _Store:
+    """`state` behind the operator credential, through `conn` connections."""
     import hashlib
 
     monkeypatch.setattr(
         settings, "router_operator_sha256", hashlib.sha256(OPERATOR.encode()).hexdigest()
     )
-    state = _Store(_cell_row(state="serving", mode="enforced", break_glass=[]))
-
-    class Conn(_Conn):
-        async def execute(self, sql: str, *args: Any) -> str:
-            if "SET break_glass = $2" in sql:
-                self._count()
-                self.s.cells[args[0]]["break_glass"] = copy.deepcopy(args[1])
-                return "UPDATE 1"
-            return await super().execute(sql, *args)
 
     @contextlib.asynccontextmanager
     async def connection(**_kwargs):
-        yield Conn(state)
+        yield conn(state)
 
     monkeypatch.setattr(directory, "_connection", connection)
     return state
+
+
+@pytest.fixture
+def store(monkeypatch):
+    return operator_store(
+        monkeypatch, _Store(_cell_row(state="serving", mode="enforced", break_glass=[]))
+    )
 
 
 def post(client, state, entries, *, generation=None, token=OPERATOR):

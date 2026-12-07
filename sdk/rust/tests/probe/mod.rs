@@ -298,8 +298,8 @@ async fn can_call_compares_the_served_role_with_the_token() {
     ]);
     let client = with_token(&server, TOKEN);
     assert_eq!(
-        client.token_claims().map(|claims| claims.org.as_deref()),
-        Some(Some("acme"))
+        client.token_claims().map(|claims| claims.org),
+        Some(Some("acme".into()))
     );
     let clone = client.clone();
     let (write, read) = tokio::join!(client.can_call("memory.set"), clone.can_call("memory.get"));
@@ -448,8 +448,8 @@ fn blocking_permissions_follow_the_async_rules() {
         .build()
         .unwrap();
     assert_eq!(
-        client.token_claims().and_then(|c| c.org.as_deref()),
-        Some("acme")
+        client.token_claims().and_then(|c| c.org),
+        Some("acme".into())
     );
     assert_eq!(client.can_call("memory.set").unwrap(), Some(false));
     let caps = client.permissions(Duration::ZERO).unwrap();

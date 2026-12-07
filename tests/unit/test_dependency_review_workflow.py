@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import difflib
 import http.client
 import io
 import json
@@ -17,7 +18,8 @@ from unittest.mock import patch
 
 import yaml
 
-WORKFLOW_PATH = Path(__file__).resolve().parents[2] / ".github/workflows/dependency-review.yml"
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW_PATH = ROOT / ".github/workflows/dependency-review.yml"
 WORKFLOW = yaml.safe_load(WORKFLOW_PATH.read_text())
 RUN = WORKFLOW["jobs"]["dependencies"]["steps"][0]["run"]
 SOURCE = RUN.split("python3 - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
@@ -237,6 +239,71 @@ class DependencyReviewTests(unittest.TestCase):
         ):
             with self.subTest(changes=changes), self.assertRaises(POLICY.ReviewError):
                 review(missing_head([]), Response({**data, "files": [{**file, **changes}]}))
+
+    def test_missing_snapshot_accepts_only_the_rust_sdk_version_bump_and_its_markdown(self):
+        patch = (
+            '@@ -1,6 +1,6 @@\n [package]\n name = "clickhouse-loom"\n-version = "0.1.1"\n'
+            '+version = "0.1.2"\n edition = "2021"\n rust-version = "1.85"\n'
+            ' description = "Rust SDK for ClickHouse Loom."'
+        )
+        file = {
+            "filename": "sdk/rust/Cargo.toml",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "patch": patch,
+        }
+        readme = {"filename": "sdk/rust/README.md", "status": "modified"}
+        data = {"merge_base_commit": {"sha": BASE}, "files": [file, readme]}
+        self.assertEqual(review(missing_head([]), Response(data))["snapshot_inputs"], "unchanged")
+        dependency = (
+            '@@ -1,3 +1,3 @@\n [package]\n [dependencies.base64]\n-version = "0.22"\n'
+            '+version = "0.23"'
+        )
+        # The removal under [package] and an added `version` dependency in a later hunk.
+        two_hunks = (
+            '@@ -1,5 +1,4 @@\n [package]\n name = "clickhouse-loom"\n-version = "0.1.1"\n'
+            ' edition = "2021"\n rust-version = "1.85"\n'
+            '@@ -28,3 +27,4 @@\n log = "0.4"\n httpdate = "1"\n+version = "0.1.2"\n tokio = "1"'
+        )
+        indented = (
+            '@@ -1,3 +1,3 @@\n [package]\n   [dependencies.base64]\n-version = "0.22"\n'
+            '+version = "0.23"'
+        )
+        dependency_first = dependency.replace(
+            "@@ -1,3 +1,3 @@\n [package]\n", "@@ -1,2 +1,2 @@\n", 1
+        )
+        # A string opened on line 1 can hold the `[package]` line a later hunk starts with.
+        below_line_one = patch.replace("@@ -1,6 +1,6 @@", "@@ -2,6 +2,6 @@")
+        no_change = '@@ -1,2 +1,2 @@\n [package]\n name = "clickhouse-loom"'
+        for changes in (
+            {"patch": None},
+            {"additions": 2},
+            {"filename": "sdk/rust/examples/Cargo.toml"},
+            {"status": "renamed", "previous_filename": "sdk/rust/Cargo.toml"},
+            {"patch": patch.replace("version", "rust-version", 1)},
+            {"patch": patch.replace('+version = "0.1.2"', '+rust-version = "1.90"')},
+            {"patch": below_line_one},
+            {"patch": no_change},
+            {"patch": dependency},
+            {"patch": dependency_first},
+            {"patch": two_hunks},
+            {"patch": indented},
+            {"patch": patch.replace("\n", "\r\n")},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(POLICY.ReviewError):
+                review(missing_head([]), Response({**data, "files": [{**file, **changes}]}))
+        with self.assertRaises(POLICY.ReviewError):
+            review(missing_head([]), comparison(["sdk/rust/.cargo/README.md"]))
+
+    def test_a_version_bump_of_the_rust_sdk_manifest_as_it_is_laid_out_passes(self):
+        # The bump must fall in one hunk from line 1, so `version` stays near `[package]`.
+        old = (ROOT / "sdk/rust/Cargo.toml").read_text().splitlines()
+        at = next(i for i, line in enumerate(old) if line.startswith("version = "))
+        new = [*old[:at], 'version = "99.0.0"', *old[at + 1 :]]
+        hunk = "\n".join(list(difflib.unified_diff(old, new, n=3, lineterm=""))[2:])
+        file = {"status": "modified", "additions": 1, "deletions": 1, "patch": hunk}
+        self.assertTrue(POLICY.package_version_only("sdk/rust/Cargo.toml", file))
 
     def test_missing_snapshot_checks_the_old_name_of_a_renamed_input(self):
         data = {

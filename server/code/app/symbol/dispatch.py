@@ -8,8 +8,12 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app.candidates import overrides_of
+from server.code.app.symbol.resolve import walk_ids
 from server.code.app.ttl_cache import TtlCache
 from server.code.store.index import CodeRepo
+from server.core.ch import shared_work
+from server.core.errors import caller_text
+from server.observability import degradations
 
 
 async def _widen_dispatch(
@@ -72,7 +76,8 @@ async def _dispatch_missing(
     return not await _namespace_has_override_edges(repo, org, ns)
 
 
-_OVR_CACHE: TtlCache[tuple[str, str], bool] = TtlCache(3600.0)
+# (has live `overrides` edges, the failed read's kind or "")
+_OVR_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(3600.0)
 # How long a namespace probe's fail-closed answer after a read error is kept.
 PROBE_ERROR_TTL_S = 30.0
 
@@ -91,17 +96,21 @@ async def _namespace_has_override_edges(repo: CodeRepo, org: str, ns: str) -> bo
     """Cached (1h) per namespace: does the compiler tier carry live `overrides`
     edges at all? Fail-closed to False so a query error keeps the heuristics; that
     answer is kept only `PROBE_ERROR_TTL_S`, so one transient error does not hold the
-    namespace on the slow heuristics for the hour."""
+    namespace on the slow heuristics for the hour, and is named in `degraded` on every
+    answer that serves it. The probe is every request's, so it runs outside a best-effort
+    block."""
     hit = _OVR_CACHE.get((org, ns))
-    if hit is not None:
-        return hit
-    ttl: float | None = None
-    try:
-        has = await repo.has_live_scip_override_edges(org, ns)
-    except Exception:  # noqa: BLE001 — fail closed to False: the heuristics stay on
-        has, ttl = False, PROBE_ERROR_TTL_S
-    _OVR_CACHE.put((org, ns), has, ttl_s=ttl)
-    return has
+    if hit is None:
+        ttl: float | None = None
+        try:
+            with shared_work():
+                hit = (await repo.has_live_scip_override_edges(org, ns), "")
+        except Exception as e:  # noqa: BLE001 — fail closed to False: the heuristics stay on
+            hit, ttl = (False, caller_text(e)), PROBE_ERROR_TTL_S
+        _OVR_CACHE.put((org, ns), hit, ttl_s=ttl)
+    if hit[1]:
+        degradations.partial("code_index", "override_coverage_unread", hit[1])
+    return hit[0]
 
 
 # Seed kinds whose direct members' callers count as the seed's callers (a class is used
@@ -178,15 +187,13 @@ async def _dispatch_seeds(
         #    relationships). When present they are authoritative and the
         #    hierarchy walk below is skipped for this seed.
         try:
+            # an overload's lent compiler ids hold the compiler tier's overrides edges
+            ids = walk_ids(s)
             ov = await repo.edges_for_symbols(
-                org,
-                ns,
-                [str(s["symbol_id"])],
-                direction="callees",
-                edge_kinds=["overrides"],
-                limit=10,
+                org, ns, ids, direction="callees", edge_kinds=["overrides"], limit=10 * len(ids)
             )
-        except Exception:  # noqa: BLE001
+        except Exception as err:  # noqa: BLE001 — the walk goes on without the exact edges
+            degradations.partial("code_index", "override_edges_unread", err)
             ov = []
         exact = False
         for e in ov:
@@ -239,7 +246,8 @@ async def _dispatch_seeds(
                     if b and b not in bases:
                         bases.append(b)
                         frontier.append(str(e["to_symbol_id"]))
-        except Exception:  # noqa: BLE001 — hierarchy is best-effort
+        except Exception as err:  # noqa: BLE001 — hierarchy is best-effort
+            degradations.partial("code_index", "inherited_dispatch_dropped", err)
             bases = []
         for b in bases:
             for r in await repo.symbols_by_name(org, ns, f"{b}::{method}", limit=3):

@@ -834,6 +834,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install Go for SDK live regressions
+        if: matrix.part != 'isolation'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: python
         with:
@@ -847,6 +853,9 @@ jobs:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          # The worker package, beside the server: tests/integration/test_assigned_source_turn.py
+          # runs its turn against this job's server.
+          uv pip install --python "$PWD/.venv/bin/python" --no-deps ./source_worker
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Start ClickHouse (loom config + lemmagen dictionary)
         run: bash dev/ci_start_clickhouse.sh
@@ -1033,10 +1042,17 @@ jobs:
           tests/integration/test_blacklist.py
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_run_begin_claims.py
+          tests/integration/test_run_retract_credit.py
           tests/integration/test_mcp_session_run_scope.py
           tests/integration/test_projection_failures_restricted.py
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
+          tests/integration/test_ops_incidents.py
+          tests/integration/test_knowledge_suites.py
+          tests/integration/test_knowledge_suite_drafts.py
+          tests/integration/test_suite_results.py
+          tests/integration/test_proposal_checks_state.py
+          tests/integration/test_proposal_checks_requirement.py
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
@@ -1151,9 +1167,13 @@ jobs:
         if: ${{ matrix.profile == 'storage' }}
         env:
           NATIVE_BOT_BOOTSTRAP_RECEIPT: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
+          NATIVE_PREPARED_BOT_PROOF: ${{ runner.temp }}/native-prepared-bot-proof.json
         run: >-
           pytest -q
           tests/integration/test_pg_authority.py
+          tests/integration/test_mcp_worker_pg_fence.py
+          tests/integration/test_mcp_worker_pg_erasure.py
+          tests/integration/test_mcp_worker_pg_member_page.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_knowledge_pg_heads.py
@@ -1167,10 +1187,14 @@ jobs:
           tests/integration/test_knowledge_sharing.py
           tests/integration/test_knowledge_restore.py
           tests/integration/test_restored_memory_ids.py
+          tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_memory_get.py
           tests/integration/test_served_reads.py
+          tests/integration/test_read_receipts.py
+          tests/integration/test_stewardship.py
+          tests/integration/test_proposal_checks_requirement.py
           tests/integration/test_memory_by_id.py
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_pin.py
@@ -1199,7 +1223,9 @@ jobs:
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_cell_unset_gate_pg.py
           tests/integration/test_cell_prepare.py
+          tests/integration/test_cell_prepared_bot_native.py
           tests/integration/test_cell_bot_bootstrap_native.py
+          tests/integration/test_capacity_observations_native.py
           tests/integration/test_cell_attach.py
           tests/integration/test_cell_place.py
           tests/integration/test_cell_restore.py
@@ -1240,6 +1266,13 @@ jobs:
         with:
           name: native-bot-bootstrap-postgres-${{ matrix.postgres }}
           path: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
+          if-no-files-found: error
+      - name: Upload prepared bot proof
+        if: ${{ !cancelled() && steps.storage_pytest.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-prepared-bot-proof-postgres-${{ matrix.postgres }}
+          path: ${{ runner.temp }}/native-prepared-bot-proof.json
           if-no-files-found: error
       - name: pytest online-index durability on a private physical standby
         if: ${{ matrix.profile == 'storage' }}

@@ -38,7 +38,7 @@ Before reading a single score, check from the run's own output or the server's l
 ## 4. Judge the delta
 
 - A change ships on the **lower bound** of the paired, clustered bootstrap, not the mean ([the verdict](../../../docs/benchmarks/methodology.md#the-verdict)).
-- `unresolved` inside the null band is noise; outside it the run is under-powered — add items, not repeats.
+- `unresolved` inside a measured null band is noise; outside it the run is under-powered — add items, not repeats.
 - An A/A run of the same arm twice is the noise reference for a new harness or judge. At n = 30 a same-config pair swings ±13 pp, a few items either way ([how wide the interval is](../../../docs/benchmarks/methodology.md#how-wide-the-interval-is)); a few-point delta between two passes is judge noise plus a re-ingest until the bound says otherwise.
 - recall@K and judged QA accuracy are separate axes; never set one beside the other ([recall and answer accuracy](../../../docs/benchmarks/methodology.md#recall-and-answer-accuracy-are-separate-axes)).
 - Report every category, including the one that went down.

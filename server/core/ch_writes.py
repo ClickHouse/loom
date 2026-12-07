@@ -2,7 +2,8 @@
 (`dedup_settings`, `insert_dedup_token`), and the settings a call site passes
 for a batched insert (`batched_insert_settings`), a waited async insert
 (`async_insert_settings`) or a committed one (`committed_insert_settings`), and the
-blocks an insert spanning many partitions is split into (`partition_blocks`).
+blocks an insert spanning many partitions is split into (`partition_blocks`), and the row
+a ledger writer sends (`encodable_row`).
 Each returns a new dict the caller may change. A committed insert uses
 `committed_insert_settings` in a module that also batches, or where
 `tests/unit/test_read_your_write_inserts.py` pins its table committed; elsewhere the
@@ -15,6 +16,7 @@ import hashlib
 from collections.abc import Callable, Hashable
 from typing import Any
 
+from server.core.hashing import as_valid_unicode
 from server.settings import settings
 
 # not a setting: a ceiling above the wait windows' reach, so the live windows decide the flush
@@ -139,10 +141,31 @@ def dedup_settings(token: str, base: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
+def encodable_row(row: dict[str, Any]) -> dict[str, Any]:
+    """`row` with every string it holds, in a cell, a map or an array, as valid Unicode
+    (`as_valid_unicode`): `?` stands for what UTF-8 cannot encode, so an insert encodes the
+    row. The row, its maps and its arrays are new objects."""
+    return {column: _encodable(value) for column, value in row.items()}
+
+
+def _encodable(value: Any) -> Any:
+    if isinstance(value, str):
+        # An ASCII string is valid and the check is constant time.
+        return value if value.isascii() else as_valid_unicode(value)
+    if isinstance(value, dict):
+        return {_encodable(k): _encodable(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_encodable(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_encodable(v) for v in value)
+    return value
+
+
 __all__ = [
     "async_insert_settings",
     "batched_insert_settings",
     "committed_insert_settings",
     "dedup_settings",
+    "encodable_row",
     "insert_dedup_token",
 ]

@@ -25,7 +25,9 @@ from server.code.api.models_testing import (
     CodeTestHomeOutput,
     CodeTestsForOutput,
 )
+from server.code.app import at_commit
 from server.code.app.common import (
+    answer_args,
     new_trace_run_id,
     require_code_intel,
     resolve_code_identity,
@@ -48,8 +50,9 @@ from server.code.domain.index import coverage_claim as cc
 from server.code.domain.index import coverage_runs as cr
 from server.code.domain.index import test_conventions as tcv
 from server.code.domain.index.test_gate import static_test_files
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, closest_scores
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -167,7 +170,8 @@ async def positive_control(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str
         return cached[0], probe
     try:
         files, _total = await _grep_tests(repo, org, ns, cc.grep_pattern("symbol", probe), limit=3)
-    except Exception:  # noqa: BLE001 — a failed control is a failed control
+    except Exception as e:  # noqa: BLE001 — the claim answers without its positive control
+        degradations.partial("code_index", "coverage_control_unread", e)
         return False, probe
     _control_cache[(org, ns)] = (bool(files), probe, now)
     return bool(files), probe
@@ -548,6 +552,7 @@ async def search_terms(
         )
     except Exception as e:  # noqa: BLE001 — the SQL names are an extra term, never the claim
         logger.info("coverage_claim: sql names read failed: %s", e)
+        degradations.partial("code_index", "sql_name_terms_dropped", e)
         return terms
     for n in names:
         terms[n] = cc.EXACT_SCOPED
@@ -568,6 +573,12 @@ METHOD_CALLS_EDGE = "calls_edge"
 METHOD_CALLS_EDGE_2 = "calls_edge_2"
 METHOD_TEST_NAME = "test_name"
 METHOD_SIBLING = "sibling_file"
+
+
+def unit_control(rows: list[dict[str, Any]]) -> bool:
+    """Whether a test reaches the subject by a call chain or by its name: the control
+    outside the ClickHouse trees, where the probe fails."""
+    return any(m in (METHOD_CALLS_EDGE, METHOD_TEST_NAME) for r in rows for m in r["methods"])
 
 
 def _unit_row(tp: str, method: str, tier: str, confidence: float, evidence: str) -> dict[str, Any]:
@@ -718,6 +729,7 @@ async def _leg(coro: Any, what: str) -> list[dict[str, Any]]:
         return list(await coro)
     except Exception as e:  # noqa: BLE001 — extra evidence, never the claim's failure
         logger.info("coverage_claim: %s leg failed: %s", what, e)
+        degradations.partial("code_index", f"{what}_tests_dropped", e)
         return []
 
 
@@ -836,30 +848,12 @@ async def handle_code_coverage_claim(input: Any) -> Any:
         ordered = merge_test_rows(ordered, units)
     rows_for_epistemic = [{"method": m} for r in ordered for m in r["methods"]]
     control = {"symbol": probe, "ok": control_ok}
-    if not control_ok and any(
-        m in (METHOD_CALLS_EDGE, METHOD_TEST_NAME) for r in units for m in r["methods"]
-    ):
+    if not control_ok and unit_control(units):
         # The ClickHouse probe says nothing about a Go or Python tree; a test unit that
         # reaches the subject is the control.
         control_ok = True
         control = {"symbol": probe, "ok": True, "via": "unit_tests"}
-    verdict = cc.coverage_verdict(
-        ordered,
-        control_ok=control_ok,
-        measured_unexecuted=measured.get("freshness") == "verified"
-        and bool(measured.get("run_current"))
-        and bool(measured.get("measured"))
-        and not measured.get("executed"),
-    )
-    if verdict in {cc.UNCOVERED, cc.WEAK_EVIDENCE} and (
-        (
-            bool(measured)
-            and (measured.get("freshness") != "verified" or not measured.get("run_current"))
-        )
-        or (verdict == cc.UNCOVERED and measured.get("executed"))
-        or any("coverage_history" in r["methods"] for r in ordered)
-    ):
-        verdict = cc.UNKNOWN
+    verdict = cc.claim_verdict(ordered, control_ok=control_ok, measured=measured)
     trace_run_id = new_trace_run_id()
     served = ordered[: input.limit]
     schedule_code_trace(
@@ -982,11 +976,12 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
 
 
 async def _builds_glob_leg(
-    repo: Any, org: str, ns: str, pairs: list[tuple[str, str]], *, limit: int
+    repo: Any, org: str, ns: str, pairs: list[tuple[str, str]]
 ) -> list[dict[str, Any]]:
-    """Every asked facet is `builds` with a concrete path → the CMake lists whose source
-    globs cover all of them, as test rows (`via` names the glob). Nothing asked that way →
-    []."""
+    """Every asked facet is `builds` with a concrete path → every CMake list whose source
+    globs cover all of them, as test rows (`via` names the glob), uncut: the caller
+    leaves out the files a commit does not hold before it cuts them to `limit`. Nothing
+    asked that way → []."""
     wanted = [n for k, n in pairs if k == _BUILDS_KIND and "*" not in n and "/" in n]
     if not wanted or len(wanted) != len(pairs):
         return []
@@ -1009,7 +1004,7 @@ async def _builds_glob_leg(
                 }
             )
     out.sort(key=lambda r: (-r["confidence"], r["path"]))
-    return out[:limit]
+    return out
 
 
 def _facet_pairs(raw: list[dict[str, str]]) -> list[tuple[str, str]]:
@@ -1032,6 +1027,70 @@ def _facet_pairs(raw: list[dict[str, str]]) -> list[tuple[str, str]]:
     return list(dict.fromkeys(pairs))
 
 
+# Rows read for an answer at an older commit before the files it does not hold are left
+# out: the op's largest `limit`.
+# not a setting: the field comments and the operations page state this cap
+_AT_ROWS = 500
+
+
+async def _facet_tests(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pairs: list[tuple[str, str]],
+    *,
+    limit: int,
+    closest: bool,
+    at: at_commit.AtCommit | None,
+) -> tuple[list[dict[str, Any]], int, at_commit.FilesAt, bool]:
+    """(the test rows, the matching tests before `limit`, what the commit `at` holds of
+    their files, whether more candidates share a facet than `closest` read). At an older
+    commit up to `_AT_ROWS` facet rows are read, and those and the glob rows whose file the
+    commit does not hold are left out before the cut, in one mirror read. At most `limit`
+    glob rows count, as at the head. With `closest` an older commit reads one candidate
+    more than the head, to tell whether more share a facet, and scores the head's."""
+    past = at is not None and at.past
+    read = _AT_ROWS if past else limit
+    rows: list[dict[str, Any]] = []
+    tests: list[dict[str, Any]] = []
+    total = 0
+    more = False
+    if closest:
+        # The union of candidates, scored by facet-set similarity
+        cap = max(400, limit)
+        rows = await repo.facet_sets_sharing(org, ns, pairs, limit=cap + 1 if past else cap)
+        if more := len(rows) > cap:
+            # cut as the read cuts: most asked facets shared first, then the path
+            asked = set(pairs)
+            rows = sorted(rows, key=lambda r: (-len(asked & _facet_set(r)), str(r["path"])))
+            rows = rows[:cap]
+    else:
+        tests, total = await repo.tests_for_facets(org, ns, pairs, limit=read)
+    glob_hits = await _builds_glob_leg(repo, org, ns, pairs)
+    seen = at_commit.FilesAt()
+    if at is not None:
+        paths = (str(r["path"]) for r in [*rows, *tests, *glob_hits])
+        with code_span("tests_for.at_commit") as sp:
+            seen = await at_commit.files_at(at, paths, op="code.tests_for")
+            span_attrs(sp, at_dropped=seen.dropped)
+        held = seen.kept(tests, "path")
+        total -= len(tests) - len(held)
+        rows, tests, glob_hits = seen.kept(rows, "path"), held, seen.kept(glob_hits, "path")
+    if closest:
+        tests, total = closest_scores(pairs, rows, limit=limit), len(rows)
+    tests, glob_hits = tests[:limit], glob_hits[:limit]
+    if glob_hits:
+        known = {(str(t["path"]), tuple(t.get("ordinals") or [])) for t in tests}
+        extra = [g for g in glob_hits if (g["path"], tuple(g["ordinals"])) not in known]
+        tests = (list(tests) + extra)[:limit]
+        total += len(extra)
+    return seen.flag(tests, "path"), total, seen, more
+
+
+def _facet_set(row: dict[str, Any]) -> set[tuple[str, str]]:
+    return {(str(k), str(n)) for k, n in row.get("facets") or ()}
+
+
 async def handle_code_tests_for(input: Any) -> Any:
     """code.tests_for: the stateless tests whose statement records carry every named facet —
     one keyed read of `loom.code_test_facets` instead of a grep."""
@@ -1042,36 +1101,33 @@ async def handle_code_tests_for(input: Any) -> Any:
     org, ns = resolve_code_identity(input.org, input.namespace)
     pairs = _facet_pairs(list(input.facets))
     repo = CodeRepo()
-    closest = bool(getattr(input, "closest", False))
+    closest = bool(input.closest)
+    at = await at_commit.resolve(repo, org, ns, input.at_commit, op="code.tests_for")
+    past = at is not None and at.past
     with code_span("tests_for.read", seeds=len(pairs), closest=closest) as sp:
-        if closest:
-            # The union of candidates, scored by facet-set similarity
-            from server.code.store.index import closest_scores
-
-            rows = await repo.facet_sets_sharing(org, ns, pairs, limit=max(400, input.limit))
-            tests = closest_scores(pairs, rows, limit=input.limit)
-            total = len(rows)
-        else:
-            tests, total = await repo.tests_for_facets(org, ns, pairs, limit=input.limit)
-        glob_hits = await _builds_glob_leg(repo, org, ns, pairs, limit=input.limit)
-        if glob_hits:
-            known = {(str(t["path"]), tuple(t.get("ordinals") or [])) for t in tests}
-            extra = [g for g in glob_hits if (g["path"], tuple(g["ordinals"])) not in known]
-            tests = (list(tests) + extra)[: input.limit]
-            total += len(extra)
+        tests, total, seen, more = await _facet_tests(
+            repo, org, ns, pairs, limit=input.limit, closest=closest, at=at
+        )
         span_attrs(sp, results=len(tests), total=total)
+    truncated = more or total > len(tests)
     verdict = ""
     uncovered_kinds: list[str] = []
-    if not tests:
-        # An empty answer names why: a kind none of the namespace's lanes ever wrote = not
-        # covered for it (abstain; grep is the fallback), every asked kind present but none
-        # carrying these names = an answer. The control is per KIND, not "any facet row": a
-        # TypeScript tree holds table_read rows and no settings, so `setting` there is
-        # unknown, not absent.
+    if not tests and not truncated:
+        # An empty page with matches left (`at_commit` left out every row read) is no answer:
+        # `truncated` says so. An empty answer names why: a kind none of the namespace's
+        # lanes ever wrote = not covered for it (abstain; grep is the fallback), every
+        # asked kind present but none carrying these names = an answer. The control is
+        # per KIND, not "any facet row": a TypeScript tree holds table_read rows and no
+        # settings, so `setting` there is unknown, not absent.
         with code_span("tests_for.control"):
             present = await repo.facet_kinds_present(org, ns, [k for k, _ in pairs])
         uncovered_kinds = sorted({k for k, _ in pairs} - present)
-        verdict = "not_covered" if uncovered_kinds else "no_match"
+        if uncovered_kinds:
+            verdict = "not_covered"
+        # at an older commit the head's facets cannot show that no test the commit held
+        # carried these names: a statement removed after it matches nothing at the head
+        elif not past:
+            verdict = "no_match"
     paths = [str(t["path"]) for t in tests]
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
@@ -1094,11 +1150,13 @@ async def handle_code_tests_for(input: Any) -> Any:
         agent=input.agent,
         user_id=input.user_id,
         verdict=verdict,
+        # `limit` is `top_k` and `closest` the route
+        args=answer_args(input, at_commit=at.sha if at is not None else None),
     )
     set_code_span_attributes(
         route="closest" if closest else "facets",
         results=len(tests),
-        truncated=total > len(tests),
+        truncated=truncated,
         abstain=not tests,
         retrieval_risk="low" if tests else "abstain",
         consumer=input.consumer,
@@ -1107,12 +1165,13 @@ async def handle_code_tests_for(input: Any) -> Any:
     return CodeTestsForOutput(
         tests=tests,
         total=total,
-        truncated=total > len(tests),
+        truncated=truncated,
         facets=[{"kind": k, "name": n} for k, n in pairs],
         verdict=verdict,
         abstain=verdict == "not_covered",
         uncovered_kinds=uncovered_kinds,
         as_of=await index_as_of(repo, org, ns),
+        at_commit=seen.block(at) if at is not None else {},
         tokens_returned=sum(len(p) + 24 for p in paths) // 4,
         took_ms=int((time.monotonic() - started) * 1000),
         trace_run_id=trace_run_id,

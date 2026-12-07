@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
+from loom.ops import UseGuidance
+
 if TYPE_CHECKING:
     from loom.agent import Agent
 
@@ -460,6 +462,8 @@ class MemorySearchHit:
     # hidden `duplicate` row, that row's memory_key; None otherwise.
     resolved_from: str | None = None
     version: int = 0
+    # The exact decimal revision, when the server sent one; "" otherwise.
+    version_text: str = field(default="", kw_only=True)
     # Ingest time (ISO); "" when unknown.
     created_at: str = ""
     # Provenance class (asserted | extracted | observed | derived | imported |
@@ -467,6 +471,7 @@ class MemorySearchHit:
     source_class: str = ""
     source_resource_id: str = ""
     verified: bool = False
+    use_guidance: UseGuidance | None = field(default=None, kw_only=True)
     # The identity axes the row was written under, when the server read them.
     agent: str = field(default="", kw_only=True)
     user_id: str = ""
@@ -476,7 +481,11 @@ class MemorySearchHit:
     entities: tuple[str, ...] = ()
     # Digest hits: the keys the digest compressed.
     derived_from: tuple[str, ...] = ()
-    # bodies="unit": the whole value did not fit; `next` fetches it.
+    # True on a row served short: a bodies "unit" or "source" value over the body budget
+    # or one no read returned, or a summary served by its head (`short_summaries`).
+    # `next` is the call that reads the rest: for a shared row over the body budget the
+    # `memory.search` hint, and empty for a shared row whose copy no read returned or that
+    # the same search at the largest body budget does not serve whole.
     body_truncated: bool = False
     next: str = ""
     # Reliance counters, served when `search(include_usage=True)`: None when
@@ -515,8 +524,9 @@ class MemorySearchResult(list[MemorySearchHit]):
       • ``pending_extraction`` — deferred ``set_from_messages`` batches not yet
         extracted in the searched scope; above 0, an empty or thin result is
         not evidence of absence.
-      • ``degraded`` — providers that fell back on this read and what the
-        response did instead (``rerank: input_order_kept (ReadTimeout)``).
+      • ``degraded`` — what this read fell back on or left out (a provider, a
+        store read or a gate), each ``source: effect (kind)``, such as
+        ``rerank: input_order_kept (ReadTimeout)``; empty when nothing was noted.
       • ``next`` — inside a run, how to report the hits the agent relied on.
     """
 
@@ -659,10 +669,12 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         superseded_at=_opt_str(r.get("superseded_at")),
         resolved_from=_opt_str(r.get("resolved_from")),
         version=int(r.get("version") or 0),
+        version_text=str(r.get("version_text") or ""),
         created_at=str(r.get("created_at") or ""),
         source_class=str(r.get("source_class") or ""),
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
+        use_guidance=r.get("use_guidance"),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
         session_id=str(r.get("session_id") or ""),
@@ -1107,6 +1119,7 @@ class MemoryClient:
         actor: str | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
+        if_match_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Attest to one memory as the calling identity (or revoke).
 
@@ -1117,6 +1130,11 @@ class MemoryClient:
         by a dev-mode server with no auth context.
 
         Address by `memory_key` (with this Agent's identity) or `memory_id`.
+        Pass `if_match_sha256`, the `content_sha256` that `get()` or `get_by_id()`
+        returned for the content being attested or revoked, and the server raises
+        `PreconditionFailed` (409) when the row holds other content. On
+        `PreconditionFailed` read the row again and attest what it says; never
+        resend `.current_sha256` unread.
         Returns the server's `MemoryVerifyOutput` dict: `found`, `changed`,
         `verified_by`, `verified_at`, `verification`
         (human | process | stale | none), `content_sha256`.
@@ -1131,6 +1149,8 @@ class MemoryClient:
             payload["memory_key"] = memory_key
         if actor:
             payload["actor"] = actor
+        if if_match_sha256:
+            payload["if_match_sha256"] = if_match_sha256
         return await self._agent.transport.post("/v1/memory.verify", payload)
 
     async def touch(
@@ -1364,8 +1384,11 @@ class MemoryClient:
         """Read per-query recall telemetry (loom.search_trace_log) for this
         namespace — query, returned keys+scores, abstain/risk, latency — to
         correlate recalled memories with downstream outcomes over the wire.
-        Requires LOOM_SEARCH_TRACE_LOG_ENABLED on the server. Returns
-        {"rows": [...]}.
+        Rows are recorded only with LOOM_SEARCH_TRACE_LOG_ENABLED on the
+        server. Returns {"rows": [...], "empty_reason": str}: when `rows` is
+        empty, `empty_reason` is "log_off" (the server does not record
+        searches), "own_rows_only" (you are not an admin of the namespace, so
+        only your own searches are listed) or "" (nothing matched).
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,

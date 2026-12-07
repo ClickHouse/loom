@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.knowledge.app.source_corpus import LostCorpus
+from server.observability import degradations
 from server.settings.budgets import llm_max_tokens
 
 log = logging.getLogger(__name__)
@@ -172,6 +173,7 @@ async def check(llm: Any, question: str, answer: str, cited: list[Any]) -> Verdi
     except LostCorpus:
         raise
     except Exception as e:  # noqa: BLE001 — a check never blocks an answer
+        degradations.partial("memory.ask", "consistency_unchecked", e)
         log.warning("answer consistency check failed (open): %s", e)
         return Verdict()
 
@@ -312,6 +314,7 @@ async def premise_check(
                 )
             v = parse_premise(str(getattr(res, "text", "") or ""))
         except Exception as e:  # noqa: BLE001 — a premise check never blocks an answer
+            degradations.partial("memory.ask", "premise_unchecked", e)
             log.warning("premise check failed (open): %s", e)
             return PremiseVerdict(ran=ran)
         ran = ran or v.ran

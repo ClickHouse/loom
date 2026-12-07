@@ -47,6 +47,7 @@ import sys
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -76,6 +77,7 @@ from bench._gate import (
     identical_share,
     majority_label,
     measurement_fields,
+    printed_lines,
 )
 from bench.judges import achat, is_claude
 from bench.relevance_gate import (
@@ -345,6 +347,11 @@ class ItemResult:
     build_segments: int = 0  # extraction calls the server actually made (topic segments)
     consolidated_clusters: int = 0  # clusters merged by --consolidate before QA
     memories_written: int = 0
+    # True on the row that carries the build of an item this run ingested;
+    # False on a --reuse-csv namespace, which an earlier run built, and on the
+    # item's other rows. It tells a build that wrote 0 memories from a reused
+    # namespace, whose `memories_written` is 0 too.
+    built: bool = False
     build_seconds: float = 0.0
     qa_tokens_in: int = 0
     qa_tokens_out: int = 0
@@ -556,15 +563,145 @@ def parse_ask_arms(spec: str) -> list[dict]:
     return [a for a in raw if isinstance(a, dict)]
 
 
+def error_rows(
+    item: dict, error: object, *, judged: bool, arms: list[str], sweep_ks: list[int]
+) -> list[ItemResult]:
+    """The rows of an item that raised before it was answered: one per ask
+    arm and per sweep k, so the item stays in every denominator and table as
+    a recall miss and, when judging, a WRONG. The `item error:` rationale is
+    the receipt the --ask-arms comparison reads as a broken run."""
+    return [
+        ItemResult(
+            question_id=str(item.get("question_id", "?")),
+            question_type=str(item.get("question_type", "")),
+            question=str(item.get("question", "")),
+            gold_answer=str(item.get("answer", "")),
+            top_k_excerpts=[],
+            recalled=False,
+            answer_in_context=False,
+            judge_label="WRONG" if judged else None,
+            judge_rationale=f"item error: {error}",
+            arm=arm,
+            sweep_k=k,
+        )
+        for arm in (arms or [""])
+        for k in (sweep_ks or [0])
+    ]
+
+
+def unwritten_builds(results: Iterable[ItemResult]) -> set[str]:
+    """The questions answered from a namespace this run built and wrote no
+    memory into. The item's build row says so: the run ingested the item
+    (`built`), made at least one extraction call (`build_segments`, so the
+    haystack had a turn to ingest) and wrote nothing. A reused namespace has
+    no build in this run, and a haystack with no turn had no evidence to
+    write: neither is in the set."""
+    return {
+        r.question_id
+        for r in results
+        if r.built and r.build_segments > 0 and r.memories_written == 0
+    }
+
+
+def _receipt(r: ItemResult, unwritten: Collection[str]) -> str:
+    """Why a judged row is a broken run of its arm, or "": the item raised
+    before it was answered, its question is one of `unwritten`
+    (`unwritten_builds`), or its one judge call failed after the retries. A
+    repeated item is read by its labels: `fold_repeats` keeps every run's
+    label and the first run's rationale, so one failed judge call among
+    several stays a WRONG label."""
+    rationale = str(r.judge_rationale or "")
+    if rationale.startswith("item error:"):
+        return "item_error"
+    if r.question_id in unwritten:
+        return "zero_evidence"
+    if rationale.startswith("judge error") and not r.repeat_labels:
+        return "judge_error"
+    return ""
+
+
+def _judge_cell(rows: list[ItemResult]) -> str:
+    correct = sum(1 for r in rows if r.judge_label == "CORRECT")
+    return f"{correct}/{len(rows)} ({correct / len(rows) * 100.0:.1f}%)" if rows else "—"
+
+
+def _paired_cells(
+    base: dict[tuple[str, int], ItemResult],
+    arm: dict[tuple[str, int], ItemResult],
+    *,
+    seed: int,
+    gate_args: argparse.Namespace | None,
+    unwritten: Collection[str],
+) -> dict:
+    """The cells of an arm's row that compare it with the first arm, by the
+    state of the pair (`bench/_gate.py`). Not judged: the count of items with
+    no judge label in either arm, and no gate. Withheld: the gate, and no
+    accuracy or delta. Published: the arm's accuracy and the paired bootstrap
+    of the per-item judge delta over the items the gate paired. `unwritten`
+    is the run's `unwritten_builds`: the arms share one ingest, so each row
+    of such a question is a broken run of its arm."""
+    from bench.bootstrap import paired_bootstrap
+
+    def inputs(rows: dict[tuple[str, int], ItemResult]) -> tuple[dict, dict]:
+        labels = {
+            k: [x for x in str(r.repeat_labels or "").split("|") if x] or [str(r.judge_label)]
+            for k, r in rows.items()
+            if r.judge_label
+        }
+        receipts = {k: _receipt(rows[k], unwritten) for k in labels}
+        return labels, {k: reason for k, reason in receipts.items() if reason}
+
+    a_lab, a_broken = inputs(base)
+    b_lab, b_broken = inputs(arm)
+    not_judged = len({*base, *arm} - {*a_lab, *b_lab})
+    cells: dict = {"not_judged": not_judged} if not_judged else {}
+    if not (a_lab or b_lab):
+        return cells
+    # The gate reads each item's MAJORITY label; `--gate` prints its
+    # statistical verdict block under the arm's row.
+    g = gate_from_args(
+        gate_args or argparse.Namespace(),
+        a_lab,
+        b_lab,
+        broken_a=a_broken,
+        broken_b=b_broken,
+        clusters={k: r.question_type for k, r in arm.items()},
+        seed=seed,
+    )
+    cells.update(gate=g.as_dict(), gate_lines=printed_lines(g, gate_args))
+    if g.verdict == "withheld":
+        return {**cells, "judge": "withheld", "delta": "withheld"}
+    paired = set(g.keys)
+    pairs = [(base[k], r) for k, r in arm.items() if k in paired]
+    boot = paired_bootstrap(
+        [float(r.judge_label == "CORRECT") - float(a.judge_label == "CORRECT") for a, r in pairs],
+        [r.question_type for _, r in pairs],
+        seed=seed,
+    )
+    delta = (
+        f"{boot.mean * 100:+.1f}pp [lb {boot.lb * 100:+.1f}] "
+        f"W{boot.wins}/T{boot.ties}/L{boot.losses}"
+        + (" SIGNIFICANT" if boot.significant_gain else "")
+    )
+    return {**cells, "judge": _judge_cell([r for _, r in pairs]), "delta": delta}
+
+
 def arm_summary(
     results: list, *, seed: int = 7, gate_args: argparse.Namespace | None = None
 ) -> list[dict]:
     """One row per arm of an --ask-arms run, paired against the FIRST arm:
     judged accuracy, deep-pass fire rate, ask p50 latency, and the paired
     bootstrap of the per-item judge delta (B minus A) with its 95% lower
-    bound — the number the paired gate reads."""
-    from bench.bootstrap import paired_bootstrap
+    bound — the number the paired gate reads. An arm's accuracy and delta
+    read the items the gate paired, and are `withheld` when its pair is. The
+    first arm's accuracy reads its own usable items, the judged ones with no
+    failure receipt; it is `withheld` when every pair it is in is.
 
+    The tables `main` prints around this one are the run's own report, as a
+    run with one arm prints them, and not the comparison's: the by-type tables
+    and the overall lines read the first arm's rows, the per-k table every
+    arm's, and each counts an item that raised or a failed judge call as
+    WRONG, whatever the state of a pair."""
     by_arm: dict[str, dict[tuple[str, int], ItemResult]] = defaultdict(dict)
     order: list[str] = []
     for r in results:
@@ -575,11 +712,10 @@ def arm_summary(
     if not order:
         return []
     base = by_arm[order[0]]
+    unwritten = unwritten_builds(results)
     rows: list[dict] = []
     for arm in order:
         rs = list(by_arm[arm].values())
-        judged = [r for r in rs if r.judge_label]
-        correct = sum(1 for r in judged if r.judge_label == "CORRECT")
         deep = sum(1 for r in rs if getattr(r, "ask_deep_fired", False))
         row: dict = {
             "arm": arm,
@@ -588,11 +724,7 @@ def arm_summary(
             "flip_rate": flip_rate(
                 [lb for lb in str(r.repeat_labels or "").split("|") if lb] for r in rs
             ),
-            "judge": (
-                f"{correct}/{len(judged)} ({(correct / len(judged) * 100.0):.1f}%)"
-                if judged
-                else "—"
-            ),
+            "judge": _judge_cell([r for r in rs if r.judge_label]),
             "deep_fired": f"{deep}/{len(rs)}",
             "ask_p50_ms": _p50([getattr(r, "ask_latency_ms", 0) for r in rs]),
             "qa_tokens_per_item": round(sum(r.qa_tokens_in + r.qa_tokens_out for r in rs) / len(rs))
@@ -601,47 +733,45 @@ def arm_summary(
             "delta": "",
         }
         if arm != order[0]:
-            deltas: list[float] = []
-            clusters: list[str] = []
-            for key, r in by_arm[arm].items():
-                a = base.get(key)
-                if a is None or not (a.judge_label and r.judge_label):
-                    continue
-                deltas.append(float(r.judge_label == "CORRECT") - float(a.judge_label == "CORRECT"))
-                clusters.append(r.question_type)
-            if deltas:
-                boot = paired_bootstrap(deltas, clusters, seed=seed)
-                row["delta"] = (
-                    f"{boot.mean * 100:+.1f}pp [lb {boot.lb * 100:+.1f}] "
-                    f"W{boot.wins}/T{boot.ties}/L{boot.losses}"
-                    + (" SIGNIFICANT" if boot.significant_gain else "")
+            row.update(
+                _paired_cells(
+                    base, by_arm[arm], seed=seed, gate_args=gate_args, unwritten=unwritten
                 )
-            if gate_args is not None and getattr(gate_args, "gate", False):
-                # The verdict over MAJORITY labels, flip rate
-                # beside it, pass|fail|unresolved against the measured band.
-                a_lab = {
-                    k: [x for x in str(r.repeat_labels or "").split("|") if x]
-                    or [str(r.judge_label or "")]
-                    for k, r in base.items()
-                    if r.judge_label
-                }
-                b_lab = {
-                    k: [x for x in str(r.repeat_labels or "").split("|") if x]
-                    or [str(r.judge_label or "")]
-                    for k, r in by_arm[arm].items()
-                    if r.judge_label
-                }
-                g = gate_from_args(
-                    gate_args,
-                    a_lab,
-                    b_lab,
-                    clusters={k: r.question_type for k, r in by_arm[arm].items()},
-                    seed=seed,
-                )
-                row["gate"] = g.as_dict()
-                row["gate_lines"] = g.lines()
+            )
         rows.append(row)
+    verdicts = [row["gate"]["verdict"] for row in rows[1:] if "gate" in row]
+    if verdicts and all(v == "withheld" for v in verdicts):
+        rows[0]["judge"] = "withheld"
+    elif verdicts:
+        rows[0]["judge"] = _judge_cell(
+            [r for r in base.values() if r.judge_label and not _receipt(r, unwritten)]
+        )
     return rows
+
+
+def arm_table(rows: list[dict]) -> list[str]:
+    """The lines of the --ask-arms table over `arm_summary` rows: under each
+    arm, the run health of its pair, the gate's verdict block under `--gate`,
+    and the count of items that were never judged."""
+    out = [
+        "ASK ARMS (paired on one ingest; delta = arm minus first arm, judge)",
+        f"{'arm':<18} {'n':>4} {'judge':>14} {'deep fired':>11} {'ask p50 ms':>11} "
+        f"{'qa tok/item':>12}  delta",
+    ]
+    for row in rows:
+        fr = row.get("flip_rate")
+        out.append(
+            f"{row['arm']:<18} {row['n']:>4} {row['judge']:>14} {row['deep_fired']:>11} "
+            f"{row['ask_p50_ms']:>11} {row['qa_tokens_per_item']:>12}  {row['delta']}"
+            + (f"  flip {100 * fr:.1f}%" if fr is not None else "")
+        )
+        out.extend("    " + line for line in row.get("gate_lines") or [])
+        if row.get("not_judged"):
+            out.append(
+                f"    not judged: {row['not_judged']} item(s) have no judge label; "
+                "no accuracy comparison"
+            )
+    return out
 
 
 def efficiency_summary(results: list) -> dict:
@@ -1079,6 +1209,8 @@ async def _run_one_item(
             "written": 0,
             "segments": 0,
             "consolidated": 0,
+            # 1 when this run ingests the item, 0 on a namespace an earlier run built.
+            "built": 0 if reuse_ns else 1,
         }
         _t_build0 = time.perf_counter()
 
@@ -1638,6 +1770,7 @@ async def _answer_at_k(
         build_segments=build["segments"] if build else 0,
         consolidated_clusters=build["consolidated"] if build else 0,
         memories_written=build["written"] if build else 0,
+        built=bool(build and build["built"]),
         build_seconds=round(build_seconds, 3),
         qa_tokens_in=qa_usage["tin"],
         qa_tokens_out=qa_usage["tout"],
@@ -1718,6 +1851,7 @@ def _write_csv(path: Path, results: list[ItemResult]) -> None:
                 "build_segments",
                 "consolidated_clusters",
                 "memories_written",
+                "built",
                 "build_seconds",
                 "qa_tokens_in",
                 "qa_tokens_out",
@@ -1777,6 +1911,7 @@ def _write_csv(path: Path, results: list[ItemResult]) -> None:
                     r.build_segments,
                     r.consolidated_clusters,
                     r.memories_written,
+                    "1" if r.built else "",
                     r.build_seconds,
                     r.qa_tokens_in,
                     r.qa_tokens_out,
@@ -2015,7 +2150,10 @@ async def main() -> int:
         '\'[{"label":"excerpt","depth":"excerpt"},{"label":"raw","depth":"raw"}]\'. '
         "Implies --answerer loom-ask. One CSV row per (item, k, arm) with `arm` "
         "set; the summary prints judged accuracy per arm and the paired "
-        "bootstrap delta of every arm against the first (the paired gate).",
+        "bootstrap delta of every arm against the first, over the items both have "
+        "a usable result for. An arm whose pair has an unfinished item or too many "
+        "broken runs (--gate-failure-limit) reads `withheld`; --gate adds the "
+        "statistical verdict block.",
     )
     parser.add_argument(
         "--top-k-sweep",
@@ -2329,17 +2467,13 @@ async def main() -> int:
                     # recall-miss and (when judging) judge-WRONG. Dropping it
                     # silently shrinks N and inflates the headline.
                     failed_ids.append(qid)
-                    results.append(
-                        ItemResult(
-                            question_id=qid,
-                            question_type=str(item.get("question_type", "")),
-                            question=str(item.get("question", "")),
-                            gold_answer=str(item.get("answer", "")),
-                            top_k_excerpts=[],
-                            recalled=False,
-                            answer_in_context=False,
-                            judge_label="WRONG" if judge_model else None,
-                            judge_rationale=f"item error: {e}",
+                    results.extend(
+                        error_rows(
+                            item,
+                            e,
+                            judged=bool(judge_model),
+                            arms=[arm_label(a, j) for j, a in enumerate(ask_arms)],
+                            sweep_ks=sweep_ks,
                         )
                     )
 
@@ -2509,20 +2643,8 @@ async def main() -> int:
             )
         if ask_arms:
             print()
-            print("ASK ARMS (paired on one ingest; delta = arm minus first arm, judge)")
-            print(
-                f"{'arm':<18} {'n':>4} {'judge':>14} {'deep fired':>11} {'ask p50 ms':>11} "
-                f"{'qa tok/item':>12}  delta"
-            )
-            for row in arm_summary(all_results, seed=args.seed, gate_args=args):
-                fr = row.get("flip_rate")
-                print(
-                    f"{row['arm']:<18} {row['n']:>4} {row['judge']:>14} {row['deep_fired']:>11} "
-                    f"{row['ask_p50_ms']:>11} {row['qa_tokens_per_item']:>12}  {row['delta']}"
-                    + (f"  flip {100 * fr:.1f}%" if fr is not None else "")
-                )
-                for line in row.get("gate_lines") or []:
-                    print("    " + line)
+            for line in arm_table(arm_summary(all_results, seed=args.seed, gate_args=args)):
+                print(line)
         if sweep_ks:
             print()
             print(

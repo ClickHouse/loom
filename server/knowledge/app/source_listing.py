@@ -18,6 +18,7 @@ from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.domain.access_list import candidate_keys
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.store import source_documents as store
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.knowledge.store.documents import DocumentListRow
@@ -193,8 +194,9 @@ async def select(
         await selected.stage(selected.winner)
         await selected.flush()
     except Exception:  # noqa: BLE001 — fixed metadata discovery failure discloses no partial list
+        degradations.partial("knowledge", "mirror_unread")
         plan.failed = plan.unread = True
-        request_work.mark_mirrored(unread=True)
+        request_work.mark_mirrored()
     return (
         []
         if plan.failed or plan.unread
@@ -287,6 +289,8 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "blob_content_type": row.get("blob_content_type") or "",
         "original_filename": row.get("original_filename") or "",
         "content_preview": row.get("content_preview") or "",
+        "source_link": row.get("source_link") or "",
+        "source_modified_at": row.get("source_modified_at") or "",
     }
 
 

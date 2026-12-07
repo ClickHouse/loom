@@ -10,7 +10,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
@@ -152,6 +152,41 @@ const readOf = (dir, rel) => ({
   tool_input: { file_path: path.join(dir, rel) },
   cwd: dir,
   session_id: "e2e",
+});
+
+test("under an invalid installed endpoint the shunt and the file-context hook exit quietly", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-invalid-"));
+  try {
+    const dir = fs.mkdtempSync(path.join(tmp, "work-"));
+    const fileContext = path.join(path.dirname(HOOK), "loom-file-context.mjs");
+    const edit = {
+      ...readOf(dir, "src/a.cpp"),
+      tool_name: "Edit",
+      tool_input: { file_path: path.join(dir, "src/a.cpp") },
+    };
+    for (const [hook, payload] of [
+      [HOOK, readOf(dir, "src/a.cpp")],
+      [fileContext, edit],
+    ]) {
+      const r = spawnSync(process.execPath, [hook, "PreToolUse"], {
+        input: JSON.stringify(payload),
+        encoding: "utf8",
+        timeout: 10000,
+        env: hostEnv({
+          PATH: process.env.PATH,
+          HOME: tmp,
+          TMPDIR: tmp,
+          LOOM_API_KEY: "t",
+          CLAUDE_PLUGIN_ROOT: path.join(path.dirname(HOOK), ".."),
+          // An origin-only `server_url`, which is invalid.
+          CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://127.0.0.1:9",
+        }),
+      });
+      assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""], path.basename(hook));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("a checkout far behind the index is still shunted, with the file's declarations", async () => {
@@ -489,8 +524,10 @@ test("a symbol grep the index answers with several definitions, or with local li
     assert.equal(r.deny, null);
     assert.match(r.log, /\tpass\tGrep\t\d+\t\tindex_unanswered\t/);
   });
-  await withServer(SYMBOL, async (url) => {
+  await withServer(SYMBOL, async (url, seen) => {
     assert.match((await runHook(grep("one"), { tmp: seed(dir), url })).deny, /Index answer: DB::renameTempPartAndAdd/);
+    // The refusal shows no lead block, so the lookup does not wait for one.
+    assert.equal(seen.find((s) => s.url === "/v1/code.symbol").body.lead, false);
     fs.appendFileSync(path.join(dir, "src/a.h"), many);
     const r = await runHook(bashOf(dir, "grep -n renameTempPartAndAdd src/a.cpp src/a.h", "long"), {
       tmp: seed(dir),
@@ -706,6 +743,31 @@ test("a symbol grep whose budget cannot be written passes as budget_unrecorded",
   assert.equal(r.deny, null);
   assert.match(r.log, /\tpass\tBash:grep\t\d+\t\tbudget_unrecorded\t/);
   assert.equal(fs.readFileSync(victim, "utf8"), "keep");
+});
+
+// The plugin's MCP listing leaves the duplicate check out only where this redirect
+// runs (`plugin_hook_ops` in server/operations/toolsets.py).
+test("an issue search is answered by the tracker record where both planes run, and runs unasked in memory or code mode", async () => {
+  const { dir } = checkout({ "src/a.cpp": "// x\n" });
+  const cmd = {
+    tool_name: "Bash",
+    tool_input: { command: 'gh issue list --search "merge hangs"' },
+    cwd: dir,
+    session_id: "e2e",
+  };
+  const answers = { "/v1/tracker.duplicate_check": { verdict: "none", epistemic: "calibrated", items: [] } };
+  for (const [mode, redirected] of [
+    ["both", true],
+    ["memory", false],
+    ["code", false],
+  ]) {
+    await withServer(answers, async (url, seen) => {
+      const r = await runHook(cmd, { tmp: seed(dir), url, env: { LOOM_MODE: mode } });
+      const asked = seen.some((x) => x.url === "/v1/tracker.duplicate_check");
+      assert.equal(asked, redirected, `${mode}: the record asked`);
+      assert.equal(r.deny !== null, redirected, `${mode}: the search refused`);
+    });
+  }
 });
 
 test("an answered tracker search whose budget cannot be written passes as budget_unrecorded", {

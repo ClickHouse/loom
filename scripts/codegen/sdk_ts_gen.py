@@ -226,6 +226,8 @@ def build() -> str:
         "  readonly budgetP99Ms: number;",
         "  readonly audit: boolean;",
         "  readonly readOnly: boolean;",
+        "  /** The attempt timeout while the caller set none (`Operation.client_timeout_s`). */",
+        "  readonly clientTimeoutMs?: number;",
         "}",
         "",
         "export type OpName =",
@@ -255,6 +257,7 @@ def build() -> str:
                 f"budgetP99Ms: {f.budget_p99_ms}",
                 f"audit: {_ts_bool(f.audit)}",
                 f"readOnly: {_ts_bool(f.read_only)}",
+                *([f"clientTimeoutMs: {f.client_timeout_s * 1000}"] if f.client_timeout_s else []),
             ]
         )
         lines.append(f"  {{ {fields} }},")

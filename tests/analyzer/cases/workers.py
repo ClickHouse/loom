@@ -10,6 +10,14 @@ from typing import Any
 from tests.analyzer.cases._common import NS, ORG, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH
 
+# The fragment `collection_clause` gives an org admin with one grant (pinned to the builder
+# in tests/unit/test_ops_incidents.py).
+SOURCES_SCOPE = (
+    " AND (NOT startsWith(namespace, {col_prefix:String})"
+    " OR namespace IN {col_readable:Array(String)})"
+)
+SOURCES_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": ["col-board"]}
+
 
 async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.app.traffic_class_registry import REGISTRY_CLASS_SQL
@@ -24,7 +32,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
     from server.memory.store.sweeps import entity_vectors_live_sql
     from server.memory.workers.orphan_vector_reconcile import orphan_identities_sql
-    from server.memory.workers.usage_fold import ACTED_STATEMENT
+    from server.memory.workers.usage_fold import ACTED_STATEMENT, IDENTITY_STATEMENT
     from server.observability import grep_replay_probe as gp
 
     scoped = c["scoped"]
@@ -69,6 +77,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         entity_vectors_live_sql(),
         orphan_identities_sql(),
         ACTED_STATEMENT,
+        IDENTITY_STATEMENT,
         gp.LEDGER_SQL,
         gp.RECOUNT_SQL,
     ):
@@ -127,6 +136,19 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await status_store.latest_rows(ch=ch)
     await status_store.resume_cursor("embedding_worker", ch=ch)
+    # ops.incidents: the deployment's failing workers, the org's request failures and its
+    # failing document sources.
+    from server.insights.store import ops as ops_store
+    from server.knowledge.store import sources as source_store
+
+    await status_store.failing_streaks(["embedding_worker"], "deploy:web:blue", 3, 6, ch=ch)
+    await ops_store.request_errors_by_class(ORG, 15, ch=ch)
+    # A platform admin's read of every collection, and an org admin's, which leaves out
+    # the collections it cannot read (`collection_clause`).
+    await source_store.failing_sources(ORG, sample=5, scope="", scope_params={}, ch=ch)
+    await source_store.failing_sources(
+        ORG, sample=5, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
+    )
     # The cost-cap verdict for a pass's namespaces in one statement.
     from server.observability import budget
 
@@ -205,6 +227,29 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
 _ADMIN_ROWS = rows_by_substring(
     {"system.columns": [{"name": "consumer", "n": 1}], "count()": [{"n": 1}]}
 )
+
+
+async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """run.retract_credit's check for a mutation still rewriting the events, its check
+    that a run has a label at all, and its read of the labels still counting: a run's or
+    a window's, every principal's (an admin on a run) or the caller's own."""
+    from server.memory.store import usage_credit
+
+    await usage_credit.mutation_running(ch)
+    await usage_credit.run_has_labels(ORG, NS, "r1", ch=ch)
+    at = datetime(2026, 1, 1)
+    by_run = c["form"] == "run"
+    await usage_credit.net_credit(
+        ORG,
+        NS,
+        ts_from=at,
+        run_id="r1" if by_run else None,
+        since=None if by_run else at,
+        until=None if by_run else datetime(2026, 1, 2),
+        actors=["user:a"] if c["own"] else None,
+        limit=10,
+        ch=ch,
+    )
 
 
 async def _first_pass(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -411,6 +456,47 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue.pending(item, ch=ch)
     await queue.write(item, pending=True, ch=ch)
     await queue.write(item, pending=False, ch=ch)
+    # An assigned source's copies, by the key range its id names: one page of addresses,
+    # and how many are still live.
+    from server.knowledge.store import sources
+
+    await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
+    await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The copy age scan: every org's active assigned sources, from the start and from a
+    # cursor.
+    await sources.assigned_sources_page(("", "", ""), ch=ch)
+    await sources.assigned_sources_page(("AB" * 32, NS, "decks"), ch=ch)
+    # A worker subject with no home of its own: the sources that name it in every
+    # namespace of its org, then the sync state of each in one read.
+    await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
+    await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
+    # Whether a namespace was made as an agent's home, by its directory tag.
+    await sources.trust_made(
+        ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch
+    )
+    # The copies behind a page of search hits, by their addresses.
+    await sources.uploaded_copies(ORG, [(NS, f"source-doc:{item.source_id}:" + "a" * 64)], ch=ch)
+
+
+async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.store import source_requests as markers
+
+    # The scan of every org's pending markers, from the start and from a cursor.
+    await markers.page(("", "", ""), ch=ch)
+    await markers.page((ORG, NS, "decks"), ch=ch)
+    await markers.read(ORG, NS, "decks", ch=ch)
+    await markers.write(ORG, NS, "decks", pending=True, ch=ch)
+    await markers.write(ORG, NS, "decks", pending=False, ch=ch)
+
+
+def _refusal_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The scope holds an anchor, which one run of the long passage hits: the check then
+    reads the anchors and the passage behind it."""
+    if "toInt64(units)" in sql:
+        return [{"units": 0}]
+    if "anchors" in params:
+        return [{"units": 12, "anchor": params["anchors"][0]}]
+    return []
 
 
 async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -421,6 +507,9 @@ async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
     key = (ORG, NS, "alice")
     await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")])
     await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")], erasure_only=True)
+    long = " ".join(f"word{i}" for i in range(12))
+    await refusals._matches_clickhouse(ch, key, [inspect(long)])
+    await refusals._matches_clickhouse(ch, key, [inspect(long)], erasure_only=True)
     await refusals._delete_old_vector(
         ch,
         {
@@ -465,12 +554,22 @@ def cases() -> list[Case]:
             rows=_summary_page_rows,
         ),
         Case(
-            "memory.refusal_publication", "server.memory.store.refusals", _refusal_publication, {}
+            "memory.refusal_publication",
+            "server.memory.store.refusals",
+            _refusal_publication,
+            {},
+            rows=_refusal_rows,
         ),
         Case(
             "workers.source_retirements",
             "server.knowledge.store.source_retirements",
             _source_retirements,
+            {},
+        ),
+        Case(
+            "workers.source_requests",
+            "server.knowledge.store.source_requests",
+            _source_requests,
             {},
         ),
         Case(
@@ -495,6 +594,12 @@ def cases() -> list[Case]:
             {"held": (False, True)},
         ),
         Case("workers.first_pass", "server.workers.first_pass", _first_pass, {}),
+        Case(
+            "memory.usage_credit",
+            "server.memory.store.usage_credit",
+            _usage_credit,
+            {"form": ("run", "window"), "own": (False, True)},
+        ),
         Case(
             "workers.resolver_cluster",
             "server.memory.store.conflict_resolver",

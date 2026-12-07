@@ -23,13 +23,16 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import gaps as gaps_app
-from server.knowledge.app import source_publication
+from server.knowledge.app import source_publication, synced_from
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain.chunking import embedding_text
 from server.memory.app.log_once import LogOnce
+from server.memory.app.read_receipts import note_document
+from server.memory.domain.use_guidance import guidance_for_row
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -92,8 +95,14 @@ class _SearchRenderer:
         top = noise_last(all_hits)[: self.input.top_k]
         if self.input.narrow_spans and top:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
+        await synced_from.fill(self.input.org, top)
         if proofs is not None:
             await proofs.check()
+        for hit in top:
+            # Publication checks establish access to this revision, independent of factual review.
+            hit.use_guidance = guidance_for_row(
+                {"source_class": hit.source_class}, code_state="not_applicable"
+            )
         if _missed(self.input, top, skipped=bool(self.skipped), dropped=bool(dropped)):
             gaps_app.record_miss(
                 op="knowledge.search",
@@ -119,10 +128,16 @@ class CheckedSearch:
     _ordinary_dropped: int
     lost: bool = False
     ordinary_rerank_possible: bool = False
+    # The served render's notes; the ordinary fallback swaps in its own.
+    held: degradations.Held = dataclasses.field(default_factory=lambda: degradations.hold([]))
+    _noted: list[degradations.Entry] = dataclasses.field(init=False)
     _failed: bool = dataclasses.field(default=False, init=False)
     _checking: asyncio.Lock = dataclasses.field(
         default_factory=asyncio.Lock, init=False, repr=False
     )
+
+    def __post_init__(self) -> None:
+        self._noted = list(self.held.entries)
 
     @property
     def marked(self) -> bool:
@@ -144,11 +159,24 @@ class CheckedSearch:
             source_publication.discard(self.proofs)
             self.proofs, self.lost = None, True
             try:
-                self.output = await self._renderer.render(self._ordinary, self._ordinary_dropped)
+                self.output, self._noted = await _attempt(
+                    self._renderer.render(self._ordinary, self._ordinary_dropped)
+                )
             except BaseException:
                 self._failed = True
+                self.discard()  # nothing of it is served; the caller names the failure
                 raise
+        return self._served()
+
+    def _served(self) -> KnowledgeSearchOutput:
+        # the served render's notes, in place of a discarded render's
+        self.held.swap(self._noted)
         return self.output
+
+    def discard(self) -> None:
+        """Take the served render's notes back: the caller serves nothing of this search
+        until it reads it again."""
+        self.held.swap([])
 
     async def ordinary(self) -> KnowledgeSearchOutput:
         async with self._checking:
@@ -166,7 +194,7 @@ class CheckedSearch:
                         await self.proofs.check()
                     except LostCorpus:
                         return await self._fallback()
-                return self.output
+                return self._served()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -180,6 +208,40 @@ async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearc
     checked = await checked_knowledge_search(input)
     source_publication.retain(checked.proofs)
     return checked.output
+
+
+async def shared_passages(org: str, namespace: str, query: str, top_k: int) -> list[ChunkHit]:
+    """The passages of the namespace's shared documents that answer `query`, of the
+    `top_k` that rank first: the vector, BM25 and exact-key legs fused, each reading
+    only chunks of documents written for no one user, and each hit one its source's head
+    serves. A passage answers by the rule that keeps a search from being recorded as a
+    miss (`_missed`): it is as close as `_close`, or an exact-key match. A read made
+    for the namespace and not for a caller: it records no miss and no receipt."""
+    from server.knowledge.app import bm25 as knowledge_bm25
+    from server.knowledge.app import pg_serving
+    from server.knowledge.app.search import HybridSearchQuery
+    from server.knowledge.app.search_legs import collect
+    from server.knowledge.domain.exact_keys import query_keys
+
+    embedder = get_embedder()
+    base = HybridSearchQuery(
+        org=org,
+        namespaces=(namespace,),
+        embedding_model=embedder.model_name,
+        query_vec=await embedder.embed(query),
+        top_k=top_k,
+        tokens=knowledge_bm25.tokenize(query),
+        keys=query_keys(query),
+        shared_only=True,
+    )
+
+    async def fetch(width: int) -> list[ChunkHit]:
+        legs = await collect(dataclasses.replace(base, top_k=width), "hybrid", lexical_weight=1.0)
+        return legs.ranked()
+
+    hits, _ = await pg_serving.served_search(org, fetch, top_k)
+    close = _close()
+    return [h for h in hits[:top_k] if 1.0 - h.distance >= close or h.keys_matched]
 
 
 async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
@@ -246,9 +308,9 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     renderer = _SearchRenderer(input, embedder, query_vec, endpoint, pool, skipped, plan.marked)
     lost = False
     try:
-        output = await renderer.render(results_per_ns, dropped.count, proofs)
+        output, noted = await _attempt(renderer.render(results_per_ns, dropped.count, proofs))
     except LostCorpus:
-        output = await renderer.render(ordinary, ordinary_dropped)
+        output, noted = await _attempt(renderer.render(ordinary, ordinary_dropped))
         proofs, lost = None, True
     return CheckedSearch(
         output,
@@ -258,7 +320,20 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         ordinary_dropped,
         lost=lost,
         ordinary_rerank_possible=bool(endpoint) and sum(len(hits) for _, hits in ordinary) > 1,
+        held=degradations.hold(noted),
     )
+
+
+async def _attempt(
+    render: Awaitable[KnowledgeSearchOutput],
+) -> tuple[KnowledgeSearchOutput, list[degradations.Entry]]:
+    """A render's answer and the notes it took, as its scoped list stands (with its held
+    groups and `unkeepable` mark). A render that raises, one that lost a mirrored
+    document among them, takes its notes with it: a rerank or span fallback of an answer
+    not served must not be named."""
+    with degradations.scoped() as noted:
+        output = await render
+    return output, noted
 
 
 # The fields that narrow a knowledge.search to part of the namespace's documents.
@@ -378,8 +453,9 @@ async def _rerank(
                 candidates=candidates,
                 excerpt_chars=chars,
             )
-    except TimeoutError:
+    except TimeoutError as e:
         # The search's own deadline, not the provider's failure: no health record.
+        degradations.partial("rerank", "input_order_kept", e)
         log.info("knowledge.search rerank cut at %ss", settings.knowledge_search_rerank_timeout_s)
         return hits, False
     # The service hands back its input on a failure, or an order it could not read in
@@ -545,6 +621,8 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
     all_hits: list[_SearchHit] = []
     for ns, hits in results_per_ns:
         for h in hits:
+            # The revision this search read, for a receipt of a hit the answer keeps.
+            note_document(ns, h.source_uri, revision=h.revision, doc_version=h.doc_version)
             hit = _SearchHit(
                 source_uri=h.source_uri,
                 chunk_idx=h.chunk_idx,
@@ -571,6 +649,7 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
                 noise=h.noise,
             )
             hit._context = h.context  # per hit: two versions of one chunk carry their own
+            hit._stored_at = h.stored_at
             all_hits.append(hit)
     return all_hits
 
@@ -618,6 +697,7 @@ async def _narrow_spans(
     except LostCorpus:
         raise
     except Exception as e:  # noqa: BLE001 — the chunk is still the answer
+        degradations.partial("knowledge", "spans_unnarrowed", e)
         log.debug("knowledge.search span narrowing skipped: %s", e)
 
 

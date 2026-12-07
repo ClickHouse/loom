@@ -10,10 +10,12 @@ import math
 from datetime import datetime
 from typing import Any
 
-from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS
+from server.code.domain.idents import whole_literal_pattern
+from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS, any_literal_guard
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _gather_batched, _scope_sql, skip_tests_sql
+from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
 from server.core.datetimes import naive_utc_now as _now
 
 
@@ -208,6 +210,71 @@ class SearchMixin(CodeRepoBase):
         # cut by bytes alone: the caller bounds how many paths it lists
         reads = await _gather_batched(wanted, len(wanted), read)
         return [row for rows in reads for row in rows][:limit]
+
+    async def literal_function_chunks(
+        self,
+        org: str,
+        ns: str,
+        model: str,
+        literals: list[str],
+        *,
+        per_literal: int,
+        path_prefix: str = "",
+        scope: SearchScope | None = None,
+    ) -> list[dict[str, Any]]:
+        """The function chunks whose content holds one of `literals` as a whole token
+        (`whole_literal_pattern`), at most `per_literal` for each, in the shape
+        `unit_from_chunk` reads with the `literal` a row holds: one row for each
+        literal of a chunk that holds several. A literal's rows come in path order, a
+        function's chunks in line order. Test and vendored paths (`SYMBOL_NOISE_PATH_RE`)
+        are left out, so they take none of a literal's rows: a test that asserts on a
+        message id is not where it is emitted.
+
+        One read through the n-gram index: the guard is the OR of the literals' plans
+        and the pattern decides, as for a grep. A literal the index has no n-gram for
+        (under three bytes), or more literals than one guard carries, would scan the
+        namespace, so the read answers nothing. No key selects the chunks: the read
+        costs what the chunks that hold a literal's n-grams cost, and its caller
+        bounds its time."""
+        guard, guard_params = any_literal_guard(literals, prefix="lit")
+        if not guard:
+            return []
+        where_prefix = "AND startsWith(path, {prefix:String})" if path_prefix else ""
+        scope_sql, scope_params = _scope_sql(scope)
+        rows: list[dict[str, Any]] = await self._ch.query_all(
+            f"""
+            SELECT {{literals:Array(String)}}[held] AS literal, chunk_id, path, scope, kind,
+                   start_line, end_line, content, symbol_ids, context_description
+            FROM loom.code_chunks FINAL
+            ARRAY JOIN arrayFilter(
+                i -> match(content, {{patterns:Array(String)}}[i]),
+                arrayEnumerate({{patterns:Array(String)}})
+            ) AS held
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
+              AND kind = 'function'
+              AND {guard}
+              AND NOT match(path, {{noise:String}})
+              {where_prefix}
+              {scope_sql}
+            ORDER BY held, path, scope, start_line, chunk_id
+            LIMIT {{per_literal:UInt32}} BY held
+            {GREP_FINAL_SETTINGS}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "model": model,
+                "literals": literals,
+                "patterns": [whole_literal_pattern(literal) for literal in literals],
+                "noise": SYMBOL_NOISE_PATH_RE,
+                "per_literal": per_literal,
+                **guard_params,
+                **({"prefix": path_prefix} if path_prefix else {}),
+                **scope_params,
+            },
+        )
+        return rows
 
     async def vector_search_cards(
         self,

@@ -12,6 +12,7 @@ from server.code.app import index_status, repos
 from server.code.app import ingest as refresh_mod
 from server.code.app.index import registry as reg_mod
 from server.code.domain.index.repos import RepoConfig
+from server.code.store import index as cr
 from server.operations.base import Role
 from server.settings import settings
 
@@ -54,6 +55,12 @@ class _FakeRepo:
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return "a" * 40 if key == "git_head" else ""
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        pass
+
+    # the real method, bound to this fake
+    refresh_coverage = cr.CodeRepo.refresh_coverage
 
     async def coverage_gaps(self, org: str, ns: str) -> dict[str, int]:
         return {
@@ -203,6 +210,30 @@ async def test_index_status_uses_repo_entry_branch_not_scalar() -> None:
         CodeIndexStatusInput(org="clickhouse", namespace="code-clickhouse-25-8")
     )
     assert out.branch == "25.8"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org", "ns"),
+    [("other-org", "code-clickhouse"), ("clickhouse", "code-unlisted")],
+    ids=["other_org", "same_org"],
+)
+async def test_index_status_of_a_namespace_no_entry_indexes_names_no_repository(
+    org: str, ns: str
+) -> None:
+    """The scalar entry's repository and branch (`LOOM_CODE_*`) belong to its own
+    namespace, not to one no entry indexes, and a commit check of one names why it reads
+    no mirror."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index.mirrors import NO_ENTRY_MIRROR
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(org=org, namespace=ns))
+    assert (out.org, out.namespace, out.repo, out.branch) == (org, ns, "", "")
+    out = await index_status.handle_code_index_status(
+        CodeIndexStatusInput(org=org, namespace=ns, commit="b" * 40)
+    )
+    assert out.commit_coverage is not None
+    assert out.commit_coverage.waiting_on == [f"commit not checked: {NO_ENTRY_MIRROR}"]
 
 
 @pytest.mark.asyncio

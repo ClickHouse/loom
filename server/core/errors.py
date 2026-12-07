@@ -60,6 +60,23 @@ class BadConfigError(ValidationError):
     status_code = 422
 
 
+class KnownAsOfInFutureError(ValidationError):
+    """422 — a read of the past names a record time later than now by more than the
+    clock tolerance; the message names the field. Send an instant at or before now."""
+
+    code = "KNOWN_AS_OF_IN_FUTURE"
+    status_code = 422
+
+
+class AsOfAmbiguousError(ValidationError):
+    """422 — a read of the past names its record time twice: `known_as_of` with
+    `as_of_basis="knowledge_time"`, or `version` with `known_as_of` or `as_of`. The
+    message names the fields and what to send instead."""
+
+    code = "AS_OF_AMBIGUOUS"
+    status_code = 422
+
+
 class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 
@@ -72,7 +89,8 @@ class AuthInsufficientError(LoomServerError, PermissionError):
 
 
 class SessionProtectionRequiredError(LoomServerError):
-    """409 — session-content operations need the client's protection promise."""
+    """409 — session-content operations need the client's protection promise; a protection
+    proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead."""
 
     code = "SESSION_PROTECTION_REQUIRED"
     status_code = 409
@@ -97,18 +115,48 @@ class NotFoundError(LoomServerError):
     status_code = 404
 
 
+class UnknownBranchError(LoomServerError):
+    """404 — a code call named `<repository>@<branch>` and the repository indexes no such
+    branch the caller can read. `branches` lists the ones the caller can read; retry
+    with one of them."""
+
+    code = "UNKNOWN_BRANCH"
+    status_code = 404
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        repository: str = "",
+        branch: str = "",
+        branches: list[str] | None = None,
+    ) -> None:
+        super().__init__(message, repository=repository, branch=branch, branches=branches or [])
+
+
 class PreconditionFailedError(LoomServerError):
-    """409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches
-    the definition's text, or an erasure that landed while a `namespace.restore` ran. A
-    mismatch returns the live hash so the caller can retry without a separate read; for
-    `approved_sha256`, show the current text again and approve that, never resend the
-    returned hash unseen."""
+    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that
+    landed while a `namespace.restore` ran, or a copy rule saved with another source or
+    past the 100 its namespace holds. A mismatch returns the live hash so the caller can
+    retry without a separate read; for `approved_sha256`, show the current text again
+    and approve that, never resend the returned hash unseen. An allow of two definitions
+    (`conflicts.resolve`) returns the second one's live hash as `peer_current_sha256`. A
+    copy rule's refusal carries no hash: delete the rule and save another, or delete a
+    rule first."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
 
-    def __init__(self, message: str = "", *, current_sha256: str = "") -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        current_sha256: str = "",
+        peer_current_sha256: str | None = None,
+    ) -> None:
         super().__init__(message, current_sha256=current_sha256)
+        if peer_current_sha256 is not None:
+            self.extra["peer_current_sha256"] = peer_current_sha256
 
 
 class CollectionNameTakenError(LoomServerError):
@@ -201,10 +249,58 @@ class WrongCellError(LoomServerError):
 
 class SourceReplacedError(LoomServerError):
     """409 — the document source was removed and added again as another source
-    during the call (an update's or a rotate's probe, a sync request); act on the
-    current one."""
+    during the call (an update's or a rotate's probe, a sync request, a push
+    confirmation); act on the current one."""
 
     code = "SOURCE_REPLACED"
+    status_code = 409
+
+
+class SourceWorkerNamespaceSharedError(LoomServerError):
+    """409 — the agent whose namespace it is has lent it to another agent, so no document
+    source is assigned to a worker subject there: the copies would reach readers the
+    assignment never named. The agent takes its shares back (`grants.unshare_agent`)
+    first."""
+
+    code = "SOURCE_WORKER_NAMESPACE_SHARED"
+    status_code = 409
+
+
+class NamespaceHoldsAssignedSourceError(LoomServerError):
+    """409 — the namespace holds a document source assigned to its agent's worker
+    subject, so the agent does not lend it to another agent: who reads those copies is
+    not widened in Loom. Remove the source (`knowledge.source.remove`) first."""
+
+    code = "NAMESPACE_HOLDS_ASSIGNED_SOURCE"
+    status_code = 409
+
+
+class SourceRetiringError(LoomServerError):
+    """409 — the retirement of a removed source assigned to a worker subject is still
+    pending, so no source takes its name yet. The name is free once the retirement is
+    cleared; retry then, or use another name."""
+
+    code = "SOURCE_RETIRING"
+    status_code = 409
+
+
+class SourceAddressTakenError(LoomServerError):
+    """409 — a document that a worker subject uploads for its source has an address
+    another writer's live document already holds. Nothing was written, and that
+    document is left as it is."""
+
+    code = "SOURCE_ADDRESS_TAKEN"
+    status_code = 409
+
+
+class ClaimLostError(LoomServerError):
+    """409 — the turn a worker subject claimed on a document source is no longer its
+    own: the turn ran past its bound, the source's registration was rewritten (changed,
+    paused or removed), the claim is not one the server issued, or the caller is not
+    the source's worker subject. Nothing was written. Call
+    `knowledge.source.worker.claim` again for the next turn."""
+
+    code = "CLAIM_LOST"
     status_code = 409
 
 
@@ -254,9 +350,9 @@ class GrantBusyError(LoomServerError):
 
 
 class OverloadedError(LoomServerError):
-    """503 — too busy, retry: the ClickHouse pool or its streams, ClickHouse's shared
-    memory, the document bucket's transfers or streams, an override's lock, a
-    namespace's document-source lease or definition-promotion claim, the blacklist's
+    """503 — too busy, retry: a namespace's document-source lease, definition-promotion or
+    credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared
+    memory, the document bucket's transfers or streams, an override's lock, the blacklist's
     regex matchers, or a conversation delete or compaction stayed contended. The pool:
     every pooled connection was busy past `ch_pool_wait_ms`; ClickHouse's memory: a
     statement found the server's or the ClickHouse user's memory, which every query
@@ -339,9 +435,18 @@ class ModelCallDeferred(ModelCallRefused):
 
 
 class BackendUnavailableError(LoomServerError):
-    """503 — ClickHouse, the document bucket, or a cell's tenancy read or placement
-    failed; the router's lookup and operator API send the code when their directory
-    fails. `retry_after_s` is the wait: 1 s, unless the router named one (at most 60 s).
+    """503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the
+    router's directory or git failed, an `at_commit` read's mirror is not ready, or a
+    session-protection proof was not read. The router's lookup and operator API send the
+    code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
+    one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
+    60 s either way), or a credit retraction's mutation check or a session-protection
+    proof that was not read asks for 5 s.
+
+    The proof is not read when it runs past its deadline, or when the store is too busy
+    to run one of its statements: every pooled connection in use, or ClickHouse short of
+    shared memory or at its limit of simultaneous queries. The session-content gate runs
+    it before the body is read, so resending that refusal is safe on any op.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

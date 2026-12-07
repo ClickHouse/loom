@@ -1,10 +1,11 @@
 """Namespace self-service membership: join, leave, cancel a request, list the
-caller's namespaces and mark them seen."""
+caller's namespaces, mark them seen, and say which of them the caller took up."""
 
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -28,6 +29,7 @@ from server.identity.api.models import (
 )
 from server.identity.app import namespace as _registry
 from server.identity.domain import join_policy as _jp
+from server.observability import degradations
 from server.operations.base import grant_rank
 
 
@@ -463,8 +465,8 @@ async def _inherited_rows(ch: Any, org: str, caller: str, skip: set[str]) -> lis
     the gate's rule), so `namespace.list_mine` must list those too, or
     the doctor and any client asking "what can I read" would see only the token's own rows.
     Returns the creator's rows for namespaces not in `skip`, minus restricted ones —
-    inheritance never reads a restricted namespace. Fails open to [] on any error: the list
-    stays what it was."""
+    inheritance never reads a restricted namespace. Fails open to [] on any error, noted:
+    the list stays what it was."""
     from server.auth.service_accounts import inheriting_creator
 
     creator = await inheriting_creator(org, caller, ch=ch)
@@ -489,6 +491,7 @@ async def _inherited_rows(ch: Any, org: str, caller: str, skip: set[str]) -> lis
             logging.getLogger(__name__).warning(
                 "namespace.list_mine: restricted set unreadable (%s); no inherited rows", e
             )
+            degradations.partial("namespace.list_mine", "inherited_rows_unread", e)
             return []
         out: list[dict[str, Any]] = []
         for r in rows:
@@ -501,7 +504,8 @@ async def _inherited_rows(ch: Any, org: str, caller: str, skip: set[str]) -> lis
             skip.add(ns)
             out.append(r)
         return out
-    except Exception:  # noqa: BLE001 — inherited rows are extra; list_mine keeps its own rows
+    except Exception as e:  # noqa: BLE001 — inherited rows are extra; list_mine keeps its own rows
+        degradations.partial("namespace.list_mine", "inherited_rows_unread", e)
         return []
 
 
@@ -518,6 +522,7 @@ async def handle_namespace_list_mine(
     load, so the personal namespace lazily-creates on first visit.
     """
     from server.auth.aliases import subject_aliases
+    from server.code.domain.index.repos import derived_once
     from server.identity.app.namespace_kinds import configured_kinds
 
     ch = get_client()
@@ -536,81 +541,133 @@ async def handle_namespace_list_mine(
     # the server serves.
     subjects = await subject_aliases(input.org, caller, ch=ch)
     grant_rows = _one_per_namespace(await _membership_rows(ch, input.org, subjects))
-    configured = configured_kinds(input.org)
-    seen = {r["namespace"] for r in grant_rows}
-    # Only resolve admins for rows with a pending_role.
-    needs_admins = {r["namespace"] for r in grant_rows if r.get("pending_role")}
-    admins_by_ns: dict[str, list[str]] = {}
-    for ns in needs_admins:
-        admins_by_ns[ns] = await _list_namespace_admins(ch, input.org, ns)
+    # the configured kinds, and each grant a token inherits when `_inherited_rows` asks
+    # whether its entry is restricted
+    with derived_once():
+        configured = configured_kinds(input.org)
+        seen = {r["namespace"] for r in grant_rows}
+        # Only resolve admins for rows with a pending_role.
+        needs_admins = {r["namespace"] for r in grant_rows if r.get("pending_role")}
+        admins_by_ns: dict[str, list[str]] = {}
+        for ns in needs_admins:
+            admins_by_ns[ns] = await _list_namespace_admins(ch, input.org, ns)
 
-    out_rows: list[_MineEntry] = [
-        _MineEntry(
-            namespace=r["namespace"],
-            role=r["role"],
-            status=(r.get("status") or "active"),
-            pending_role=r.get("pending_role") or None,
-            pending_since=r.get("pending_since"),
-            pending_admins=admins_by_ns.get(r["namespace"], []),
-            visibility=r.get("visibility") or "private",
-            kind=_kind(configured, r["namespace"], r.get("kind")),
-            title=r.get("title") or "",
-            description=r.get("description") or "",
-            joined_at=r["joined_at"],
-            is_new=bool(r.get("is_new")),
-        )
-        for r in grant_rows
-    ]
-
-    from server.auth.authz import live_claims
-    from server.auth.context import current_auth
-
-    auth = current_auth()
-    if auth is not None:
-        jwt_only = await live_claims(
-            auth, input.org, [ns for ns in auth.namespaces if ns not in seen]
-        )
-        # Claim-only namespaces have no grant row to JOIN through, so look up
-        # kind/visibility directly — otherwise a code namespace named in a
-        # token's claim would masquerade as a memory namespace and the header
-        # picker would happily default to it.
-        meta = await _namespace_meta(ch, input.org, jwt_only) if jwt_only else {}
-        for ns in jwt_only:
-            m = meta.get(ns) or {}
-            out_rows.append(
-                _MineEntry(
-                    namespace=ns,
-                    role="jwt",
-                    visibility=m.get("visibility") or "private",  # type: ignore[arg-type]
-                    kind=_kind(configured, ns, m.get("kind")),
-                    title=m.get("title") or "",
-                    description=m.get("description") or "",
-                )
-            )
-
-    # What a client token reads through its creator.
-    seen_all = seen | {r.namespace for r in out_rows}
-    for r in await _inherited_rows(ch, input.org, caller, seen_all):
-        out_rows.append(
+        out_rows: list[_MineEntry] = [
             _MineEntry(
                 namespace=r["namespace"],
                 role=r["role"],
-                status="active",
+                status=(r.get("status") or "active"),
+                pending_role=r.get("pending_role") or None,
+                pending_since=r.get("pending_since"),
+                pending_admins=admins_by_ns.get(r["namespace"], []),
                 visibility=r.get("visibility") or "private",
                 kind=_kind(configured, r["namespace"], r.get("kind")),
                 title=r.get("title") or "",
                 description=r.get("description") or "",
-                joined_at=r.get("joined_at"),
-                is_new=False,
-                inherited=True,
+                joined_at=r["joined_at"],
+                is_new=bool(r.get("is_new")),
             )
-        )
+            for r in grant_rows
+        ]
 
-    return NamespaceListMineOutput(rows=out_rows)
+        from server.auth.authz import live_claims
+        from server.auth.context import current_auth, named_claims
+
+        auth = current_auth()
+        if auth is not None:
+            jwt_only = await live_claims(
+                auth, input.org, [ns for ns in named_claims(auth, input.org) if ns not in seen]
+            )
+            # Claim-only namespaces have no grant row to JOIN through, so look up
+            # kind/visibility directly — otherwise a code namespace named in a
+            # token's claim would masquerade as a memory namespace and the header
+            # picker would happily default to it.
+            meta = await _namespace_meta(ch, input.org, jwt_only) if jwt_only else {}
+            for ns in jwt_only:
+                m = meta.get(ns) or {}
+                out_rows.append(
+                    _MineEntry(
+                        namespace=ns,
+                        role="jwt",
+                        visibility=m.get("visibility") or "private",  # type: ignore[arg-type]
+                        kind=_kind(configured, ns, m.get("kind")),
+                        title=m.get("title") or "",
+                        description=m.get("description") or "",
+                    )
+                )
+
+        # What a client token reads through its creator.
+        seen_all = seen | {r.namespace for r in out_rows}
+        for r in await _inherited_rows(ch, input.org, caller, seen_all):
+            out_rows.append(
+                _MineEntry(
+                    namespace=r["namespace"],
+                    role=r["role"],
+                    status="active",
+                    visibility=r.get("visibility") or "private",
+                    kind=_kind(configured, r["namespace"], r.get("kind")),
+                    title=r.get("title") or "",
+                    description=r.get("description") or "",
+                    joined_at=r.get("joined_at"),
+                    is_new=False,
+                    inherited=True,
+                )
+            )
+
+        return NamespaceListMineOutput(rows=out_rows)
+
+
+async def _acknowledged(ch: Any, org: str, subject: str) -> set[str]:
+    """The namespaces `subject` holds a live grant on, under any spelling, that
+    `namespace.list_mine` does not flag new: a grant its subject made, or one opened
+    since. A pending request is no live grant."""
+    from server.auth.aliases import subject_aliases
+
+    rows = await _membership_rows(ch, org, await subject_aliases(org, subject, ch=ch))
+    live = {r["namespace"] for r in rows if (r.get("status") or "active") == "active"}
+    return {r["namespace"] for r in _one_per_namespace(rows) if not r.get("is_new")} & live
+
+
+async def taken_up(org: str, namespaces: Sequence[str], *, ch: Any | None = None) -> list[str]:
+    """The namespaces of `namespaces`, in order, that the caller took up. A grant is its
+    sender's act, so a namespace counts only after an act of the caller: the token names
+    it (a `*` does not), a live grant of the caller is not flagged new, or a client token
+    inherits one its creator took up that is not restricted. With sign-in off the caller
+    is the single user. A failed grant or classification read raises; a failed alias or
+    creator lookup takes up less, never more."""
+    from server.auth.authz import names_namespace
+    from server.auth.context import current_auth
+    from server.auth.default_namespace import auth_off_subject
+    from server.auth.service_accounts import inheriting_creator
+    from server.identity.app.namespace_classification import (
+        RESTRICTED,
+        config_classification,
+        restricted_set,
+    )
+
+    auth = current_auth()
+    taken = {ns for ns in namespaces if auth is not None and names_namespace(auth, org, ns)}
+    subject = auth.subject if auth is not None else auth_off_subject()
+    unnamed = set(namespaces) - taken
+    if not unnamed or not subject:
+        return [ns for ns in namespaces if ns in taken]
+    ch = ch or get_client()
+    taken |= await _acknowledged(ch, org, subject)
+    creator = await inheriting_creator(org, subject, ch=ch)
+    if creator is not None:
+        inherited = (unnamed - taken) & await _acknowledged(ch, org, creator)
+        # Inheritance never reads a restricted namespace: the directory's, or a repository entry's.
+        restricted = await restricted_set(org) if inherited else frozenset()
+        taken |= {
+            ns
+            for ns in inherited
+            if ns not in restricted and config_classification(org, ns) != RESTRICTED
+        }
+    return [ns for ns in namespaces if ns in taken]
 
 
 async def _namespace_meta(ch: Any, org: str, namespaces: list[str]) -> dict[str, dict[str, str]]:
-    """kind/visibility/title/description for a handful of namespaces; {} on error
+    """kind/visibility/title/description for a handful of namespaces; {} on error, noted
     (fail-open to the private defaults and the name's kind — never sink list_mine)."""
     try:
         rows = await ch.query_all(
@@ -621,7 +678,8 @@ async def _namespace_meta(ch: Any, org: str, namespaces: list[str]) -> dict[str,
             """,
             params={"org": org, "ns": namespaces},
         )
-    except Exception:  # noqa: BLE001 — rows list without metadata
+    except Exception as e:  # noqa: BLE001 — rows list without metadata
+        degradations.partial("namespace.list_mine", "metadata_defaulted", e)
         return {}
     return {
         str(r["namespace"]): {

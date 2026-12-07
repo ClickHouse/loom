@@ -323,6 +323,7 @@ stateDiagram-v2
     proposed --> active: memory.proposal_decide (accept)
     proposed --> conflicted: memory.proposal_decide (accept, contradicted on trial)
     proposed --> rejected: memory.proposal_decide (reject)
+    proposed --> rejected: run.grade (auto policy, at reject_after_fails)
     active --> rejected: memory.reject
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore
@@ -340,6 +341,9 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   case they were written in: `memory.list` and `knowledge.list` match them in any case,
   and every other tag filter, `memory.search` and `memory.apply` included, matches them
   exactly.
+- A `kind:<name>` tag names the row's kind. `memory.search` can serve the named kinds
+  first (`kinds_first`) and a `kind:summary` row by its head (`short_summaries`); see
+  [kinds](../features/memory/search-and-ask.md#kinds).
 - `entities` are the named things the value mentions, stored in the canonical form search
   reads them in (lowercased; articles, possessives and punctuation dropped; the head noun
   singular), so `Billing Services` and `billing service` are one entity. A writer may pass
@@ -358,7 +362,11 @@ row that does not fit is left out whole while the rows after it still get their 
 and a closing `- … <n> more` line, which counts against the budget too, says how many
 were left out and how to list them. The header and the removal footer are always
 printed, and the `… more` line whenever a row is left out, so a budget smaller than those
-can be exceeded.
+can be exceeded. The answer also names the rows the block prints, each with its line
+(`printed`): a reader that keeps what a session was already given, as the coding plugins
+do, takes a line the session holds out and adds no block that holds nothing new. A team
+row, a decision and a constraint are marked `binding`, and the reader leaves those in
+under every file. The MCP result leaves `printed` out, since `rendered` holds the lines.
 
 A [fix record](../features/memory/extraction.md#the-fix-record) states its cause first,
 in the present tense, and what was changed after it, in its "Fixed in" clause. When the
@@ -657,7 +665,8 @@ definition, under any of the link's last 16 names, with the text the memory was 
 against: a release branch that still has the old text reads `fresh` after trunk changed
 it, and one that has code trunk removed still gets its lesson. Where the branch's files
 cannot be read (a host with `LOOM_GIT_HISTORY=none` has no git mirror), a lesson carries
-trunk's last state.
+trunk's last state, and its `use_guidance` is decided with the code state unknown, so it
+never reads `follow_if_applicable`.
 
 The links are read where the code is:
 
@@ -683,7 +692,10 @@ The links are read where the code is:
   commit that put its code in a changed, unresolved or missing state) when one is known, and
   `supersedes_key` when it replaces an older row, and `code_moved` (its links to code in the
   file that is now at another path or symbol than it was written against) when there are
-  any; a row another row read for the answer supersedes is not served. `lessons_left_out`
+  any; a row another row read for the answer supersedes is not served. These rows' links
+  are checked against the trunk only: on an answer from another branch, a row that check
+  found `fresh` or `moved` reads `code_state: "unknown"` with no `rev` or `code_moved`, and
+  a `changed`, `unresolved` or `missing` row reads as on trunk. `lessons_left_out`
   counts the rows the cap, a cut or that rule left out. A decision or constraint is served
   whole or left out. The read runs after the answer, never enters the search memo, and is
   skipped for `include_lessons: false`, with `code_result_lessons` off, or for a token
@@ -712,7 +724,12 @@ The links are read where the code is:
   another path or symbol says where (each hit lists those links as `code_moved`);
   `context.pack` decision lines carry the same note, and its memory lines a
   `code_state=<state>` label (`<state>@<commit>` when a commit put it there) with
-  `(code moved: …)` ahead of the text.
+  `(code moved: …)` ahead of the text. A `memory.for_file` line and a `context.pack`
+  memory line show no state, commit or day for a `fresh` link, which asks nothing of the
+  reader: on those two reads a line with no state is of a memory whose code is as it was
+  written against, or of one that names no code. A row of a review brief's `rationale`
+  carries the `memory.for_file` line, so its `line` shows no state for a `fresh` link
+  either; its `code_state` field holds the state of every row.
 - `memory.get` returns the links as `code` (each with its lines, any `suggestion`, and
   `was_path` and `was_symbol` when the code moved); `memory.search` hits
   read from a memory's own row carry its worst link as `code_state` and, when that is
@@ -727,8 +744,9 @@ The links are read where the code is:
   another path or symbol.
 - Each of those reads says of a memory that names code which state it is in, the commit
   its link was anchored at (`code_rev` on a search hit, `rev` on a line or a lesson) and
-  a day, under a label that says which day it is. `first_written` is the day of the
-  memory's first write: a `memory.for_file` line, a lesson (the field `first_written`)
+  a day, under a label that says which day it is (a `memory.for_file` line and a
+  `context.pack` memory line only for a link that is not `fresh`). `first_written` is
+  the day of the memory's first write: a `memory.for_file` line, a lesson (the field `first_written`)
   and a startup recall line print it, and no later write moves it. `written` is the day
   the text served was written: a line of a search hit prints it from the hit's
   `created_at`, the search document's, which a write of the text (`memory.set`,
@@ -751,7 +769,10 @@ The links are read where the code is:
   `loom_search`'s plain lines, the line after the header of a `memory.for_file`
   block, and the `note` of a review brief's `rationale` section, whose rows carry the
   `memory.for_file` line. A block takes the sentence's room from the budget of the row
-  that prints with it, so a row left out takes its part of the sentence with it.
+  that prints with it, so a row left out takes its part of the sentence with it. A
+  `memory.for_file` block and a `context.pack` memory block whose lines show no state
+  print no sentence. A review brief's `note` explains the `code_state` field of its
+  rows, so a section whose rows are all `fresh` keeps it.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a
@@ -1017,7 +1038,8 @@ so `memory.ask` keeps unattested `external` rows out of its synthesis
   extracted fact was drawn from, and `memory.lineage` walks how a shared memory was
   promoted.
 - **Attestation.** `memory.verify` records who vouched for the content, bound to its
-  hash. Reads report `verification`: `human` or `process` while the content is unchanged,
+  hash. A caller that sends `if_match_sha256` attests only the content it read. Reads
+  report `verification`: `human` or `process` while the content is unchanged,
   `stale` once it changes, `none` if never attested. An edit keeps the attestation and
   reads as `stale`; it never transfers trust to new content.
 

@@ -5,13 +5,35 @@ import { Unavailable } from "../components/ui/Unavailable";
 import { canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
 import { openNewDialog } from "../lib/newDialogs";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { useStore, viewHref, type AdminBadges } from "../lib/state";
-import { adminItems, groupAdminItems, NavBadge, RAIL_GROUPS, SETTINGS_ITEM, DOCS_ITEM, type NavItem } from "./Sidebar";
+import { navigationHref, useStore, viewHref, type AdminBadges } from "../lib/state";
+import {
+  adminItems,
+  DOCS_LINK,
+  groupAdminItems,
+  NavBadge,
+  RAIL_GROUPS,
+  SETTINGS_ITEM,
+  writerReviewItem,
+  type NavItem,
+  type NavLink,
+} from "./Sidebar";
 import { ACTIVE, PRIMARY_IDS } from "./mobileTabs";
 
 // The sheet is generated from the sidebar's own nav arrays rather than a second hand-written
 // list, which drifts. Whatever the sidebar shows, the phone shows, under the same label and
 // the same route.
+
+/** One group of the sheet: its views, then the entries that leave the dashboard. */
+export interface MoreGroup {
+  group: string;
+  items: NavItem[];
+  links?: NavLink[];
+}
+
+// A tile's frame; a view's tile adds its active or resting fill.
+const TILE =
+  "flex min-h-11 items-center gap-2 border border-border p-2.5 rounded-sm transition-colors no-underline hover:no-underline text-text";
+const TILE_REST = "bg-surface-2 hover:bg-surface-3";
 
 /**
  * Everything the sidebar routes to, grouped the way the sheet shows it. The Admin group is
@@ -22,14 +44,17 @@ export function mobileMoreItems(
   mine: MyNamespaceEntry[] | null,
   namespace: string,
   badges: AdminBadges | null,
-): Array<{ group: string; items: NavItem[] }> {
-  const groups = RAIL_GROUPS.map(({ label, items }) => ({
+): MoreGroup[] {
+  const groups: MoreGroup[] = RAIL_GROUPS.map(({ label, items }) => ({
     group: label,
     items: items.filter(({ id }) => !PRIMARY_IDS.includes(id)),
   }));
   const admin = groupAdminItems(adminItems(whoami, mine, namespace, badges));
   groups.push(...admin.map(({ label, items }) => ({ group: label, items })));
-  groups.push({ group: "Workspace", items: [SETTINGS_ITEM, DOCS_ITEM] });
+  // A writer who does not admin the namespace: the Review queue, open on Stewardship.
+  const review = writerReviewItem(whoami, mine, namespace);
+  if (review) groups.push({ group: "Review", items: [review] });
+  groups.push({ group: "Workspace", items: [SETTINGS_ITEM], links: [DOCS_LINK] });
   return groups;
 }
 
@@ -37,7 +62,7 @@ export function mobileMoreItems(
  *  out), then every route the sidebar has, in its groups. */
 export default function MoreSheet({ onClose }: { onClose: () => void }) {
   const view = useStore((s) => s.view);
-  const setView = useStore((s) => s.setView);
+  const navigate = useStore((s) => s.navigate);
   const whoami = useStore((s) => s.whoami);
   const myNamespaces = useStore((s) => s.myNamespaces);
   const namespace = useStore((s) => s.identity?.namespace ?? "");
@@ -101,17 +126,15 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
               return (
                 <a
                   key={m.id}
-                  href={viewHref(m.id)}
+                  href={m.query ? navigationHref(m.id, m.query) : viewHref(m.id)}
                   onClick={(e) => {
                     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
                     e.preventDefault();
-                    setView(m.id);
+                    navigate(m.id, m.query ? { query: m.query } : undefined);
                     onClose();
                   }}
                   aria-current={active ? "page" : undefined}
-                  className={`flex min-h-11 items-center gap-2 border border-border p-2.5 rounded-sm transition-colors no-underline hover:no-underline text-text ${
-                    active ? `${ACTIVE} font-medium` : "bg-surface-2 hover:bg-surface-3"
-                  }`}
+                  className={`${TILE} ${active ? `${ACTIVE} font-medium` : TILE_REST}`}
                 >
                   <Icon name={m.icon} size="md" aria-hidden="true" />
                   <span className="min-w-0 text-xs font-medium">{m.label}</span>
@@ -119,6 +142,15 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
                 </a>
               );
             })}
+            {g.links?.map((l) => (
+              <a key={l.href} href={l.href} target="_blank" rel="noreferrer" className={`${TILE} ${TILE_REST}`}>
+                <Icon name={l.icon} size="md" aria-hidden="true" />
+                <span className="min-w-0 text-xs font-medium">
+                  {l.label} <span className="sr-only">(opens in a new tab)</span>
+                </span>
+                <Icon name="popout" size="xs" aria-hidden="true" className="ml-auto text-text-muted" />
+              </a>
+            ))}
           </div>
         </nav>
       ))}

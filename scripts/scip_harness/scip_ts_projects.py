@@ -11,16 +11,29 @@ falls back to the full member set, and so does a TypeScript path that no
 member owns when the window also selects a member or changes a manifest or
 lockfile. A window whose only changes are such paths selects none: the merge
 keeps a document only from a member that owns it.
+
+`plan` turns the selected members into indexer runs. scip-typescript indexes
+every project a target references, recursively, in the same process, so one
+process per member indexes a shared reference once for each member that
+reaches it. The plan runs each project of the members' reference closures
+once, a project with references through a generated config that extends it
+without them, and lists for the merge which members' walks reached each run.
+A referenced project whose documents the merge would drop for every member
+that reaches it does not run.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any, NamedTuple
 
 TS_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 LOCKFILE_NAMES = {
@@ -41,6 +54,13 @@ ROOT_SHARED_NAMES = {
 }
 
 _TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+
+# A generated config beside the one it extends, under a fresh name: `include`
+# and `${configDir}` resolve from the same directory, and the leading dot keeps
+# it out of `*` globs.
+NO_REFERENCES_PREFIX = ".scip-norefs."
+_CONFIG_DIR = "${configdir}"
+_GLOB_CHARS = re.compile(r"[*?]")
 
 
 def strip_jsonc(text: str) -> str:
@@ -188,6 +208,221 @@ def _expand_references(checkout: Path, tsconfig: Path, data: dict, seen: set[Pat
     return out
 
 
+class ProjectRun(NamedTuple):
+    """One scip-typescript process over the project of `config`, named by
+    `target`. With `drop_references` the process gets instead a generated config
+    that extends `config` without its references, which `write_plan` creates."""
+
+    target: str
+    config: Path
+    drop_references: bool = False
+    own: bool = False
+
+
+def _indexer_config(checkout: Path, root: str) -> Path:
+    """The tsconfig scip-typescript reads for a project argument, as its
+    `indexSingleProject` resolves it: a directory's tsconfig.json, else the path."""
+    path = Path(os.path.normpath(os.path.join(checkout, root)))
+    return path / "tsconfig.json" if path.is_dir() else path
+
+
+def _declares_no_files(data: dict[str, Any]) -> bool:
+    files = data.get("files")
+    include = data.get("include")
+    return (files == [] and include in (None, [])) or (files is None and include == [])
+
+
+def _walk_references(checkout: Path, root: str, seen: set[str]) -> Iterator[tuple[str, bool]]:
+    """Yield (project, has references) in the order scip-typescript 0.4.0
+    indexes them for one target: references first, depth first, each argument
+    string once per process. A reference is the absolute path it names."""
+    if root in seen:
+        return
+    seen.add(root)
+    config = _indexer_config(checkout, root)
+    if not config.is_file():
+        return
+    try:
+        data: dict[str, Any] | None = load_tsconfig(config)
+    except (OSError, ValueError):
+        data = None  # the indexer fails on it, as it does inside a member's process
+    references = []
+    for entry in (data or {}).get("references") or []:
+        rel = _reference_path(entry)
+        if rel:
+            references.append(os.path.normpath(os.path.join(config.parent, rel)))
+    for reference in references:
+        yield from _walk_references(checkout, reference, seen)
+    if data is None or not _declares_no_files(data):
+        yield root, bool(references)
+
+
+def _extended_config(config: Path, spec: str) -> Path | None:
+    """The file an `extends` entry names, found as TypeScript finds a relative
+    path or a config under node_modules by its path; None otherwise."""
+    if spec.startswith(".") or os.path.isabs(spec):
+        path = Path(os.path.normpath(os.path.join(config.parent, spec)))
+        candidates = [path, path.with_name(path.name + ".json")]
+    else:
+        candidates = []
+        for parent in (config.parent, *config.parent.parents):
+            base = parent / "node_modules" / spec
+            candidates += [base, base.with_name(base.name + ".json"), base / "tsconfig.json"]
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None) -> bool:
+    """Whether every `files` and `include` entry of `config` and the configs it
+    extends lies in `directory`, so every document the project emits does.
+    False when an extended config cannot be found or read."""
+    seen = set() if seen is None else seen
+    if config in seen:
+        return True
+    seen.add(config)
+    try:
+        data = load_tsconfig(config)
+    except (OSError, ValueError):
+        return False
+    for entry in [*(data.get("files") or []), *(data.get("include") or [])]:
+        if not isinstance(entry, str):
+            return False
+        if entry.lower().startswith(_CONFIG_DIR):
+            entry = str(directory) + entry[len(_CONFIG_DIR) :]
+        fixed = _GLOB_CHARS.split(entry, maxsplit=1)[0]
+        path = os.path.normpath(os.path.join(config.parent, fixed))
+        if path != str(directory) and not path.startswith(str(directory) + os.sep):
+            return False
+    extends = data.get("extends") or []
+    for spec in [extends] if isinstance(extends, str) else extends:
+        base = _extended_config(config, spec) if isinstance(spec, str) else None
+        if base is None or not _files_stay_in(base, directory, seen):
+            return False
+    return True
+
+
+def scope_specificity(project: str) -> int:
+    """Longer directory scopes win. The root scope '.' has length 1, which
+    would otherwise tie a one-character member directory such as 'a'."""
+    scope = project_scope(project)
+    return 0 if scope in (".", "") else len(scope)
+
+
+def _merge_can_keep(checkout: Path, config: Path, member: str, known: list[str]) -> bool:
+    """Whether the merge can keep, for `member`, a document `config`'s project
+    emits. When all of them lie in the project's directory, it cannot if that
+    directory is outside the member's scope, or inside a known member more
+    specific than `member`: that member owns every one of them."""
+    if not config.is_relative_to(checkout) or not _files_stay_in(config, config.parent):
+        return True
+    directory = posix_path(str(config.parent.relative_to(checkout))) or "."
+    scope = project_scope(member)
+    if not project_owns(member, directory) and not project_owns(directory, scope):
+        return False
+    return not any(
+        project_owns(other, directory) and scope_specificity(other) > scope_specificity(member)
+        for other in known
+    )
+
+
+def plan_project_runs(
+    checkout: Path, targets: list[str], known: list[str] | None = None
+) -> tuple[list[ProjectRun], list[tuple[int, str]]]:
+    """Runs for each project in the targets' reference closures, and the merge
+    order: (run index, member) for every project each member's own process
+    would have indexed, in that order, so the merge keeps the same documents.
+    A pair whose documents the merge would drop is left out, and a project
+    left with no pair does not run. `known` is the full member set the merge
+    assigns ownership over (default: the targets).
+
+    `references` is the one tsconfig field `extends` does not inherit, so the
+    generated config indexes the same files with the same options. A project
+    outside the checkout, or a jsconfig.json (scip-typescript adds compiler
+    options by that file name), runs as it is and still follows its references.
+    """
+    checkout = Path(os.path.abspath(checkout))
+    known = targets if known is None else known
+    member_of = {_indexer_config(checkout, target): target for target in targets}
+    runs: list[ProjectRun] = []
+    run_of: dict[Path, int] = {}
+    merge: list[tuple[int, str]] = []
+    for target in targets:
+        for root, has_references in _walk_references(checkout, target, set()):
+            config = _indexer_config(checkout, root)
+            if not _merge_can_keep(checkout, config, target, known):
+                continue
+            if config not in run_of:
+                run_of[config] = len(runs)
+                target_of_run = member_of.get(config, root)
+                run = _project_run(checkout, target_of_run, config, has_references)
+                # Only a member without references ran alone before: an empty one failed then too.
+                runs.append(run._replace(own=config in member_of and not run.drop_references))
+            merge.append((run_of[config], target))
+    return runs, merge
+
+
+def _project_run(checkout: Path, target: str, config: Path, has_references: bool) -> ProjectRun:
+    drop = has_references and config.name != "jsconfig.json" and config.is_relative_to(checkout)
+    return ProjectRun(target, config, drop)
+
+
+def _write_without_references(config: Path) -> Path:
+    """Create a config that extends `config`, beside it under a fresh name: a
+    file already in the tree is never overwritten, and the harness removes only
+    the file created here."""
+    fd, name = tempfile.mkstemp(
+        prefix=NO_REFERENCES_PREFIX, suffix=f".{config.name}", dir=config.parent
+    )
+    try:
+        handle = os.fdopen(fd, "w", encoding="utf-8")
+    except BaseException:  # a created file must not outlive the attempt
+        # fdopen that fails leaves the descriptor unowned; once it returns, the file
+        # object closes it.
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            Path(name).unlink(missing_ok=True)
+        raise
+    try:
+        with handle:
+            handle.write(json.dumps({"extends": f"./{config.name}"}) + "\n")
+    except BaseException:  # a created file must not outlive the attempt
+        # The caller removes only the paths this helper returned, so a partial file
+        # goes here.
+        with contextlib.suppress(OSError):
+            Path(name).unlink(missing_ok=True)
+        raise
+    return Path(name)
+
+
+def write_plan(checkout: Path, targets: list[str], known: list[str] | None = None) -> list[str]:
+    """Write the generated configs and return the plan as tab-separated lines:
+    `config <path>` for each file written, `index <run> <target> <own>` for each run
+    (own is 1 for a member that ran alone before, whose empty run still fails the
+    pass) and `merge <run> <member>` in merge order."""
+    checkout = Path(os.path.abspath(checkout))
+    runs, merge = plan_project_runs(checkout, targets, known)
+    lines: list[str] = []
+    index: list[str] = []
+    written: list[Path] = []
+    try:
+        for i, run in enumerate(runs):
+            target = run.target
+            if run.drop_references:
+                generated = _write_without_references(run.config)
+                written.append(generated)
+                lines.append(f"config\t{generated}")
+                target = str(generated.relative_to(checkout))
+            index.append(f"index\t{i}\t{target}\t{int(run.own)}")
+    except BaseException:
+        # The caller learns of a config only from the returned plan: remove those written so far.
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
+    lines.extend(index)
+    lines.extend(f"merge\t{i}\t{member}" for i, member in merge)
+    return lines
+
+
 def posix_path(path: str) -> str:
     """Normalize slashes and a `./` prefix; keep a leading hidden-directory dot."""
     path = path.replace("\\", "/")
@@ -313,6 +548,19 @@ def main(argv: list[str] | None = None) -> int:
     shared.add_argument("--changed-file-list", type=Path)
     shared.add_argument("--deleted-file-list", type=Path)
 
+    plan = sub.add_parser(
+        "plan",
+        help="write the generated configs and print the indexer runs for member targets",
+    )
+    plan.add_argument("checkout", type=Path)
+    plan.add_argument(
+        "--known-project",
+        action="append",
+        default=[],
+        help="full member set the merge assigns ownership over (default: the targets)",
+    )
+    plan.add_argument("targets", nargs="*")
+
     config = sub.add_parser(
         "has-config",
         help="exit 0 if the window contains a package manifest, lockfile, or tsconfig",
@@ -323,6 +571,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "discover":
         projects = discover_umbrella_projects(args.checkout)
+    elif args.cmd == "plan":
+        projects = write_plan(args.checkout, list(args.targets), args.known_project or None)
     elif args.cmd == "has-shared":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         return 0 if any(is_shared_change(path) for path in changed) else 1

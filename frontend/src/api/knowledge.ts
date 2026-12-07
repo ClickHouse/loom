@@ -1,7 +1,7 @@
 // The API client is split by plane behind the `api.ts` barrel, so a view's client rides
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
-import { getResponse, post, postFile } from "../api";
+import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
@@ -29,6 +29,11 @@ export interface KnowledgeEntry {
   original_filename?: string;
   /** First ~200 chars of extracted text — UI snippet. */
   content_preview?: string;
+  /** The https link to where the document came from, and when its source last changed
+   *  (ISO 8601, UTC). One the document has comes with its row, named in `fields` or not;
+   *  absent or null for a document without one, and from a server that serves neither. */
+  source_link?: string | null;
+  source_modified_at?: string | null;
 }
 
 export interface KnowledgeListResponse {
@@ -115,12 +120,17 @@ export type KnowledgeRestoreResult = {
 } & ({ restored: true; reason: "" } | { restored: false; reason: RestoreRefusal });
 
 /** Undo a delete: the deleted revision and its chunks are live again, never what an
- *  erasure reached. */
+ *  erasure reached. Taking back a restore that a purging erasure overlapped waits out its
+ *  publishers inside the call, so it gets the long-call bound. */
 export async function restoreKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
 ): Promise<KnowledgeRestoreResult> {
-  return post("/v1/knowledge.restore", { org: id.org, namespace: id.namespace, source_uri: sourceUri });
+  return post(
+    "/v1/knowledge.restore",
+    { org: id.org, namespace: id.namespace, source_uri: sourceUri },
+    AbortSignal.timeout(LONG_CALL_MS),
+  );
 }
 
 /** Why a document did not move (`knowledge.move`'s `reason`). */
@@ -160,12 +170,12 @@ export async function moveKnowledge(
   for (let i = 0; i < sourceUris.length && !signal?.aborted; i += MOVE_MAX) {
     let r: KnowledgeMoved;
     try {
-      r = await post<KnowledgeMoved>("/v1/knowledge.move", {
-        org: id.org,
-        namespace: id.namespace,
-        to_namespace: to,
-        source_uris: sourceUris.slice(i, i + MOVE_MAX),
-      });
+      // Taking back a copy a write or an erasure overtook, or a failed one, waits out its publishers in the call.
+      r = await post<KnowledgeMoved>(
+        "/v1/knowledge.move",
+        { org: id.org, namespace: id.namespace, to_namespace: to, source_uris: sourceUris.slice(i, i + MOVE_MAX) },
+        AbortSignal.timeout(LONG_CALL_MS),
+      );
     } catch (error) {
       onCall?.([]);
       return { found: true, results, error };
@@ -204,17 +214,68 @@ export interface KnowledgeDocument {
   ingested_at?: string | null;
   superseded?: boolean | null;
   doc_id?: string | null;
+  /** The document's revision: 0 for one that has no revision number. */
+  revision?: number | null;
+  /** For a file Loom extracted: how much of it the text holds. */
+  coverage?: KnowledgeCoverage | null;
+  /** The hash the server stores for the title and the text; a review sends it back. Absent
+   *  from a server that serves none, and null for a document stored without one. */
+  content_sha256?: string | null;
+}
+
+/** What an extraction read of a file: `extracted` of `total` units, the units that failed
+ *  and what the text cannot serve. */
+export interface KnowledgeCoverage {
+  unit?: string;
+  total?: number;
+  extracted?: number;
+  failed?: unknown[];
+  lost?: string[];
 }
 
 export async function getKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
+  opts: RequestOpts = {},
 ): Promise<KnowledgeDocument> {
-  return post<KnowledgeDocument>("/v1/knowledge.get", {
-    org: id.org,
-    namespace: id.namespace,
-    source_uri: sourceUri,
-  });
+  return post<KnowledgeDocument>(
+    "/v1/knowledge.get",
+    { org: id.org, namespace: id.namespace, source_uri: sourceUri },
+    opts.signal,
+  );
+}
+
+// The characters of a quote one knowledge.citations.check citation takes (its `quote`
+// bounds; the least is counted after runs of whitespace become one space).
+export const QUOTE_MIN = 12;
+export const QUOTE_MAX = 2000;
+
+export interface QuoteAnswer {
+  verdict: "found" | "not_in_cited_revision" | "unchecked";
+  /** Why nothing was compared, when the verdict is `unchecked`; `partial_word` on
+   *  `not_in_cited_revision` when the quote's characters stand only inside longer words. */
+  reason: string;
+}
+
+/** POST /v1/knowledge.citations.check for one quote of one document: whether the words are
+ *  in the document's live text, which must still be at `revision`. */
+export async function checkQuote(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  revision: number,
+  quote: string,
+  signal?: AbortSignal,
+): Promise<QuoteAnswer> {
+  const out = await post<{ citations: QuoteAnswer[] }>(
+    "/v1/knowledge.citations.check",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      citations: [{ ref: { key: sourceUri, version: revision }, quote }],
+    },
+    signal,
+  );
+  return out.citations[0];
 }
 
 /** How often agents opened each document over `days` (`knowledge.get` reads; the dashboard's own previews left out). */
@@ -262,6 +323,10 @@ export async function addKnowledge(
     description?: string;
     tags?: string[];
     upsert?: boolean;
+    /** The document's source link and source date. A write that leaves one out stores
+     *  the document without it, so a replace sends back what it read. */
+    source_link?: string;
+    source_modified_at?: string;
   },
 ): Promise<KnowledgeAddResponse> {
   const body: Record<string, unknown> = {
@@ -272,11 +337,29 @@ export async function addKnowledge(
     title: opts.title || "",
     description: opts.description || "",
     tags: opts.tags || [],
+    ...(opts.source_link ? { source_link: opts.source_link } : {}),
+    ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
   };
   // knowledge.upsert replaces existing chunks for the same source_uri;
   // knowledge.add is add-only and 409s on duplicates. Default to upsert.
   const path = opts.upsert === false ? "/v1/knowledge.add" : "/v1/knowledge.upsert";
   return post<KnowledgeAddResponse>(path, body);
+}
+
+/** Where the copy a passage reads came from: an assigned source's upload or an MCP worker copy. */
+export interface SyncedFrom {
+  /** The source's name in the passage's namespace. */
+  name: string;
+  title: string;
+  /** The https link to the document at the host; "" for none. */
+  link: string;
+  document_id: string;
+  /**
+   * How old the copy's text is at most, ISO UTC: an assigned source's last verified turn,
+   * an MCP worker copy's last read that matched its text; "" when unknown.
+   */
+  synced_at: string;
+  uploaded_by: string;
 }
 
 /** A passage `knowledge.search` found: its document, where it sits (`locator`, read for
@@ -295,6 +378,8 @@ export interface KnowledgeHit {
   keys_matched?: string[];
   /** The namespace the passage is in, on a search of several. */
   namespace?: string;
+  /** Set for a passage of an imported copy; a server older than the field sends none. */
+  synced_from?: SyncedFrom | null;
 }
 
 /** The namespace's best `topK` passages that answer `query`, best first (`knowledge.search`). */
@@ -388,6 +473,9 @@ export interface KnowledgeIngestFields {
   description?: string;
   tags?: string[];
   allow_partial?: boolean;
+  /** The document's source link and source date, as `addKnowledge` takes them. */
+  source_link?: string;
+  source_modified_at?: string;
   /** Publish only over this revision (0: only when none is live, else `revision_conflict`);
    *  unset publishes over any. */
   expected_revision?: number;
@@ -407,6 +495,8 @@ export async function ingestKnowledge(
     description: opts.description || "",
     tags: opts.tags || [],
     allow_partial: !!opts.allow_partial,
+    ...(opts.source_link ? { source_link: opts.source_link } : {}),
+    ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
     ...(opts.expected_revision === undefined ? {} : { expected_revision: opts.expected_revision }),
   });
 }
@@ -423,7 +513,7 @@ export interface KnowledgeIngestStatus {
   error_message: string;
   format: string;
   /** How much of the file made it into the document (`lost`: capabilities it could not serve). */
-  coverage: { unit?: string; total?: number; extracted?: number; failed?: unknown[]; lost?: string[] } | null;
+  coverage: KnowledgeCoverage | null;
   warnings: string[];
   chunks: number;
   revision: number;

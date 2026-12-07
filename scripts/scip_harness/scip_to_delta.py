@@ -386,6 +386,33 @@ def _ts_def_kind(symbol: str, occ, lines: list[str] | None) -> str:
     return ""
 
 
+def _ts_definition_unseen(symbol: str) -> bool:
+    """Is `symbol` a workspace term whose definition the converted index does not
+    hold? `_parse_ts_symbol` reads such a term as a const, and so as no edge; a term
+    the prepass saw keeps the kind it found."""
+    return _TS is not None and symbol not in _TS.def_kinds
+
+
+def _held_edges(held: list[tuple[str, int, str]], enclosing) -> list[dict]:
+    """The edges a reference to an unseen term would be if the term is a function. They
+    go in the file's `held_edges`, apart from `edges`: the apply moves one into `edges`
+    when the stored compiler-tier row of the target is a function, and drops it otherwise."""
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for edge_kind, line, sym in held:
+        encl = enclosing(line)
+        target = _parse_symbol(sym)
+        if encl is None or target is None:
+            continue
+        tq, _tkind, tsig = target
+        if (tq, tsig) != encl:
+            key = (edge_kind, encl, tq, tsig, line)
+            if key not in seen:
+                seen.add(key)
+                out.append(_edge(edge_kind, encl, tq, tsig, line))
+    return out
+
+
 def _ts_prepass(data: bytes, scip_pb2, ctx: _TsContext) -> None:
     """Every definition's kind, index-wide, so a reference to a term in
     another document knows whether its target is a function (a `calls`
@@ -723,8 +750,7 @@ def _ctor_overloads(records, scip_pb2) -> dict[str, list[str]]:
     for field, payload in records:
         if field != 2:
             continue
-        doc = scip_pb2.Document()
-        doc.ParseFromString(payload)
+        doc = _document(payload, scip_pb2)
         for occ in doc.occurrences:
             parsed = _parse_symbol(occ.symbol)
             if parsed is None or parsed[1] != "function" or not _is_ctor_qname(parsed[0]):
@@ -804,44 +830,113 @@ def _factory_type_ref_span(
 
 def _top_level_records(data: bytes):
     """Yield (field, payload) for every length-delimited top-level record of
-    an Index message (1 = metadata, 2 = documents, 3 = external_symbols)."""
-    pos, end = 0, len(data)
+    an Index message (1 = metadata, 2 = documents, 3 = external_symbols),
+    read as `_record_spans` reads them."""
+    for field, start, stop in _record_spans(data):
+        yield field, data[start:stop]
 
-    def varint(p: int) -> tuple[int, int]:
+
+def _record_spans(data: bytes):
+    """Yield (field, start, stop) for every length-delimited top-level record of
+    a message: its payload is `data[start:stop]`.
+
+    Every other field is skipped the way the protobuf parser skips it, and
+    anything the parser refuses is refused here with a ValueError: a record,
+    fixed-width value, varint or tag that runs past the end, a value varint
+    longer than ten bytes, a tag or length varint longer than five bytes or
+    beyond 32 bits, a field number outside 1..2**29 - 1, an unbalanced group,
+    and wire types 6 and 7. Field numbers in the reserved range 19000..19999
+    and redundant trailing zero bytes inside the five-byte limit are accepted,
+    as the parser accepts them.
+    """
+    end, max_depth = len(data), 100  # the parser's own group nesting limit
+    max_field = (1 << 29) - 1
+
+    def varint(p: int, max_bytes: int = 10) -> tuple[int, int]:
         shift = result = 0
+        start = p
         while True:
+            if p >= end:
+                raise ValueError(f"record at {start} runs past the end inside a varint")
             b = data[p]
             result |= (b & 0x7F) << shift
             p += 1
             if not b & 0x80:
                 return result, p
             shift += 7
+            if shift >= 7 * max_bytes:
+                raise ValueError(f"varint at {start} is longer than {max_bytes} bytes")
 
+    def word32(p: int) -> tuple[int, int]:
+        """A tag or a length: the parser reads it as a 32-bit varint."""
+        value, after = varint(p, 5)
+        if value >> 32:
+            raise ValueError(f"varint at {p} does not fit in 32 bits")
+        return value, after
+
+    def tag_at(p: int) -> tuple[int, int, int]:
+        tag, after = word32(p)
+        field = tag >> 3
+        if not 1 <= field <= max_field:
+            raise ValueError(f"field number {field} at {p} is outside 1..{max_field}")
+        return field, tag & 7, after
+
+    def span(p: int, size: int) -> int:
+        if p + size > end:
+            raise ValueError(f"record at {p} runs {p + size - end} bytes past the end")
+        return p + size
+
+    def skip(p: int, wire: int, field: int, depth: int) -> int:
+        """The position after one value of an unknown field."""
+        if wire == 0:
+            return varint(p)[1]
+        if wire == 1:
+            return span(p, 8)
+        if wire == 5:
+            return span(p, 4)
+        if wire == 2:
+            length, p = word32(p)
+            return span(p, length)
+        if wire == 3:
+            if depth >= max_depth:
+                raise ValueError(f"group at {p} nests deeper than {max_depth}")
+            while True:
+                if p >= end:
+                    raise ValueError(f"group {field} at {p} is not closed before the end")
+                inner, inner_wire, p = tag_at(p)
+                if inner_wire == 4:
+                    if inner != field:
+                        raise ValueError(f"group {field} is closed by group {inner} at {p}")
+                    return p
+                p = skip(p, inner_wire, inner, depth + 1)
+        raise ValueError(f"unexpected wire type {wire} at {p}")
+
+    pos = 0
     while pos < end:
-        tag, pos = varint(pos)
-        field, wire = tag >> 3, tag & 7
+        field, wire, pos = tag_at(pos)
         if wire == 2:  # length-delimited
-            length, pos = varint(pos)
-            payload = data[pos : pos + length]
-            pos += length
-            yield field, payload
-        elif wire == 0:
-            _, pos = varint(pos)
-        elif wire == 5:
-            pos += 4
-        elif wire == 1:
-            pos += 8
+            length, pos = word32(pos)
+            stop = span(pos, length)
+            yield field, pos, stop
+            pos = stop
         else:
-            raise ValueError(f"unexpected wire type {wire} at {pos}")
+            pos = skip(pos, wire, field, 0)
+
+
+def _document_path_bytes(payload: bytes) -> bytes:
+    """A serialized Document's relative_path (field 1) as the raw bytes, read
+    without parsing its occurrences. A singular field written more than once
+    takes its last value, as the protobuf parser takes it."""
+    path = b""
+    for field, value in _top_level_records(payload):
+        if field == 1:
+            path = bytes(value)
+    return path
 
 
 def _document_path(payload) -> str:
-    """A serialized Document's relative_path (field 1), read without parsing
-    its occurrences."""
-    for field, value in _top_level_records(payload):
-        if field == 1:
-            return bytes(value).decode("utf-8", "replace")
-    return ""
+    """The relative_path as text; a malformed byte reads as U+FFFD."""
+    return _document_path_bytes(payload).decode("utf-8", "replace")
 
 
 def _stream_documents(data, scip_pb2, *, paths: set[str] | None = None, ordered: bool = False):
@@ -861,9 +956,64 @@ def _stream_documents(data, scip_pb2, *, paths: set[str] | None = None, ordered:
             keyed.sort(key=lambda kp: kp[0])
         records = (payload for _path, payload in keyed)
     for payload in records:
-        doc = scip_pb2.Document()
+        yield _document(payload, scip_pb2)
+
+
+def _document(payload: bytes, scip_pb2):
+    """The scip.Document of a serialized record. python-protobuf refuses a string field
+    that is not UTF-8, and scip-typescript can write one in a symbol's documentation, so
+    such a record is parsed again with each of those bytes in its text read as `?`
+    (`_text_as_utf8`). A path or a symbol that is not UTF-8 is still refused."""
+    from google.protobuf.message import DecodeError
+
+    doc = scip_pb2.Document()
+    try:
         doc.ParseFromString(payload)
-        yield doc
+    except (DecodeError, UnicodeDecodeError):  # the pure-Python parser raises the second
+        try:
+            doc.ParseFromString(_text_as_utf8(payload, doc.DESCRIPTOR))
+        except (DecodeError, UnicodeDecodeError) as e:
+            raise DecodeError(
+                f"{_document_path(payload)}: refused with its text read as UTF-8: a path, a "
+                f"symbol or the record itself is malformed ({e})"
+            ) from e
+        path = doc.relative_path
+        if path not in _TEXT_REPAIRED:
+            _TEXT_REPAIRED.add(path)
+            print(f"scip_to_delta: {path}: read text that is not UTF-8 as '?'", file=sys.stderr)
+    return doc
+
+
+# The documents whose text this run read as `?`, each named once on stderr.
+_TEXT_REPAIRED: set[str] = set()
+
+# The string fields that name something: a byte of theirs made `?` could make one
+# file or symbol another, so they are never rewritten.
+_NAME_FIELDS = frozenset({"relative_path", "symbol", "enclosing_symbol"})
+
+
+def _text_as_utf8(payload: bytes, descriptor) -> bytes:
+    """`payload`, a message of `descriptor`, with each byte that is not UTF-8 in its text
+    fields, and those of the messages it holds, made `?`: one byte for one, so every
+    length in the message stays as it was. Name fields (`_NAME_FIELDS`), bytes fields,
+    packed numbers and unknown fields are kept; a record the walk cannot read is
+    returned as it is, for the parser to refuse."""
+    from google.protobuf.descriptor import FieldDescriptor
+
+    out = bytearray(payload)
+    try:
+        for number, start, stop in _record_spans(payload):
+            field = descriptor.fields_by_number.get(number)
+            if field is None:
+                continue
+            if field.type == FieldDescriptor.TYPE_MESSAGE:
+                out[start:stop] = _text_as_utf8(bytes(payload[start:stop]), field.message_type)
+            elif field.type == FieldDescriptor.TYPE_STRING and field.name not in _NAME_FIELDS:
+                text = bytes(payload[start:stop]).decode("utf-8", "surrogateescape")
+                out[start:stop] = text.encode("utf-8", "replace")
+    except ValueError:
+        return payload
+    return bytes(out)
 
 
 _TS_TYPE_KINDS = frozenset({"class", "interface", "type", "enum"})
@@ -884,18 +1034,19 @@ def _index_scheme(data: bytes, scip_pb2) -> str:
 
 def _project_root(data: bytes, scip_pb2) -> Path | None:
     """The checkout the index was produced from (Index.metadata.project_root,
-    a file:// URI), or None when the metadata record is absent."""
+    a file:// URI), or None when the metadata record is absent. Metadata
+    records before the first document merge into one message, as the protobuf
+    parser merges a repeated singular message."""
+    md = scip_pb2.Metadata()
     for field, payload in _top_level_records(data):
         if field == 1:
-            md = scip_pb2.Metadata()
-            md.ParseFromString(payload)
-            root = str(md.project_root or "")
-            if root.startswith("file://"):
-                root = root[len("file://") :]
-            return Path(root) if root else None
-        if field == 2:
+            md.MergeFromString(payload)
+        elif field == 2:
             break  # metadata precedes documents; do not scan the whole index
-    return None
+    root = str(md.project_root or "")
+    if root.startswith("file://"):
+        root = root[len("file://") :]
+    return Path(root) if root else None
 
 
 # The parser tier's generated-file rule, harness-side: Go's generated-file header
@@ -1055,6 +1206,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     fn_spans: list[tuple[int, int, str, str]] = []  # (start, end, qname, sig)
     refs: list[tuple[int, str]] = []
     type_refs: list[tuple[int, str]] = []  # TypeScript only
+    held_refs: list[tuple[str, int, str]] = []  # TypeScript only: (edge kind, line, symbol)
     factory_refs: list[tuple[int, str]] = []  # (line, class qname) under a factory
     seen_defs: set[str] = set()
     factory_ends = _factory_ends(doc, lines, ctors)
@@ -1119,6 +1271,11 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # A TypeScript type reference from inside a
             # unit is a `uses_type` edge (the compiler resolved it)
             type_refs.append((line, occ.symbol))
+        elif is_ts and kind == "const" and _ts_definition_unseen(occ.symbol):
+            # A term this index holds no definition of (a member the pass did not
+            # index): whether it is a function is the store's to say
+            edge_kind = "uses_type" if _ts_typeof_ref(lines, occ.range) else "calls"
+            held_refs.append((edge_kind, line, occ.symbol))
 
     fn_defs.sort()
     # innermost-first when spans exist: sort widest-first per start so a
@@ -1155,6 +1312,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # render(double) calling render(int) is a real edge
             if (tq, tsig) != encl:
                 edges.append(_edge(edge_kind, encl, tq, tsig, line))
+    held_edges = _held_edges(held_refs, _enclosing)
     # Factory constructions: one `calls` edge per known constructor overload
     # of the type argument. The compiler resolved the TYPE exactly; which
     # overload the factory forwards to is not in the index (the hash carries
@@ -1198,7 +1356,10 @@ def _convert_document(doc, run: _Run) -> dict | None:
         if k not in seen:
             seen.add(k)
             uniq_edges.append(e)
-    return {"path": rel, "deleted": False, "symbols": symbols, "edges": uniq_edges}
+    entry = {"path": rel, "deleted": False, "symbols": symbols, "edges": uniq_edges}
+    if held_edges:
+        entry["held_edges"] = held_edges
+    return entry
 
 
 class DeltaStream:
@@ -1393,9 +1554,15 @@ def _strip_prefix(path: str, prefix: str) -> str:
 
 
 def _path_list(path: str | None) -> list[str]:
-    if not path:
-        return []
-    return [ln.strip() for ln in Path(path).read_text().splitlines() if ln.strip()]
+    """The paths a list file names, one per line. A name that is not UTF-8 is dropped
+    with a warning: an index document's path is a `string`, so no tier holds a row under
+    such a name, and one of them must not fail the pass."""
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    from utf8_paths import utf8_names
+
+    lines = Path(path).read_bytes().splitlines() if path else []
+    return [name for name in (n.strip() for n in utf8_names(lines)) if name]
 
 
 def _summary(counts: dict) -> str:

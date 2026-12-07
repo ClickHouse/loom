@@ -1,7 +1,8 @@
 """The router's directory against a real Postgres (server/router/directory.py,
 schemas/router_migrations/): its migrations, one org placed once by two cells asking at
 the same moment, the quota held under concurrency, placements no statement can change,
-readiness on the columns the build reads, and the operator's changes with their audit.
+readiness on the columns the build reads, a cell's capacity read, and the operator's
+changes with their audit.
 Needs LOOM_ROUTER_PG_DSN: a database of its own, never a cell's."""
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import hashlib
 import json
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import ANY
 from urllib.parse import urlsplit, urlunsplit
@@ -219,6 +221,36 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
     finally:
         await conn.close()
         await directory.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cells_capacity_read_returns_its_limits_and_the_statement_time(
+    dsn: str,
+) -> None:
+    import asyncpg
+
+    await directory.migrate()
+    name = f"it-{uuid.uuid4().hex[:8]}"
+    conn = await asyncpg.connect(dsn)
+    try:
+        await _cell(conn, name, limit=5)
+    finally:
+        await conn.close()
+    before = datetime.now(UTC)
+    found = await directory.capacity(name)
+    assert found is not None
+    assert (found.cell, found.deployment_id, found.placed, found.placements_max) == (
+        name,
+        f"dep-{name}",
+        0,
+        5,
+    )
+    assert found.closed is False and found.credential_next_sha256 is None
+    assert found.holds(hashlib.sha256(name.encode()).hexdigest())
+    assert found.observed_at.tzinfo is not None and found.observed_at >= before - timedelta(
+        seconds=5
+    )
+    assert await directory.capacity(f"it-{uuid.uuid4().hex[:8]}") is None
 
 
 @pytest.mark.asyncio
@@ -1143,13 +1175,13 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
         assert not await conn.fetchval(
             "SELECT count(*) FROM loom_router.placements WHERE org = $1", f"org-{coded}"
         )
-        # Until it serves, a target naming other orgs refuses at config time, so a finish
-        # is never refused after the cell's own Postgres moved.
+        # A target naming other orgs refuses at config time, so a finish is never
+        # refused after the cell's own Postgres moved.
         narrowed = f"cn-{uuid.uuid4().hex[:8]}"
         both = _fp(narrowed, configured_orgs=[f"{narrowed}-a", f"{narrowed}-b"])
         assert (await directory.register(_later(narrowed, current_fp=both)))[1]
         for orgs in (["a"], ["a", "b", "c"]):
-            with pytest.raises(directory.OperatorRefused, match="must be serving"):
+            with pytest.raises(directory.OperatorRefused, match="fixed at registration"):
                 await directory.update_configuration(
                     narrowed,
                     _fp(narrowed, configured_orgs=[f"{narrowed}-{org}" for org in orgs]),

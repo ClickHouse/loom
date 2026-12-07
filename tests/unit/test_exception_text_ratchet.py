@@ -57,7 +57,6 @@ BASELINE = {
     "server/code/app/index/pass_stream.py": 2,
     "server/code/app/index/risk_fit.py": 1,
     "server/code/app/index/sandbox.py": 1,
-    "server/code/app/index/scip_full.py": 1,
     "server/code/app/memory_links.py": 1,
     "server/code/app/repo_admin.py": 7,
     "server/code/app/search/handler.py": 1,

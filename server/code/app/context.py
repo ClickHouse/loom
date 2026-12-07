@@ -29,6 +29,7 @@ from server.code.app.ttl_cache import TtlCache
 from server.code.store.index import CodeRepo
 from server.core.ch import current_query_tag, set_query_tag
 from server.core.errors import OverloadedError
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -267,12 +268,18 @@ async def _render_map(
         cached = _MAP_CACHE.get(key)
         if cached is not None:
             return cached
-        text = await _build_map_text(repo, org, ns, module_prefix, token_budget)
+        # Each attempt's notes are its own: only the served attempt's reach the response.
+        with degradations.scoped() as noted:
+            text = await _build_map_text(repo, org, ns, module_prefix, token_budget)
+            kept = degradations.keepable()
         # Detect a completed index advance, not a snapshot of its progressive writes.
         if await repo.get_state(org, ns, "git_head") != head:
             continue
         artifact = _MapArtifact(text=text, commit_sha=head)
-        _MAP_CACHE.put(key, artifact)
+        if kept:
+            _MAP_CACHE.put(key, artifact)
+        else:  # a map a read left smaller is served, not kept
+            degradations.restore(noted)
         return artifact
     raise OverloadedError("Repository index changed while rendering the map; retry shortly.")
 
@@ -288,8 +295,8 @@ async def _build_map_text(
     model = ""
     try:
         model = get_embedder().model_name
-    except Exception:  # noqa: BLE001 — summaries read with no model
-        pass
+    except Exception as exc:  # noqa: BLE001 — summaries read with no model
+        degradations.partial("code_index", "map_summaries_dropped", exc)
     rows = await repo.top_summaries(org, ns, model, module_prefix=module_prefix, limit=60)
     callers, cards = await _call_graph_hubs(repo, org, ns, model, module_prefix)
     lines = ["# Repo map (include-graph and call-graph hubs; per-merge fresh)"]
@@ -303,7 +310,8 @@ async def _build_map_text(
     # excluded.
     try:
         hubs = await code_fan_in.top_under(repo, org, ns, module_prefix, limit=10)
-    except Exception:  # noqa: BLE001 — the file cards stand alone
+    except Exception as e:  # noqa: BLE001 — the file cards stand alone
+        degradations.partial("code_index", "most_called_dropped", e)
         hubs = []
     if hubs:
         head = "## Most-called symbols" + (f" under {module_prefix}" if module_prefix else "")
@@ -329,8 +337,9 @@ async def _call_graph_hubs(
         callers = await repo.top_files_by_callers(org, ns, path_prefix=module_prefix, limit=20)
         paths = [str(r["path"]) for r in callers]
         cards = await repo.cards_for_paths(org, ns, model, paths) if paths else {}
-    except Exception:
+    except Exception as e:  # the include-graph map is served without the call-graph hubs
         logger.info("code map: call-graph hubs unavailable for %s/%s", org, ns, exc_info=True)
+        degradations.partial("code_index", "call_graph_hubs_dropped", e)
         return [], {}
     return callers, cards
 

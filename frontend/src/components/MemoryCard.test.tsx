@@ -57,6 +57,33 @@ describe("MemoryCard", () => {
     expect(open).not.toHaveAccessibleDescription(/prefs\/coffee/);
   });
 
+  // A card that opens nothing stays a focusable button, so the list's arrow keys reach it and
+  // a screen reader hears why; its click and Enter select nothing.
+  it("opens nothing when it is read-only, and says why", async () => {
+    const onSelect = vi.fn();
+    const why = "Preview only: this passage has no memory of its own to open.";
+    const { container } = render(
+      <MemoryCard
+        identity={identity}
+        entry={entry}
+        onSelect={onSelect}
+        readOnly={why}
+        active={false}
+        value="oat milk"
+      />,
+    );
+    const open = screen.getByRole("button", { name: "prefs/coffee" });
+    expect(open).toHaveAttribute("aria-disabled", "true");
+    expect(open).not.toBeDisabled();
+    expect(open).toHaveAccessibleDescription(/oat milk.*Preview only: this passage has no memory of its own to open\./);
+    expect(screen.getByText(why)).toBeVisible();
+    await userEvent.click(open);
+    open.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   // A row that opens in place has no chevron, and its time is the list
   // time ("3d ago", "Sep 20") with the UTC time behind it, not a clock time without a day.
   it("shows the list time and no chevron", () => {

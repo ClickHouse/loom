@@ -14,6 +14,7 @@ from typing import Any
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.domain.index.state import IndexState, StateEntry
 from server.code.store.index.base import CodeRepoBase
+from server.core.vectors.code_tables import code_vector_table
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +44,9 @@ _COUNTS_KEYS = ("git_head", "scip_commit", "scip_commit_py", "scip_commit_ts", "
 
 def parse_shared_coverage(
     row: StateEntry | None, fingerprint: str
-) -> tuple[dict[str, Any], dict[str, int] | None] | None:
-    """The published coverage when the row's
-    fingerprint is the caller's; None otherwise (missing, stale, unparsable)."""
+) -> tuple[dict[str, Any], dict[str, int]] | None:
+    """The published coverage and gap counts when the row's fingerprint is the
+    caller's; None otherwise (missing, stale, unparsable, or without its gap counts)."""
     if not row or str(row.get("detail") or "") != fingerprint:
         return None
     try:
@@ -55,8 +56,9 @@ def parse_shared_coverage(
     if not isinstance(parsed, dict) or not isinstance(parsed.get("cov"), dict):
         return None
     gaps = parsed.get("gaps")
-    counts = {str(k): int(v) for k, v in gaps.items()} if isinstance(gaps, dict) else None
-    return parsed["cov"], counts
+    if not isinstance(gaps, dict):
+        return None
+    return parsed["cov"], {str(k): int(v) for k, v in gaps.items()}
 
 
 def _coverage_embedded(raw: str | None) -> int | None:
@@ -91,7 +93,7 @@ class StatusMixin(CodeRepoBase):
 
     async def refresh_coverage(
         self, org: str, ns: str, *, fingerprint: str | None = None, must_land: bool = False
-    ) -> tuple[dict[str, Any], dict[str, int] | None]:
+    ) -> tuple[dict[str, Any], dict[str, int] | None, Exception | None]:
         """Compute `coverage` and `coverage_gaps` once
         and publish them as the shared `coverage` state row (value = JSON,
         detail = counts fingerprint), the way `refresh_table_counts` publishes
@@ -99,16 +101,20 @@ class StatusMixin(CodeRepoBase):
         counts; a reader with no matching row calls it too, so the first cold
         open pays once for every process and colour. A cold computation reads
         about 1.2 GB and takes 4 s on a large repository; the row is a point
-        read. `must_land`: a failed write raises, for a caller that writes the
-        counts only once this row has landed."""
+        read. A failed gap read publishes nothing, so every process computes
+        again rather than serving no gaps until the counts move: the gap counts
+        answer None, with the failure third. `must_land`: a failed gap read or
+        write raises, for a caller that writes the counts only once this row has
+        landed."""
         if fingerprint is None:
             fingerprint = counts_fingerprint(await self.all_state(org, ns))
         cov = await self.coverage(org, ns)
-        gaps: dict[str, int] | None
         try:
             gaps = await self.coverage_gaps(org, ns)
-        except Exception:  # noqa: BLE001 — the gap queries are additive
-            gaps = None
+        except Exception as e:  # the gap queries are additive; nothing is published
+            if must_land:
+                raise
+            return cov, None, e
         try:
             await self.set_state(
                 org,
@@ -120,7 +126,7 @@ class StatusMixin(CodeRepoBase):
         except Exception:  # the answer stands without the row, unless it must land
             if must_land:
                 raise
-        return cov, gaps
+        return cov, gaps, None
 
     async def coverage_gaps(self, org: str, ns: str) -> dict[str, int]:
         """Counts of what the index does not know (see CodeCoverageGaps).
@@ -477,3 +483,18 @@ class StatusMixin(CodeRepoBase):
         surfaces read the same numbers through `table_counts`."""
         row = await self._chunk_embed_row(org, ns)
         return row["embeddable"], row["embedded"]
+
+    async def has_embedded_chunk(self, org: str, ns: str, model: str) -> bool:
+        """Whether one live chunk carries a vector under `model`, read in the table that
+        label's rows live in (`code_vector_table`)."""
+        row = await self._ch.query_one(
+            f"""
+            SELECT 1 AS one FROM {code_vector_table(model)} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}}
+              AND embedding_dim > 0 AND tombstoned_at IS NULL
+            LIMIT 1
+            """,
+            {"org": org, "ns": ns, "model": model},
+        )
+        return row is not None

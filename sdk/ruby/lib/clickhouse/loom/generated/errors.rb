@@ -45,6 +45,11 @@ module ClickHouse
       CODE = "ASSISTANT_UPSTREAM_FAILED"
     end
 
+    # `AS_OF_AMBIGUOUS`: HTTP 422. 422 — a read of the past names its record time twice: `known_as_of` with `as_of_basis="knowledge_time"`, or `version` with `known_as_of` or `as_of`.
+    class AsOfAmbiguous < Error
+      CODE = "AS_OF_AMBIGUOUS"
+    end
+
     # `AUTH_INSUFFICIENT`: HTTP 403. A public 403 that remains catchable as ``PermissionError`` internally.
     class AuthInsufficient < Error
       CODE = "AUTH_INSUFFICIENT"
@@ -65,7 +70,7 @@ module ClickHouse
       CODE = "BACKEND_TIMEOUT"
     end
 
-    # `BACKEND_UNAVAILABLE`: HTTP 503. 503 — ClickHouse, the document bucket, or a cell's tenancy read or placement failed; the router's lookup and operator API send the code when their directory fails.
+    # `BACKEND_UNAVAILABLE`: HTTP 503. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the router's directory or git failed, an `at_commit` read's mirror is not ready, or a session-protection proof was not read.
     class BackendUnavailable < Error
       CODE = "BACKEND_UNAVAILABLE"
     end
@@ -228,6 +233,11 @@ module ClickHouse
     # `CHAR_LIMIT_EXCEEDED`: Server code
     class CharLimitExceeded < Error
       CODE = "CHAR_LIMIT_EXCEEDED"
+    end
+
+    # `CLAIM_LOST`: HTTP 409. 409 — the turn a worker subject claimed on a document source is no longer its own: the turn ran past its bound, the source's registration was rewritten (changed, paused or removed), the claim is not…
+    class ClaimLost < Error
+      CODE = "CLAIM_LOST"
     end
 
     # `CODED_WIDTH_MISMATCH`: HTTP 503. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert.
@@ -480,6 +490,11 @@ module ClickHouse
       CODE = "KEY_HOLDS_FACT"
     end
 
+    # `KNOWN_AS_OF_IN_FUTURE`: HTTP 422. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field.
+    class KnownAsOfInFuture < Error
+      CODE = "KNOWN_AS_OF_IN_FUTURE"
+    end
+
     # `LOCKED`: Server code
     class Locked < Error
       CODE = "LOCKED"
@@ -548,6 +563,11 @@ module ClickHouse
     # `NAMESPACE_HAS_ADMIN`: Server code
     class NamespaceHasAdmin < Error
       CODE = "NAMESPACE_HAS_ADMIN"
+    end
+
+    # `NAMESPACE_HOLDS_ASSIGNED_SOURCE`: HTTP 409. 409 — the namespace holds a document source assigned to its agent's worker subject, so the agent does not lend it to another agent: who reads those copies is not widened in Loom.
+    class NamespaceHoldsAssignedSource < Error
+      CODE = "NAMESPACE_HOLDS_ASSIGNED_SOURCE"
     end
 
     # `NAMESPACE_INACTIVE`: Server code
@@ -635,7 +655,7 @@ module ClickHouse
       CODE = "ORG_TOO_LONG"
     end
 
-    # `OVERLOADED`: HTTP 503. 503 — too busy, retry: the ClickHouse pool or its streams, ClickHouse's shared memory, the document bucket's transfers or streams, an override's lock, a namespace's document-source lease or…
+    # `OVERLOADED`: HTTP 503. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the document bucket's…
     class Overloaded < Error
       CODE = "OVERLOADED"
     end
@@ -675,7 +695,7 @@ module ClickHouse
       CODE = "POSTGRES_UNAVAILABLE"
     end
 
-    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches the definition's text, or an erasure that landed while a `namespace.restore` ran.
+    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that landed while a `namespace.restore` ran, or a copy rule saved with another source or past the 100 its namespace holds.
     class PreconditionFailed < Error
       CODE = "PRECONDITION_FAILED"
     end
@@ -825,7 +845,7 @@ module ClickHouse
       CODE = "SENSITIVE_DEFINITION_REFUSED"
     end
 
-    # `SESSION_PROTECTION_REQUIRED`: HTTP 409. 409 — session-content operations need the client's protection promise.
+    # `SESSION_PROTECTION_REQUIRED`: HTTP 409. 409 — session-content operations need the client's protection promise; a protection proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead.
     class SessionProtectionRequired < Error
       CODE = "SESSION_PROTECTION_REQUIRED"
     end
@@ -850,6 +870,11 @@ module ClickHouse
       CODE = "SIGNUP_UNAVAILABLE"
     end
 
+    # `SOURCE_ADDRESS_TAKEN`: HTTP 409. 409 — a document that a worker subject uploads for its source has an address another writer's live document already holds.
+    class SourceAddressTaken < Error
+      CODE = "SOURCE_ADDRESS_TAKEN"
+    end
+
     # `SOURCE_DELETE_PENDING`: Server code
     class SourceDeletePending < Error
       CODE = "SOURCE_DELETE_PENDING"
@@ -870,6 +895,16 @@ module ClickHouse
       CODE = "SOURCE_FROM_CONFIG"
     end
 
+    # `SOURCE_MANAGED_BY_REGISTRANT`: Server code
+    class SourceManagedByRegistrant < Error
+      CODE = "SOURCE_MANAGED_BY_REGISTRANT"
+    end
+
+    # `SOURCE_METADATA_LOCKED`: Server code
+    class SourceMetadataLocked < Error
+      CODE = "SOURCE_METADATA_LOCKED"
+    end
+
     # `SOURCE_NOT_FOUND`: Server code
     class SourceNotFound < Error
       CODE = "SOURCE_NOT_FOUND"
@@ -885,9 +920,14 @@ module ClickHouse
       CODE = "SOURCE_QUOTA"
     end
 
-    # `SOURCE_REPLACED`: HTTP 409. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request); act on the current one.
+    # `SOURCE_REPLACED`: HTTP 409. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation); act on the current one.
     class SourceReplaced < Error
       CODE = "SOURCE_REPLACED"
+    end
+
+    # `SOURCE_RETIRING`: HTTP 409. 409 — the retirement of a removed source assigned to a worker subject is still pending, so no source takes its name yet.
+    class SourceRetiring < Error
+      CODE = "SOURCE_RETIRING"
     end
 
     # `SOURCE_TAGS_LOCKED`: Server code
@@ -898,6 +938,26 @@ module ClickHouse
     # `SOURCE_UNREACHABLE`: Server code
     class SourceUnreachable < Error
       CODE = "SOURCE_UNREACHABLE"
+    end
+
+    # `SOURCE_WORKER_NAMESPACE`: Server code
+    class SourceWorkerNamespace < Error
+      CODE = "SOURCE_WORKER_NAMESPACE"
+    end
+
+    # `SOURCE_WORKER_NAMESPACE_SHARED`: HTTP 409. 409 — the agent whose namespace it is has lent it to another agent, so no document source is assigned to a worker subject there: the copies would reach readers the assignment never named.
+    class SourceWorkerNamespaceShared < Error
+      CODE = "SOURCE_WORKER_NAMESPACE_SHARED"
+    end
+
+    # `SOURCE_WORKER_OWNED`: Server code
+    class SourceWorkerOwned < Error
+      CODE = "SOURCE_WORKER_OWNED"
+    end
+
+    # `SOURCE_WORKER_SELF_ASSIGNED`: Server code
+    class SourceWorkerSelfAssigned < Error
+      CODE = "SOURCE_WORKER_SELF_ASSIGNED"
     end
 
     # `SUBSTRING_NOT_FOUND`: Server code
@@ -940,6 +1000,11 @@ module ClickHouse
       CODE = "UNKNOWN_ARGUMENT"
     end
 
+    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
+    class UnknownBranch < Error
+      CODE = "UNKNOWN_BRANCH"
+    end
+
     # `UNKNOWN_FIELD`: Server code
     class UnknownField < Error
       CODE = "UNKNOWN_FIELD"
@@ -980,7 +1045,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (195 codes); a code not
+    # The Error subclass for each server code (208 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -991,6 +1056,7 @@ module ClickHouse
       "ASSISTANT_SELF_CALL" => AssistantSelfCall,
       "ASSISTANT_UNAVAILABLE" => AssistantUnavailable,
       "ASSISTANT_UPSTREAM_FAILED" => AssistantUpstreamFailed,
+      "AS_OF_AMBIGUOUS" => AsOfAmbiguous,
       "AUTH_INSUFFICIENT" => AuthInsufficient,
       "AUTH_INVALID" => AuthInvalid,
       "AUTH_UNAVAILABLE" => AuthUnavailable,
@@ -1028,6 +1094,7 @@ module ClickHouse
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
       "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
+      "CLAIM_LOST" => ClaimLost,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
       "CONFIG_DRIFT" => ConfigDrift,
@@ -1078,6 +1145,7 @@ module ClickHouse
       "INVALID_IDENTIFIER" => InvalidIdentifier,
       "INVALID_SCOPE" => InvalidScope,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
+      "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
       "LOCKED" => Locked,
       "MAPPING_FAILED" => MappingFailed,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,
@@ -1092,6 +1160,7 @@ module ClickHouse
       "MODEL_VALIDATION_FAILED" => ModelValidationFailed,
       "NAMESPACE_CLAIMED" => NamespaceClaimed,
       "NAMESPACE_HAS_ADMIN" => NamespaceHasAdmin,
+      "NAMESPACE_HOLDS_ASSIGNED_SOURCE" => NamespaceHoldsAssignedSource,
       "NAMESPACE_INACTIVE" => NamespaceInactive,
       "NAMESPACE_NOT_ACCESSIBLE" => NamespaceNotAccessible,
       "NAMESPACE_NOT_FOUND" => NamespaceNotFound,
@@ -1152,16 +1221,24 @@ module ClickHouse
       "SIGNUP_IN_PROGRESS" => SignupInProgress,
       "SIGNUP_ORG_FIXED" => SignupOrgFixed,
       "SIGNUP_UNAVAILABLE" => SignupUnavailable,
+      "SOURCE_ADDRESS_TAKEN" => SourceAddressTaken,
       "SOURCE_DELETE_PENDING" => SourceDeletePending,
       "SOURCE_DOCUMENTS_KEPT" => SourceDocumentsKept,
       "SOURCE_EXISTS" => SourceExists,
       "SOURCE_FROM_CONFIG" => SourceFromConfig,
+      "SOURCE_MANAGED_BY_REGISTRANT" => SourceManagedByRegistrant,
+      "SOURCE_METADATA_LOCKED" => SourceMetadataLocked,
       "SOURCE_NOT_FOUND" => SourceNotFound,
       "SOURCE_NOT_SERVED" => SourceNotServed,
       "SOURCE_QUOTA" => SourceQuota,
       "SOURCE_REPLACED" => SourceReplaced,
+      "SOURCE_RETIRING" => SourceRetiring,
       "SOURCE_TAGS_LOCKED" => SourceTagsLocked,
       "SOURCE_UNREACHABLE" => SourceUnreachable,
+      "SOURCE_WORKER_NAMESPACE" => SourceWorkerNamespace,
+      "SOURCE_WORKER_NAMESPACE_SHARED" => SourceWorkerNamespaceShared,
+      "SOURCE_WORKER_OWNED" => SourceWorkerOwned,
+      "SOURCE_WORKER_SELF_ASSIGNED" => SourceWorkerSelfAssigned,
       "SUBSTRING_NOT_FOUND" => SubstringNotFound,
       "TASK_NOT_BLOCKABLE" => TaskNotBlockable,
       "TASK_NOT_DEFERRABLE" => TaskNotDeferrable,
@@ -1170,6 +1247,7 @@ module ClickHouse
       "TIMELINE_REQUIRES_FILTER" => TimelineRequiresFilter,
       "TOKEN_NAME_TAKEN" => TokenNameTaken,
       "UNKNOWN_ARGUMENT" => UnknownArgument,
+      "UNKNOWN_BRANCH" => UnknownBranch,
       "UNKNOWN_FIELD" => UnknownField,
       "VALIDATION" => Validation,
       "VALIDATION_FAILED" => ValidationFailed,

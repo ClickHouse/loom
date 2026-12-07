@@ -46,6 +46,7 @@ import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCall } from "../lib/canCall";
 import { AskAboutThis, exact, quoted } from "../components/AskAboutThis";
 import { RowSkeleton } from "../components/Skeleton";
+import { SkillsLink } from "../components/SkillsLink";
 import { toast, toastError, toastWithId } from "../components/Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
@@ -59,11 +60,19 @@ import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
 import { captureFileDrop } from "../lib/folderUpload";
 import { ListTime } from "../components/ui/ListTime";
+import { ExternalLink } from "../components/ui/ExternalLink";
+import { displayLink } from "../lib/displayLink";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { DatasetsDialog } from "../flows/DatasetsDialog";
 import { Modal } from "../components/ui/Modal";
-import { collectionTitle, distinctTitle, namespaceLabel, repeatedTitles } from "../lib/collections";
+import {
+  collectionsListState,
+  collectionTitle,
+  distinctTitle,
+  namespaceLabel,
+  repeatedTitles,
+} from "../lib/collections";
 import { fmtInt, formatBytesShort } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { ALL_DOCUMENTS, linkedAll, placeQuery } from "../lib/libraryPlace";
@@ -77,6 +86,7 @@ import { type DocumentDrop, expandedKey, LibraryTree } from "./LibraryTree";
 import type { ClaimCreateVersion } from "../flows/CreateCollectionDialog";
 import { useTreeHeight } from "../lib/useTreeHeight";
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
+import { CheckQuote } from "./CheckQuote";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
 import { PageContainer } from "../layout/PageContainer";
 import { EmptyState } from "../components/EmptyState";
@@ -96,6 +106,15 @@ import { focusViewHeading } from "../lib/place";
 
 // Loaded with the Library's place view; SourcesList decides whether its button shows.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
+// Loaded when My files' Add a source is pressed.
+const AddSourceToDestination = lazy(() =>
+  import("./SourceDestination").then((m) => ({ default: m.AddSourceToDestination })),
+);
+// The item dialog opens on a click: its chunk loads on the first open, as in the memory
+// drawer and on the Review queue's Stewardship tab.
+const StewardshipDialog = lazy(() =>
+  import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
+);
 
 const FIRST_SCREEN_ROWS = 12;
 type SortBy = "recency" | "title" | "chunks" | "size";
@@ -107,7 +126,8 @@ const SORTS: ReadonlyArray<{ value: SortBy; label: string }> = [
 ];
 // The eleven fields a Library row and its dialogs read. Unprojected, a page of a hundred
 // is 72 kB, a third of it the content_preview no row renders (the row shows the
-// description).
+// description). A document's source link and source date come with its row and are
+// not named: a server that predates them refuses a name it does not know.
 const LIBRARY_LIST_FIELDS = [
   "source_uri",
   "title",
@@ -360,6 +380,8 @@ export function Documents() {
   }, [addOpen]);
   // New collection: the picker's dialog, which the empty Library opens too.
   const [creatingCollection, setCreatingCollection] = useState(false);
+  // My files' Add a source: its dialog picks, or makes, the collection the source goes to.
+  const [addingSource, setAddingSource] = useState(false);
   // An upload of many files has started: the dialog stays open when the place shown changes.
   const batchStarted = useRef(false);
   // The header's New › Document adds to the header's namespace: it steps aside while a
@@ -409,6 +431,9 @@ export function Documents() {
   );
   useEffect(() => setMoving(null), [place]);
   const [editEntry, setEditEntry] = useState<KnowledgeEntry | null>(null);
+  // The document whose steward is shown: every reader of the row opens it, and the dialog
+  // says the role a change needs.
+  const [stewardOf, setStewardOf] = useState<KnowledgeEntry | null>(null);
 
   // `nextCursor` is the server's continuation, null once the namespace is fully loaded.
   // `scopeRef` stamps each first-page load so a "Load more" that resolves after the scope
@@ -896,8 +921,10 @@ export function Documents() {
     setShowText(false);
     // A batch that has started keeps sending where it began; a dialog with nothing sent closes.
     if (!batchStarted.current) setAddOpen(false);
+    setAddingSource(false);
     setReplaceEntry(null);
     setEditEntry(null);
+    setStewardOf(null);
     setTablesFor(null);
   }, [place]);
 
@@ -988,8 +1015,10 @@ export function Documents() {
   const previewNs = previewEntry ? placeOf(previewEntry).namespace : identity.namespace;
   const previewCollection = byName.get(previewNs);
   const previewIn = previewCollection ? collectionTitle(previewCollection) : previewNs;
+  const previewLink = displayLink(previewEntry?.source_link);
   const rowByKey = useMemo(() => new Map((rows ?? []).map((r) => [rowKeyOf(r, across), r])), [rows, across]);
-  const dialogOpen = !!previewEntry || addOpen || !!replaceEntry || !!editEntry || !!moving;
+  const dialogOpen =
+    !!previewEntry || addOpen || addingSource || !!replaceEntry || !!editEntry || !!moving || !!stewardOf;
   const selection = useRowSelection(rowKeys, { enabled: !dialogOpen && rowKeys.length > 0 });
   const { selected } = selection;
   const clearSelection = selection.clear;
@@ -1181,6 +1210,7 @@ export function Documents() {
       download: (r) => void handlers.current.onDownload(r),
       replace: setReplaceEntry,
       edit: setEditEntry,
+      steward: setStewardOf,
       remove: (r) => void handlers.current.onDelete(r),
       move: (r, action) => handlers.current.onMove(r, action),
       toggle: toggleRow,
@@ -1358,9 +1388,7 @@ export function Documents() {
       action={moving.action}
       places={movePlaces}
       initialTo={moving.to}
-      placesReading={
-        collections.kept ? (collections.kept.truncated ? "truncated" : null) : collections.error ? "failed" : "loading"
-      }
+      placesReading={collectionsListState(collections)}
       onMoved={(moved) => {
         // Any answer may have changed the list, a failed call's too.
         if (moved.length) movedSome.current = true;
@@ -1399,6 +1427,28 @@ export function Documents() {
       onAdded={reloadAfterWrite}
     />
   );
+  // A person's own files take no source: from there one goes to a collection picked, or
+  // made, in the dialog, which reads the source list the page did not.
+  const sourceDialog = addingSource && shown?.personal && (
+    <Suspense fallback={null}>
+      <AddSourceToDestination
+        org={identity.org}
+        opened={null}
+        own={shown.namespace}
+        admin={false}
+        destinations={{ collections, repeated, byName, onOpenPlace: goTo }}
+        onOpenChange={(v) => {
+          if (!v) setAddingSource(false);
+        }}
+        onAdded={(name, to) =>
+          // The source is in another place than the one in view: Open leads to it.
+          toast(`Added ${name} to ${to.title}`, "ok", {
+            action: { label: "Open", run: () => goTo(to.namespace) },
+          })
+        }
+      />
+    </Suspense>
+  );
   const emptyDropAllowed = !!shown && !across && writeReason === null;
   const emptyAdd = (
     <Unavailable reason={writeReason}>
@@ -1416,6 +1466,7 @@ export function Documents() {
         {page}
       </div>
       {addDialog}
+      {sourceDialog}
       {moveDialog}
       {share.dialog}
     </>
@@ -1516,9 +1567,23 @@ export function Documents() {
                   connectedManageable={sourcesConnected}
                   section="Sources"
                   panel={sourcesPanel}
+                  // The add dialog lists the Library's collections as destinations.
+                  destinations={{ collections, repeated, byName, onOpenPlace: goTo }}
                 />
               </Suspense>
             )}
+            {/* My files hold no source and read no source list: the button is the way to add
+                one elsewhere. Its icon alone on a phone, as Sources. */}
+            {!resolving &&
+              !all &&
+              shown?.personal &&
+              (phone ? (
+                <IconButton icon="connect" label="Add a source" onClick={() => setAddingSource(true)} />
+              ) : (
+                <Button type="secondary" htmlType="button" iconLeft="connect" onClick={() => setAddingSource(true)}>
+                  Add a source
+                </Button>
+              ))}
             {seesGaps && !resolving && !all && (
               <QueryHistorySources
                 key={`${identity.org}/${identity.namespace}`}
@@ -1692,6 +1757,8 @@ export function Documents() {
             title: replaceEntry.title,
             description: replaceEntry.description,
             tags: replaceEntry.tags,
+            sourceLink: replaceEntry.source_link,
+            sourceModifiedAt: replaceEntry.source_modified_at,
           }}
         />
       )}
@@ -1704,6 +1771,16 @@ export function Documents() {
         entry={editEntry}
         onSaved={reloadAfterWrite}
       />
+      {stewardOf && (
+        <Suspense fallback={null}>
+          <StewardshipDialog
+            key={`${placeOf(stewardOf).namespace}/${stewardOf.source_uri}`}
+            {...placeOf(stewardOf)}
+            target={{ kind: "document", uri: stewardOf.source_uri }}
+            onClose={() => setStewardOf(null)}
+          />
+        </Suspense>
+      )}
 
       {rows === null && (
         <LoadingSkeleton label="Loading documents">
@@ -1778,7 +1855,13 @@ export function Documents() {
               emptyAdd
             )
           }
-        />
+        >
+          {/* A skill folder is not a document: the page that lists skills is one link away. */}
+          <p className="mt-3 text-xs text-text-muted">
+            Instructions an agent loads are skills, not documents.{" "}
+            <SkillsLink>See the skills this server holds</SkillsLink>
+          </p>
+        </ListState>
       )}
 
       {rows !== null &&
@@ -1853,6 +1936,23 @@ export function Documents() {
               <span>
                 Uploaded <ListTime time={previewEntry.ingested_at} quiet />
               </span>
+            )}
+            {previewEntry?.source_modified_at && (
+              <>
+                <span>·</span>
+                <span>
+                  Source date <ListTime time={previewEntry.source_modified_at} quiet />
+                </span>
+              </>
+            )}
+            {/* Only a link that passed the check is an `href`. */}
+            {previewLink && (
+              <>
+                <span>·</span>
+                <ExternalLink href={previewLink} size="sm">
+                  Source link
+                </ExternalLink>
+              </>
             )}
             {previewEntry?.has_blob && previewEntry.blob_size != null && (
               <>
@@ -1940,7 +2040,7 @@ export function Documents() {
               aria-label={previewEntry.original_filename || "document preview"}
               // biome-ignore lint/a11y/noNoninteractiveTabindex: the file scrolls in this box, and the keyboard scrolls it only once it has focus
               tabIndex={0}
-              className="doc-preview-text absolute inset-0 overflow-auto bg-bg"
+              className="doc-preview-text absolute inset-0 overflow-auto bg-surface"
             >
               {previewFile.size > PREVIEW_TEXT_BYTES && (
                 <p className="m-0 px-3 pt-3 text-xs text-text-muted">
@@ -2023,6 +2123,16 @@ export function Documents() {
               Document not found — it may have been deleted in another tab.
             </div>
           )}
+          {previewEntry && previewDoc?.found && (
+            // Keyed by the document: another one opened starts with an empty form.
+            <CheckQuote
+              key={`${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+              place={placeOf(previewEntry)}
+              sourceUri={previewEntry.source_uri}
+              revision={previewDoc.revision ?? 0}
+              text={previewDoc.content ?? ""}
+            />
+          )}
         </div>
       </Modal>
       {tablesFor && (
@@ -2062,6 +2172,8 @@ interface DocRowActions {
   /** The writes. */
   replace: (r: KnowledgeEntry) => void;
   edit: (r: KnowledgeEntry) => void;
+  /** Who answers for the document: a read every reader of the row can make. */
+  steward: (r: KnowledgeEntry) => void;
   remove: (r: KnowledgeEntry) => void;
   move: (r: KnowledgeEntry, action?: "add-to-collection") => void;
   /** Selection, for the bulk writes, by the row's key; a row whose writes are unavailable has none. */
@@ -2199,6 +2311,7 @@ const DocRow = memo(function DocRow({
       reason: writeReason,
       onSelect: () => move(r, "add-to-collection"),
     },
+    { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
     {
       label: "Copy URI",
       icon: "copy",
@@ -2263,7 +2376,14 @@ const DocRow = memo(function DocRow({
           {/* The meta slot: flush right; under 640 px its own line. */}
           <span className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0">
             {(r.chunk_count ?? 0).toLocaleString()} chunk{r.chunk_count === 1 ? "" : "s"} ·{" "}
-            <ListTime time={r.ingested_at} quiet />
+            {/* The date of its source when it has one, else when it was uploaded. */}
+            {r.source_modified_at ? (
+              <>
+                Source date <ListTime time={r.source_modified_at} quiet />
+              </>
+            ) : (
+              <ListTime time={r.ingested_at} quiet />
+            )}
           </span>
         </span>
         {/* Line 2: the file it came from and what it is about. */}

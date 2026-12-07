@@ -207,6 +207,8 @@ def _work_explain(work: dict[str, int]) -> str:
         out += f", frame_definitions={work['frame_definitions']}"
     if "named_definitions" in work:
         out += f", named_definitions={work['named_definitions']}"
+    if "literal_definitions" in work:
+        out += f", literal_definitions={work['literal_definitions']}"
     if "query_as_sent_tokens_in" in work:
         out += f", query_prose(tokens_as_sent={work['query_as_sent_tokens_in']})"
     if "query_trimmed_tokens_in" in work:

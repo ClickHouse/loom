@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
 import { sharedMine, sharedHealth } from "./lib/sharedReads";
@@ -39,6 +39,8 @@ import {
   takeSsoAsk,
 } from "./lib/boot";
 import { pendingKey } from "./lib/pendingKey";
+import { optionalLazy } from "./lib/optionalLazy";
+import { helpAddressDocs } from "./lib/docsLinks";
 import { preloadView } from "./views/registry";
 import {
   useStore,
@@ -46,6 +48,7 @@ import {
   linkedNamespace,
   addressPageNamespace,
   collectionLinkView,
+  entryNamesThread,
   urlParam,
 } from "./lib/state";
 import { arriveAt, readPlace, restorePlace } from "./lib/place";
@@ -87,12 +90,13 @@ onTokenStored((token, before) => {
 // shown; the shell (header, sidebar, store) is what every page pays for.
 const Recent = lazy(() => import("./views/Recent").then((m) => ({ default: m.Recent })));
 const RecallLab = lazy(() => import("./views/RecallLab").then((m) => ({ default: m.RecallLab })));
+const CopyRules = lazy(() => import("./views/CopyRules").then((m) => ({ default: m.CopyRules })));
 const Profile = lazy(() => import("./views/Profile").then((m) => ({ default: m.Profile })));
 const Documents = lazy(() => import("./views/Documents").then((m) => ({ default: m.Documents })));
+const Skills = lazy(() => import("./views/Skills").then((m) => ({ default: m.Skills })));
 const Conversations = lazy(() => import("./views/Conversations").then((m) => ({ default: m.Conversations })));
 const Runs = lazy(() => import("./views/Runs").then((m) => ({ default: m.Runs })));
 const GraphExplorer = lazy(() => import("./views/Graph").then((m) => ({ default: m.GraphExplorer })));
-const Help = lazy(() => import("./views/Help").then((m) => ({ default: m.Help })));
 const Sharing = lazy(() => import("./views/Sharing").then((m) => ({ default: m.Sharing })));
 const Browse = lazy(() => import("./views/Browse").then((m) => ({ default: m.Browse })));
 const CodeView = lazy(() => import("./views/Code").then((m) => ({ default: m.CodeView })));
@@ -105,6 +109,7 @@ const ReviewQueue = lazy(() => import("./views/admin/ReviewQueue").then((m) => (
 const Health = lazy(() => import("./views/admin/Health").then((m) => ({ default: m.Health })));
 const Blacklist = lazy(() => import("./views/admin/Blacklist").then((m) => ({ default: m.Blacklist })));
 const Policies = lazy(() => import("./views/admin/Policies").then((m) => ({ default: m.Policies })));
+const Suites = lazy(() => import("./views/admin/Suites").then((m) => ({ default: m.Suites })));
 const Audit = lazy(() => import("./views/admin/Audit").then((m) => ({ default: m.Audit })));
 const Spending = lazy(() => import("./views/admin/Spending").then((m) => ({ default: m.Spending })));
 const Agents = lazy(() => import("./views/admin/Agents").then((m) => ({ default: m.Agents })));
@@ -132,17 +137,14 @@ const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
   default: () => null,
   tokenChangedElsewhere: reloadPage,
 }));
-// A stale chunk the reload handler (lib/staleChunk.ts) takes resolves to nothing: no card.
-const SessionExpiredBar = lazy<() => ReactElement | null>(() =>
-  sessionCard.then((m) => ({ default: m?.default ?? (() => null) })),
+const SessionExpiredBar = optionalLazy(
+  () => sessionCard,
+  (m) => m.default,
 );
-// The health problems banner shows on a degraded deployment only: its own chunk, and none
-// (it is best-effort) when that chunk cannot load.
-const ProblemsBanner = lazy<() => ReactElement | null>(() =>
-  import("./components/ProblemsBanner").then(
-    (m) => ({ default: m?.ProblemsBanner ?? (() => null) }),
-    () => ({ default: () => null }),
-  ),
+// The health problems banner shows on a degraded deployment only, from its own chunk.
+const ProblemsBanner = optionalLazy(
+  () => import("./components/ProblemsBanner"),
+  (m) => m.ProblemsBanner,
 );
 
 // The skip controls, shown on focus.
@@ -214,6 +216,7 @@ export default function App() {
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
   const inspectedAgent = useStore((s) => s.inspectedAgent);
   const inspectedOwner = useStore((s) => s.inspectedOwner);
+  const inspectedScope = useStore((s) => s.inspectedScope);
   // Override agent with the writer's identity (captured when the list-view
   // card was clicked) so strict-tuple memory.get doesn't 404 on cross-agent
   // rows. Memoised: a fresh object every render would replay the inspector's seven reads
@@ -223,12 +226,13 @@ export default function App() {
       identity
         ? {
             ...identity,
+            namespace: inspectedScope?.namespace ?? identity.namespace,
             ...(inspectedAgent ? { agent: inspectedAgent } : {}),
             // A row filed under a user or session is read under them, or memory.get misses it.
             ...(inspectedOwner ?? {}),
           }
         : null,
-    [identity, inspectedAgent, inspectedOwner],
+    [identity, inspectedAgent, inspectedOwner, inspectedScope],
   );
   const inspect = useStore((s) => s.inspect);
   const setAuthed = useStore((s) => s.setAuthed);
@@ -260,7 +264,7 @@ export default function App() {
   // Browser back/forward: the view from the URL, then the place the entry remembers — the
   // scroll of <main>, the memory in the drawer, the focused element. A move inside one
   // view (the Graph's walks) restores only what the entry remembers, and its address names
-  // the page's namespace after a switch made since.
+  // the page's namespace after a switch made since; an entry that names a thread reopens it.
   useEffect(() => {
     if (!authed) return;
     const sync = (e: PopStateEvent) => {
@@ -269,13 +273,16 @@ export default function App() {
       if (assistantPopstate(e.state)) return;
       const v = pathnameView();
       if (!v) {
+        // A /help entry an earlier build pushed: its page on the docs site.
+        const docs = helpAddressDocs(window.location);
+        if (docs) return window.location.replace(docs);
         // An /assistant entry (an earlier build pushed it): the landing page, the assistant over it.
         if (assistantAddress()) void loadDockRuntime().then((m) => m.openFromAssistantAddress(true));
         return;
       }
       const changed = v !== useStore.getState().view;
       const place = readPlace(e.state);
-      if (!changed && !place) return addressPageNamespace();
+      if (!changed && !place && !entryNamesThread(v)) return addressPageNamespace();
       arriveFromHistory(v, place);
       restorePlace(place, changed);
     };
@@ -666,6 +673,7 @@ export default function App() {
         <Suspense fallback={null}>
           <MemoryInspector
             identity={inspectorIdentity}
+            verifyWriter={inspectedScope?.exact}
             memoryKey={inspectedKey}
             onClose={() => inspect(null)}
             onChanged={() => useStore.getState().bumpMemoriesVersion()}
@@ -715,10 +723,14 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <Recent />;
     case "recall":
       return <RecallLab />;
+    case "copy-rules":
+      return <CopyRules />;
     case "profile":
       return <Profile />;
     case "knowledge":
       return <Documents />; // file unchanged, just relabelled
+    case "skills":
+      return <Skills />;
     case "sharing":
       return <Sharing />;
     case "sessions":
@@ -745,14 +757,14 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <Blacklist />; // file unchanged, just relabelled
     case "admin:policies":
       return <Policies />; // history-policy rules
+    case "admin:suites":
+      return <Suites />;
     case "admin:activity":
       return <Audit />; // file unchanged, just relabelled
     case "admin:usage":
       return <Spending />; // file unchanged, just relabelled
     case "admin:agents":
       return <Agents />;
-    case "help":
-      return <Help />;
     case "admin:users":
       return <AdminUsersView />;
     case "admin:settings":

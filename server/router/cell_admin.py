@@ -10,6 +10,7 @@ from uuid import UUID
 from server.core.cell import normalise_host
 from server.core.cell_identity import IDENTITY_BYTES, is_cell_name, is_text, is_thumbprint
 from server.core.strict_json import decode_json
+from server.router import fingerprints, routing
 
 MAX_CELLS = 4096  # not a setting: coordinator and directory share one finite fleet protocol
 MAX_CENSUS_BYTES = 4 * 1024 * 1024  # not a setting: the client refuses larger census documents
@@ -109,9 +110,43 @@ def selected_record(raw: Any) -> dict[str, Any]:
     return row
 
 
+def provisioning_refusal(row: Any) -> str:
+    """Why `loom cell automation` may not provision this row ('' when it may): a serving,
+    enforced cell, or a later cell that stays `attaching` with no placements, enforced, and
+    a complete registration whose addresses and fingerprints match."""
+    if row.get("mode") != "enforced":
+        return "automation provisioning requires enforced mode"
+    if row.get("state") == "serving":
+        return ""
+    if (
+        row.get("state") != "attaching"
+        or row.get("is_first") is not False
+        or "attach_started_at" not in row
+        or row["attach_started_at"] is not None
+        or type(row.get("placed_orgs")) is not int
+        or row["placed_orgs"] != 0
+    ):
+        return "automation provisioning requires a serving or prepared later cell"
+    try:
+        host = _text(row["host"], 512)
+        if not is_cell_name(row["cell"]):
+            return "prepared cell registration is incomplete"
+        _text(row["deployment_id"], IDENTITY_BYTES)
+        for name in ("upstream_url", "probe_url"):
+            value = row[name]
+            if not is_text(value, 2048) or routing.cell_address(value) != value:
+                return "prepared cell addresses are incomplete"
+        if normalise_host(host) != host or row["upstream_url"] == row["probe_url"]:
+            return "prepared cell addresses are incomplete"
+        # The rule the later pair passed at registration.
+        return fingerprints.later_pair_refusal(row)
+    except (KeyError, TypeError, InvalidAdministration):
+        return "prepared cell registration is incomplete"
+
+
 def ready_host(row: Any) -> str:
-    """The host of a serving, enforced cell. Checked before `identity`: only such a cell
-    is told to run `loom cell automation`, which refuses any other."""
+    """The host of a serving, enforced cell. Checked before `identity`, so a cell that is
+    not ready is never told to run `loom cell automation`."""
     host = _text(row["host"], 512)
     if normalise_host(host) != host or not is_cell_name(row["cell"]):
         raise InvalidAdministration("Invalid administration identity")

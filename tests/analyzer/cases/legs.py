@@ -451,11 +451,13 @@ async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
+    from server.memory.store import reads
 
     # memory.keys' one read of the namespace, and the write fence's read before an insert
     await M.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=10, ch=ch)
     row = {"agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k", "version": 1}
     await M.versions_above(ORG, NS, [row], ch=ch)
+    await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
     # memory.import's read of each key's newest version in every session of the identity
     pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     for user_id, scope in (("-", WHOLE_NAMESPACE), ("u1", pinned)):
@@ -492,16 +494,25 @@ _CITED_ROWS = rows_by_substring(
 async def _live_revisions(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.reads import live_revisions
 
-    # namespace.audit / namespace.validate's citation read, by id and by identity
+    # namespace.audit / namespace.validate's citation read: by id, by identity, by both
     await live_revisions(
         ORG,
         NS,
         scope=WHOLE_NAMESPACE,
-        memory_ids=["00000000-0000-0000-0000-000000000001"],
-        identities=[(AGENT, "-", "-", "k")],
+        memory_ids=[] if c["named"] == "identity" else ["00000000-0000-0000-0000-000000000001"],
+        identities=[] if c["named"] == "id" else [(AGENT, "-", "-", "k")],
         hash_max_bytes=1 << 16,
         ch=ch,
     )
+
+
+async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store.reads import pending_heads_by_keys, whole_rows
+
+    # memory.proposal_decide: every pending head of its keys, then the picked rows whole
+    await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, ch=ch)
+    head = {"memory_id": "00000000-0000-0000-0000-000000000001", "version": 1}
+    await whole_rows(ORG, NS, [head], ch=ch)
 
 
 async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -602,6 +613,22 @@ async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
         max_chars_per_memory=800,
         max_chars_total=4000,
         ch=ch,
+    )
+
+
+async def _stored_session_digest(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The stored digest of a session, then the heads of the keys it names."""
+    from server.memory.store.summary_sources import stored_session_digest
+
+    await stored_session_digest(
+        ch,
+        org=ORG,
+        namespace=NS,
+        agent=AGENT,
+        user_id="-",
+        session_id="s1",
+        embedding_model=MODEL,
+        max_value_chars=4000,
     )
 
 
@@ -711,6 +738,8 @@ def cases() -> list[Case]:
             f"{MS}.graph",
             _graph_legs,
             {"hops": (1, 2), "triples": (False, True), "accessible": (False, True)},
+            # A count above zero, so the aggregate goes on to its item list.
+            rows=rows_by_substring({"SELECT count() AS cnt, sum(numeric_value)": [{"cnt": 1}]}),
         ),
         Case(
             "summary_legs",
@@ -749,8 +778,28 @@ def cases() -> list[Case]:
             rows=_STUB_ROWS,
         ),
         Case("memory_repo.keys_and_fence", MR, _keys_and_fence, {}),
-        Case("memory_repo.live_revisions", MR, _live_revisions, {}, rows=_CITED_ROWS),
+        Case(
+            "memory_repo.live_revisions",
+            MR,
+            _live_revisions,
+            {"named": ("id", "identity", "both")},
+            rows=_CITED_ROWS,
+        ),
+        Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
         Case("deep_evidence", DE, _deep_evidence, {}),
+        Case(
+            "summary_sources.stored_session_digest",
+            "server.memory.store.summary_sources",
+            _stored_session_digest,
+            {},
+            rows=rows_by_substring(
+                {
+                    "SELECT derived_from, key_facts": [
+                        {"derived_from": ["k"], "key_facts": ["a fact"]}
+                    ]
+                }
+            ),
+        ),
         Case(
             "code_links.stale_of_served",
             "server.memory.store.code_links",

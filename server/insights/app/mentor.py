@@ -81,6 +81,8 @@ SESSION_MAX_ENTRIES = 8192
 _cache: dict[tuple[str, str, str, int], tuple[float, MentorProfile | None]] = {}
 _sessions: dict[str, dict[str, Any]] = {}
 _inflight: dict[tuple[str, str, str], asyncio.Task[Any]] = {}
+# Warm-ups `warm_profile` did not start because `warm_up_limit()` were in flight.
+_not_started = 0
 # Profile hint codes already shown to an agent within the profile's TTL: a
 # profile hint says something about the agent's week, so it is said once per
 # agent per hour, not once per session — a bot that opens forty short
@@ -117,10 +119,12 @@ _CARRIES_PROFILE_HINTS = (
 
 
 def reset_cache() -> None:
+    global _not_started
     _cache.clear()
     _sessions.clear()
     _inflight.clear()
     _profile_shown.clear()
+    _not_started = 0
 
 
 def _cache_put(
@@ -162,6 +166,12 @@ def cached_profile(
 
 def _ttl() -> int:
     return int(settings.mentor_ttl_seconds)
+
+
+def profile_read_applies(org: str, namespace: str) -> bool:
+    """Whether a profile is read for this scope: the mentor is on (TTL above 0) and the
+    org and namespace are set. Nothing reads a profile otherwise."""
+    return _ttl() > 0 and bool(org) and bool(namespace)
 
 
 def _session(session_key: str, *, clock: Callable[[], float]) -> dict[str, Any]:
@@ -371,12 +381,12 @@ async def mentor_profile(
     window_seconds: int = WINDOW_SECONDS_DEFAULT,
     clock: Callable[[], float] = time.monotonic,
 ) -> MentorProfile | None:
-    """The cached profile for this agent and window; None when the TTL is 0
-    (the mentor is off), when the read failed, or while a failure is still
+    """The cached profile for this agent and window; None when no profile is read
+    (`profile_read_applies`), when the read failed, or while a failure is still
     remembered. Never raises."""
-    ttl = _ttl()
-    if ttl <= 0 or not org or not namespace:
+    if not profile_read_applies(org, namespace):
         return None
+    ttl = _ttl()
     agent = str(agent or "-")
     identity = (str(org), str(namespace), agent)
     now = clock()
@@ -399,17 +409,35 @@ async def mentor_profile(
     return profile
 
 
+def warm_up_limit() -> int:
+    """Warm-ups in flight at once in this process: an eighth of the pool (8 of the
+    default 64), the share the code plane's lead lane takes; 8 when the pool is unbounded.
+    A warm-up's reads run one after another and wait for a pool slot as a request's do, so
+    this is also the most slots warm-ups hold or wait for."""
+    size = int(settings.ch_pool_maxsize)
+    return max(1, size // 8) if size > 0 else 8
+
+
 def warm_profile(org: str, namespace: str, agent: str) -> None:
-    """Start the read in the background when nothing is cached; the next
-    call or pack reads the result. Never blocks the caller."""
+    """Start the read in the background when nothing is cached and fewer than
+    `warm_up_limit()` are in flight; the next call or pack reads the result. A read that
+    was not started caches nothing, so a later call of the identity starts it. Never
+    blocks the caller."""
+    global _not_started
     key = (str(org), str(namespace), str(agent or "-"))
     if (
-        _ttl() <= 0
-        or not org
-        or not namespace
+        not profile_read_applies(org, namespace)
         or (*key, WINDOW_SECONDS_DEFAULT) in _cache
         or key in _inflight
     ):
+        return
+    if len(_inflight) >= warm_up_limit():
+        _not_started += 1
+        log.debug(
+            "mentor warm-up not started (%d by this process): %d in flight",
+            _not_started,
+            len(_inflight),
+        )
         return
     try:
         asyncio.get_running_loop()
@@ -515,9 +543,7 @@ def call_hint(
     try:
         if not public_diagnostics():
             return None
-        if _ttl() <= 0:
-            return None
-        if not org or not namespace:
+        if not profile_read_applies(org, namespace):
             return None
         if agent in _SILENT_CALLERS or str(arguments.get("consumer") or "") in _SILENT_CALLERS:
             return None

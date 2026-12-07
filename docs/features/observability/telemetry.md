@@ -137,10 +137,14 @@ The overview and directory use the selected 30, 90, or 365 complete UTC days.
 A user, installation, or domain is active after at least one eligible successful
 request in that window. Each row sums the available distinct user counts and
 shows partial coverage when some active installations have yet to report a
-matching count. The Loom, ClickHouse, and Postgres columns use each row's
-latest active UTC day in the window. The database columns show each
-active installation's latest hosting and version pair for that day, with
-duplicates removed. Older reports can supply a ClickHouse version alone.
+matching count. A named domain with more than one installation has a plus button
+that shows each installation's requests, users, dates, and software versions.
+The domain row shows the totals and distinct versions across its installations.
+Each installation's Loom version and ClickHouse and Postgres hosting and
+versions come from its latest active UTC day in the window. The public
+directory uses numbered rows for installations and keeps reporting UUIDs in the
+warehouse. The unassigned row shows aggregate activity only. Older reports can
+supply a ClickHouse version alone.
 The **Active domains** growth chart uses the directory's assignments and counts
 each assigned domain once per daily, weekly, or monthly period with
 successful requests. The chart covers the directory window through the last
@@ -225,6 +229,10 @@ builds and retries. Self-hosted reports measure activity after installation.
 `instance_label`, and an `args` map of bounded, redacted request and output fields. Worker
 passes write rows with `kind='worker'`. [Cost and usage](./cost-and-usage.md) is built on
 this table.
+
+A string in a row that UTF-8 cannot encode is stored with `?` in place of what cannot be
+encoded. The same holds for `loom.events`, `loom.memory_usage_events`,
+`loom.memory_drops`, `loom.memory_exposures` and `loom.policy_decisions`.
 
 Successful `code.*` answers also carry numeric content counts in `args`:
 
@@ -388,6 +396,9 @@ The `ch` exporter writes the tables ClickStack/HyperDX reads, so the stock stack
 dashboards with no collector. See [ClickStack](../integrations/clickstack.md) and
 `deploy/hyperdx_dashboards.md`.
 
+The `ch` exporter stores a string in a span, a log line or a metric point that UTF-8 cannot
+encode with `?` in place of what cannot be encoded.
+
 ## Metrics
 
 Metrics are exported every `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S`. With the `ch` exporter
@@ -490,6 +501,7 @@ A level is expected to be non-zero and to drain.
 | `loom.health.problems`                                                                                                       | gauge     | 1 per open `/v1/health` problem on this process, by `code` and `severity` (`provider` for `provider_failing`), except those `/v1/health` finds with a ClickHouse read (`otel_erasure_index`); a resolved problem stops reporting, so an alert reads a window of at least `LOOM_OTEL_GAUGE_HEARTBEAT_S` plus one `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` (two intervals without a heartbeat): with the `ch` exporter and a heartbeat, an unchanged value is written at the first export after each heartbeat |
 | `loom.ledger.dropped`                                                                                                        | counter   | ledger rows this process lost since it started, by `reason` (`queue_full`, `flush_failed`, and `batch_repeat`: server faults an MCP batch did not write past its ten rows); the SLIs undercount by as much                                                                                                                                                                                                                                                                                                |
 | `loom.ledger.batch_repeats`                                                                                                  | counter   | a caller's refusal rows an MCP batch did not write again (each is ledgered once per batch); the caller's doing, not a loss                                                                                                                                                                                                                                                                                                                                                                                |
+| `loom.audit.dropped`                                                                                                         | counter   | rows of the [fail-open](./audit.md#limits-and-failure-modes) audit writes whose insert raised since this process started, by `event_type`: the operation succeeded and its row is missing unless the insert landed before it raised, so the count is an upper bound; for `memory.auto_supersede` it counts failed attempts, as the projection repair writes that record later; a series starts at the first counted row of its event type                                                                 |
 | `loom.worker.passes`                                                                                                         | counter   | passes by `worker` and `outcome`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `loom.worker.pass_duration_ms`                                                                                               | histogram | pass wall time                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `loom.worker.consecutive_failures`                                                                                           | gauge     | current failure streak per worker; alert at 3                                                                                                                                                                                                                                                                                                                                                                                                                                                             |

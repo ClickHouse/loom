@@ -62,9 +62,10 @@ Build argument: `LOOM_BUILD_COMMIT` (baked into the image as `LOOM_BUILD_COMMIT`
 reported as `build_commit`). The image always carries the local CPU embedder and its
 default model, and sets `LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models`. The remaining
 `ARG`s pin toolchain versions and checksums for the compiler-tier indexers
-(`GO_VERSION`, `NODE_VERSION`, `SCIP_GO_VERSION`, `SCIP_CLANG_VERSION`, their
-`*_SHA256*` values and `LLVM_SIGNER_FPR`, the LLVM signing key's fingerprint);
-`scripts/install-code-toolchains.sh` pins the tools it installs with npm
+(`GO_VERSION`, `NODE_VERSION`, `NPM_VERSION`, `SCIP_GO_VERSION`, `SCIP_CLANG_VERSION`,
+their `*_SHA256*` values and `LLVM_SIGNER_FPR`, the LLVM signing key's fingerprint);
+`NPM_VERSION` replaces the npm that the Node tarball bundles.
+`scripts/install-code-toolchains.sh` pins the tools it installs with that npm
 (scip-typescript, scip-python and the package managers).
 
 ## Compose files
@@ -98,13 +99,16 @@ port, the bind host and `LOOM_CLICKHOUSE_IMAGE` in `.env` when given; the
 
 ## `loom` CLI
 
-| Variable                           | Read by                                                                    | Default                     | Meaning                                                                       |
-| ---------------------------------- | -------------------------------------------------------------------------- | --------------------------- | ----------------------------------------------------------------------------- |
-| `LOOM_BASE_URL`                    | `server/cli/_client.py` and the client commands                            | `http://localhost:7777`     | The server the client commands (`install`, `demo`, `export-okf`, …) talk to.  |
-| `LOOM_API_KEY`                     | `server/cli/_client.py` and the client commands                            | unset, then `~/.loom/token` | The token they present. A stale value here wins over `~/.loom/token`.         |
-| `LOOM_BIND_HOST`, `LOOM_BIND_PORT` | `server/cli/serve.py`                                                      | `0.0.0.0`, `7777`           | Defaults for `loom serve --host` and `--port`.                                |
-| `LOOM_CONFIG_FILE`                 | `server/cli/_client.py`                                                    | `~/.loom/config.json`       | The client config `loom doctor --client` reads (the file `loom init` writes). |
-| `LOOM_API_KEY_FILE`                | `server/cli/_client.py`, the plugins' `lib/loom-client.mjs`, the grep shim | `~/.loom/token`             | A token file read in place of the default, before the config file's `token`.  |
+| Variable                            | Read by                                                                    | Default                     | Meaning                                                                                                                                                                                                                    |
+| ----------------------------------- | -------------------------------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_BASE_URL`                     | `server/cli/_client.py` and the client commands                            | `http://localhost:7777`     | The server the client commands (`install`, `demo`, `export-okf`, …) talk to.                                                                                                                                               |
+| `LOOM_API_KEY`                      | `server/cli/_client.py` and the client commands                            | unset, then `~/.loom/token` | The token they present. A stale value here wins over `~/.loom/token`.                                                                                                                                                      |
+| `LOOM_BIND_HOST`, `LOOM_BIND_PORT`  | `server/cli/serve.py`                                                      | `0.0.0.0`, `7777`           | Defaults for `loom serve --host` and `--port`.                                                                                                                                                                             |
+| `LOOM_CONFIG_FILE`                  | `server/cli/_client.py`                                                    | `~/.loom/config.json`       | The client config `loom doctor --client` reads (the file `loom init` writes).                                                                                                                                              |
+| `LOOM_API_KEY_FILE`                 | `server/cli/_client.py`, the plugins' `lib/loom-client.mjs`, the grep shim | `~/.loom/token`             | A token file read in place of the default, before the config file's `token`.                                                                                                                                               |
+| `LOOM_TRACKER_FEED_APP_ID`          | `server/cli/tracker_feed.py`                                               | unset                       | The application's id or client id that `loom tracker-feed configure` and `sync` mint an installation token with, when `--app-id` is not given ([GitHub feed](../features/tracker/github-feed.md#with-an-application-key)). |
+| `LOOM_TRACKER_FEED_INSTALLATION_ID` | `server/cli/tracker_feed.py`                                               | unset                       | The id of the application's installation that holds the repository, when `--installation-id` is not given.                                                                                                                 |
+| `LOOM_TRACKER_FEED_APP_KEY_FILE`    | `server/cli/tracker_feed.py`                                               | unset                       | The file that holds the application's private key, read at each run, when `--app-key-file` is not given.                                                                                                                   |
 
 See [CLI reference](./cli.md).
 

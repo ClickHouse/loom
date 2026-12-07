@@ -39,6 +39,7 @@ from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.background import create_deferred_task
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -47,8 +48,9 @@ logger = logging.getLogger(__name__)
 # The status is caller-independent and costly per repository (a state read plus four git
 # subprocesses; a serial listing of ~20 repositories took over a second), so one answer per
 # (org, namespace) serves every caller for `code_status_ttl_s`, and a cold listing computes
-# the misses concurrently under a small semaphore instead of in series.
-_status_cache: dict[tuple[str, str], tuple[float, CodeIndexStatusOutput]] = {}
+# the misses concurrently under a small semaphore instead of in series. The entry keeps the
+# notes of the reads its status fell back on, and each answer it serves names them again.
+_status_cache: dict[tuple[str, str], tuple[float, CodeIndexStatusOutput, list[str]]] = {}
 _status_sem = asyncio.Semaphore(8)
 
 
@@ -69,6 +71,7 @@ async def _repo_status_cached(
     hit = _status_cache.get(key)
     now = time.monotonic()
     if hit is not None:
+        degradations.restore(hit[2])
         if now - hit[0] < max_age_s:
             return hit[1]
         if key not in _status_refreshing:
@@ -170,16 +173,23 @@ async def _compute_repo_status(
     async with _status_sem:
         hit = _status_cache.get(key)
         if hit is not None and time.monotonic() - hit[0] < settings.code_status_ttl_s:
+            degradations.restore(hit[2])
             return hit[1]
-        # a caller without a prefetched state (code.index_status, tests' fakes)
-        # keeps the one-argument call
-        st = await (_repo_status(cfg, state=state) if state is not None else _repo_status(cfg))
-        _status_cache[key] = (time.monotonic(), st)
-        create_deferred_task(_publish_status_snapshot(cfg, st))
+        # its own notes: a listing computes the other repositories' statuses alongside
+        with degradations.unit():
+            # a caller without a prefetched state (code.index_status, tests' fakes)
+            # keeps the one-argument call
+            st = await (_repo_status(cfg, state=state) if state is not None else _repo_status(cfg))
+            noted, kept = degradations.current(), degradations.keepable()
+        _status_cache[key] = (time.monotonic(), st, noted)
+        if kept:  # another process's listing would serve the row without its notes
+            create_deferred_task(_publish_status_snapshot(cfg, st))
         return st
 
 
 async def _refresh_repo_status(cfg: Any, *, state: IndexState | None = None) -> None:
+    # a task of the request that served the stale entry: its notes are no part of that answer
+    degradations.begin()
     key = (cfg.org, cfg.namespace)
     try:
         await _compute_repo_status(cfg, state=state)
@@ -211,6 +221,18 @@ _ledger_passes_cache: TtlCache[str, dict[str, dict[str, Any]]] = TtlCache(
 )
 
 
+async def _commit_missing(gitrepo: Any, git_dir: str, shas: tuple[str, ...]) -> bool:
+    """Whether the mirror, read, holds no commit for one of `shas`: a lag over history the
+    clone lacks is unknown, not a failed read. Not missing when git cannot read it."""
+    try:
+        for sha in shas:
+            if not await gitrepo.holds_commit(git_dir, sha):
+                return True
+    except Exception:  # noqa: BLE001 — git cannot read the mirror: the count's failure stands
+        return False
+    return False
+
+
 async def _lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> int:
     """`commit_count_between`, remembered: the pair is immutable history."""
     key = (git_dir, since, until)
@@ -219,7 +241,9 @@ async def _lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> in
         return hit
     try:
         n = int(await gitrepo.commit_count_between(git_dir, since, until))
-    except Exception:  # noqa: BLE001 — non-ancestor / unknown sha
+    except Exception as e:  # noqa: BLE001 — the lag reads as unknown (-1)
+        if not await _commit_missing(gitrepo, git_dir, (since, until)):
+            degradations.partial("git_mirror", "lag_unknown", e)
         return -1
     if len(_lag_cache) >= _LAG_CACHE_MAX:
         _lag_cache.clear()
@@ -251,7 +275,9 @@ async def _clone_lags(
         )
         for (name, _), n in zip(marks, lag_counts, strict=True):
             lags[name] = n
-    except Exception as e:  # noqa: BLE001 — missing clone must not break status
+    except Exception as e:  # noqa: BLE001 — the lags stay unknown (-1)
+        if not clone_head:  # no published tip, and git could not read the mirror's
+            degradations.partial("git_mirror", "lag_unknown", e)
         logger.debug("code status: clone tip unavailable for %s: %s", cfg.namespace, e)
     return clone_head, lags
 
@@ -380,6 +406,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
                 last_error=str(err)[:200],
             )
     except Exception as e:  # noqa: BLE001 — worker registry is best-effort
+        degradations.partial("code_index", "workers_unread", e)
         logger.debug("code status: worker snapshot unavailable: %s", e)
 
     coverage = coverage_fields(counts)
@@ -436,6 +463,7 @@ async def _calibration_warnings(org: str, namespace: str) -> list[str]:
     try:
         calibration = await get_namespace_calibration(org, namespace)
     except Exception as e:  # noqa: BLE001 — diagnostics must not break status
+        degradations.partial("code_index", "calibration_unread", e)
         logger.debug("code status: calibration lookup unavailable: %s", e)
         return ["Code retrieval calibration could not be checked."]
     if calibration is not None:
@@ -460,6 +488,7 @@ async def _index_quality(
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
     except Exception as e:  # noqa: BLE001 — diagnostics must not break status
+        degradations.partial("code_index", "compiler_inference_unread", e)
         logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
         candidates = []
 
@@ -522,19 +551,26 @@ def coverage_fields(counts: dict[str, int]) -> dict[str, Any]:
 def _adhoc_repo(org: str, ns: str) -> Any:
     """A RepoConfig-shaped stand-in for a namespace that has index rows but
     no repo entry (e.g. after LOOM_CODE_REPOS_JSON dropped it). Status still
-    renders; lag reads as unknown because there is no clone to compare."""
+    renders; lag reads as unknown because there is no clone to compare. It names
+    no repository or branch: the scalar entry's (`LOOM_CODE_*`) are not this
+    namespace's."""
     from server.code.domain.index.repos import RepoConfig
 
     return RepoConfig(
         org=org,
         namespace=ns,
-        repo=settings.code_repo,
+        repo="",
         git_dir="",
         git_remote="",
-        git_branch=settings.code_git_branch,
+        git_branch="",
         path_prefixes=(),
         github_token="",
     )
+
+
+# the passes, and the notes the read made
+_LedgerRead = tuple[dict[str, dict[str, Any]], list[str]]
+_ledger_passes_inflight: dict[str, asyncio.Future[_LedgerRead]] = {}
 
 
 async def _worker_passes_from_ledger(days: int = 14) -> dict[str, dict[str, Any]]:
@@ -551,23 +587,24 @@ async def _worker_passes_from_ledger(days: int = 14) -> dict[str, dict[str, Any]
         return hit
     # Single-flight. A cold listing starts every repository's status together, and each would
     # ask this question before the first answer had landed (several identical 1.6 MB reads).
+    # Each waiter lists the read's notes, so no status a failed read left smaller is kept.
     inflight = _ledger_passes_inflight.get(cache_key)
     if inflight is not None:
-        return await asyncio.shield(inflight)
-    fut: asyncio.Future[dict[str, dict[str, Any]]] = asyncio.get_running_loop().create_future()
+        out, noted = await asyncio.shield(inflight)
+        degradations.restore(noted)
+        return out
+    fut: asyncio.Future[_LedgerRead] = asyncio.get_running_loop().create_future()
     _ledger_passes_inflight[cache_key] = fut
     try:
-        out = await _read_worker_passes(get_client(), days)
-        fut.set_result(out)
+        with degradations.unit():
+            out = await _read_worker_passes(get_client(), days)
+            fut.set_result((out, degradations.current()))
         return out
     except BaseException as e:
         fut.set_exception(e)
         raise
     finally:
         _ledger_passes_inflight.pop(cache_key, None)
-
-
-_ledger_passes_inflight: dict[str, asyncio.Future[dict[str, dict[str, Any]]]] = {}
 
 
 async def _read_worker_passes(client: Any, days: int) -> dict[str, dict[str, Any]]:
@@ -579,6 +616,7 @@ async def _read_worker_passes(client: Any, days: int) -> dict[str, dict[str, Any
     try:
         rows = await status_store.pass_summaries("code_", days, ch=client)
     except Exception as e:  # noqa: BLE001 — the ledger is best-effort here
+        degradations.partial("code_index", "worker_ledger_unread", e)
         logger.debug("code status: worker ledger unavailable: %s", e)
         return {}
     out: dict[str, dict[str, Any]] = {}
@@ -609,7 +647,8 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
 
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
-    cfg = repo_for_namespace(org, ns) or _adhoc_repo(org, ns)
+    entry = repo_for_namespace(org, ns)
+    cfg = entry or _adhoc_repo(org, ns)
 
     # The same 30 s status `code.repos` serves, on
     # a copy — the fields below are this call's, not the cached row's.
@@ -637,7 +676,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         from server.code.app.index.commit_coverage import commit_coverage
         from server.code.app.index.mirrors import history_dir
 
-        git_dir, gap = await history_dir(cfg)
+        git_dir, gap = await history_dir(entry)  # the stand-in has no mirror to name
         cov = await commit_coverage(
             git_dir,
             input.commit,
@@ -662,8 +701,9 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     return st
 
 
-_SYMBOL_STATS_CACHE: dict[tuple[str, str], tuple[float, int, str]] = {}
-_UNIT_RISK_CACHE: dict[tuple[str, str], tuple[float, int, str]] = {}
+# (when read, rows, stamp, the failed read's kind or "")
+_SYMBOL_STATS_CACHE: dict[tuple[str, str], tuple[float, int, str, str]] = {}
+_UNIT_RISK_CACHE: dict[tuple[str, str], tuple[float, int, str, str]] = {}
 # "the caller never looked for a published row" — distinct from None, "looked, none
 # there": only the latter computes AND publishes.
 _NOT_LOOKED_UP: Any = object()
@@ -686,10 +726,12 @@ def _fresh_heads(st: CodeIndexStatusOutput, state: IndexState) -> None:
 
 async def _state_for_status(org: str, ns: str) -> dict[str, Any]:
     """The namespace's `code_index_state` rows for `code.index_status`; {}
-    when the read fails (the status stays whole, the summaries count)."""
+    when the read fails, noted: a commit is then judged against the cached status's
+    heads, and the summaries count."""
     try:
         return await CodeRepo().all_state(org, ns)
     except Exception as e:  # noqa: BLE001 — status never fails on its state read
+        degradations.partial("code_index", "state_unread", e)
         logger.debug("code.index_status: state read failed for %s: %s", ns, e)
         return {}
 
@@ -704,8 +746,8 @@ async def symbol_stats_summary_cached(
     """`symbol_stats_rows` / `symbol_stats_at` for
     code.index_status. The table moves once a week, so the answer is held
     per namespace for ten minutes in the process (the read scans the
-    namespace's stats rows); the read failing open to (0, "") keeps status
-    whole."""
+    namespace's stats rows). A failed read answers (0, ""), named in `degraded` on
+    every answer served from it (`_table_summary_cached`)."""
     if max_age_s is None:
         max_age_s = settings.code_status_symbol_stats_ttl_s
     return await _table_summary_cached(
@@ -729,7 +771,7 @@ async def unit_risk_summary_cached(
 ) -> tuple[int, str]:
     """`unit_risk_rows` / `unit_risk_at` for code.index_status
     — the weekly unit-risk leg's progress, held ten minutes per namespace
-    like the stats fields; (0, "") when the read fails."""
+    like the stats fields; (0, "") when the read fails, named in `degraded`."""
     if max_age_s is None:
         max_age_s = settings.code_status_symbol_stats_ttl_s
     return await _table_summary_cached(
@@ -745,7 +787,7 @@ async def unit_risk_summary_cached(
 
 
 async def _table_summary_cached(
-    cache: dict[tuple[str, str], tuple[float, int, str]],
+    cache: dict[tuple[str, str], tuple[float, int, str, str]],
     org: str,
     ns: str,
     read: Callable[[Any], Awaitable[tuple[int, datetime | None]]],
@@ -756,34 +798,50 @@ async def _table_summary_cached(
     published: Any = _NOT_LOOKED_UP,
 ) -> tuple[int, str]:
     """The process memo, else the published state row, else one count — published for everyone
-    when the caller looked for a row and found none, so the next open anywhere reads the row."""
+    when the caller looked for a row and found none, so the next open anywhere reads the row.
+    A failed count answers (0, "") and is kept `PROBE_ERROR_TTL_S` with its kind, so pollers
+    do not rerun it on every call, and every answer served from it names it in `degraded`."""
+    from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
     from server.code.store.index import parse_published_summary, summary_stamp
+    from server.core.errors import caller_text
 
+    effect = f"{what.replace(' ', '_')}_summary_unread"
     cache_key = (org, ns)
     now = time.monotonic()
     hit = cache.get(cache_key)
-    if hit is not None and now - hit[0] < max_age_s:
+    fresh = hit is not None and now - hit[0] < (
+        min(max_age_s, PROBE_ERROR_TTL_S) if hit[3] else max_age_s
+    )
+    if hit is not None and fresh and not hit[3]:
         return hit[1], hit[2]
+    # A published row in hand answers even while a failed count is kept: that entry only
+    # spares the count.
+    row = parse_published_summary(published) if published is not _NOT_LOOKED_UP else None
+    if row is None and hit is not None and fresh:
+        degradations.partial("code_index", effect, hit[3])
+        return hit[1], hit[2]
+    # A poll that finds its own kept failure returned above; a write past 256 entries, for
+    # any namespace, clears the memo, kept failures included.
     if len(cache) > 256:
         cache.clear()
-    row = parse_published_summary(published) if published is not _NOT_LOOKED_UP else None
     if row is not None:
-        cache[cache_key] = (now, row[0], row[1])
+        cache[cache_key] = (now, row[0], row[1], "")
         return row
     rows, at = 0, ""
     try:
         n, stamp = await read(CodeRepo())
         rows, at = int(n), summary_stamp(stamp)
-    except Exception as e:  # noqa: BLE001 — status stays whole when the read fails
+    except Exception as e:  # noqa: BLE001 — the status names the failure and is not published
+        degradations.partial("code_index", effect, e)
         logger.debug("code status: %s summary unavailable for %s: %s", what, ns, e)
-        cache[cache_key] = (now, rows, at)
+        cache[cache_key] = (now, rows, at, caller_text(e))
         return rows, at
     if key and published is None:
         try:
             await CodeRepo().publish_summary(org, ns, key, rows, at)
         except Exception as e:  # noqa: BLE001 — a failed publish keeps the answer
             logger.debug("code status: %s summary not published for %s: %s", what, ns, e)
-    cache[cache_key] = (now, rows, at)
+    cache[cache_key] = (now, rows, at, "")
     return rows, at
 
 
@@ -872,6 +930,7 @@ async def handle_code_recent_commits(input: CodeRecentCommitsInput) -> CodeRecen
         try:  # best-effort decoration from the bare clone
             meta = await gitrepo.commit_meta_many(cfg.git_dir, [s for s in shas if s])
         except Exception as e:  # noqa: BLE001 — a missing clone leaves rows undecorated
+            degradations.partial("git_mirror", "commit_meta_unread", e)
             logger.debug("code.recent_commits: clone metadata unavailable for %s: %s", ns, e)
     out: list[CodeRecentCommitRow] = []
     for r, sha in zip(rows, shas, strict=True):
@@ -914,7 +973,9 @@ def gaps_from_counts(model: Any, c: dict[str, int]) -> Any:
     )
 
 
-_CoverageEntry = tuple[str, float, dict[str, Any], dict[str, int] | None]
+# (fingerprint, read_at, coverage, gap counts or None when their read failed, that
+# failure's text when this process saw it or "")
+_CoverageEntry = tuple[str, float, dict[str, Any], dict[str, int] | None, str]
 _coverage_cache: dict[tuple[str, str], _CoverageEntry] = {}
 
 
@@ -924,37 +985,47 @@ async def _coverage_cached(
     """`repo.coverage` + `repo.coverage_gaps`, remembered per (org, ns) while the counts
     fingerprint of `state` matches and the entry is younger than the counts max age (60 s while
     an index builds, 10 min steady). The gap counts are None when their queries failed — the
-    page renders without the gaps row."""
-    from server.code.store.index import counts_fingerprint
+    page renders without the gaps row, nothing is published, and the entry is kept only
+    `PROBE_ERROR_TTL_S`, so the next read after it computes again; a row another process
+    published in that time answers at once."""
+    from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
+    from server.code.store.index import counts_fingerprint, parse_shared_coverage
 
     key = (org, ns)
     fp = counts_fingerprint(state)
     hit = _coverage_cache.get(key)
     now = time.monotonic()
-    if hit is not None and hit[0] == fp and now - hit[1] < _counts_max_age_s(state):
+    max_age_s = _counts_max_age_s(state)
+    if hit is not None and hit[3] is None:
+        max_age_s = min(max_age_s, PROBE_ERROR_TTL_S)
+    fresh = hit is not None and hit[0] == fp and now - hit[1] < max_age_s
+    if hit is not None and fresh and hit[3] is not None:
         return hit[2], hit[3]
     # The pass that moved the rows published their
     # coverage beside its counts; a row whose fingerprint is ours is the
     # answer — a point read instead of 1.2 GB of FINAL aggregates. No row (a
     # namespace nobody computed yet): compute once and publish it ourselves.
-    from server.code.store.index import parse_shared_coverage
-
     published = parse_shared_coverage(state.get("coverage"), fp)
-    refresh = getattr(repo, "refresh_coverage", None)
+    if hit is not None and fresh and published is None:
+        # a kept failed gap read answers until a row does, and each page served from it
+        # names it
+        degradations.partial("code_index", "coverage_gaps_unread", hit[4])
+        return hit[2], hit[3]
+    failure = ""
     if published is not None:
         cov, gap_counts = published
-    elif refresh is not None:
-        cov, gap_counts = await refresh(org, ns, fingerprint=fp)
-    else:  # a repository without the publisher (test fakes): compute, keep
-        cov = await repo.coverage(org, ns)
-        try:
-            gap_counts = await repo.coverage_gaps(org, ns)
-        except Exception as e:  # noqa: BLE001 — coverage must not fail on the gap queries
-            logger.warning("code.coverage: gap queries failed for %s/%s: %s", org, ns, e)
-            gap_counts = None
+    else:
+        cov, gap_counts, failed = await repo.refresh_coverage(org, ns, fingerprint=fp)
+        if failed is not None:
+            from server.core.errors import caller_text
+
+            logger.warning("code.coverage: gap queries failed for %s/%s: %s", org, ns, failed)
+            # the page renders without its gaps row
+            failure = caller_text(failed)
+            degradations.partial("code_index", "coverage_gaps_unread", failure)
     if len(_coverage_cache) > 256:
         _coverage_cache.clear()
-    _coverage_cache[key] = (fp, now, cov, gap_counts)
+    _coverage_cache[key] = (fp, now, cov, gap_counts, failure)
     return cov, gap_counts
 
 

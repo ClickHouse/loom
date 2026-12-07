@@ -52,7 +52,7 @@ class _BulkSetEntry(BaseModel):
     value: dict[str, Any] | list[Any] | str | int | float | bool
     confidence: float = 1.0
     # Provenance tag of the entry, as memory.set's; may not start with
-    # `memory.delete_version:`.
+    # `memory.delete_version:` or `copy_rule:`.
     source_trace: str = ""
     # `external` / `imported` only — a downgrade the caller may declare; the
     # server decides the rest.
@@ -349,9 +349,8 @@ class MemorySetFromMessagesOutput(BaseModel):
     # after its retries and wrote as null (never a fabricated value). Empty
     # when every field validated or on the messages path.
     stubbed_fields: list[str] = Field(default_factory=list)
-    # Schema mode only: what the response skipped and why, e.g. the
-    # memory_records projection for a caller bounded to one user. Empty when
-    # nothing was skipped.
+    # What the response left out and why: the request's fallbacks, and in schema
+    # mode the projections it skipped.
     degraded: list[str] = Field(default_factory=list)
     # defer=true: nothing extracted yet; `written` is empty and `queue_id` is
     # the handle memory.extraction_status_mine (and memory.extraction_status) report on.

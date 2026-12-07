@@ -110,15 +110,15 @@ a pass that runs twice converges.
 
 ## Repair workers
 
-| Worker                    | Repairs                                                                                                                                               | Guarantee                                                                          |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `projection_repair`       | Replays failed projections (evidence links, chunks, graph side tables, the expiry sweep's search mirror) logged in `loom.memory_projection_failures`. | Unsupported entries stay for inspection.                                           |
-| `entity_extractor`        | Extracts entities onto rows that have none; re-emits `memory_embeddings` rows whose `entities` diverge from `memory`.                                 | Every searchable row eventually carries its entities.                              |
-| `orphan_vector_reconcile` | Tombstones embedding and entity-vector rows whose memory is tombstoned or gone, after a grace period.                                                 | No vector outlives its fact.                                                       |
-| `embedding_worker`        | Embeds `embedding_dim = 0` stubs newest first and memories with no embedding row; re-embeds stubs from an older model.                                | A row that fails 5 times is marked `embed_failed_at` and skipped.                  |
-| `erasure_recovery`        | Resumes sagas stuck `in_progress` or `failed` from `steps_completed`.                                                                                 | After `max_attempts` (5): terminal `failed` plus an `erasure.abandoned` audit row. |
-| `task_lease_sweep`        | Returns expired leases to `todo`, or `blocked` after their attempts; resumes deferred tasks.                                                          | A crashed agent's task is not lost.                                                |
-| `audit_verifier`          | Recomputes audit hashes and verifies the checkpoint chain.                                                                                            | Tampering is reported, not repaired.                                               |
+| Worker                    | Repairs                                                                                                                                               | Guarantee                                                                                                                                                                  |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `projection_repair`       | Replays failed projections (evidence links, chunks, graph side tables, the expiry sweep's search mirror) logged in `loom.memory_projection_failures`. | Unsupported entries stay for inspection.                                                                                                                                   |
+| `entity_extractor`        | Extracts entities onto rows that have none; re-emits `memory_embeddings` rows whose `entities` diverge from `memory`.                                 | Every searchable row eventually carries its entities.                                                                                                                      |
+| `orphan_vector_reconcile` | Tombstones embedding and entity-vector rows whose memory is tombstoned or gone, after a grace period.                                                 | No vector outlives its fact.                                                                                                                                               |
+| `embedding_worker`        | Embeds `embedding_dim = 0` stubs newest first and memories with no embedding row; re-embeds stubs from an older model.                                | A row that fails 5 times is marked `embed_failed_at` and skipped.                                                                                                          |
+| `erasure_recovery`        | Resumes sagas stuck `in_progress` or `failed` from `steps_completed`.                                                                                 | After `max_attempts` (5): terminal `failed` plus an `erasure.abandoned` audit row. An attempt that found a credit-retraction claim held by another erasure is not counted. |
+| `task_lease_sweep`        | Returns expired leases to `todo`, or `blocked` after their attempts; resumes deferred tasks.                                                          | A crashed agent's task is not lost.                                                                                                                                        |
+| `audit_verifier`          | Recomputes audit hashes and verifies the checkpoint chain.                                                                                            | Tampering is reported, not repaired.                                                                                                                                       |
 
 ## Fail-closed choices
 
@@ -300,19 +300,21 @@ class); the org tier is three times the namespace tier. An optional per-actor ti
 fraction of the namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). A call must
 pass every bucket, and a refusal decrements none.
 
-| Op class           | Covers                                                                                                        | Capacity | Refill / s |
-| ------------------ | ------------------------------------------------------------------------------------------------------------- | -------- | ---------- |
-| `memory`           | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                 | 100      | 17         |
-| `memory.read`      | Exact-key reads: `memory.get`, `bulk_get`, `history`, `working_memory.get`, …                                 | 300      | 50         |
-| `memory.import`    | `memory.import`                                                                                               | 10       | 2          |
-| `knowledge.search` | `knowledge.search`                                                                                            | 20       | 3          |
-| `knowledge.query`  | `knowledge.query`                                                                                             | 20       | 3          |
-| `knowledge.read`   | The other `read_only` `knowledge.*` ops, `knowledge.inspect` aside: `knowledge.get`, `knowledge.list`, …      | 50       | 10         |
-| `knowledge.add`    | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.synthesize` and `knowledge.dedup_list` included | 10       | 2          |
-| `code`             | `code.*` (except `code.outcome`, which draws from `memory`)                                                   | 60       | 10         |
-| `insights.query`   | `insights.query`                                                                                              | 20       | 3          |
-| `assistant.ask`    | `assistant.ask` and the assistant's chat route                                                                | 10       | 1          |
-| `default`          | Everything else                                                                                               | 50       | 10         |
+| Op class                    | Covers                                                                                                                                                                                                                                        | Capacity | Refill / s |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------- |
+| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                 | 100      | 17         |
+| `memory.read`               | Exact-key reads: `memory.get`, `bulk_get`, `history`, `working_memory.get`, …                                                                                                                                                                 | 300      | 50         |
+| `memory.import`             | `memory.import`                                                                                                                                                                                                                               | 10       | 2          |
+| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                            | 20       | 3          |
+| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                             | 20       | 3          |
+| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), and the admin reads `knowledge.suites.get`, `knowledge.suites.list` and `knowledge.suites.results` | 50       | 10         |
+| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                   | 10       | 1          |
+| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                 | 10       | 2          |
+| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                   | 60       | 10         |
+| `insights.query`            | `insights.query`                                                                                                                                                                                                                              | 20       | 3          |
+| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                | 10       | 1          |
+| `skill.delete`              | `skill.delete`: each one queues a rewrite of the skills table                                                                                                                                                                                 | 10       | 1 / 60     |
+| `default`                   | Everything else                                                                                                                                                                                                                               | 50       | 10         |
 
 These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
 
@@ -530,10 +532,11 @@ What it cannot take back:
 
 Concurrent writes: a text write (`knowledge.add`, `knowledge.upsert`) and the delete of a
 live document take no claim. Under the ClickHouse authority, a text write that lands on
-the same source during a restore can leave both versions' chunks searchable, as it can
-during a delete, until the next write of that source; one that started before the
-restore stores its row under a lower version, so the restored row hides it, as a
-delete's row hides one that started before the delete: write it again. Under the
+the same source during a restore can leave both versions' chunks searchable until the
+next write of that source; one that started before the restore stores its row under a
+lower version, so the restored row hides it: write it again. Under that authority a
+delete's row hides a text write that started before the delete, and a write that finds
+that newer row once its own row is in retires its own chunks: write it again. Under the
 Postgres authority, whichever of the two commits second answers 409 and retires its own
 chunks. When a restore takes itself back after a later write's row won, it leaves that
 row as it is and retires only its own chunks. A delete of an already deleted source

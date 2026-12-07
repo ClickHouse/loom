@@ -892,8 +892,8 @@ def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
     """The caller-shaped reads (code.grep, code.search with a pattern or globs,
-    memory.aggregate, memory.record.query) run as the reader user, so they all
-    fail while ClickHouse refuses it."""
+    memory.aggregate, memory.record.query, run.reliance) run as the reader user,
+    so they all fail while ClickHouse refuses it."""
     if state.ch_reader_ok is not False:
         return []
     user = settings.ch_reader_user
@@ -914,8 +914,8 @@ def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
             "ch_reader_user_failing",
             "error",
             f"A read as LOOM_CH_READER_USER={user} failed (the boot probe, or `loom doctor`): "
-            "code.grep, code.search with a pattern or globs, memory.aggregate and "
-            "memory.record.query fail while it does.",
+            "code.grep, code.search with a pattern or globs, memory.aggregate, "
+            "memory.record.query and run.reliance fail while it does.",
             fix,
             source="runtime",
         )
@@ -1009,9 +1009,13 @@ def _participant_problems(state: HealthState) -> list[Problem]:
             f"A provider reconfiguration would wait on these participants: {ids}. "
             "`heartbeat_expired` ones stopped heartbeating (they may be paused), "
             "and `queries_running` ones did so with a query still running.",
-            "On its trusted host, verify exact physical death and settled queries with "
-            "`loom participant retire --participant <id>`. Expiry or a deleted pod "
-            "object does not prove death.",
+            "Run `loom participant retire --participant <id>` from the participant's "
+            "recorded host name, kernel boot and PID namespace, such as the container that "
+            "still runs; once that PID namespace is gone or the host rebooted, the command "
+            "cannot verify the process and the participant still blocks reconfiguration "
+            "('Where a stopped participant can be retired' in "
+            "docs/architecture/provider-reconfiguration.md). Expiry or a deleted pod object "
+            "does not prove death.",
             source="runtime",
         )
     ]

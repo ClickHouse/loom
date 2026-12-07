@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -17,6 +17,9 @@ import { useMounted } from "../lib/hooks";
 
 // The Select's value for "no parent": a Select item cannot carry "".
 const TOP_LEVEL = "__top__";
+
+/** The Inside field's id: what `parentAudience` renders under it sends the focus back there. */
+export const CREATE_COLLECTION_PARENT_ID = "create-collection-parent";
 
 /** Advances the place version for a create about to be sent and returns it: only the latest
  *  create opens what it made. */
@@ -64,9 +67,15 @@ interface Props {
    *  taken to sit in it. */
   headerNamespace?: string | null;
   claimCreateVersion: ClaimCreateVersion;
-  /** Fires with the collection's name (the new one, or the one the title already names there)
-   *  and the version its Create claimed, only while this dialog is still open. */
-  onCreated: (namespace: string, version: number) => void;
+  /** Fires with the collection's name (the new one, or the one the title already names there),
+   *  the version its Create claimed and the create answer, only while this dialog is still
+   *  open. */
+  onCreated: (namespace: string, version: number, created: CollectionCreated) => void;
+  /** Who will see a collection made inside `parent`, said under Inside before Create. Unset,
+   *  the hint alone says that it inherits the parent's grants. */
+  parentAudience?: (parent: string) => ReactNode;
+  /** As the dialog closes: prevent the event to keep the focus off what opened it. */
+  onCloseAutoFocus?: (e: Event) => void;
 }
 
 /**
@@ -86,6 +95,8 @@ export function CreateCollectionDialog({
   headerNamespace = null,
   claimCreateVersion,
   onCreated,
+  parentAudience,
+  onCloseAutoFocus,
 }: Props) {
   const [title, setTitle] = useState("");
   const [ownAddress, setOwnAddress] = useState(false);
@@ -122,6 +133,8 @@ export function CreateCollectionDialog({
   const canSubmit = named && !tooLong && !descriptionTooLong && !busy;
   const derived = plainName(trimmedTitle);
   const repeated = repeatedTitles(parents);
+  // The top level has no parent whose readers reach the collection: its hint says who reads it.
+  const audience = parent === TOP_LEVEL ? null : parentAudience?.(parent);
 
   const onSubmit = async () => {
     if (!canSubmit) return;
@@ -141,7 +154,7 @@ export function CreateCollectionDialog({
           });
       announceCreated(r, trimmedTitle, org);
       if (!mounted.current) return;
-      onCreated(r.namespace, version);
+      onCreated(r.namespace, version, r);
       reset();
       onOpenChange(false);
     } catch (e) {
@@ -163,6 +176,7 @@ export function CreateCollectionDialog({
       title="New collection"
       description="Only grants open a collection. You become its admin."
       className="w-full max-w-[520px]"
+      onCloseAutoFocus={onCloseAutoFocus}
     >
       <form
         className="space-y-4"
@@ -206,11 +220,15 @@ export function CreateCollectionDialog({
         )}
         <div>
           <Select
-            id="create-collection-parent"
+            id={CREATE_COLLECTION_PARENT_ID}
             label="Inside"
             value={parent}
             onSelect={setParent}
-            triggerProps={{ "aria-describedby": "create-collection-parent-hint" }}
+            triggerProps={{
+              "aria-describedby": audience
+                ? "create-collection-parent-hint create-collection-parent-audience"
+                : "create-collection-parent-hint",
+            }}
           >
             <Select.Item value={TOP_LEVEL}>Top level, in the org</Select.Item>
             {parents.map((p) => (
@@ -225,6 +243,11 @@ export function CreateCollectionDialog({
               : "A collection inside another inherits its grants."}{" "}
             Only collections you can write are listed.
           </p>
+          {audience && (
+            <div id="create-collection-parent-audience" className="mt-1 text-xs text-text-muted">
+              {audience}
+            </div>
+          )}
         </div>
         <TextField
           id="create-collection-description"

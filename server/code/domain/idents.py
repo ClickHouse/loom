@@ -4,7 +4,8 @@ Identifiers must be code-shaped (camelCase / PascalCase with 2+ humps, snake_cas
 ns-qualified) so plain English words never match. code.search's embedded-symbol prior and
 memory's code grounding read the same detector. `spelled_names` also reads the names a
 query marks as code by calling, backticking or qualifying them, and which of them it
-only calls from pasted Python, for code.search's definition leg."""
+only calls from pasted Python, for code.search's definition leg. `marked_literals` reads
+the terms it marks as code that are no identifier."""
 
 from __future__ import annotations
 
@@ -84,6 +85,19 @@ _NOT_CODE_RE = re.compile(
     re.M | re.S,
 )
 _DEFINES_RE = re.compile(r"\b(?:def|class)[ \t]+$")  # `def save(` defines, it does not call
+# A token with a hyphen inside: the id of a message (`unnecessary-lambda`), the name
+# of an option. It opens with a letter, so a date, a version and a range of numbers
+# are not one, and it holds no dot. The tokenizer splits it into its words.
+_HYPHENATED = r"[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+"
+# Such a token between backticks or one kind of quote, and after the two hyphens of a
+# long option of a command line. An apostrophe inside a word opens no quote (`don't`).
+_LITERAL_RE = re.compile(rf"([`\"]|(?<!\w)')({_HYPHENATED})\1|(?<![\w-])--({_HYPHENATED})(?![\w-])")
+# A shorter one is a word pair of the prose (`utf-8`, `co-op`) more often than an id.
+# A longer one is a generated key, and its bytes are bound into the statement.
+_MIN_LITERAL_CHARS = 6
+_MAX_LITERAL_CHARS = 64  # not a setting: what an id is, not a capacity
+# The characters of a literal: one next to it makes a longer token.
+_LITERAL_CHARS = "A-Za-z0-9_-"
 
 
 def _path_runs(query: str) -> list[tuple[int, int]]:
@@ -178,3 +192,31 @@ def spelled_names(
         pasted = called and not lead and len(parts) == 1 and _pasted_call(query, m.start(), python)
         found[parts] = found.get(parts, True) and pasted
     return list(found), frozenset(parts for parts, pasted in found.items() if pasted)
+
+
+def marked_literals(query: str, limit: int) -> list[str]:
+    """The first `limit` literals a query marks as code that are no identifier, in the
+    order it mentions them: a token with a hyphen inside between backticks or quotes
+    (`unnecessary-lambda`, the id of a message), and the name of a long option of a
+    command line (`--known-third-party`) with underscores (`known_third_party`), as
+    the code that reads the option spells it. As spelled, the name is where a table
+    declares the option, or follows the hyphens of its declaration, which make it a
+    longer token; a text that also quotes the name has it read as any quoted token.
+
+    A token of fewer than `_MIN_LITERAL_CHARS` characters or more than
+    `_MAX_LITERAL_CHARS` is none, and neither is a hyphenated word the text does not
+    mark, a long option of one word, or a token of underscores, dots or digits alone:
+    those are plain words, or names `spelled_names` reads."""
+    found: dict[str, None] = {}
+    for m in _LITERAL_RE.finditer(query):
+        literal = m.group(2) or m.group(3).replace("-", "_")
+        if _MIN_LITERAL_CHARS <= len(literal) <= _MAX_LITERAL_CHARS:
+            found.setdefault(literal)
+    return list(found)[:limit]
+
+
+def whole_literal_pattern(literal: str) -> str:
+    """The RE2 pattern that finds `literal` as a whole token: next to no letter, digit,
+    underscore or hyphen, so `unnecessary-lambda` is not found inside
+    `unnecessary-lambda-assignment`. Python's `re` reads the pattern the same way."""
+    return rf"(?:^|[^{_LITERAL_CHARS}]){re.escape(literal)}(?:[^{_LITERAL_CHARS}]|$)"

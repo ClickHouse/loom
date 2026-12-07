@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from server.clients._checked_access import CheckedAccess, Credential
+from server.core.capped_body import read_capped
 from server.settings import settings
 
 
@@ -190,17 +191,6 @@ async def exchange_token(
     if not isinstance(token, str) or not token:
         raise VendorError(f"{what}: no access_token in the answer")
     return answer
-
-
-async def read_capped(resp: httpx.Response, max_bytes: int) -> bytes | None:
-    """A streamed answer's body, or None once it passes `max_bytes`: the rest is
-    never read."""
-    body = bytearray()
-    async for piece in resp.aiter_bytes():
-        body.extend(piece)
-        if len(body) > max_bytes:
-            return None
-    return bytes(body)
 
 
 async def get_capped(

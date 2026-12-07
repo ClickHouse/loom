@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core.ch_params import fitting
+from server.core.hashing import hash_text
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
 from server.memory.domain.search_sql import _build_where
@@ -22,6 +23,7 @@ from server.memory.domain.search_types import (
     names_row,
     row_identity,
 )
+from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
 
@@ -114,6 +116,7 @@ async def _lexical_recall_fallback(
             e.content_excerpt  AS content_excerpt,
             e.status           AS status,
             e.version          AS version,
+            e.content_sha256   AS content_sha256,
             cosineDistance(e.embedding, {{q:Array(Float32)}}) AS distance,
             {lex_expr} AS lex_score,
             toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
@@ -138,6 +141,7 @@ async def _lexical_recall_fallback(
             lambda: ch.query_all(sql, params=params), leg="lexical"
         )
     except Exception as e:  # noqa: BLE001 — the lexical fallback leg is additive; fail open
+        degradations.partial("memory.search", "lexical_leg_dropped", e)
         log.warning("_lexical_recall_fallback failed (fail-open): %s", e)
         return []
 
@@ -169,6 +173,7 @@ async def _lexical_recall_fallback(
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
                 version=int(r.get("version") or 0),
+                content_sha256=hash_text(r.get("content_sha256")),
                 # The row's tags ride so the post-fusion belt
                 # can check the hard filter without a second read.
                 tags=[str(t) for t in (r.get("tags") or []) if t],
@@ -368,6 +373,7 @@ async def _search_memory_records(
             lambda: ch.query_all(sql, params=params), leg="records"
         )
     except Exception as e:  # noqa: BLE001 — the records leg is additive; fail open
+        degradations.partial("memory.search", "records_leg_dropped", e)
         log.warning("_search_memory_records failed (fail-open): %s", e)
         return []
 
@@ -443,6 +449,7 @@ async def _fetch_unmatched_candidates(
             e.content_excerpt  AS content_excerpt,
             e.status           AS status,
             e.version          AS version,
+            e.content_sha256   AS content_sha256,
             cosineDistance(e.embedding, {{q:Array(Float32)}}) AS distance,
             toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
             e.temporal_confidence AS temporal_confidence,
@@ -467,6 +474,7 @@ async def _fetch_unmatched_candidates(
     try:
         rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — the unmatched-candidate leg is additive; fail open
+        degradations.partial("memory.search", "unmatched_leg_dropped", e)
         log.warning("_fetch_unmatched_candidates failed (fail-open): %s", e)
         return []
 
@@ -495,6 +503,7 @@ async def _fetch_unmatched_candidates(
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
                 version=int(r.get("version") or 0),
+                content_sha256=hash_text(r.get("content_sha256")),
                 tags=[str(t) for t in (r.get("tags") or []) if t],
                 score_components={
                     "unmatched_confidence": 0.05 * confidence,

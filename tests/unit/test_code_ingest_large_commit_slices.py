@@ -101,7 +101,7 @@ def _wire(
     monkeypatch.setattr(rr, "RoundReads", _Reads)
     monkeypatch.setattr(ingest_commit, "_ingest_round_files", round_files)
     monkeypatch.setattr(ingest_commit, "_prefetch_round_models", nothing)
-    monkeypatch.setattr(ingest_commit, "_resolve_dependents", nothing)
+    monkeypatch.setattr(ingest_commit, "resolve_dependents", nothing)
     monkeypatch.setattr(ingest_commit, "_refresh_unit_risk", nothing)
     monkeypatch.setattr(ingest_commit, "time", clock)
     monkeypatch.setattr(ingest, "time", clock)

@@ -1,10 +1,12 @@
 import { renderHook } from "../test/rtl";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
+import { closeEntryThread } from "../views/conversationsEntry";
 import {
   navigationHref,
   pathnameView,
   pathToView,
+  setViewParam,
   useIdentity,
   useStore,
   viewHref,
@@ -49,14 +51,25 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("graph")).toBe("/graph?seed=a+b");
   });
 
-  it("shortens links to the default Settings tab and Help page", () => {
+  it("the Review queue keeps its tab and its key across a navigation to it", () => {
+    setLocation("/admin/review_queue?tab=proposals&key=deploy_window&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=proposals&key=deploy_window");
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
+  // Fails if a reload of an open suite lands on the list, or the suite's name rides into
+  // another page's address.
+  it("Regression suites lives at /admin/suites and keeps its open suite", () => {
+    setLocation("/admin/suites?suite=finance&tab=proposals");
+    expect(pathnameView()).toBe("admin:suites");
+    expect(navigationHref("admin:suites")).toBe("/admin/suites?suite=finance");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=proposals");
+  });
+
+  it("shortens links to the default Settings tab", () => {
     setLocation("/?view=setup&tab=tokens");
     expect(pathnameView()).toBe("setup");
     expect(navigationHref("setup")).toBe("/settings");
-    setLocation("/help?page=index.md");
-    expect(navigationHref("help")).toBe("/help");
-    expect(navigationHref("help", { page: "index.md" })).toBe("/help");
-    expect(navigationHref("help", { page: "features/knowledge.md" })).toBe("/help?page=features%2Fknowledge.md");
   });
 });
 
@@ -187,6 +200,16 @@ describe("the object a page shows is in its URL", () => {
     expect(navigationHref("graph")).toBe("/graph?namespace=team");
   });
 
+  // Fails when Runs does not own the key: boot rewrites the address it arrived at with the
+  // keys its view owns, so a link's run would be gone before the page reads it.
+  it("Runs owns ?run=: boot keeps it in the address, and no other view carries it", () => {
+    setLocation("/runs?run=run-7&memory=k");
+    expect(navigationHref("runs")).toBe("/runs?namespace=team&run=run-7");
+    expect(navigationHref("memories")).toBe("/memories?namespace=team&memory=k");
+    useStore.getState().bootView("runs");
+    expect(window.location.pathname + window.location.search).toBe("/runs?namespace=team&run=run-7");
+  });
+
   it("inspecting on Memories writes ?memory= into the entry, without a new one; closing drops it", () => {
     setLocation("/memories");
     const before = window.history.length;
@@ -266,6 +289,104 @@ describe("the object a page shows is in its URL", () => {
     expect(window.location.pathname + window.location.search).toBe("/library?namespace=team&doc=docs%2Fa.md");
     useStore.getState().openConversationThread("t-1");
     expect(window.location.pathname + window.location.search).toBe("/conversations?namespace=team&thread=t-1");
+  });
+});
+
+/** One step through the history, then what App's popstate handler does for a view change. */
+async function step(direction: "back" | "forward", view: View): Promise<void> {
+  await new Promise((resolve) => {
+    window.addEventListener("popstate", resolve, { once: true });
+    history[direction]();
+  });
+  useStore.getState().arriveFromHistory(view, readPlace(history.state));
+}
+
+// A memory read in another namespace opens its source conversation there: the entry names
+// the thread and its namespace, and the page keeps the namespace its header shows.
+describe("a thread opened in another namespace", () => {
+  const identity = { org: "acme", namespace: "team", agent: "loom-ui" };
+  const address = () => window.location.pathname + window.location.search;
+  beforeEach(() => {
+    history.replaceState({ loomNamespace: "team" }, "", "/memories?namespace=team");
+    useStore.setState({ identity, deniedNamespace: null, view: "memories", pendingConversationThread: null });
+  });
+
+  it("names the thread and its namespace in the address, and the page keeps its own", () => {
+    useStore.getState().openConversationThread("t-1", "other");
+    expect(address()).toBe("/conversations?namespace=other&thread=t-1");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1", namespace: "other" });
+    expect(useStore.getState().identity?.namespace).toBe("team");
+  });
+
+  it("reopens in that namespace after Back and Forward, the page still on its own", async () => {
+    useStore.getState().openConversationThread("t-1", "other");
+    // Conversations took the thread.
+    useStore.getState().clearPendingConversationThread();
+    await step("back", "memories");
+    expect(address()).toBe("/memories?namespace=team");
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1", namespace: "other" });
+    expect(address()).toBe("/conversations?namespace=other&thread=t-1");
+    expect(useStore.getState().identity?.namespace).toBe("team");
+    // And again: the entry stays the thread's.
+    useStore.getState().clearPendingConversationThread();
+    await step("back", "memories");
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1", namespace: "other" });
+    expect(address()).toBe("/conversations?namespace=other&thread=t-1");
+  });
+
+  it("reopens under a third namespace the page moved to, read in the thread's", async () => {
+    useStore.getState().openConversationThread("t-1", "other");
+    useStore.getState().clearPendingConversationThread();
+    await step("back", "memories");
+    useStore.getState().setIdentity({ ...identity, namespace: "third" });
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1", namespace: "other" });
+    expect(address()).toBe("/conversations?namespace=other&thread=t-1");
+    expect(useStore.getState().identity?.namespace).toBe("third");
+  });
+
+  it("a namespace switch on its entry drops the thread for good", async () => {
+    useStore.getState().openConversationThread("t-1", "other");
+    useStore.getState().setIdentity({ ...identity, namespace: "third" });
+    expect(address()).toBe("/conversations?namespace=third");
+    expect(useStore.getState().pendingConversationThread).toBeNull();
+    await step("back", "memories");
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toBeNull();
+    expect(address()).toBe("/conversations?namespace=third");
+  });
+
+  it("the entry becomes the page's once the thread is closed on it", async () => {
+    useStore.getState().openConversationThread("t-1", "other");
+    useStore.getState().clearPendingConversationThread();
+    // Conversations closes the replay: the thread leaves the address.
+    closeEntryThread();
+    expect(address()).toBe("/conversations?namespace=team");
+    expect(history.state).toMatchObject({ loomNamespace: "team", loomThread: null });
+    // A thread of the page's own opened on the entry is not read in the other namespace.
+    setViewParam("thread", "t-2");
+    await step("back", "memories");
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-2" });
+    expect(address()).toBe("/conversations?namespace=team&thread=t-2");
+  });
+
+  it("an entry another namespace made for its own thread still reopens nothing", () => {
+    history.replaceState({ loomNamespace: "other" }, "", "/conversations?namespace=other&thread=t-1");
+    useStore.getState().arriveFromHistory("sessions", null);
+    expect(useStore.getState().pendingConversationThread).toBeNull();
+    expect(address()).toBe("/conversations?namespace=team");
+  });
+
+  it("a thread of the page's own namespace is a plain entry", async () => {
+    useStore.getState().openConversationThread("t-1", "team");
+    expect(address()).toBe("/conversations?namespace=team&thread=t-1");
+    useStore.getState().clearPendingConversationThread();
+    await step("back", "memories");
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1" });
   });
 });
 
@@ -388,6 +509,17 @@ describe("a navigation leaves a place for Back to restore", () => {
     useStore.setState({ view: "tasks", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
     history.replaceState(null, "", "/tasks?task=t-1");
     useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    expect(window.location.search).toBe("?namespace=other");
+  });
+
+  it("a switch takes a run out of the URL, and Back to another namespace's entry does too", () => {
+    useStore.setState({ view: "runs", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+    history.replaceState(null, "", "/runs?run=run-7");
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    expect(window.location.search).toBe("?namespace=other");
+    // An entry made in "team", reached again under "other": its run is not this namespace's.
+    history.replaceState({ loomNamespace: "team" }, "", "/runs?namespace=team&run=run-7");
+    useStore.getState().arriveFromHistory("runs", null);
     expect(window.location.search).toBe("?namespace=other");
   });
 

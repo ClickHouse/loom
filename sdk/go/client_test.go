@@ -255,7 +255,7 @@ func TestErrorsCarryTheServersClass(t *testing.T) {
 		t.Run(string(tc.category), func(t *testing.T) {
 			srv, _ := fakeServer(t, tc.status, tc.body, map[string]string{"X-Request-Id": "req-1"})
 
-			_, err := newClient(srv).Set(context.Background(), "k", "v", nil)
+			_, err := newClient(srv).Set(WithIdempotencyKey(context.Background(), "server-class"), "k", "v", nil)
 
 			var e *Error
 			if !errors.As(err, &e) {

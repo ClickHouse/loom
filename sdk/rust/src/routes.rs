@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use bytes::Bytes;
 pub use reqwest::Method;
 use reqwest::{header::HeaderMap, header::CONTENT_TYPE};
 use serde::{de::DeserializeOwned, Serialize};
@@ -17,10 +18,7 @@ use crate::{ApiError, CallFailure, CallMetadata, CallOptions, CallResult, Client
 enum Body {
     Empty,
     Json(Value),
-    Raw {
-        content_type: String,
-        bytes: Vec<u8>,
-    },
+    Raw { content_type: String, bytes: Bytes },
     Unencodable(String),
 }
 
@@ -104,7 +102,7 @@ impl RouteRequest {
     pub fn bytes(mut self, content_type: impl Into<String>, bytes: Vec<u8>) -> Self {
         self.body = Body::Raw {
             content_type: content_type.into(),
-            bytes,
+            bytes: Bytes::from(bytes),
         };
         self
     }
@@ -124,8 +122,10 @@ impl Client {
     /// response. A status below 400 is a response; any other is `Error::Api`.
     ///
     /// Only `CallOptions::timeout` and `CallOptions::request_id` apply. The
-    /// SDK resends only on a 429, after the server's hint and within the
-    /// client's pacing budget. A refused HTTP/2 stream returns a transport
+    /// SDK resends on a 429 after the server's hint and within the client's
+    /// pacing budget. A provider can replace a rejected token once; a changed
+    /// token retries the 401. An unchanged token or a second rejection stops
+    /// authentication retries. A refused HTTP/2 stream returns a transport
     /// error without a retry. For a method that can write, a 5xx without
     /// an explicit retry flag or a code proving the handler did not run
     /// is reported as nonretryable: the server may already have applied it.
@@ -177,8 +177,10 @@ impl Client {
         let started = Instant::now();
         let mut attempts = 0_u64;
         let mut paced = Duration::ZERO;
+        let mut refreshed = false;
+        let mut replacement = None;
+        let mut last_metadata = None;
         loop {
-            attempts += 1;
             let builder = self.http.request(method.clone(), url.clone());
             let builder = match &body {
                 Body::Empty => builder,
@@ -195,7 +197,15 @@ impl Client {
                     );
                 }
             };
-            let request = self.identified(builder, &request_id, options.timeout);
+            let token = match replacement.take() {
+                Some(token) => token,
+                None => self.auth.token().await.map_err(|error| CallFailure {
+                    error,
+                    metadata: last_metadata.take(),
+                })?,
+            };
+            let request = self.identified(builder, &request_id, options.timeout, &token);
+            attempts += 1;
             let mut metadata = CallMetadata::new(&request_id, attempts);
             log::debug!(target: "clickhouse_loom", "{route} attempt={attempts} rid={request_id}");
             let transport = |error: reqwest::Error, metadata: CallMetadata| {
@@ -212,6 +222,23 @@ impl Client {
                 },
                 Err(error) => return Err(transport(error, metadata)),
             };
+            if status.as_u16() == 401 && !refreshed {
+                refreshed = true;
+                match self.auth.refresh(&token).await {
+                    Ok(Some(token)) => {
+                        replacement = Some(token);
+                        last_metadata = Some(Box::new(metadata));
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        return Err(CallFailure {
+                            error,
+                            metadata: Some(Box::new(metadata)),
+                        })
+                    }
+                }
+            }
             if status.as_u16() < 400 {
                 log::info!(target: "clickhouse_loom", "{route} status={} elapsed_ms={} attempts={attempts} rid={request_id}", status.as_u16(), started.elapsed().as_millis());
                 return Ok(CallResult {
@@ -234,6 +261,7 @@ impl Client {
                     log::warn!(target: "clickhouse_loom", "{route} status=429 wait_ms={} attempts={attempts} rid={request_id}", delay.as_millis());
                     tokio::time::sleep(delay).await;
                     paced += delay;
+                    last_metadata = Some(Box::new(metadata));
                     continue;
                 }
             }
@@ -295,6 +323,37 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_body_clones_share_the_owned_payload_with_http_attempts() {
+        for size in [1024, 262144] {
+            let data = vec![0xa5; size];
+            let original = data.as_ptr();
+            let request =
+                RouteRequest::post("/v1/knowledge.upload").bytes("application/octet-stream", data);
+            let replay = request.clone();
+            let Body::Raw { bytes, .. } = &request.body else {
+                panic!("expected a binary body");
+            };
+            let Body::Raw {
+                bytes: replay_bytes,
+                ..
+            } = &replay.body
+            else {
+                panic!("expected a replayable binary body");
+            };
+            assert_eq!(bytes.as_ptr(), original);
+            assert_eq!(replay_bytes.as_ptr(), original);
+            let attempt: reqwest::Body = bytes.clone().into();
+            let attempt_bytes = attempt.as_bytes().unwrap();
+            assert_eq!(attempt_bytes.as_ptr(), original);
+            assert_eq!(attempt_bytes, &bytes[..]);
+            drop(replay);
+            drop(request);
+            assert_eq!(attempt_bytes.len(), size);
+            assert!(attempt_bytes.iter().all(|byte| *byte == 0xa5));
+        }
+    }
 
     #[test]
     fn route_request_keeps_what_it_was_given() {

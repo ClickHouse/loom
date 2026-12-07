@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from server.cli import cell_bot_proof, cell_control
+from server.core import cell as cell_state
 from server.router import cell_admin
 
 
@@ -24,8 +25,22 @@ async def provision(
         return await cell_control.request(router, args.cell, transport, path, body)
 
     row = await cell_control.request(router, args.cell, transport, "", method="GET")
-    if row.get("state") != "serving" or row.get("mode") != "enforced":
-        raise cell_control.refused("automation provisioning requires a serving, enforced cell")
+    if reason := cell_admin.provisioning_refusal(row):
+        raise cell_control.refused(reason)
+    if row["state"] == "attaching":
+        # claim() checks the lock again and pairs this Postgres with the registration
+        # before writing.
+        local = await owner.transaction(lambda: cell_control.acceptance(owner.conn))
+        expected_local = {
+            "first": {"is_first": False, "cell": row["cell"]},
+            "own": {"current_fp": row["current_fp"], "next_fp": row["next_fp"]},
+        }
+        mode = local.pop("mode")
+        # A later cell reads as enforced whichever valid mode its row holds (`cell_state.state`).
+        if mode not in cell_state.MODES or json.dumps(local, sort_keys=True) != json.dumps(
+            expected_local, sort_keys=True
+        ):
+            raise cell_control.refused("local prepared state differs from the directory")
     automation = cell_bot_proof.BotKey(
         args.automation_bot, args.automation_thumbprint, args.automation_key
     )
@@ -73,7 +88,9 @@ def add_automation_parser(sub: Any) -> None:
     parser = sub.add_parser(
         "automation", help="Prove and register distinct automation and recovery bot keys."
     )
-    parser.add_argument("--cell", required=True, help="The serving cell to provision")
+    parser.add_argument(
+        "--cell", required=True, help="The serving or prepared later cell to provision"
+    )
     parser.add_argument("--router", help="The router's URL (default: LOOM_CELL_ROUTER_URL)")
     for purpose in ("automation", "recovery"):
         parser.add_argument(

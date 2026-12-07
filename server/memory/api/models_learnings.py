@@ -38,8 +38,17 @@ class _LearningEntry(BaseModel):
     supporters: list[str]
     rationale: str
     source_kind: str = "memory_supporters"
-    # The gap id or query-history group that produced a definition draft; empty otherwise.
+    # The gap id or query-history group that produced a definition draft, or the gap a
+    # `curator_draft` answers; empty otherwise.
     source_resource_id: str = ""
+    # `curator_draft` only ('' otherwise): the server's hash of `proposed_value`. Echo
+    # it as `approved_sha256` to `learnings.review`; never compute it.
+    content_sha256: str = ""
+    # `curator_draft` only (null otherwise): where the draft's text comes from, as a
+    # pointer: the `kind`, `key`, `version` and `sha256` of the shared document it
+    # cites, the keys to `recheck`, the `run_id` of the pass that drafted it and the
+    # draft it is a `redraft_of`. Never a quote or a passage.
+    evidence: dict[str, Any] | None = None
     # The agent an `assistant_turn` candidate is a rule for; '' for other producers.
     agent: str = ""
     status: LearningStatus
@@ -63,18 +72,23 @@ class LearningsReviewInput(BaseModel):
     # The queued candidate to decide; one unknown in `namespace` answers 404.
     candidate_id: str
     # `promote` writes it to `destination` and marks it promoted; `reject` only marks
-    # it rejected.
+    # it rejected. A decided `curator_draft` takes no other decision (409).
     decision: ReviewDecision
     # Why; stored as `decision_reason` and carried into the promoted row's provenance.
     reason: str = ""
-    # Where a promotion lands: 'memory', 'knowledge' or 'both', but query_history
-    # and knowledge_gap drafts allow only 'memory'; unset is 'knowledge' for an
-    # assistant_turn rule and 'memory' otherwise.
+    # Where a promotion lands: 'memory', 'knowledge' or 'both', but query_history,
+    # knowledge_gap and curator_draft candidates allow only 'memory'; unset is
+    # 'knowledge' for an assistant_turn rule and 'memory' otherwise.
     destination: PromotionDestination | None = None
-    # Promotion label for other candidates (default 'learnings-reviewer'); query_history
-    # and knowledge_gap use the authenticated actor instead, and the audit subject
-    # always records the authenticated actor.
+    # Promotion label for other candidates (default 'learnings-reviewer'); query_history,
+    # knowledge_gap and curator_draft use the authenticated actor instead, and the audit
+    # subject always records the authenticated actor.
     approver: str = "learnings-reviewer"
+    # To promote a `curator_draft`: the `content_sha256` `learnings.list` served for it,
+    # so the text accepted is the text read. Empty or another hash answers 409
+    # PRECONDITION_FAILED and changes nothing; ignored for every other candidate and on
+    # `reject`.
+    approved_sha256: str = ""
 
 
 class LearningsReviewOutput(BaseModel):

@@ -11,38 +11,48 @@ from dataclasses import dataclass, field
 
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import label_part, one_item
+from server.memory.domain.cut_mark import cut_mark
+from server.memory.domain.use_guidance import UseGuidance
 
 
 @dataclass(frozen=True)
 class EvidenceItem:
     citation: str
     text: str
+    # The kind of hit (` source=…` on the line); a plain `fact` prints none.
     source: str = "fact"
     group: str = ""
     score: float = 0.0
     temporal_anchor: str = ""
     conflict: bool = False
     # Who wrote it (` by=…` on the line, from author_label); "" where the plane has no
-    # writer of its own (knowledge, conversations cite their source instead).
+    # writer of its own (knowledge, conversations cite their source instead) and for a
+    # memory the caller wrote.
     author: str = ""
     # The keys a digest compressed, so a summary says what it derives from.
     derived_from: tuple[str, ...] = ()
-    # The state of a memory that names code (` code_state=…` on the line), as
-    # `<state>@<commit>` when a commit put it there (`code_change.label`); "" for one
-    # that names none.
+    # The state of a memory that names code, as `<state>@<commit>` when a commit put it
+    # there (`code_change.label`); "" for one that names none. The line shows it as
+    # ` code_state=…` unless it is `fresh` (`code_change.shown`).
     code_state: str = ""
-    # The commit its worst link was anchored at (` rev=…` on the line); "" with no link.
+    use_guidance: UseGuidance | None = None
+    # The commit its worst link was anchored at (` rev=…` on a line that shows a state);
+    # "" with no link.
     code_rev: str = ""
     # When the text served of a memory that names code was written, for a search hit
-    # (` written=<day>` on the line).
+    # (` written=<day>` on a line that shows a state).
     code_written: str = ""
     # When a memory that names code was first written, for an item read from its row
-    # (` first_written=<day>` on the line).
+    # (` first_written=<day>` on a line that shows a state).
     code_first_written: str = ""
     # For a memory that states code as it was before a change its own session made: the
     # commit that holds that change, or `unknown` (` changed_in=…` on the line,
     # `session_change.changed_in`).
     changed_in: str = ""
+    # For a text that is the head of a longer record (a summary served short): the call
+    # that reads the whole record (the hit's `next`), which a mark at the line's end names.
+    # The citation alone does not name another user's row. "" for a whole text.
+    rest_call: str = ""
 
 
 @dataclass(frozen=True)
@@ -52,6 +62,9 @@ class PackedEvidence:
     source_count: int
     truncated: bool
     groups: list[str] = field(default_factory=list)
+    # The item printed for each of `citations`, in their order: of the items that share a
+    # citation one is printed.
+    kept: list[EvidenceItem] = field(default_factory=list)
 
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
@@ -71,8 +84,27 @@ def _derived(item: EvidenceItem) -> str:
 
 
 def _state(item: EvidenceItem) -> str:
-    """The item's code state without the commit `code_change.label` adds."""
-    return item.code_state.partition("@")[0]
+    """The code state the item's line shows, without the commit `code_change.label` adds:
+    '' for a fresh link (`code_change.shown`)."""
+    return code_change.shown(item.code_state.partition("@")[0])
+
+
+def _line(item: EvidenceItem) -> str:
+    """The item's line, `- [<citation><labels>] <text>`. A label is printed only where it
+    tells the reader something to act on: the source unless it is a plain fact, and the
+    code state with its commit and day unless the link is fresh (`_state`)."""
+    marker = " conflict=true" if item.conflict else ""
+    date = f" date={item.temporal_anchor[:10]}" if item.temporal_anchor else ""
+    code = ""
+    if _state(item):
+        code = f" code_state={item.code_state}"
+        code += f" rev={item.code_rev[:12]}" if item.code_rev else ""
+        code += code_change.written_on(item.code_written, item.code_first_written)
+    code += session_change.label(item.changed_in)
+    source = "" if item.source == "fact" else f" source={item.source}"
+    labels = f"{source}{item.author}{_derived(item)}{date}{marker}{code}"
+    rest = cut_mark(item.rest_call) if item.rest_call else ""
+    return one_item(f"- [{label_part(item.citation)}{labels}] {item.text}{rest}")
 
 
 def _opening(states: list[str], changed: bool) -> list[str]:
@@ -93,9 +125,9 @@ def pack_evidence(
     Sorts by score descending, then lets each source group contribute up to
     `max_per_group` items before filling the remaining budget. This prevents
     one verbose transcript or document from crowding out other evidence planes.
-    Order stays relevance-descending; the event date rides each line as a label.
-    When a line it renders is of a memory that names code the list opens with what
-    was compared (`code_change.compared`), and when one is of a memory that states code
+    Order stays relevance-descending; the event date rides each line as a label
+    (`_line`). When a line it renders shows a code state the list opens with what was
+    compared (`code_change.compared`), and when one is of a memory that states code
     as it was before its session's change, with what that label means
     (`session_change.NOTE`), both inside the budget.
     """
@@ -127,22 +159,14 @@ def pack_evidence(
     ordered = primary + overflow
 
     lines: list[str] = []
-    citations: list[str] = []
+    kept: list[EvidenceItem] = []
     groups: list[str] = []
     truncated = False
     served: list[str] = []
     changed = False  # a line served is of a memory of code before its session's change
     for item in ordered:
         group = item.group or item.source or "fact"
-        marker = " conflict=true" if item.conflict else ""
-        date = f" date={item.temporal_anchor[:10]}" if item.temporal_anchor else ""
-        code = f" code_state={item.code_state}" if item.code_state else ""
-        code += f" rev={item.code_rev[:12]}" if item.code_rev else ""
-        if code:
-            code += code_change.written_on(item.code_written, item.code_first_written)
-        code += session_change.label(item.changed_in)
-        labels = f"source={item.source}{item.author}{_derived(item)}{date}{marker}{code}"
-        line = one_item(f"- [{label_part(item.citation)} {labels}] {item.text}")
+        line = _line(item)
         # the line fits with the sentences the list then opens with
         said = _opening([*served, _state(item)], changed or bool(item.changed_in))
         if len("\n".join([*said, *lines, line])) > char_budget:
@@ -151,7 +175,7 @@ def pack_evidence(
         lines.append(line)
         served.append(_state(item))
         changed = changed or bool(item.changed_in)
-        citations.append(item.citation)
+        kept.append(item)
         if group not in groups:
             groups.append(group)
     lines[:0] = _opening(served, changed)
@@ -159,8 +183,9 @@ def pack_evidence(
     rendered, trim_truncated = _trim("\n".join(lines), char_budget)
     return PackedEvidence(
         rendered=rendered,
-        citations=citations,
-        source_count=len(citations),
+        citations=[item.citation for item in kept],
+        source_count=len(kept),
         truncated=truncated or trim_truncated,
         groups=groups,
+        kept=kept,
     )

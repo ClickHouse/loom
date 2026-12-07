@@ -21,7 +21,9 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.memory.domain.rerank_names import RerankName
+from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 
@@ -54,6 +56,14 @@ class KnowledgeAddInput(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it.
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # An https link to where the document came from, with a host and no user name, at
+    # most 2,048 characters: stored in `metadata` as `source_link` and never fetched.
+    # A write that omits it stores a document with none.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # When the document's source last changed: ISO 8601 with an offset, from 1970 up
+    # to 2100, stored in UTC in `metadata` as `source_modified_at`. A write that omits
+    # it stores a document with none, dated by its write time.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Original file bytes (base64), preserved alongside extracted text so
     # users can download exactly what they uploaded.
     original_bytes_b64: str | None = None
@@ -117,7 +127,31 @@ class KnowledgeUpsertOutput(BaseModel):
     source_uri: str = ""
 
 
+class _SyncedFrom(BaseModel):
+    """Where a hit's copy came from: an assigned source's upload or an MCP worker copy."""
+
+    # The source's name in the hit's namespace.
+    name: str = ""
+    # The document's title.
+    title: str = ""
+    # The https link to the document at the host; '' when it has none or the stored
+    # link is not one a reader may be shown.
+    link: str = ""
+    # The host's id of the document: what the host's own read tool takes (an MCP worker
+    # copy's selected resource id).
+    document_id: str = ""
+    # How old the copy's text is at most, ISO UTC: when the source's worker last
+    # completed a turn without an error, or for an MCP worker copy when a turn last read
+    # this resource's text and found the copy matched it. '' when no turn has, or the
+    # source's sync state could not be read.
+    synced_at: str = ""
+    # The worker subject that uploaded the copy; '' for an MCP worker copy, which the
+    # owner's worker account reads and no worker subject uploads.
+    uploaded_by: str = ""
+
+
 class _SearchHit(BaseModel):
+    use_guidance: UseGuidance | None = None
     source_uri: str
     chunk_idx: int
     content: str
@@ -173,8 +207,15 @@ class _SearchHit(BaseModel):
     keys_matched: list[str] = Field(default_factory=list)
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
+    # For a chunk of a document a source's worker uploaded or an MCP worker source
+    # copied: the source, the document's title, link and id at the host, how old the
+    # copy's text is at most and who uploaded it (no one for an MCP worker copy). None
+    # for every other chunk.
+    synced_from: _SyncedFrom | None = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
+    # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
+    _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 class KnowledgeSearchInput(BaseModel):
@@ -297,6 +338,10 @@ class _KnowledgeBulkEntry(BaseModel):
     description: str = ""
     tags: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # As `knowledge.add`'s: an https link to where the document came from.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # As `knowledge.add`'s: when the document's source last changed, with an offset.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
 
 
 class KnowledgeBulkAddInput(BaseModel):
@@ -304,7 +349,9 @@ class KnowledgeBulkAddInput(BaseModel):
 
     Same per-doc behavior as `knowledge.add`: under the ClickHouse authority no
     supersede; under the Postgres authority a source's earlier chunk versions are retired.
-    Chunking still applies per-doc per the configured policy.
+    With `replace` each entry replaces the document at its `source_uri` under both
+    authorities, as `knowledge.upsert` does, and an entry its live document already
+    matches is not written. Chunking still applies per-doc per the configured policy.
     """
 
     org: str
@@ -322,6 +369,11 @@ class KnowledgeBulkAddInput(BaseModel):
     # wrote it from other content), `external` (fetched: a page, a tool's
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
+    # True replaces the document at each entry's `source_uri`: its earlier versions stop
+    # being searched, and an entry whose live document has the same title, description,
+    # content, tags and metadata is skipped and named in `unchanged`. False (the default)
+    # adds each entry as `knowledge.add` does.
+    replace: bool = False
 
 
 class _KnowledgeBulkEntryResult(BaseModel):
@@ -331,8 +383,12 @@ class _KnowledgeBulkEntryResult(BaseModel):
 
 
 class KnowledgeBulkAddOutput(BaseModel):
-    # One result per entry, in input order: its `source_uri`, new `doc_id` and chunk count.
+    # One result per entry written, in input order: its `source_uri`, new `doc_id` and
+    # chunk count.
     written: list[_KnowledgeBulkEntryResult]
+    # With `replace`: the `source_uri` of each entry skipped because its live document
+    # already matches it, in input order. Empty without `replace`.
+    unchanged: list[str] = Field(default_factory=list)
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
@@ -529,6 +585,17 @@ class KnowledgeGetOutput(BaseModel):
     parser: str | None = None
     # For an extracted file: what was extracted (unit, total, extracted, failed, lost).
     coverage: dict[str, Any] | None = None
+    # The hash the document's row stores for its title and text, unchanged by an edit
+    # to spacing or line breaks alone. Opaque: send it back as `if_match_sha256` of
+    # stewardship.review and compare it with no other hash. None on a row stored
+    # without one.
+    content_sha256: str | None = None
+    # The https link to where the document came from, as its `metadata` holds it under
+    # `source_link`; None when it holds none, or one that is not such a link.
+    source_link: str | None = None
+    # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
+    # it under `source_modified_at`; None when it holds none, or no such time.
+    source_modified_at: str | None = None
 
 
 class KnowledgeListInput(BaseModel):
@@ -555,7 +622,8 @@ class KnowledgeListInput(BaseModel):
     cursor: str | None = None  # opaque keyset cursor
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
-    # every field. `namespace` and `source_uri` always ride. The Library page names the
+    # every field. `namespace` and `source_uri` always ride, and so do the
+    # `source_link` and `source_modified_at` a document has. The Library page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = None
 
@@ -579,6 +647,11 @@ class _KnowledgeListEntry(ProjectedRow):
     original_filename: str = ""
     # First ~200 chars of extracted text, for list snippets.
     content_preview: str = ""
+    # The https link to where the document came from; None when it has none.
+    source_link: str | None = None
+    # When the document's source last changed, ISO 8601 in UTC; None when it has no
+    # source date.
+    source_modified_at: str | None = None
 
 
 class KnowledgeListOutput(BaseModel):
@@ -875,6 +948,12 @@ class KnowledgeIngestInput(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # Free-form JSON stored with the document and every chunk.
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # As `knowledge.add`'s: an https link to where the document came from, stored in
+    # `metadata` as `source_link` and never fetched.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # As `knowledge.add`'s: when the document's source last changed, ISO 8601 with an
+    # offset, stored in UTC in `metadata` as `source_modified_at`.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Publish only if the source's live revision is this one (0: no live document);
     # unset publishes over whatever is live.
     expected_revision: int | None = Field(default=None, ge=0)

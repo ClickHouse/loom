@@ -48,19 +48,21 @@ Marks must be registered (`strict_markers`). An unknown mark fails collection.
 
 Each helper is narrow, typed and has its own test. A helper builds the input or plays a boundary; the scenario and its assertions stay in the test.
 
-| Module                             | What it gives a test                                                                 |
-| ---------------------------------- | ------------------------------------------------------------------------------------ |
-| `tests/unit/ch_fake.py`            | `RecordingCH`: routed reads, recorded writes, and a failure on an unrouted read      |
-| `tests/unit/llm_fake.py`           | `ScriptedLLM`: scripted replies and faults, recorded prompts                         |
-| `tests/unit/clock_fake.py`         | `ManualClock`: time that moves only when told, and a record of every sleep           |
-| `tests/unit/principals.py`         | `principal(...)` builds an `AuthInfo`; `acting_as(...)` sets it and always resets it |
-| `tests/unit/memory_rows.py`        | a full `loom.memory` FINAL projection row                                            |
-| `tests/unit/schema_ddl.py`         | one object's DDL and columns from `schemas/schema.sql`                               |
-| `tests/unit/_tracker_config.py`    | the tracker source and credential JSON, the way a deploy sets them                   |
-| `tests/unit/install_versions.py`   | `GUARD_CASES`: release versions as `install.sh`'s downgrade guard orders them        |
-| `tests/unit/_memory_search_pkg.py` | patching a name every module of `server/memory/app/search/` binds                    |
-| `tests/unit/git_repo.py`           | `git(repo, ...)`: git in a repository the test made, no signing, no hooks            |
-| `tests/unit/markdown_links.py`     | the links and GitHub heading anchors of a Markdown page                              |
+| Module                               | What it gives a test                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------ |
+| `tests/unit/ch_fake.py`              | `RecordingCH`: routed reads, recorded writes, and a failure on an unrouted read      |
+| `tests/unit/llm_fake.py`             | `ScriptedLLM`: scripted replies and faults, recorded prompts                         |
+| `tests/unit/clock_fake.py`           | `ManualClock`: time that moves only when told, and a record of every sleep           |
+| `tests/unit/principals.py`           | `principal(...)` builds an `AuthInfo`; `acting_as(...)` sets it and always resets it |
+| `tests/unit/memory_rows.py`          | a full `loom.memory` FINAL projection row                                            |
+| `tests/unit/schema_ddl.py`           | one object's DDL and columns from `schemas/schema.sql`                               |
+| `tests/unit/_tracker_config.py`      | the tracker source and credential JSON, the way a deploy sets them                   |
+| `tests/unit/install_versions.py`     | `GUARD_CASES`: release versions as `install.sh`'s downgrade guard orders them        |
+| `tests/unit/_memory_search_pkg.py`   | patching a name every module of `server/memory/app/search/` binds                    |
+| `tests/unit/git_repo.py`             | `git(repo, ...)`: git in a repository the test made, no signing, no hooks            |
+| `tests/unit/markdown_links.py`       | the links and GitHub heading anchors of a Markdown page                              |
+| `tests/unit/code_edit_fakes.py`      | `EditRepo` and `run_edit_context(...)`: `code.edit_context` over made-up index rows  |
+| `tests/knowledge_factory_example.py` | `comparable(...)`: an example result without the values that differ between runs     |
 
 A new shared helper earns its place when several independent files need the same stable boundary. Don't create a catch-all utils module.
 

@@ -322,9 +322,10 @@ export function searchRequest(
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
-// A test path: a test, tests, __tests__, spec or specs directory, or a test-named file.
+// A test path: a test, tests, __tests__, spec, specs or test data directory, or a
+// test-named file.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
 // A document: the index's document suffixes, a change log, release notes or a README by
 // its name, and a text file of a documentation directory that is not a build file.
 const DOCUMENT_RES = [
@@ -333,9 +334,14 @@ const DOCUMENT_RES = [
   /(?:^|\/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
 ];
-// Other files a fix is not made in: a Python migration file named by its number, and at
-// the top of a repository its `extern` and `release` directories and packaging scripts.
-const NOT_SOURCE_RES = [/(?:^|\/)migrations\/\d[^/]*\.py$/, /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/];
+// Other files a fix is not made in: a Python migration file named by its number, a C or
+// C++ file of a library directory under an `external` directory at any depth, and at the
+// top of a repository its `extern` and `release` directories, packaging scripts and
+// `pyproject.toml`.
+const NOT_SOURCE_RES = [
+  /(?:^|\/)(?:migrations\/\d[^/]*\.py|external\/[^/]+\/.*\.(?:c|cc|cpp|cxx|h|hpp|hxx|ipp|inl))$/,
+  /^(?:(?:extern|release)\/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)/,
+];
 // The index ranks tests, or documents, first for a query that holds one of these words,
 // so the ones it ranked are there on purpose
 // (integrations/claude-code-plugin/tests/fixtures/search-intent.json).
@@ -479,10 +485,14 @@ function pointerOf(unit: PointerUnit): string {
 }
 
 /**
- * The pointers a search answer sends: the units that pass the place test, in rank order,
- * at most `cap`, and no range inside another. `query` is the text the search was asked
- * with (it says whether tests or documentation were asked for) and `text` the whole
- * prompt (it says what is named).
+ * The pointers a search answer sends: the units that pass the place test, at most `cap`,
+ * and no range inside another. `query` is the text the search was asked with (it says
+ * whether tests or documentation were asked for) and `text` the whole prompt (it says
+ * what is named).
+ *
+ * The first-ranked result's file leads: the highest-ranked of the pointers in that file
+ * is listed first, also when the unit sent for it ranks below another file's. The others
+ * keep rank order, as all do when that file has no pointer.
  *
  * A range and the ranges inside it (a class and its own methods) send one pointer: each
  * innermost definition inside the range that `text` names; else the range when `text`
@@ -522,7 +532,9 @@ function places(results: PointerUnit[], query: string, text: string, cap: number
   // No range inside another: two ranges that overlap without one holding the other can
   // each choose a unit inside both.
   const apart = (unit: PointerUnit) => ![...sent].some((other) => other !== unit && within(unit, other));
-  return ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
+  const chosen = ranked.filter((unit) => sent.has(unit) && apart(unit));
+  const lead = chosen.find((unit) => unit.path === results[0].path);
+  return (lead ? [lead, ...chosen.filter((unit) => unit !== lead)] : chosen).slice(0, cap);
 }
 
 // ---- the block ---------------------------------------------------------------

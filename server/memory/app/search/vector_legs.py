@@ -119,7 +119,7 @@ async def _search_one(ctx: SearchContext, ns: str) -> tuple[str, list[Any]]:
         # empty leg for this namespace, recorded on `degraded` so the caller
         # can see the answer was drawn from less than the store holds.
         log.warning("memory.search vector leg failed open on fresh-part error (ns=%s): %s", ns, e)
-        _degradations.note("clickhouse", "vector_leg_empty", "fresh-part code 10 after retries")
+        _degradations.partial("clickhouse", "vector_leg_empty", "fresh-part code 10 after retries")
         return ns, []
 
 
@@ -206,6 +206,7 @@ async def _run_vector_legs(
         try:
             ctx.entity_boost_by_key = await entity_boost_task
         except Exception as e:  # noqa: BLE001 — entity boost is optional; search runs without it
+            _degradations.partial("memory.search", "entity_boost_dropped", e)
             log.warning("entity_vectors ANN read failed (non-fatal): %s", e)
 
     # Cross-namespace ordering is pure score-rank: private-first is already
@@ -298,6 +299,8 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
         _stamp_row_tags(wire_hit, getattr(leg_hit, "tags", None))
     if (identity := getattr(leg_hit, "identity", None)) is not None:
         wire_hit._row_identity = identity  # type: ignore[attr-defined]
+    if digest := getattr(leg_hit, "content_sha256", ""):
+        wire_hit._row_content_sha256 = digest  # type: ignore[attr-defined]
     if (chunk := getattr(leg_hit, "chunk", None)) is not None:
         wire_hit._row_chunk = chunk  # type: ignore[attr-defined]
     if "folded_from_chunk" in (getattr(leg_hit, "score_components", None) or {}):

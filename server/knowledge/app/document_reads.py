@@ -1,6 +1,7 @@
 """knowledge.list / get / outline: reads of a namespace's documents (a list also reads
-several), and `document_chunks`, a document's served chunks in order (knowledge.synthesize
-and `loom decisions extract` read through it)."""
+several), `document_chunks`, a document's served chunks in order (knowledge.synthesize
+and `loom decisions extract` read through it), and `document_heads`, the stored hash of
+each live document (stewardship reads a document target's head through it)."""
 
 from __future__ import annotations
 
@@ -34,19 +35,26 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import pg_serving, source_publication
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
-from server.knowledge.app.source_corpus import LostCorpus
+from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.app.source_listing import Position
+from server.knowledge.domain import source_fields
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.document_access import public_tags
+from server.knowledge.domain.sources import json_object
+from server.memory.app.read_receipts import note_document
 from server.operations.read_projection import resolve as _resolve_projection
 
 if TYPE_CHECKING:
-    from server.knowledge.store.documents import DocumentListRow, DocumentRow
+    from server.knowledge.store.documents import DocumentHead, DocumentListRow, DocumentRow
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
+# A link or a date the document has comes with its list row whatever `fields` names: a
+# reader that asked for one by name would get a 422 from a replica still on a build
+# without it. A projected row of a document without one carries no key for it.
+_LIST_WHEN_SET = ("source_link", "source_modified_at")
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
@@ -54,6 +62,26 @@ async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None
     from server.knowledge.store import documents as documents_repo
 
     return await documents_repo.current_document_tally(org, namespace)
+
+
+async def has_shared_document(org: str, namespace: str) -> bool:
+    """Whether the namespace holds a current document written for no one user."""
+    from server.knowledge.store import documents as documents_repo
+
+    return await documents_repo.shared_document_exists(org, namespace)
+
+
+async def document_heads(
+    org: str, namespace: str, source_uris: list[str]
+) -> dict[str, DocumentHead]:
+    """Each live document's row version, stored `content_sha256` and user, read where
+    its last write is and without its title or text; a source with no live document is
+    absent."""
+    from server.core.ch import own_write_reads
+    from server.knowledge.store import documents as documents_repo
+
+    with own_write_reads():
+        return await documents_repo.document_heads(org, namespace, source_uris)
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
@@ -68,6 +96,15 @@ async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
 # ============================================================
 # knowledge.list — paginated curation listing
 # ============================================================
+
+
+async def ordinary_source_uris(org: str, namespace: str, uris: set[str]) -> set[str]:
+    """Currently live ordinary sources in a namespace already authorized by the caller."""
+    from server.core.ch import sequential_reads
+    from server.knowledge.store.documents import ordinary_live_source_uris
+
+    with sequential_reads():
+        return await ordinary_live_source_uris(org, namespace, sorted(uris))
 
 
 @dataclass(frozen=True)
@@ -227,6 +264,7 @@ def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> Knowl
     has_more = len(raw_rows) > input.limit
     page = raw_rows[: input.limit]
 
+    served = [source_fields.served(r.get("source_link"), r.get("source_modified_at")) for r in page]
     rows = [
         _KnowledgeListEntry(
             namespace=r["namespace"],
@@ -242,8 +280,10 @@ def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> Knowl
             blob_content_type=r.get("blob_content_type") or "",
             original_filename=r.get("original_filename") or "",
             content_preview=(r.get("content_preview") or "").strip(),
+            source_link=link,
+            source_modified_at=date,
         )
-        for r in page
+        for r, (link, date) in zip(page, served, strict=True)
     ]
     next_cursor = (
         _list_cursor(page[-1], input.org, list(request.namespaces)) if rows and has_more else None
@@ -252,7 +292,7 @@ def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> Knowl
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
-            e._projection = keep
+            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) is not None}
     return KnowledgeListOutput(rows=rows, next_cursor=next_cursor)
 
 
@@ -387,6 +427,11 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     plan = await source_access.prepare(input.org, [input.namespace])
     row = await _ordinary_get_row(input)
     if row is not None or not plan.marked:
+        if row is not None:
+            # An ordinary document's read is receipted; a source copy's never is.
+            note_document(
+                input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
+            )
         return _get_output(row, input.source_uri)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is not None:
@@ -394,6 +439,68 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     return _get_output(
         checked.row if checked else None, input.source_uri, mirrored=checked is not None
     )
+
+
+async def document_copy(
+    org: str, namespace: str, source_uri: str, copy: str | None = None, *, publish: bool
+) -> tuple[DocumentRow, str] | None:
+    """The document at `source_uri` as `knowledge.get` reads it, and the copy it was read
+    in: '' for the namespace's own, else a mirrored copy's `<mirror>/<source id>`. With
+    `copy`, that copy alone is read, so another document that later appears at the same
+    address never stands in for it. `publish` retains a mirrored copy's proof for a
+    response that serves what the read found, as a get does."""
+    from server.knowledge.app import source_access, source_documents
+
+    plan = await source_access.prepare(org, [namespace])
+    if not copy:
+        row = await _ordinary_get_row(
+            KnowledgeGetInput(org=org, namespace=namespace, source_uri=source_uri)
+        )
+        if row is not None:
+            return row, ""
+        if copy == "":
+            return None
+    if not plan.marked:
+        return None
+    pair = _copy_pair(source_uri, copy) if copy else None
+    checked = await source_documents.get(plan, namespace, source_uri, copy=pair)
+    if checked is None:
+        return None
+    if publish:
+        source_publication.retain_document(plan, checked)
+    mirror, uri = checked.row.namespace, checked.row.source_uri
+    return checked.row, f"{mirror}/{uri.rpartition('#')[2]}"
+
+
+def _copy_pair(source_uri: str, copy: str) -> tuple[str, str]:
+    """A mirrored copy's (mirror, source URI) pair from the name `document_copy` gives it."""
+    mirror, _, source = copy.partition("/")
+    return mirror, f"{source_uri}#{source}"
+
+
+async def known_documents(
+    org: str, namespace: str, targets: list[tuple[str, str]], *, publish: bool
+) -> set[tuple[str, str]]:
+    """The (source URI, copy) pairs among `targets`, copies named as `document_copy` names
+    them, that the caller may know of: the namespace's own document, deleted ones included,
+    as `knowledge.get` serves them to every reader, and a mirrored copy the caller's access
+    list admits now, read once for all of them (`source_documents.admitted_copies`). No
+    text is read or served. `publish` retains the admitted copies' proofs for a response
+    that serves their addresses, so access that ends before it is sent refuses it."""
+    from server.knowledge.app import source_access, source_documents
+    from server.knowledge.store import documents as documents_repo
+
+    wanted = list(dict.fromkeys(targets))
+    plan = await source_access.prepare(org, [namespace])
+    own = [uri for uri, copy in wanted if not copy]
+    known = {(uri, "") for uri in await documents_repo.known_uris(org, namespace, own)}
+    pairs = {_copy_pair(uri, copy): (uri, copy) for uri, copy in wanted if copy}
+    if plan.marked and pairs:
+        admitted = await source_documents.admitted_copies(plan, namespace, list(pairs))
+        if publish:
+            source_publication.retain(Proofs(plan, tuple(admitted)))
+        known |= {pairs[(i.candidate["namespace"], i.candidate["source_uri"])] for i in admitted}
+    return known
 
 
 async def ordinary_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
@@ -419,10 +526,10 @@ def _get_output(
 ) -> KnowledgeGetOutput:
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
-    try:
-        metadata = json.loads(row.metadata) if row.metadata else {}
-    except json.JSONDecodeError:
-        metadata = {}
+    metadata = json_object(row.metadata)
+    link, date = source_fields.served(
+        metadata.get(source_fields.LINK_KEY), metadata.get(source_fields.DATE_KEY)
+    )
     return KnowledgeGetOutput(
         found=True,
         source_uri=source_uri,
@@ -437,6 +544,9 @@ def _get_output(
         format=row.format or None,
         parser=row.parser or None,
         coverage=json.loads(row.coverage) if row.coverage else None,
+        content_sha256=row.content_sha256 or None,
+        source_link=link,
+        source_modified_at=date,
     )
 
 

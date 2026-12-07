@@ -8,25 +8,48 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core import lease_writes, leases, rmt_carry
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
-from server.erasure.store.mutations import delete_scoped, namespaces_of, tombstone_scoped
+from server.erasure.store.census import _count_deadline
+from server.erasure.store.mutations import (
+    count_then_mutate,
+    delete_scoped,
+    namespaces_of,
+    ns_list_predicate,
+    tombstone_scoped,
+)
 from server.erasure.store.predicates import (
+    COPY_RULE_NS_EQ,
+    LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
     NS_IN,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    RECEIPT_NS_BEFORE,
+    RECEIPT_READER,
+    RECEIPT_READER_UP_TO,
+    REPORT_FILED,
+    REPORT_MAINTAINED,
+    REPORT_REASON_BY,
+    REPORT_TAKEN,
+    REPORT_WRITER,
+    STEWARD_OR_ACTOR,
     SUPPORTED_LEARNINGS,
     UID,
+    label_actors,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
+from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
@@ -215,6 +238,144 @@ async def delete_memory_exposures_by_user(
     )
 
 
+# Read receipts: which revision of which item a read's answer carried, and who read it.
+# A namespace's go with the namespace that holds the items; a user's are the reads the
+# user made. Both deletes are lightweight in every mode: a namespace's or a reader's rows
+# sit in every monthly part, so a mutation would rewrite the whole table. The saga runs
+# both steps unbounded; a re-verify of a completed erasure runs them bounded, so a receipt
+# written after the erasure stays, and its count reads the same predicate.
+def _namespace_receipts(
+    namespace: str | Sequence[str], before: datetime | None
+) -> tuple[str, dict[str, Any]]:
+    """A namespace's receipts: all of them, or those stamped before `before`."""
+    if before is None:
+        return NS_EQ, {"ns": namespace}
+    return RECEIPT_NS_BEFORE, {"ns": namespace, "verified_at": before}
+
+
+def _reader_receipts(spellings: Sequence[str], up_to_recorded: bool) -> tuple[str, dict[str, Any]]:
+    """A reader's receipts: all of them, or those stamped up to the second the erasure was
+    recorded in (`recorded_at`, as the census binds it)."""
+    params: dict[str, Any] = {"spellings": list(spellings)}
+    if not up_to_recorded:
+        return RECEIPT_READER, params
+    return RECEIPT_READER_UP_TO, {**params, "recorded_at": erasure_mutations.recorded_at()}
+
+
+async def delete_read_receipts_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    where, params = _namespace_receipts(namespace, before)
+    return await delete_scoped(
+        "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch, lightweight=True
+    )
+
+
+async def delete_read_receipts_by_user(
+    org: str,
+    spellings: Sequence[str],
+    *,
+    up_to_recorded: bool = False,
+    ch: _CHClient | None = None,
+) -> int:
+    """The receipts of reads made under any of `spellings`, the user's id and its other
+    spellings; with `up_to_recorded`, only those a census counts: up to `recorded_at()`,
+    which the caller binds (`recorded_scope`). Outside one that is the present second, and
+    the step deletes every receipt of the reader."""
+    where, params = _reader_receipts(spellings, up_to_recorded)
+    # The sort key does not order a reader's rows, so the step's count reads every receipt
+    # of the org: it takes the DDL class's deadline, as the delete after it does, where
+    # the read deadline would fail the step on a large org. With `ch_timeout_ddl_s` 0 the
+    # scope sets nothing and the read deadline stands.
+    with statement_timeout(class_timeout_s("ddl")):
+        return await delete_scoped(
+            "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch, lightweight=True
+        )
+
+
+async def count_late_read_receipts(
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    *,
+    spellings: Sequence[str],
+    verified_at: datetime,
+    ch: _CHClient | None = None,
+) -> int:
+    """The receipts of a completed erasure's scope that its bounded step deletes. A
+    namespace's count stops before `verified_at`. A user's reads `spellings` and stops at
+    `recorded_at()`, which the caller binds (`recorded_scope`)."""
+    if scope_type == "namespace":
+        where, params = _namespace_receipts(scope_value, verified_at)
+        if not isinstance(scope_value, str):  # as the step's own count rewrites it
+            where = ns_list_predicate(where)
+            params["ns"] = [str(x) for x in scope_value]
+    else:
+        where, params = _reader_receipts(spellings, up_to_recorded=True)
+    with _count_deadline(scope_type):
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM loom.read_receipts WHERE org = {{org:String}} AND {where}",
+            params={"org": org, **params},
+        )
+    return int((row or {}).get("n") or 0)
+
+
+# The usage ledger: counts by memory id and, on an agent's label, the run id and the
+# principal that posted it. A namespace's events go with it; a user's labels keep their
+# counts, which the totals already summed, and lose the principal, and the run id when
+# they have one.
+async def delete_usage_events_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    return await delete_scoped(
+        "loom.memory_usage_events", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+USAGE_LABEL_SCRUB = f"UPDATE actor = '{ERASED}', run_id = if(run_id = '', '', '{ERASED}')"
+
+
+async def usage_label_namespaces(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces holding a label the user posted under any of their spellings, read
+    in sequence: a replica behind the latest label would leave its namespace unclaimed."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT namespace FROM loom.memory_usage_events "
+            f"WHERE org = {{org:String}} AND {LABEL_ACTOR}",
+            params={"org": org, "label_actors": label_actors(spellings)},
+        )
+    return [str(r["namespace"]) for r in rows]
+
+
+async def scrub_usage_labels_by_user(
+    org: str,
+    spellings: Sequence[str],
+    namespaces: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """The labels the user posted under any of their spellings (`LABEL_ACTOR`) in the
+    namespaces given, the ones whose credit-retraction claims the step holds."""
+    where = f"org = {{org:String}} AND {NS_EQ} AND {LABEL_ACTOR}"
+    return await erasure_mutations.count_then_mutate(
+        "loom.memory_usage_events",
+        count_where=where,
+        mutation=USAGE_LABEL_SCRUB,
+        mutation_where=where,
+        # Sorted: the mutation's tag hashes the values bound, so a rerun over the same
+        # namespaces in another order finds its own pending mutation.
+        params={"org": org, "ns": sorted(set(namespaces)), "label_actors": label_actors(spellings)},
+        final=False,
+        ch=ch,
+    )
+
+
 _CODE_TRACE_TABLES_NS = ("loom.code_search_trace", "loom.code_search_outcome")
 
 
@@ -271,12 +432,73 @@ async def delete_knowledge_gaps_by_user(
         f"WHERE org = {{org:String}} AND {MISS_ASKER}",
         params={"org": org, "spellings": list(spellings)},
     )
-    namespaces = [str(r["namespace"]) for r in rows]
+    # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
+    namespaces = sorted({str(r["namespace"]) for r in rows})
     if not namespaces:
         return 0
     return await delete_scoped(
         "loom.knowledge_gaps", org=org, scope_where=NS_IN, params={"ns": namespaces}, ch=ch
     )
+
+
+# Knowledge reports: the reporter's words, and what a maintainer wrote on them. Each
+# column is cleared only where it names the user; every assignment reads the old row. A
+# target's resolution is a checked revision number and stays; one with no target is words.
+_REPORT_SCRUB = (
+    f"UPDATE assignee = if({REPORT_TAKEN}, '', assignee),"
+    f" reason = if({REPORT_REASON_BY}, '', reason),"
+    f" resolution_revision = if(target_kind = '' AND {REPORT_REASON_BY}, '', resolution_revision),"
+    f" reason_by = if({REPORT_REASON_BY}, '', reason_by),"
+    f" actor = if({REPORT_WRITER}, '', actor),"
+    f" written_by = if({REPORT_WRITER}, '', written_by)"
+)
+
+
+async def delete_knowledge_reports_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the reports the user filed. On a report the user maintained, every
+    version loses the user's name as assignee or writer and the reason they gave; the
+    reporter's words stay. Runs inside the reports' write fence, after any write in flight,
+    and counts in sequence: a replica behind an acknowledged report counts none."""
+    params = {"spellings": list(spellings)}
+    where = f"org = {{org:String}} AND {REPORT_MAINTAINED}"
+    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            n = await delete_scoped(
+                "loom.knowledge_reports", org=org, scope_where=REPORT_FILED, params=params, ch=ch
+            )
+            n += await count_then_mutate(
+                "loom.knowledge_reports",
+                count_where=where,
+                mutation=_REPORT_SCRUB,
+                mutation_where=where,
+                params={"org": org, **params},
+                final=False,
+                ch=ch,
+            )
+        uncertain(False)
+        return n
+
+
+async def delete_knowledge_reports_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Runs inside the reports' write fence, after any write in flight, and counts in
+    sequence, as the user step does."""
+    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            n = await delete_scoped(
+                "loom.knowledge_reports",
+                org=org,
+                scope_where=NS_EQ,
+                params={"ns": namespace},
+                ch=ch,
+            )
+        uncertain(False)
+        return n
 
 
 async def delete_knowledge_gaps_by_namespace(
@@ -340,6 +562,20 @@ async def delete_query_history_by_namespace(
         return count
 
 
+async def delete_copy_rules_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every copy rule stored in the namespace or reading from it, tombstones included:
+    names, typed conditions and the owner's subject."""
+    return await delete_scoped(
+        "loom.memory_copy_rules",
+        org=org,
+        scope_where=COPY_RULE_NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
+
+
 async def delete_group_members_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -370,6 +606,77 @@ async def delete_namespace_guides_by_namespace(
     return await delete_scoped(
         "loom.namespace_guides", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
+
+
+async def delete_stewardship_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every assignment and review of the namespace's items, and its fallback steward."""
+    return await delete_scoped(
+        "loom.stewardship_events", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+# The user leaves the rows that name them; the rows stay. A blank steward reads
+# `unassigned` and the item falls to the namespace's fallback steward; `actor` takes the
+# sentinel, so a row whose principal was erased is told from one that had none.
+STEWARDSHIP_SCRUB = (
+    "UPDATE steward = if(has({spellings:Array(String)}, steward), '', steward), "
+    f"actor = if({LABEL_ACTOR}, '{ERASED}', actor)"
+)
+
+
+async def scrub_stewardship_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The stewardship rows that name the user under any of their spellings, as the
+    steward or as the principal that assigned or reviewed (`STEWARD_OR_ACTOR`), in every
+    namespace of the org."""
+    where = f"org = {{org:String}} AND {STEWARD_OR_ACTOR}"
+    return await erasure_mutations.count_then_mutate(
+        "loom.stewardship_events",
+        count_where=where,
+        mutation=STEWARDSHIP_SCRUB,
+        mutation_where=where,
+        # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
+        params={
+            "org": org,
+            "spellings": sorted(set(spellings)),
+            "label_actors": label_actors(spellings),
+        },
+        final=False,
+        ch=ch,
+    )
+
+
+async def delete_skills_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every act on every skill of the namespace: the text of each revision, and the
+    notes and names its writers and reviewers left."""
+    return await delete_scoped(
+        "loom.skills", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_knowledge_suites_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every revision of the namespace's regression suites, whose cases hold the expected
+    answers its administrators wrote, every result set recorded for them and every draft
+    case filed for them, dismissed ones included. Mutations, whose rewrite costs each
+    table's size: a suite is a few rows, a result set is one row a run, and a draft is
+    one row and one more when dismissed."""
+    total = 0
+    for table in (
+        "loom.knowledge_suites",
+        "loom.knowledge_suite_results",
+        "loom.knowledge_suite_drafts",
+    ):
+        total += await delete_scoped(
+            table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        )
+    return total
 
 
 async def delete_delete_version_checks_by_namespace(

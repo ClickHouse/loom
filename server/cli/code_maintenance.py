@@ -101,7 +101,8 @@ async def _export_pairs(args: argparse.Namespace) -> int:
 
 async def _reconcile(args: argparse.Namespace) -> int:
     from server.code.app.index import gitrepo
-    from server.code.app.index.reconcile import find_stale_paths, heal
+    from server.code.app.index.dependents import read_owed
+    from server.code.app.index.reconcile import find_stale_paths
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
@@ -140,7 +141,12 @@ async def _reconcile(args: argparse.Namespace) -> int:
         print(f"  {path}")
     if found.stale_count > args.show:
         print(f"  … {found.stale_count - args.show} more")
-    if not args.heal or not found.stale:
+    if not args.heal:
+        return 0
+    # A record a killed or failed heal left is run even when nothing is stale: once
+    # healed, its files no longer are.
+    owed = await read_owed(repo, cfg.org, cfg.namespace)
+    if not found.stale and not owed:
         return 0
     from server.embedding.embedder import get_embedder
 
@@ -149,13 +155,57 @@ async def _reconcile(args: argparse.Namespace) -> int:
         print("refusing to heal with the fallback embedder; set OPENAI_API_KEY", file=sys.stderr)
         return 2
     todo = found.stale[: args.limit] if args.limit else found.stale
+    return await _heal_owing(repo, cfg, head, todo, owed, embedder)
+
+
+async def _heal_owing(
+    repo: Any, cfg: Any, head: str, todo: list[str], owed: dict[str, Any], embedder: Any
+) -> int:
+    """Heal `todo` and re-resolve the untouched files whose names it changed, as the
+    worker's reconcile does: each batch of `code_reconcile_heal_per_pass` paths is
+    recorded before it is written (`reconcile.owe_dependents`), and the dependents step
+    takes its delta from the rows against that record (`resolve_owed_dependents`), then
+    clears it. A run killed between a heal and its step, or whose step fails, leaves the
+    record, and the next run, or the next reconcile, runs the step from it. The batch
+    bounds the record's size."""
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.index.reconcile import heal, owe_dependents, resolve_owed_dependents
+    from server.settings import settings
+
     print(f"healing {len(todo)} paths with {embedder.model_name} …")
-    res = await heal(repo, cfg, head, todo, embedder=embedder)
+    healed = dict.fromkeys(("files", "chunks_new", "chunks_moved", "symbols_moved", "errors"), 0)
+    ran = dict.fromkeys(("candidates", "reingested", "queued"), 0)
+    outcome = CodeIngestResult()
+    size = max(1, int(settings.code_reconcile_heal_per_pass))
+    stopped = False
+    for start in range(0, max(len(todo), 1), size):
+        batch = todo[start : start + size]
+        await owe_dependents(repo, cfg, owed, batch)
+        if batch:
+            res = await heal(repo, cfg, head, batch, embedder=embedder)
+            healed = {k: n + int(getattr(res, k)) for k, n in healed.items()}
+        # A step that ran and failed on some paths queued them and cleared the record;
+        # only a step that failed outright stops the run.
+        try:
+            deps = await resolve_owed_dependents(
+                repo, cfg, head, owed, result=outcome, reraise=True
+            )
+        except Exception:  # noqa: BLE001 — a failed read or clear of the record included
+            stopped = True
+            break  # its record stays for the next run
+        ran = {k: n + (int(getattr(deps, k)) if deps else 0) for k, n in ran.items()}
+        owed = {}
     print(
-        f"healed files={res.files} chunks_new={res.chunks_new} chunks_moved={res.chunks_moved} "
-        f"symbols_moved={res.symbols_moved} errors={res.errors}"
+        f"healed files={healed['files']} chunks_new={healed['chunks_new']} "
+        f"chunks_moved={healed['chunks_moved']} symbols_moved={healed['symbols_moved']} "
+        f"errors={healed['errors']}"
     )
-    return 0 if res.errors == 0 else 1
+    print(
+        f"dependents: candidates={ran['candidates']} re-extracted={ran['reingested']} "
+        f"closure_bound={outcome.closure_resolved} queued={ran['queued']} "
+        f"errors={len(outcome.errors)}"
+    )
+    return 0 if healed["errors"] == 0 and not outcome.errors and not stopped else 1
 
 
 async def _reembed(args: argparse.Namespace) -> int:

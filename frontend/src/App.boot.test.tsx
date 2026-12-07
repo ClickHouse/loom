@@ -712,6 +712,39 @@ describe("a link's namespace", () => {
     expect(useStore.getState().identity?.namespace).toBe(NS);
   });
 
+  // A thread the drawer opens from Conversations is a new entry of the same page. Forward
+  // onto it finds no remembered place (an entry left by Back keeps none), and still reopens
+  // the thread its address names and closes the drawer the entry before it had open.
+  it("a move inside Conversations onto an entry that names a thread reopens the thread", async () => {
+    window.history.replaceState(null, "", `/conversations?namespace=${NS}`);
+    serve(MINE);
+    render(<App />);
+    await until(() => useStore.getState().identity !== null && useStore.getState().view === "sessions");
+    const arrive = async (state: Record<string, unknown>, url: string) => {
+      window.history.pushState(state, "", url);
+      useStore.setState({ pendingConversationThread: null, inspectedMemoryKey: "left-open" });
+      await act(async () => {
+        window.dispatchEvent(new PopStateEvent("popstate", { state }));
+      });
+    };
+    // A thread of the page's own namespace.
+    await arrive({ loomNamespace: NS }, `/conversations?namespace=${NS}&thread=t-1`);
+    expect(address()).toBe(`/conversations?namespace=${NS}&thread=t-1`);
+    expect(useStore.getState()).toMatchObject({
+      pendingConversationThread: { threadId: "t-1" },
+      inspectedMemoryKey: null,
+    });
+    // A thread read in another namespace (the source of a memory read there): reopened in
+    // that namespace, the page keeping its own.
+    await arrive({ loomNamespace: "other", loomThread: "t-2" }, "/conversations?namespace=other&thread=t-2");
+    expect(address()).toBe("/conversations?namespace=other&thread=t-2");
+    expect(useStore.getState()).toMatchObject({
+      pendingConversationThread: { threadId: "t-2", namespace: "other" },
+      inspectedMemoryKey: null,
+      identity: { namespace: NS },
+    });
+  });
+
   for (const root of ["/", "/me"]) {
     it(`a deep link survives the sign-in redirect: the token comes back to ${root}, the page opens`, async () => {
       // The gate remembered the link before it sent the browser to the identity provider.

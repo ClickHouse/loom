@@ -152,7 +152,11 @@ atomic transaction with later directory changes.
 that cell's current bot registrations. It uses the existing native cell control owner,
 registration comparison and directory generation claim. The directory stores only the two
 purposes, names and public thumbprints in `break_glass`, with an operator audit in the same
-transaction. Registration reruns preserve this pair.
+transaction. Registration reruns preserve this pair. A later cell, which stays `attaching`,
+may provision when it is enforced, holds no placements, and its complete local accepted pair
+matches the exact registration. Its separate canonical main and probe origins must already
+be published. The fenced directory mutation repeats the directory-side checks and requires
+the first cell serving and enforced. This does not admit a later cell to `loom cell each`.
 
 Each action awaits a strict started audit, its owning business helper, and a strict
 completed audit. The business helper is the ordinary owner the admin routes, the op or the
@@ -295,6 +299,32 @@ credential, answered only for the cell the directory's unique index names first 
 accepted only when the credential's SHA-256 is one of the hashes the directory records
 for `<cell>`, within `LOOM_CELL_ROUTER_TIMEOUT_S` (default 5 s, the placement call's
 timeout); a refused, failed or late answer counts as unreadable.
+
+A cell reads its placement capacity with `GET /cells/v1/cells/<cell>/capacity` and its own
+router credential. Current and next credentials are accepted only for the named cell, and
+checked again against the freshly read directory row. The response contains only `cell`,
+`deployment_id`, `placed_orgs`, `placements_max`, `closed` and `observed_at`, the database
+statement's observation time. A null placement maximum means no placement quota; a closed
+cell still reports its limits. Every response carries `Cache-Control: no-store`. These reads
+share the administration read's per-cell budget, counted after authentication, and its
+`Retry-After` refusal. Each router process admits one capacity read per cell at a time,
+refusing a concurrent read of the same cell at once, before it spends any budget, instead of
+queuing it. Reads use the directory's existing connection and statement bounds. A missing or
+revoked cell credential refuses; an unreadable directory answers 503 without reporting a
+count. The read neither places an org nor changes a limit.
+
+An unscoped, verified platform admin requests this cell's placement evidence with `GET
+/v1/health?include=capacity`. Its `capacity.placement` block reports `status: known`,
+`source: router` and the six fields above only after both cell and deployment identity match
+this process's recorded identity. Missing configuration, a failed router read, an older
+router without the capacity route, an invalid answer or a concurrent observation reports
+`status: unknown` with a fixed reason and no count or quota fields. Reads use this cell's
+router credential, the configured router timeout, an 8 KiB response-body bound (a compressed
+reply reports `unknown`) and one observation per process without a waiter queue. Responses
+carry `Cache-Control: no-store`. Anonymous, invalid, revoked and namespace-scoped tokens
+receive no capacity block and trigger no capacity read. Default health and readiness probes
+are unchanged. This block reports placement limits; it contains no write rates, namespace
+row counts, footprint estimates or vector admission metrics.
 
 With the directory unreachable, rules 1 to 4 route from the router's cached cells; a
 lookup of an org it has not cached and a placement answer 503.
@@ -978,13 +1008,15 @@ read-only scope, lists any tenancy row the directory does not place.
 
 - **It runs after verification, before anything is written for the org.** The op gate
   (`gates.authorize`) checks the org the transport resolves (`gates.resolve_org`, with
-  its caller defaults and plane orgs) first, before `check_acted_for` and
+  its caller defaults and plane orgs) after `check_acted_for` and before
   personal-namespace provisioning, for HTTP and MCP alike (over MCP a call for another
-  cell's org answers `isError`, so a batch keeps its other answers, and a call in the
+  cell's org answers `isError`, so a batch keeps its other answers; a call in the
   token's own org, as `gates.resolve_org` resolves it, is checked before the caller's
-  defaults are read, since they live in that org). The routes outside the registry check
-  through `check_authorized`, `admit_org` or the check itself, and a middleware checks
-  the verified bearer's own org on those that act in it (the routes the census marks
+  defaults are read, since they live in that org, and a `loom_search` naming another org
+  and no namespace before its fan-out there, in the gate's order, since that org's
+  grants live in its cell). The routes outside the registry check through
+  `check_authorized`, `admit_org` or the check itself, and a middleware checks the
+  verified bearer's own org on those that act in it (the routes the census marks
   `token`; for an org-wide or org-less token on the caller's routes that fall back to
   it, the sign-up org, checked with no principal, so it is recorded or refused, never
   placed). A principal that may not act in the org (a token of another org) is refused
@@ -1100,8 +1132,9 @@ read-only scope, lists any tenancy row the directory does not place.
   from adding a row for an org the cell does not hold or moving a row to one; an update
   that keeps a row's org, and a delete, are not refused. The org triggers' cost is one
   setting lookup per marked row, and one read of the state and a `loom.tenancy` lookup per
-  unmarked row; the gate they ship under is a `memory.set` p99 rise of at most 10 ms and a
-  delivery pass's rows per second at `LOOM_PG_DELIVERY_BATCH_ROWS` at most 10% lower, in
+  unmarked row; the gate they ship under is a `memory.set` p99 rise whose paired interval
+  is not wholly above 10 ms ([what the gate resolves](../benchmarks/results.md#a-cells-org-triggers))
+  and a delivery pass's rows per second at `LOOM_PG_DELIVERY_BATCH_ROWS` at most 10% lower, in
   `enforced` with the orgs held. Every Loom write on a cell is marked, so it pays the
   setting lookup alone, measured on the statements with the triggers on and off (no cost
   distinguishable from zero: six rounds range from −0.36 to 0.49 µs a row, [benchmark
@@ -1173,13 +1206,13 @@ read-only scope, lists any tenancy row the directory does not place.
   replicas never pass it; past the rate, every placement call of the cell answers 503 with
   `Retry-After`; past the quota, a call for an org the directory does not place yet answers
   503 as for a closed cell (an operator's `loom cell place` is exempt from the rate, as
-  above); and each cell's placements are reported in `/v1/health?include=capacity` and by
-  `loom doctor`, which names a cell with no quota. Every org the first cell's attach places
-  (step 2's snapshot, its configured orgs included, and step 4's) is counted but never
-  refused by quota or a closed cell, since the cell already serves it and refusing it would
-  strand its data (one past `ORG_MAX_BYTES` the directory refuses, below); every other
-  placement of an org the directory does not place yet, a configured org `loom cell update`
-  changes included, passes the gate, a closed cell and `placements_max` included.
+  above); and each cell's placements are reported in `/v1/health?include=capacity` to an
+  unscoped, verified platform admin. Every org the first cell's attach places (step 2's
+  snapshot, its configured orgs included, and step 4's) is counted but never refused by
+  quota or a closed cell, since the cell already serves it and refusing it would strand its
+  data (one past `ORG_MAX_BYTES` the directory refuses, below); every other placement of an
+  org the directory does not place yet, a configured org `loom cell update` changes
+  included, passes the gate, a closed cell and `placements_max` included.
 - **The first cell records until `enforced` as a single deployment does.** In `recording`,
   which lasts until step 3 writes `enforced` to the cell's mode (the mode only rises after
   it), a verified request for a new org writes a tenancy row with no placement call, so the
@@ -1341,10 +1374,14 @@ It refuses, before any write, naming each:
 - the heartbeats (both tables, stopped rows included for the widened window, the live
   window plus a stopping pod's drain and retirement): a live process with `LOOM_CELL`
   unset or another cell, one without the heartbeat's keys, `marked` false, `router` false
-  where `serves` is true, a fingerprint on neither `loom.cell_self` value, several
-  `keys_fp` values, or none live; a booting process (no cell row yet, no mode, `marked`
-  or `router` null) is waited on within `--wait`; in `recording` a stopped process with
-  `LOOM_CELL` unset refuses too;
+  where `serves` is true, a fingerprint on neither `loom.cell_self` value, a process
+  reporting a `partial` cell state, its router null or not (it reads other rows, or a view
+  from before a `loom cell prepare` rerun wrote the missing rows back, which an attach
+  rerun passes once the process rereads them), several `keys_fp` values, or none live; a
+  booting process (no cell row yet, no mode or `open` from a read before prepare, `marked`
+  null, or `router` null where `serves` is true in `recording` or `enforced`) is waited on
+  within `--wait`; in `recording` a stopped process with `LOOM_CELL` unset or another
+  cell, or stopped before reporting one, refuses too;
 - the ClickHouse writer check and the scan's table list (`server/cli/cell_writers.py`,
   `server/cli/cell_scan.py`), and a settings profile or quota that caps what attach's user
   reads.
@@ -1402,26 +1439,43 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   than `X`: the trigger functions are `VOLATILE`, and the message's xid is assigned after
   the mode commit.
 - **The heartbeats** again: a process with `LOOM_CELL` unset or another cell, without the
-  keys, unmarked, or with no router where it serves, refuses at once. No process depends on
-  its cached mode (a request records a new org through `tenancy._RECORD`, which reads the
-  mode `FOR SHARE`), so neither a cache lifetime nor a request deadline is waited out.
+  keys, unmarked, with no router where it serves, with a fingerprint on neither
+  `loom.cell_self` value, or reporting a `partial` cell state, refuses at once. No tenancy row
+  depends on a process's cached mode (a request records a new org through
+  `tenancy._RECORD`, which reads the mode `FOR SHARE`), so the mode commit waits out neither
+  a cache lifetime nor a request deadline. Requests do use it: cell administration
+  (`cell_admin_auth._live_cell`), SCIM's provisioning requirement
+  (`scim_people.requires_provisioning`; a sign-in a process admits on a cached `recording`
+  can leave a refresh family, which the last SCIM check reads), and a new org's first
+  request, which a `recording` process records only while the directory answers
+  `attaching` (`tenancy.ensure_held`). Step 4's final checks therefore wait for every live
+  server process to read `enforced` before the last SCIM check and `attach/serving`. A
+  workers child writes no instance row, so attach cannot judge it, yet it checks connector
+  owners against SCIM (`connected_accounts.worker_owner_standing`) by its cached mode, on
+  `recording` for deactivation only, and rereads that mode within one
+  `LOOM_TENANCY_MODE_CACHE_S` of the mode commit while its reads land, or keeps it for up
+  to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` while they fail; either window can outlast
+  `attach/serving`.
 - **Step 4**: wait, within `--wait`, while any backend of the cell's database but the
   polling one has an xid older than `X`, or any but an autovacuum a snapshot older than `X`
   (compared through `age()`, exactly `< X` and wraparound-safe); past `--wait` attach
   refuses, naming each, and each backend of another database holding the horizon. A prepared
   transaction, or a row of the cell's database whose state is hidden, refuses at once. Then
   the cheap checks (the writer check, `missing`, the Postgres checks, the heartbeats with
-  every stopped process with `LOOM_CELL` unset aged out, the standbys); the rescan of every
-  source in full, Postgres before ClickHouse (the outbox and delivery tables move rows to
-  ClickHouse), and the queue and drain tables and the tables a view reads before the others
-  (`cell_scan.MOVE_SOURCES`); the tenancy rows; the placements, in `attach/place` batches;
-  the writer, trigger, Postgres and standby checks again; and the final checks, under a
-  floor of their own (the larger of
-  what `--wait` left and `instances.boot_allowance_s()`): the heartbeats, read through the
-  rescan every half of the time the leader keeps a stopped row (`instances.PRUNE_AFTER_S`),
-  refusing any process that ran with `LOOM_CELL` unset during it, `loom.cell_self` equal to
-  the directory's fingerprints, one `keys_fp` equal to the one `begin` wrote, the mode
-  `enforced`; then `attach/serving`.
+  every stopped process with `LOOM_CELL` unset or another cell, or stopped before reporting
+  one, aged out, the standbys); the rescan of every source in full, Postgres before
+  ClickHouse (the outbox and delivery tables move rows to ClickHouse), and the queue and
+  drain tables and the tables a view reads before the others (`cell_scan.MOVE_SOURCES`);
+  the tenancy rows; the placements, in `attach/place` batches; the writer, trigger,
+  Postgres and standby checks again; and the final checks, under a floor of their own (the
+  largest of what `--wait` left, `instances.boot_allowance_s()`, and one mode refresh plus
+  one beat): the heartbeats, read through the rescan every half of the time the leader
+  keeps a stopped row (`instances.PRUNE_AFTER_S`), refusing any process that ran with
+  `LOOM_CELL` unset or another cell during it, or stopped during it before reporting one;
+  every live server process reporting `enforced` after its next mode refresh
+  (`LOOM_TENANCY_MODE_CACHE_S`), one still reporting `recording` at the end of the floor
+  refusing; `loom.cell_self` equal to the directory's fingerprints; one `keys_fp` equal to
+  the one `begin` wrote; the cell's mode `enforced`; then `attach/serving`.
 
 `--wait` (default 10 minutes) is the wall time the bounded waits share, each lock try
 included and never longer than what is left, but for a floor of 100 ms: every try runs once
@@ -1788,9 +1842,6 @@ expiry cannot prove that every process is stopped.
   orgs, its identity provider OIDC client and SCIM token, and its router credential
   (`LOOM_CELL_ROUTER_URL`, `LOOM_CELL_ROUTER_TOKEN`, which its pods hold, and
   `LOOM_CELL_ROUTER_TIMEOUT_S`).
-- Each cell reports writes per second, rows per namespace and bytes per key in
-  `/v1/health?include=capacity`, against about 13.6 KB a key in ClickHouse and 6.8 KB in
-  Postgres ([Memory at scale](../benchmarks/results.md#memory-at-scale)).
 - **An org stays in its cell.** Moving an org between cells is a design of its own: it
   needs the org's writes fenced in every process of the cell, a copy of every store that
   counts nothing twice, and a verified removal.
@@ -1834,7 +1885,8 @@ expiry cannot prove that every process is stopped.
 | A writer, grant, role setting or subscription added after `serving`                                                                                                          | attach's checks ran once and pass it; `loom doctor` warns on the Postgres ones on every run                                                                                                                                                                                                                                                                                                                                          |
 | `LOOM_SERVES_TRAFFIC=false` on a pod a load balancer routes to                                                                                                               | attach does not require its router answer; its new orgs answer 503                                                                                                                                                                                                                                                                                                                                                                   |
 | A process that changes between attach's last check and the mode commit, or an HA manager that empties `synchronous_standby_names` between the checks around the durable read | not seen by attach: a window of seconds                                                                                                                                                                                                                                                                                                                                                                                              |
-| A cell process with a longer `LOOM_INSTANCE_HEARTBEAT_SECONDS` than attach's                                                                                                 | it can fall outside attach's live window while live; the runbook requires one value                                                                                                                                                                                                                                                                                                                                                  |
+| A cell process with a longer `LOOM_INSTANCE_HEARTBEAT_SECONDS` or `LOOM_TENANCY_MODE_CACHE_S` than attach's                                                                  | it can fall outside attach's live window while live, or read `enforced` after the final checks' floor, which then refuses it and leaves the cell `enforced` and `attaching`; the runbook requires one value of each                                                                                                                                                                                                                  |
+| A cell's workers child still on its cached `recording` after the mode commit                                                                                                 | it checks a connector owner for SCIM deactivation only, not provisioning, for up to one `LOOM_TENANCY_MODE_CACHE_S` while its reads land and up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` while they fail; attach cannot see it, since the child writes no instance row                                                                                                                                                             |
 
 ## Rolling upgrades
 
@@ -2276,3 +2328,78 @@ An integration test with two cells and a router in CI's Postgres job:
   the org;
 - a cell restored from before an org's placement serves it once ready, an erasure leaves
   the org's placement, and with the directory lost every cell serves the orgs it holds.
+
+### Capacity observations
+
+`GET /v1/health?include=capacity` reports placement evidence, a labelled storage model and
+successful memory write requests per second. A verified, unscoped platform-admin token is
+required even when ordinary authentication is disabled. Detailed responses use
+`Cache-Control: no-store`. Ordinary liveness and readiness probes do not perform these
+observations.
+
+The storage model uses approximate historical baselines of 13.6 decimal KB per ClickHouse
+key and 6.8 decimal KB per Postgres key. They come from [Memory at
+scale](../benchmarks/results.md#memory-at-scale), which says how to reproduce them. The
+measured vector dimensions and revision shape matter: other vector tables, history, objects,
+replicas, indexes and pending work change the footprint. Multiplying a key count by the
+baseline estimates bytes; it does not measure current disk usage or establish a
+write-throughput ceiling.
+
+The write rate reads the existing SLI rollup across serving processes writing the cell's
+telemetry store. It reports successful requests to every `memory.*` operation the SLI rollup
+classes as a write (admin-class operations are not counted), read from the operation
+registry, over the five whole minutes ending one minute before the minute of the rollup's
+ingest watermark, leaving out the minute still being ingested, with both endpoints,
+observation time and lag. Bulk requests (`memory.bulk_set`, `memory.append_batch`,
+`memory.apply`, `memory.consolidate`, the imports, the duplicate collapses,
+`memory.set_from_messages` and `memory.touch`, which the answer lists; a dry run counts too)
+have a separate rate because one request can commit many rows. Committed rows per second
+remain unavailable. Telemetry can lose events; an absent rollup or a watermark older than
+`LOOM_CAPACITY_ROLLUP_MAX_LAG_S` is unknown. That freshness bound defaults to five minutes;
+it does not change the five-minute rate window.
+
+Adding both `capacity_org=<org>` and `capacity_namespace=<namespace>` observes one scope.
+Both selectors must be explicit names of at most 255 UTF-8 bytes; wildcards and partial
+selectors are refused. The server checks read-only cell tenancy, namespace authorization,
+restricted-namespace grants and the token's read scope before counting. It never records or
+places an org for this diagnostic. An admitted restricted namespace leaves the
+`namespace.restricted_access` audit row, with `op` `health.capacity`. Omitting selectors
+performs no namespace enumeration.
+
+The scope block separates current served memory heads from physical rows in
+`memory_embeddings`. The latter includes tombstones and the versions ClickHouse merges have
+not folded yet and does not count every vector table. Current heads use the inventory's
+served status and tombstone predicates; expired entries remain until their sweep. Each read
+stops after `LOOM_CAPACITY_SCOPE_MAX_ROWS` plus one matching row and reports `exact`,
+`at_least` or `unknown`, with its source, observation time and elapsed read time. The
+diagnostic threshold defaults to one million and can be lowered; it is separate from the
+vector serving policy. ClickHouse reads enforce `LOOM_CAPACITY_READ_MAX_BYTES` for read
+bytes and memory and `LOOM_CAPACITY_READ_MAX_EXECUTION_S` for execution (never longer than
+the outer `LOOM_CAPACITY_OBSERVATION_TIMEOUT_S`, so no statement outlives its observation),
+with throw semantics; their defaults are 64 MiB and two seconds. They set no physical-row
+ceiling, so a count past the threshold reports `at_least` rather than failing. The byte or
+time budget can still stop a read before the threshold, which reports `unknown`
+(`scan_limit_hit`); a lower threshold or a larger budget reaches `at_least` on a larger
+scope. A read refused by the server's or the user's shared memory reports `unavailable`,
+since raising the diagnostic's budget would not help. Postgres uses a read-only transaction,
+the same native deadline, reported as `scan_limit_hit` when it cancels the statement, and
+`LOOM_CAPACITY_PG_WORK_MEM_MIB`, default 4 MiB, for working memory.
+`LOOM_CAPACITY_OBSERVATION_TIMEOUT_S` bounds each read and scope authorization outside the
+store, default three seconds; a read stopped by it, not by a native budget, reports
+`timeout`. A failed budget reports `unknown` rather than a false zero. `FINAL` can scan more
+physical versions than its logical output, and native limits can overshoot by processing
+blocks. Separate point-in-time observations are not a commit admission count or a quota
+decision.
+
+Capacity observations draw one fixed rate bucket sized like `insights.query` and permit one
+expensive observation per process. A concurrent request receives unavailable evidence
+immediately; it does not join a diagnostic queue. A failed count does not change liveness or
+readiness.
+
+`loom doctor --capacity` reads the same model and request-rate evidence using its configured
+deployment stores. `--capacity-org <org> --capacity-namespace <namespace>` selects one
+scope. The command verifies paired stores and the configured cell before reading scope rows.
+Placement evidence uses the existing operator directory read and its operator credential; it
+does not give that credential to a server. An unlimited quota, a missing quota field and an
+unavailable directory are distinct answers, and unavailable evidence is a warning rather
+than a passing check.

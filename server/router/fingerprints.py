@@ -111,14 +111,14 @@ def later_pair_refusal(reg: Mapping[str, Any]) -> str:
 
 
 def org_change_refusal(values: Sequence[dict[str, Any] | None]) -> str:
-    """A later cell keeps one configured-org set until it serves: every value it holds
-    or is sent, each on its own, names the same orgs."""
+    """A later cell keeps the configured-org set it registered: every value it holds or
+    is sent, each on its own, names the same orgs."""
     sets = {
         frozenset(value["fields"].get("configured_orgs", []))
         for value in values
         if value is not None
     }
-    return "a later cell must be serving before configured orgs change" if len(sets) > 1 else ""
+    return "a later cell's configured orgs are fixed at registration" if len(sets) > 1 else ""
 
 
 def _pair_refusal(a: dict[str, Any], b: dict[str, Any]) -> str:

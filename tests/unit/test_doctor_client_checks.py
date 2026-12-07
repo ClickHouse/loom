@@ -365,11 +365,14 @@ def test_claude_code_wiring_is_read_from_the_files_claude_code_reads(tmp_path: P
     checks = dc.claude_code_checks(tmp_path, "https://loom.test")
     g = _grades(checks)
     assert g["client:claude-code:mcp"] == "PASS"
-    assert g[
-        "client:claude-code:plugin"
-    ] == "WARN" and "claude plugin install loom@loom" in _detail(
-        checks, "client:claude-code:plugin"
+    assert g["client:claude-code:plugin"] == "WARN"
+    assert (
+        'claude plugin install loom@loom --config "server_url=https://loom.test/mcp?toolset=coding'
+        '&schema_profile=plugin"' in _detail(checks, "client:claude-code:plugin")
     )
+    # a trailing slash on the base gives no empty path segment
+    trailing = dc.claude_code_checks(tmp_path, "https://loom.test/")
+    assert '"server_url=https://loom.test/mcp?' in _detail(trailing, "client:claude-code:plugin")
     # a different server is not "registered" (no plugin yet either)
     assert (
         _grades(dc.claude_code_checks(tmp_path, "https://other.test"))["client:claude-code:mcp"]

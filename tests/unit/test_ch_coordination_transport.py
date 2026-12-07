@@ -271,7 +271,11 @@ async def test_ordinary_connect_keeps_its_pool_settings_and_startup_probes(
     await client.connect()
     options = factory.await_args.kwargs
     assert {key: options[key] for key in client._connection_config} == client._connection_config
-    assert options["connector_limit"] == options["connector_limit_per_host"] == 3 + ch.STREAM_SLOTS
+    assert (
+        options["connector_limit"]
+        == options["connector_limit_per_host"]
+        == 3 + ch.STREAM_SLOTS + ch.HEARTBEAT_SLOTS
+    )
     assert "query_retries" not in options
     assert options["settings"] == {
         "async_insert": 0,

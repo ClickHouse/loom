@@ -22,6 +22,7 @@ import server.core.idempotency as idempotency
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
+from server.observability import degradations
 from server.operations.base import Operation, Role
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
@@ -50,6 +51,8 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     rows: dict[str, tuple[str, Any]] = {}
 
     async def _handler(inp: Any) -> _Out:
+        if inp.text == "degraded":
+            degradations.partial("rerank", "input_order_kept", "ReadTimeout")
         ran.append(inp.text)
         return _Out(calls=len(ran))
 
@@ -141,6 +144,19 @@ def _http(env: dict[str, Any], body: dict[str, Any], key: str) -> Any:
 def _mcp(env: dict[str, Any], body: dict[str, Any], key: str) -> dict[str, Any]:
     params = {"name": TOOL, "arguments": {**body, "_idempotency_key": key}}
     return asyncio.run(mcp_call._call_tool(1, params, auth=env["alice"]))["result"]
+
+
+def test_a_replay_carries_the_degraded_its_first_answer_named(env: dict[str, Any]) -> None:
+    """The stored answer names its fallbacks; a retry serves them on both transports,
+    though nothing degraded on the retry itself."""
+    body = {**BODY, "text": "degraded"}
+    first = _mcp(env, body, "k-degraded")["structuredContent"]
+    again = _mcp(env, body, "k-degraded")
+    over_http = _http(env, body, "k-degraded").json()
+    assert again["_meta"]["idempotentReplay"] is True
+    for out in (first, again["structuredContent"], over_http):
+        assert out["degraded"] == ["rerank: input_order_kept (ReadTimeout)"]
+    assert env["ran"] == ["degraded"]
 
 
 def test_an_http_key_replays_over_mcp(env: dict[str, Any]) -> None:

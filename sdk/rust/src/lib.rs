@@ -232,10 +232,15 @@
 //! }
 //! ```
 
+mod auth;
 mod call;
 mod capabilities;
 mod client;
+mod credentials;
+mod credentials_lock;
 mod error;
+mod knowledge_files;
+mod knowledge_path;
 mod models;
 mod operations;
 mod retry;
@@ -248,10 +253,16 @@ pub mod blocking;
 #[cfg(feature = "blocking")]
 mod blocking_operations;
 
+pub use auth::{CredentialFuture, CredentialProvider};
 pub use call::{CallFailure, CallMetadata, CallOptions, CallResult, RateLimit};
 pub use capabilities::{Capabilities, ProbeReport, ProbeRequest};
 pub use client::{Client, ClientBuilder};
+pub use credentials::StoredLogin;
 pub use error::{ApiError, Error, ErrorCategory, ErrorKind};
+pub use knowledge_files::{
+    FileIngestOptions, IngestContext, IngestWaitOptions, KnowledgeUploadOptions,
+    KnowledgeUploadOutput,
+};
 pub use models::*;
 pub use retry::{RetryPolicy, RetryTimeouts};
 pub use routes::{Method, RouteRequest, RouteResponse};

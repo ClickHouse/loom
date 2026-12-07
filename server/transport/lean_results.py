@@ -19,6 +19,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from server.core.naming import SENTINEL
+from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
 
 # Ranking and accounting detail the model never acts on. `explanation` is
@@ -56,13 +58,11 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
         "triples_matched",
         "set_expansion_phrases",
         "top_k_ceiling",
-        "degraded",
         "pending_extraction",
         "derived_aggregate",
         # Per-hit bookkeeping the reader never acts on (otherwise a memory
         # hit carries ~15 fields for a one-word answer).
         "temporal_confidence",
-        "body_truncated",
         "verified",
         "about_other",
         "session_id",
@@ -75,6 +75,12 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
         "section_path",
     }
 )
+
+# Flags kept only when set: a row served short says so (`body_truncated`), which nothing
+# else says for a row whose `next` is empty (a shared row whose copy no read returned or
+# that the same search at the largest body budget does not serve whole, and under
+# search.query any shared row); every other hit leaves it off.
+KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated"})
 
 # Keys whose empty value still carries meaning to a reader (a list that is
 # empty says "none"), so they survive the empty-value drop.
@@ -98,15 +104,21 @@ def _empty(v: Any) -> bool:
 
 
 def lean(payload: Any, *, top: bool = False) -> Any:
-    """The trimmed copy of `payload`: diagnostic keys removed at every depth,
-    empty values dropped (except the KEEP_EMPTY collections), order kept.
+    """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
+    KEEP_WHEN_SET flag kept only when true, empty values dropped (except the KEEP_EMPTY
+    collections), order kept.
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
-    "broken"."""
+    "broken". A non-empty `degraded` is kept at the top only: a section's copy
+    repeats the request's notes, which the top one carries (`on_response`)."""
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
         for k, v in payload.items():
-            if k in DIAGNOSTIC_KEYS:
+            if (
+                k in DIAGNOSTIC_KEYS
+                or (k == "degraded" and not (top and v))
+                or (k in KEEP_WHEN_SET and v is not True)
+            ):
                 continue
             lv = lean(v)
             if _empty(lv) and k not in KEEP_EMPTY and not (top and isinstance(v, list)):
@@ -148,14 +160,14 @@ def search_reply_is_places(arguments: dict[str, Any] | None) -> bool:
 # breakpoints acts on, and that harness calls /v1/context.pack (the plugin
 # hooks do). Untrimmed, a pack of tokens_estimate ~1,000 costs ~3,600
 # response tokens over MCP.
-PACK_KEEP: tuple[str, ...] = ("rendered", "truncated")
+PACK_KEEP: tuple[str, ...] = ("rendered", "truncated", "use_guidance")
 
 
 def lean_pack(payload: Any) -> Any:
     """The MCP shape of a context.pack: the rendered bundle once, the
-    citations of its blocks (deduplicated, in pack order), `truncated` when
-    set, and the memory section's abstain / retrieval_risk verdict — the
-    one piece of section accounting a reader acts on."""
+    citations of its blocks (deduplicated, in pack order), guidance for
+    rendered items, `truncated` when set, and the memory section's abstain / retrieval_risk verdict.
+    """
     if not isinstance(payload, dict) or "rendered" not in payload:
         return payload
     out: dict[str, Any] = {k: payload[k] for k in PACK_KEEP if payload.get(k)}
@@ -232,8 +244,8 @@ def _with_ignored_args(op_name: str, out: Any, arguments: dict[str, Any] | None)
     if op is not None:
         out = scrub(op.output_model, out)  # a zero date is "never"
     block = ignored_block(op, arguments) if op is not None else {}
-    if block:
-        _note(op_name, block["ignored_args"])
+    if block and op is not None:
+        _note(op, block["ignored_args"])
     return attach(out, block)
 
 
@@ -246,12 +258,16 @@ def mcp_op_result(
     toolset: str | None = None,
 ) -> Any:
     """The structured result an MCP `tools/call` returns for a registry op:
-    the lean shape, a context.pack cut to its bundle, and
-    the mentor hint as a key — unless the payload already carries it (a
-    pack renders the same line in its `<mentor>` section)."""
+    the lean shape, a context.pack cut to its bundle, a memory.for_file without
+    the rows its `rendered` already prints, and the mentor hint as a key —
+    unless the payload already carries it (a pack renders the same line in its
+    `<mentor>` section)."""
     out = lean_result(result, arguments)
     if op_name == "context.pack":
         out = lean_pack(out)
+    if op_name == "memory.for_file" and isinstance(out, dict):
+        # `printed` repeats each row's line of `rendered`, for a reader that takes lines out.
+        out = {k: v for k, v in out.items() if k != "printed"}
     if op_name == "namespace.list_mine":
         out = lean_memberships(out)
     if op_name == "tracker.duplicate_check" and not _explained(arguments):
@@ -267,7 +283,9 @@ def mcp_op_result(
             candidates = {"loom_code_read", "loom_code_edit_context"}
             followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
         out = lean_code(op_name, out, arguments, followups=followups)
-    out = _with_ignored_args(op_name, out, arguments)
+    # The request's fallbacks at the top, after the lean pass dropped the sections'
+    # copies (`lean`).
+    out = on_response(_with_ignored_args(op_name, out, arguments))
     if hint is not None and isinstance(out, dict):
         if hint[1] not in str(out.get("rendered") or ""):
             # A key, never a prose prefix: content[0].text stays parseable JSON.
@@ -402,7 +420,8 @@ def lean_search_result(
     `similarity` (rank_score carries the order), `status` (always active on a
     served row), `source_class`, `version` (a write receipt, not a read),
     `created_at` when the row carries a `valid_at` or `temporal_anchor` and no
-    `code_state` (the day a memory that names code was written), and
+    `code_state` (the day a memory that names code was written), `user_id` when
+    it is the placeholder of a row no user wrote, and
     `namespace` when it is the caller's home namespace; the memory section
     drops its zero counters. `explain=true` adds a `why` per hit to that shape
     when `why` is given."""
@@ -426,6 +445,8 @@ def lean_search_result(
             h.pop(k, None)
         if (h.get("valid_at") or h.get("temporal_anchor")) and not h.get("code_state"):
             h.pop("created_at", None)
+        if h.get("user_id") == SENTINEL:
+            h.pop("user_id", None)
         if home_ns and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)
     for k in ("bodies_returned", "bodies_elided", "tokens_returned", "scratchpad_blocks"):

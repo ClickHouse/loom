@@ -12,29 +12,37 @@ from typing import TYPE_CHECKING, Any
 
 from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
+from server.code.domain.index.repos import derived_once
+from server.core import pg
 from server.core.ch import get_client, statement_timeout
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, parse_iso_dt
+from server.core.hashing import as_valid_unicode, hash_text
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_for_file import (
     MemoryForFileInput,
     MemoryForFileOutput,
     _MemoryForFileHit,
+    _MemoryForFilePrintedRow,
 )
-from server.memory.app.code_link_reads import relocated
+from server.memory.app.code_link_reads import guidance_code_states, relocated
+from server.memory.app.read_receipts import note_selected
+from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import code_change, fix_record, session_change
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
     FAILURE_TAG,
     SCHEMA_NAME,
-    SOURCE_CHANGED_TAG,
     is_decision,
     is_whole_row,
 )
 from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
 from server.memory.domain.trust import row_verification
-from server.memory.store.sql import FILE_LISTING_VISIBLE
+from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.store import reads as memory_reads
+from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
@@ -89,10 +97,12 @@ def _select(scope: str, columns: str = "") -> str:
 SELECT
     memory_key, memory_type,
     if({{full_values:UInt8}}, value, substring(value, 1, {_READ_BYTES})) AS value,
+    {PROCEDURE_GUIDANCE_FIELDS},
     tags, confidence, pinned, CAST(status AS String) AS status_text, agent, updated_at, actor,
     created_at,
-    memory_id, conflict_with, source_resource_id,
-    verified_by, verified_sha256, content_sha256,
+    memory_id, user_id, session_id, version, files, conflict_with,
+    source_resource_id, source_trace, source_class, requires_review,
+    verified_by, verified_sha256, content_sha256, redacted_at,
     if({{include_source_links:UInt8}}, files, []) AS source_files,
     if({{include_source_links:UInt8}}, user_id, '') AS source_user_id,
     if({{include_source_links:UInt8}}, session_id, '') AS source_session_id,
@@ -142,7 +152,7 @@ def value_text(hit: dict[str, Any]) -> str:
             value = json.loads(raw)
         except ValueError:
             return raw  # memory.set always stores JSON; any other text prints as stored
-        return _encodable(
+        return as_valid_unicode(
             value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         )
     if not raw.startswith('"'):
@@ -156,13 +166,8 @@ def value_text(hit: dict[str, Any]) -> str:
         # A cut between the two escapes of a surrogate pair leaves half of one.
         text = text[:-1] if text and "\ud800" <= text[-1] <= "\udbff" else text
         # Escaped text decodes to far fewer characters than the line holds: mark the cut.
-        return _encodable(text.rstrip()) + "…"
+        return as_valid_unicode(text.rstrip()) + "…"
     return raw
-
-
-def _encodable(text: str) -> str:
-    """`text` with any lone surrogate (JSON can hold one; UTF-8 cannot) as `?`."""
-    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -291,24 +296,31 @@ def _body(hit: dict[str, Any], *, decision: bool, whole: bool = True) -> str:
     return text
 
 
+def _shown_state(hit: dict[str, Any]) -> str:
+    """The code state the row's line shows: '' for a fresh link (`code_change.shown`)."""
+    return code_change.shown(str(hit.get("code_state") or ""))
+
+
 def _status_notes(hit: dict[str, Any], *, decision: bool) -> str:
-    """`(pinned)` for a pinned row, `(source changed)` for a decision tagged
-    `source-changed`, `(outcome: failed)` for a decision whose recorded outcome failed,
-    and, for a row with a code state, that state with the commit its link was anchored
-    at and the day the row was first written (`first_written` of `code_change.lead`; a
-    pin, a lock or a write of the text moves `updated_at`, never that day), then a note
-    when its linked code changed or went, or is now at another name or path.
+    """`(pinned)` for a pinned row, `(source changed)` for a decision with a readable
+    changed source, `(outcome: failed)` for a decision whose recorded outcome failed,
+    and, for a row whose code state is not `fresh`, that state with the commit its link
+    was anchored at and the day the row was first written (`first_written` of
+    `code_change.lead`; a pin, a lock or a write of the text moves `updated_at`, never
+    that day), then a note when its linked code changed or went, or is now at another
+    name or path. A fresh link asks nothing of the reader and prints no state.
     An extracted decision nobody pinned is the normal case and carries no pin mark."""
     tags = hit.get("tags") or []
     out = " (pinned)" if hit.get("pinned") else ""
-    if decision and SOURCE_CHANGED_TAG in tags:
+    freshness = (hit.get("use_guidance") or {}).get("freshness", {})
+    if decision and freshness.get("source") == "changed":
         out += " (source changed)"
     if decision and FAILURE_TAG in tags:
         out += " (outcome: failed)"
     state, commit = str(hit.get("code_state") or ""), str(hit.get("code_changed_since") or "")
     first = hit.get("created_at")
     day = first.isoformat() if isinstance(first, datetime) else ""
-    out += code_change.lead(state, str(hit.get("code_rev") or ""), first_written=day)
+    out += code_change.lead(_shown_state(hit), str(hit.get("code_rev") or ""), first_written=day)
     return out + code_change.note(state, commit, hit.get("code_moved") or [])
 
 
@@ -364,6 +376,7 @@ def _removal_footer(hits: list[dict[str, Any]], home: str) -> str:
 
 
 def _header(path: str, n: int) -> str:
+    """The block's first line, for the `n` rows it prints or counts on a closing line."""
     return f"Loom: {n} memor{'y' if n == 1 else 'ies'} anchored to {path} — read before editing:"
 
 
@@ -444,7 +457,7 @@ def _ceiling_hides(hits: list[dict[str, Any]], rows: list[str], whole_chars: int
     used = 0
     said: set[str] = set()  # the code states of the rows printed so far
     for h, row in zip(hits, rows, strict=True):
-        state = str(h.get("code_state") or "")
+        state = _shown_state(h)
         if _is_whole(h):
             cost = len(row) + 1 + _compared_chars(said | {state}) - _compared_chars(said)
             if h.get("value_truncated") or used + cost > whole_chars:
@@ -454,6 +467,31 @@ def _ceiling_hides(hits: list[dict[str, Any]], rows: list[str], whole_chars: int
             used += cost
         said.add(state)
     return False
+
+
+def _block_text(
+    path: str,
+    lines: list[str],
+    left_out: int,
+    whole_left: list[dict[str, Any]],
+    said: set[str],
+    footer: str,
+    home: str,
+) -> str:
+    """The block of the rows printed (`lines`): its header, what was compared when a row
+    shows a code state (`said`), the rows and the closing lines. The header counts the
+    rows printed and those a closing line counts. A row of the caller's from elsewhere
+    that is left out is on no such line, so it is not counted, and a block that would
+    count no row is ''."""
+    counted = len(lines) + left_out + len(whole_left)
+    if not counted:
+        return ""
+    head = [_header(path, counted)]
+    if compared := code_change.compared(said):
+        head.append(compared)
+    more = [_more_line(path, left_out)] if left_out else []
+    named = [_whole_left_out_line(whole_left, home)] if whole_left else []
+    return "\n".join([*head, *lines, *more, *named, *([footer] if footer else [])])
 
 
 def render_block(
@@ -466,7 +504,7 @@ def render_block(
     shown: list[dict[str, Any]] | None = None,
 ) -> tuple[str, int, bool]:
     """Prompt-ready block. Returns (text, tokens, truncated); `shown`, when given, gets
-    each hit whose row the block prints.
+    each hit whose row the block prints, with that row as its `line`.
 
     Decision and constraint rows print whole, in their place in the order, up to
     `memory_for_file_whole_tokens` between them; one that would pass it is left out and
@@ -479,9 +517,12 @@ def render_block(
     caller wrote in other namespaces of their own (`own`, the last of `hits`) each print
     on one capped line that names its namespace, in the room the rows before them left
     under `token_budget`: none of them costs a row before it its line, and one left out
-    is on no "… more" line, whose call would not list it. When a printed row names
-    code, what was compared (`code_change.compared`) follows the header; the row that
-    first needs it, or needs more of it, pays for it from its own budget or ceiling."""
+    is on no "… more" line, whose call would not list it. The header counts the rows
+    printed and those a closing line counts, so never a row the block leads to nowhere;
+    when that is no row (only rows from elsewhere, none of which fits) the text is ''.
+    When a printed row shows a code state (`_shown_state`: any but `fresh`), what was
+    compared (`code_change.compared`) follows the header; the row that first needs it,
+    or needs more of it, pays for it from its own budget or ceiling."""
     if not hits:
         return "", 0, False
     now, printed = now or naive_utc_now(), [] if shown is None else shown
@@ -490,13 +531,13 @@ def render_block(
     # `first` rows are before the caller's rows from elsewhere: what is reserved and
     # charged for them is what it is without the rows after them.
     n, first = len(hits), sum(not h.get("own") for h in hits)
-    lines = [_header(path, n)]
+    lines: list[str] = []  # the rows printed
     footer = _removal_footer(hits, home)
     # Each line after the header adds its length and the newline before it.
     used = len(_header(path, first)) + (len(footer) + 1 if footer else 0)
     rows = [_row_line(h, now, home, whole=i < first) for i, h in enumerate(hits)]
     budgeted = [i >= first or not _is_whole(h) for i, h in enumerate(hits)]
-    states = [str(h.get("code_state") or "") for h in hits]
+    states = [_shown_state(h) for h in hits]
     # No "… more" line can appear when every budgeted row fits, with the sentence they need,
     # and no decision or constraint left out at the ceiling takes older rows with it, so
     # then nothing is reserved for one.
@@ -510,7 +551,7 @@ def render_block(
     left_out = whole_used = 0
     whole_left: list[dict[str, Any]] = []
     hidden: set[tuple[str, str]] = set()  # `_row_id` of rows whose superseder was left out
-    said: set[str] = set()  # the code states of the rows printed
+    said: set[str] = set()  # the code states the rows printed show
     for i, (h, row) in enumerate(zip(hits, rows, strict=True)):
         # What the sentence grows by when this row prints: nothing once a row before it
         # has paid for the same words.
@@ -539,20 +580,15 @@ def render_block(
             hidden.update(_older_ids(h))
             continue
         lines.append(row)
-        printed.append(h)  # `shown` when given: the rows the block prints
+        printed.append(h | {"line": row})  # `shown` when given: the rows the block prints
         said.add(states[i])
         if budgeted[i]:
             used += cost
         else:
             whole_used += cost
-    if compared := code_change.compared(said):
-        lines.insert(1, compared)
-    more = [_more_line(path, left_out)] if left_out else []
-    named = [_whole_left_out_line(whole_left, home)] if whole_left else []
-    text = "\n".join([*lines, *more, *named, *([footer] if footer else [])])
-    # Truncated when a row is left out: one from elsewhere is counted on no line above.
-    printed_rows = len(lines) - 1 - bool(compared)
-    return text, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN, printed_rows < n
+    text = _block_text(path, lines, left_out, whole_left, said, footer, home)
+    # Truncated when a row is left out: one from elsewhere is counted on no line of the text.
+    return text, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN, len(lines) < n
 
 
 def _stamp(r: dict[str, Any]) -> float:
@@ -752,6 +788,7 @@ async def _linked(
         links = await current_links(input.org, links)
         seen = await readable_namespaces(input.org, {a["code_namespace"] for a in links})
     except Exception as e:  # noqa: BLE001 — the links are additive; the files match stands
+        degradations.partial("memory.for_file", "code_links_dropped", e)
         log.debug("memory.for_file: code links skipped: %s", e)
         return None
     out: dict[str, list[LinkRow]] = defaultdict(list)
@@ -819,7 +856,7 @@ async def _merged_rows(
         )
         skipped = linked.result() is None  # read by the own read above
         if not extras:
-            return _supersede_order(own), skipped
+            return _supersede_order(await current_file_rows(input.org, own)), skipped
         got = await asyncio.gather(
             *(
                 _rows_for(
@@ -841,6 +878,7 @@ async def _merged_rows(
     rows = list(own)
     for ns, res in zip(extras, got, strict=True):
         if isinstance(res, BaseException):
+            degradations.partial("memory.for_file", "other_namespaces_dropped", res)
             log.debug("memory.for_file: extra namespace %s skipped: %s", ns, res)
             continue
         rows.extend(res)
@@ -851,7 +889,8 @@ async def _merged_rows(
         if k not in seen:
             seen.add(k)
             merged.append(r)
-    return _supersede_order(merged[: int(input.top_k)]), skipped
+    current = await current_file_rows(input.org, merged[: int(input.top_k)])
+    return _supersede_order(current), skipped
 
 
 async def _own_rows(input: MemoryForFileInput, path: str) -> list[dict[str, Any]] | None:
@@ -871,9 +910,11 @@ async def _own_rows(input: MemoryForFileInput, path: str) -> list[dict[str, Any]
         return None
     try:
         return await asyncio.wait_for(_read_own(input, path, tags), _OWN_ROWS_SECONDS)
-    except TimeoutError:
+    except TimeoutError as e:
+        degradations.partial("memory.for_file", "other_namespaces_dropped", e)
         log.debug("memory.for_file: the caller's other namespaces ran past their bound")
     except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
+        degradations.partial("memory.for_file", "other_namespaces_dropped", e)
         log.warning("memory.for_file: the caller's other namespaces skipped: %r", e)
     return []
 
@@ -947,7 +988,8 @@ async def _read_own(
                 "links": held,
             }
         )
-    return _supersede_order(sorted(rows, key=_order_key))
+    # Postgres owns what is current: among the rows read, a redacted head never reaches guidance.
+    return await current_file_rows(input.org, _supersede_order(sorted(rows, key=_order_key)))
 
 
 def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
@@ -971,8 +1013,70 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
         source_resource_id=str(r.get("source_resource_id") or ""),
         verification=row_verification(r),
         code_state=r.get("code_state", ""),
+        use_guidance=r["use_guidance"],
         code_moved=relocated(r.get("links", [])),
     )
+
+
+async def current_file_rows(org: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Postgres owns visibility and metadata when enabled."""
+    if not rows or not pg.enabled():
+        return rows
+    keys = [
+        (org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
+        for r in rows
+    ]
+    heads = await memory_reads.guidance_heads(keys)
+    now = naive_utc_now()
+    kept = []
+    for row, key in zip(rows, keys, strict=True):
+        head = heads.get(key)
+        if (
+            head
+            and int(head.get("version") or 0) == int(row["version"])
+            and str(head.get("memory_id")) == str(row["memory_id"])
+            and hash_text(head.get("content_sha256")) == hash_text(row.get("content_sha256"))
+            and head.get("status") in ("active", "conflicted")
+            and head.get("sensitivity") != "high"
+            and head.get("tombstoned_at") is None
+            and head.get("redacted_at") is None
+            and all(
+                head.get(column) is None
+                or ((end := parse_iso_dt(head[column])) is not None and end > now)
+                for column in ("expires_at", "valid_to")
+            )
+        ):
+            kept.append(row | head | {"status_text": head["status"]})
+    return kept
+
+
+async def guided_file_rows(
+    org: str,
+    rows: list[dict[str, Any]],
+    *,
+    local_code_changes: set[str] | None = None,
+    unchecked: frozenset[str] = frozenset(),
+) -> None:
+    """Project guidance from visible memory revisions, independently of their path links.
+    A row in `unchecked` was served from trunk's state, so no code state vouches for it."""
+    code_states, source_states = await asyncio.gather(
+        guidance_code_states(org, rows), guidance_source_states(org, rows)
+    )
+    for row, state, source_state in zip(rows, code_states, source_states, strict=True):
+        if (
+            local_code_changes
+            and str(row["memory_id"]) in local_code_changes
+            and state not in code_change.DEMOTED
+        ):
+            state = "changed"
+        if unchecked and str(row["memory_id"]) in unchecked and state not in code_change.DEMOTED:
+            state = "unknown"
+        row["use_guidance"] = guidance_for_row(
+            row,
+            code_state=state,
+            source_state=source_state,
+            procedure_status=procedure_status_for_row(row),
+        )
 
 
 async def listing_rows(
@@ -993,6 +1097,7 @@ async def listing_rows(
         full_values=True,
         include_source_links=include_source_links,
     )
+    await guided_file_rows(input.org, rows)
     return [
         _with_ids(_hit(r, input), r)
         | {"code_symbols": _located_names(r.get("links", []))}
@@ -1039,15 +1144,21 @@ def _as_printed(row: dict[str, Any]) -> dict[str, Any]:
 
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
     path = repo_relative(input.path)
-    # The rows the caller wrote in their other namespaces are read beside the request's
-    # own and take the places `top_k` leaves after them: a wider read never costs a row
-    # the narrower one served.
-    (rows, _skipped), others = await asyncio.gather(
-        _merged_rows(input, path), _own_rows(input, path)
-    )
+    # each extra namespace, each link and each trunk is asked for its entry and its gate
+    with derived_once():
+        # The rows the caller wrote in their other namespaces are read beside the request's
+        # own and take the places `top_k` leaves after them: a wider read never costs a row
+        # the narrower one served.
+        (rows, _skipped), others = await asyncio.gather(
+            _merged_rows(input, path), _own_rows(input, path)
+        )
     if others is not None:
         note_budget_shape("own_namespaces")
         rows = rows + others[: max(int(input.top_k) - len(rows), 0)]
+    await guided_file_rows(input.org, rows)
+    # The rows the answer carries, past the head filter (`current_file_rows`): a row it
+    # dropped has no receipt. Each row carries its namespace.
+    note_selected(input.namespace, rows)
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []
@@ -1060,13 +1171,20 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     rendered, tokens, truncated = render_block(
         path, to_render, input.token_budget, home=input.namespace, shown=shown
     )
-    out = MemoryForFileOutput(
+    return MemoryForFileOutput(
         path=path,
         total=len(hits),
         hits=hits,
         rendered=rendered,
         tokens_estimate=tokens,
         truncated=truncated,
+        printed=[
+            _MemoryForFilePrintedRow(
+                namespace=str(h["namespace"]),
+                memory_key=str(h["memory_key"]),
+                line=h["line"],
+                binding=_is_whole(h) or _is_team(h, input.namespace),
+            )
+            for h in shown
+        ],
     )
-    out._served_rows = [(str(h["namespace"]), str(h["memory_key"])) for h in shown]
-    return out
