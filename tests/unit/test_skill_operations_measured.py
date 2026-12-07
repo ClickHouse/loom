@@ -121,7 +121,8 @@ LABELS: dict[str, Text] = {
         operation=_names(
             "code.bisect_candidates code.blame_range code.callers code.grep code.history",
             "code.impact code.outline code.pr_check code.repos code.search code.symbol",
-            "code.test_gate code.trace conflicts.list conflicts.resolve connection.list",
+            "code.test_gate code.trace conflicts.allowlist_remove conflicts.list conflicts.resolve",
+            "connection.list",
             "context.fetch context.offload context.pack decision.outcome decision.precedents",
             "decision.record facts.path facts.traverse knowledge.source.list",
             "knowledge.source.update knowledge.upsert memory.aggregate memory.brief",
@@ -150,7 +151,8 @@ LABELS: dict[str, Text] = {
     # The served copy drops the plugin's passages, and two names with them.
     "server/transport/served_skills/loom-memory": Text(
         operation=_names(
-            "blacklist.add context.offload context.pack knowledge.upsert memory.delete",
+            "blacklist.add conflicts.resolve context.offload context.pack knowledge.upsert",
+            "memory.delete",
             "memory.get memory.history memory.move memory.record.write memory.set",
             "memory.set_from_messages memory.update memory.update_by_id memory.verify",
             "memory_schema.register namespace.audit namespace.browse namespace.guide_get",

@@ -1,10 +1,12 @@
-"""The coding-agent plugin's own defaults and its memory skill's receipt text,
-against the server they talk to.
+"""The coding-agent plugin's own defaults and its skills' receipt and conflict
+text, against the server they talk to.
 
 The plugin holds two of the server's constants on its side, to save a request
-the server would refuse or store empty, and its `loom-memory` skill tells an
-agent how to read a `memory.set` receipt. The server is the reference for all
-three: each test reads the plugin's file and the server's model or setting.
+the server would refuse or store empty; its `loom-memory` skill tells an agent
+how to read a `memory.set` receipt; and its `loom-memory` and `loom-mentor`
+skills say who settles a conflict and through which call. The server is the
+reference for each: a test reads the plugin's file and the server's model,
+setting or MCP routing.
 """
 
 from __future__ import annotations
@@ -16,8 +18,12 @@ from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemorySetOutput
 from server.settings import Settings
 
-PLUGIN = Path(__file__).resolve().parents[2] / "integrations" / "claude-code-plugin"
+ROOT = Path(__file__).resolve().parents[2]
+PLUGIN = ROOT / "integrations" / "claude-code-plugin"
 SKILL = PLUGIN / "skills" / "loom-memory"
+MENTOR_SKILL = PLUGIN / "skills" / "loom-mentor"
+# The skill files the MCP transport serves to a client without the plugin.
+SERVED_SKILLS = ROOT / "server" / "transport" / "served_skills"
 # The values `MemorySetOutput.status` takes where the write path sets it.
 RECEIPT_STATUSES = {"active", "duplicate", "proposed"}
 # A merge answers these too and writes nothing at the requested key, so a
@@ -99,3 +105,55 @@ def test_the_memory_skill_names_only_receipt_fields_and_statuses() -> None:
             assert name in MemorySetOutput.model_fields, f"{where}: `{field.group(0)}`"
             if name == "status" and value:
                 assert value in RECEIPT_STATUSES, f"{where}: `{field.group(0)}`"
+
+
+def _conflict_clause(reference: str) -> str:
+    """The clause of a `loom-memory` reference that says who settles a conflict
+    between two rows, to the parenthesis that closes it."""
+    clause = re.search(r"a conflict between two rows is.*?\)(?=, or say in)", reference, re.DOTALL)
+    assert clause, "the memory skill no longer says who settles a conflict between two rows"
+    return clause.group(0)
+
+
+def test_the_conflict_passage_names_both_server_behaviours() -> None:
+    """Fails when the memory skill's conflict clause or the mentor skill's row
+    for facts that disagree does not name `conflicts.resolve`, the Review queue
+    and the code a server answers for an operation it keeps off MCP: a plugin
+    may talk to a server that serves the operation or to one that refuses it,
+    and an agent told only one of the two leaves a conflict it could settle or
+    stops at the refusal. Fails too when either file says the operations are
+    off MCP, or when the server hides one of them again and the text does not
+    follow."""
+    from server.transport import mcp_op
+
+    refused = mcp_op.hidden_refusal("conflicts.allowlist_remove", None)
+    assert refused, "conflicts.allowlist_remove is no longer kept off MCP"
+    served = ("conflicts.list", "conflicts.resolve")
+    assert not [name for name in served if mcp_op.is_hidden(name)]
+
+    memory = (SKILL / "reference.md").read_text(encoding="utf-8")
+    mentor = (MENTOR_SKILL / "reference.md").read_text(encoding="utf-8")
+    row = re.search(r"^\| the namespace holds facts that disagree \|.*$", mentor, re.MULTILINE)
+    assert row, "the mentor skill no longer has the row for facts that disagree"
+    passages = {"loom-memory": _conflict_clause(memory), "loom-mentor": row.group(0)}
+    for where, text in passages.items():
+        for needed in ("`conflicts.resolve`", "Review queue", f"`{refused['code']}`"):
+            assert needed in " ".join(text.split()), f"{where}: the passage lacks {needed}"
+    assert "`conflicts.list`" in row.group(0)
+    for where, text in {"loom-memory": memory, "loom-mentor": mentor}.items():
+        for stale in ("is not on MCP", "over HTTP/SDK"):
+            assert stale not in text, f"{where}/reference.md still says {stale!r}"
+    # The mentor skill's example of an op kept off MCP is one this server keeps off.
+    example = re.search(r"An op hidden from MCP \(`([^`]+)`\)", mentor)
+    assert example, "the mentor skill no longer names an op hidden from MCP"
+    assert mcp_op.is_hidden(example.group(1)), f"{example.group(1)} is not hidden from MCP"
+
+
+def test_the_served_memory_skill_carries_the_plugins_conflict_clause() -> None:
+    """Fails when the `loom-memory` reference the MCP transport serves does not
+    hold the plugin's conflict clause, white space aside: a client without the
+    plugin is then told nothing, or something else, about settling a conflict."""
+    served = (SERVED_SKILLS / "loom-memory" / "reference.md").read_text(encoding="utf-8")
+    clause = _conflict_clause((SKILL / "reference.md").read_text(encoding="utf-8"))
+
+    assert " ".join(clause.split()) in " ".join(served.split())
