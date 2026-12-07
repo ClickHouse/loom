@@ -33,6 +33,7 @@ from server.insights.api import ops_ui as ui
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
+from server.knowledge.api import ops_corrections as knowledge_corrections
 from server.knowledge.api import ops_gaps as knowledge_gaps
 from server.knowledge.api import ops_knowledge as knowledge
 from server.knowledge.api import ops_query_history as query_history
@@ -85,6 +86,7 @@ _OPERATION_MODULES = (
     knowledge_source_push,
     knowledge_gaps,
     knowledge_reports,
+    knowledge_corrections,
     knowledge_citations,
     query_history,
     help_docs,

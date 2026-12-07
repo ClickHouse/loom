@@ -139,10 +139,10 @@ not a JSON object, or a record or manifest holding a lone surrogate (a `\ud800` 
 `\udfff` escape) refuses the bundle, in the CLI as on a server: an export writes none,
 and an import reads none. A part may be sent again after a server error or a cut
 connection: it replaces its copy, and the last part of an upload that already ended
-answers with the upload. A first part sent again starts another upload: the one it left
-stops taking parts and is dropped an hour later, or, when that part was its last (a tar
-of up to 4 MiB), is stored too until its retention ends. The SDK and the dashboard resend
-a part on their own.
+answers with the upload, or, once the upload failed, with its error (409). A first part
+sent again starts another upload: the one it left stops taking parts and is dropped an
+hour later, or, when that part was its last (a tar of up to 4 MiB), is stored too until
+its retention ends. The SDK and the dashboard resend a part on their own.
 
 A run needs room for the bundle twice, as files and as its tar, in
 `LOOM_INSTANCE_TRANSFER_WORK_DIR` (the system temp directory when unset; the Helm chart
@@ -158,8 +158,8 @@ back does not.
 the result and every earlier version of the transfer's row, and neither op shows the
 transfer again; it is refused while a run holds the transfer, and a run cut off (its
 process died) is deleted as a queued transfer is, keeping what an import wrote before
-it. No answer of these ops is kept in
-the replay cache. An erasure of any scope in an org deletes, in the same way, every
+it. A delete stops only its own transfer: an import that already read the bundle goes on
+to apply it. No answer of these ops is kept in the replay cache. An erasure of any scope in an org deletes, in the same way, every
 transfer whose bundle, map or plan names the org, and the stored bundle of each such
 import that began to apply; a queued transfer ends unrun and leaves the list, a run under
 way ends with no outcome, and what a run cut off since then stored goes at the worker's

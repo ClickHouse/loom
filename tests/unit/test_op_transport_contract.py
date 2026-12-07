@@ -73,6 +73,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A draft's id is `draft-` and 12 hex characters, as the server issues it.
     "knowledge.suites.dismiss_drafts": {"case_ids": ["draft-0123456789ab"]},
     "stewardship.review": {"if_match_sha256": "a" * 64},
+    # A correction's id is `cor-`, 20 hex characters, a dash and the attempt in two digits.
+    "knowledge.corrections.get": {"correction_id": "cor-0123456789abcdef0123-01"},
     # A rule's conditions state at least one selecting predicate.
     "memory.copy_rule.set": {"conditions": {"pinned": True}},
     # A snapshot id is a UUID, as the snapshot mints it.

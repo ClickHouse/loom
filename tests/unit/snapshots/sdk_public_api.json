@@ -941,6 +941,14 @@
               "body",
               "options"
             ],
+            "corrections_get": [
+              "body",
+              "options"
+            ],
+            "corrections_open": [
+              "body",
+              "options"
+            ],
             "dataset_approve": [
               "body",
               "options"

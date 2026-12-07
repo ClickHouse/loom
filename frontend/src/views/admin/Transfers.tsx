@@ -42,9 +42,10 @@ const STATUS_STATE: Partial<Record<Transfer["status"], BadgeState>> = {
 // How often the list is read again while a transfer runs.
 const POLL_MS = 3000;
 
+// Split on commas only: an org or namespace name may hold spaces.
 const names = (text: string) =>
   text
-    .split(/[\s,]+/)
+    .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
 
@@ -274,7 +275,7 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
           <TextField id="export-orgs" label="Orgs (comma separated)" value={orgs} onChange={setOrgs} />
           <TextField
             id="export-namespaces"
-            label="Only these namespaces carry content (optional)"
+            label="Only these namespaces carry content (optional, comma separated)"
             value={namespaces}
             onChange={setNamespaces}
           />

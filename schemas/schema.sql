@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 209 tables + 5 views + 19 materialized views.
+-- Counts: 210 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (209)
+-- Tables (210)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1468,6 +1468,46 @@ PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, thread_id, ts, msg_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.corrections
+CREATE TABLE IF NOT EXISTS loom.corrections
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `correction_id` String,
+    `version` UInt64,
+    `attempt` UInt32,
+    `opened_by` String,
+    `people` Array(String) DEFAULT [],
+    `report_ids` Array(String) DEFAULT [],
+    `run_id` String DEFAULT '',
+    `inputs` String,
+    `limits` String,
+    `max_idle_s` UInt32,
+    `state` LowCardinality(String),
+    `result` LowCardinality(String) DEFAULT '',
+    `reason` String DEFAULT '',
+    `stages` String DEFAULT '[]',
+    `cost_usd` Float64 DEFAULT 0,
+    `plan` String DEFAULT '',
+    `plan_sha256` String DEFAULT '',
+    `plan_state` LowCardinality(String) DEFAULT '',
+    `plan_items` UInt8 DEFAULT 0,
+    `applied_items` UInt8 DEFAULT 0,
+    `outcomes` String DEFAULT '[]',
+    `decided_by` String DEFAULT '',
+    `decision_reason` String DEFAULT '',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
+    `opened_at` DateTime64(3, 'UTC'),
+    `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, correction_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.dataset_rows
 CREATE TABLE IF NOT EXISTS loom.dataset_rows
 (
@@ -2349,7 +2389,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports
     `written_by` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     `created_at` DateTime64(3, 'UTC'),
-    `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3)
+    `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `resolution_kind` LowCardinality(String) DEFAULT '',
+    `resolution_key` String DEFAULT '',
+    `resolution_agent` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, report_id)

@@ -476,6 +476,18 @@ async def test_an_upload_whose_bytes_are_not_its_sha256_fails_and_keeps_nothing(
     await _pass()
     assert ledger.rows[tid]["status"] == "failed" and ledger.parts == {}
     assert "not the bytes its sha256 names" in ledger.rows[tid]["error"]
+    # The last part again, its answer lost: the failure, not the upload as stored.
+    chunks = [data[i : i + 700] for i in range(0, len(data), 700)]
+    end = BundlePutPartInput(
+        transfer_id=tid,
+        seq=len(chunks) - 1,
+        data_b64=base64.b64encode(chunks[-1]).decode(),
+        last=True,
+        sha256=hashlib.sha256(data).hexdigest(),
+    )
+    with pytest.raises(PreconditionFailedError, match="failed: .*not the bytes its sha256 names"):
+        await h.handle_put_part(end)
+    assert ledger.parts == {}
 
 
 async def test_an_upload_whose_manifest_holds_namespaces_of_another_org_fails(

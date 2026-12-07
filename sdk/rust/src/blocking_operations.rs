@@ -2454,6 +2454,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeReportsEvidenceOutput>, crate::CallFailure> {
         self.call("knowledge.reports.evidence", &request, options)
     }
+    /// Call `knowledge.corrections.open`.
+    pub fn knowledge_corrections_open(
+        &self,
+        request: crate::KnowledgeCorrectionsOpenInput,
+    ) -> Result<crate::KnowledgeCorrectionsOpenOutput, crate::Error> {
+        self.knowledge_corrections_open_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.corrections.open` with per-request options and metadata.
+    pub fn knowledge_corrections_open_with_options(
+        &self,
+        request: crate::KnowledgeCorrectionsOpenInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCorrectionsOpenOutput>, crate::CallFailure> {
+        self.call("knowledge.corrections.open", &request, options)
+    }
+    /// Call `knowledge.corrections.get`.
+    pub fn knowledge_corrections_get(
+        &self,
+        request: crate::KnowledgeCorrectionsGetInput,
+    ) -> Result<crate::KnowledgeCorrectionsGetOutput, crate::Error> {
+        self.knowledge_corrections_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.corrections.get` with per-request options and metadata.
+    pub fn knowledge_corrections_get_with_options(
+        &self,
+        request: crate::KnowledgeCorrectionsGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCorrectionsGetOutput>, crate::CallFailure> {
+        self.call("knowledge.corrections.get", &request, options)
+    }
     /// Call `knowledge.citations.check`.
     pub fn knowledge_citations_check(
         &self,

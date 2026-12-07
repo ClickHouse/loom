@@ -181,6 +181,15 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom._migration_lock"),
         ),
     ),
+    (
+        "corrections.delete",
+        (
+            ("OTHER", "INSERT"),  # the corrections' write fence
+            (D, "loom.corrections"),
+            (U, "loom.corrections"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
     ("events.delete", ((D, "loom.events"),)),
     ("delete_version_checks.delete", ((D, "loom.delete_version_checks"),)),
     ("memory_webhook_outbox.delete", ((D, "loom.memory_webhook_outbox"),)),
@@ -294,6 +303,10 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "knowledge_reports.delete",
         (("OTHER", "INSERT"), (D, "loom.knowledge_reports"), (D, "loom._migration_lock")),
+    ),
+    (
+        "corrections.delete",
+        (("OTHER", "INSERT"), (D, "loom.corrections"), (D, "loom._migration_lock")),
     ),
     ("events.delete", ((D, "loom.events"),)),
     ("memory_drops.delete", ((D, "loom.memory_drops"),)),
@@ -445,6 +458,10 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "knowledge_reports.delete",
         (("OTHER", "INSERT"), (D, "loom.knowledge_reports"), (D, "loom._migration_lock")),
+    ),
+    (
+        "corrections.delete",
+        (("OTHER", "INSERT"), (D, "loom.corrections"), (D, "loom._migration_lock")),
     ),
     ("events.delete", ((D, "loom.events"),)),
     ("memory_drops.delete", ((D, "loom.memory_drops"),)),
@@ -668,6 +685,15 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             ("OTHER", "INSERT"),  # the reports' write fence
             (D, "loom.knowledge_reports"),
             (U, "loom.knowledge_reports"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
+    (
+        "corrections.delete",
+        (
+            ("OTHER", "INSERT"),  # the corrections' write fence
+            (D, "loom.corrections"),
+            (U, "loom.corrections"),
             (D, "loom._migration_lock"),
         ),
     ),

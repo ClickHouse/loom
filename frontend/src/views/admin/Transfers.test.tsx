@@ -20,8 +20,10 @@ vi.mock("../../components/Toast", async (orig) => ({
   ...(await orig<typeof import("../../components/Toast")>()),
   toastError: vi.fn(),
 }));
+vi.mock("../../lib/download", () => ({ saveBlob: vi.fn() }));
 
 import { toastError } from "../../components/Toast";
+import { saveBlob } from "../../lib/download";
 import { ApiError } from "../../lib/errors";
 import { Transfers } from "./Transfers";
 
@@ -78,13 +80,13 @@ describe("Transfers", () => {
     expect(api.listTransfers).not.toHaveBeenCalled();
   });
 
-  it("exports the orgs and namespaces named", async () => {
+  it("exports the orgs and namespaces named, split on commas alone", async () => {
     render(<Transfers />);
     fireEvent.click(await screen.findByRole("button", { name: "Export orgs" }));
-    fireEvent.change(screen.getByLabelText("Orgs (comma separated)"), { target: { value: "acme, beta" } });
-    fireEvent.change(screen.getByLabelText(/Only these namespaces/), { target: { value: "shop" } });
+    fireEvent.change(screen.getByLabelText("Orgs (comma separated)"), { target: { value: "acme corp, beta," } });
+    fireEvent.change(screen.getByLabelText(/Only these namespaces/), { target: { value: " shop floor " } });
     fireEvent.click(screen.getByRole("button", { name: "Export" }));
-    await waitFor(() => expect(api.exportOrgs).toHaveBeenCalledWith(["acme", "beta"], ["shop"]));
+    await waitFor(() => expect(api.exportOrgs).toHaveBeenCalledWith(["acme corp", "beta"], ["shop floor"]));
   });
 
   it("plans an import of a stored bundle with its map", async () => {
@@ -97,10 +99,18 @@ describe("Transfers", () => {
   });
 
   it("offers a stored bundle's download and import, and neither for an import", async () => {
+    const bundle = new Blob(["tar"]);
+    api.downloadBundle.mockResolvedValue(bundle);
     render(<Transfers />);
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for import t2" }));
-    const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
-    expect(items).toEqual(["Details", "Delete"]);
+    const menu = async (name: string) => {
+      await userEvent.click(await screen.findByRole("button", { name }));
+      return (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
+    };
+    expect(await menu("Actions for export t1")).toEqual(["Details", "Download", "Import", "Delete"]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Download" }));
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(bundle, "loom-bundle-acme.tar"));
+    expect(api.downloadBundle).toHaveBeenCalledWith(expect.objectContaining({ id: "t1" }), expect.any(Function));
+    expect(await menu("Actions for import t2")).toEqual(["Details", "Delete"]);
   });
 
   it("offers a running transfer's delete, which a live run refuses and a run cut off ends", async () => {

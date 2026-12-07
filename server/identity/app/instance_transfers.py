@@ -46,7 +46,7 @@ from server.settings import settings
 BUNDLES = ("export", "upload")
 # The migration that adds the transfer tables; an older replica's erasure saga has no step
 # for them, so no bundle is stored while one serves in any deployment kind.
-TRANSFERS_MIGRATION = 149  # tests/unit/test_instance_transfers.py ties it to the file
+TRANSFERS_MIGRATION = 151  # tests/unit/test_instance_transfers.py ties it to the file
 
 
 def lease_name(transfer_id: str) -> str:
@@ -82,6 +82,11 @@ async def _get(transfer_id: str) -> dict[str, Any]:
     if row is None or row["status"] == "deleted":
         raise NotFoundError(f"no transfer {transfer_id!r}")
     return row
+
+
+def _upload_failed(row: dict[str, Any]) -> PreconditionFailedError:
+    # Failed by the idle check, the retention check or the worker's check of the bundle.
+    return PreconditionFailedError(f"transfer {row['id']} failed: {row['error']}; upload it again")
 
 
 async def _stored(transfer_id: str) -> dict[str, Any]:
@@ -253,6 +258,8 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
         await store.write(row)  # first: the parts of an upload are found through its row
     else:
         row = await _get(inp.transfer_id)
+        if row["kind"] == "upload" and row["status"] == "failed":
+            raise _upload_failed(row)  # a part, or the last one again, answered as stored
         ended = row["kind"] == "upload" and row["status"] != "receiving"
         if ended and inp.last and inp.seq == row["parts"] - 1:
             return transfer(row)  # the last part again, its answer lost
@@ -286,11 +293,8 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
     current = await store.get(row["id"])
     if current is None or current["status"] in ("deleted", "failed"):
         await store.drop_parts(row["id"])  # ended while this part was stored
-        # Failed by the idle check, the retention check or the worker's run.
         if current is not None and current["status"] == "failed":
-            raise PreconditionFailedError(
-                f"transfer {row['id']} failed: {current['error']}; upload it again"
-            )
+            raise _upload_failed(current)
         raise NotFoundError(f"no transfer {row['id']!r}")
     return transfer(row)
 

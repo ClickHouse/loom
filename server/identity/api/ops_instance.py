@@ -102,7 +102,8 @@ OPERATIONS: list[Operation] = [
         audit=True,
     ),
     # A resent part replaces its copy, and a resent last part of an upload that ended
-    # answers with the transfer: a client resends either after a 5xx. A resent first part
+    # answers with the transfer, or with its error once it failed: a client resends either
+    # after a 5xx. A resent first part
     # of a new upload starts another: the one it left stops taking parts and is dropped, or,
     # when that part was its last, is stored too, a bundle of one part kept for its retention.
     _op(

@@ -28,6 +28,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "loom.instance_transfers",
         frozenset(),
     ),
+    ("server.knowledge.store.corrections", "COLUMNS", "loom.corrections", frozenset()),
     ("server.memory.store.copy_rules", "_COLUMNS", "loom.memory_copy_rules", frozenset()),
     (
         "server.tracker.store.daily",

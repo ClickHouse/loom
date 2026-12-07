@@ -29,6 +29,7 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
+    CORRECTION_PERSON,
     LABEL_ACTOR,
     LIVE,
     MISS_ASKER,
@@ -377,6 +378,17 @@ _CENSUS: tuple[Substrate, ...] = (
         REPORT_PERSON,
         "knowledge_reports.delete",
         "knowledge_reports.delete",
+        sequential=True,
+    ),
+    # A correction holds references with revisions and hashes, and names the people it
+    # rests on; the user scope also counts the corrections the user decided, until the
+    # step clears their name from them.
+    Substrate(
+        "loom.corrections",
+        "1",
+        CORRECTION_PERSON,
+        "corrections.delete",
+        "corrections.delete",
         sequential=True,
     ),
     # When each mirrored source last listed, under its mirror's name: names and times.
