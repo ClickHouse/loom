@@ -1845,7 +1845,7 @@ export function Documents() {
                   setAddOpen(true);
                 }}
               >
-                <p className="text-sm text-text-muted">
+                <p className="drop-hint text-sm text-text-muted">
                   {folderTree ? "Drop files or folders here" : "Drop files here"}
                 </p>
                 {emptyAdd}

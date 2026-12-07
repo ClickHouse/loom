@@ -784,12 +784,14 @@ function TableCard({ t, defaultOpen }: { t: ContractTable; defaultOpen: boolean 
   const must = t.columns.filter((c) => c.must_map).length;
   return (
     <details className="rounded-lg border border-border" open={defaultOpen}>
-      <Summary className="px-3 py-2.5 flex-wrap gap-x-2 gap-y-0.5">
-        <span className="font-mono text-sm">{t.table}</span>
-        <span className="text-xs text-text-muted">{t.note}</span>
-        <span className="text-xs text-text-muted ml-auto">
-          {t.columns.length} column{t.columns.length === 1 ? "" : "s"}
-          {must ? ` · ${must} must map` : ""}
+      <Summary className="px-3 py-2.5">
+        <span className="flex flex-1 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="font-mono text-sm">{t.table}</span>
+          <span className="text-xs text-text-muted">{t.note}</span>
+          <span className="text-xs text-text-muted ml-auto">
+            {t.columns.length} column{t.columns.length === 1 ? "" : "s"}
+            {must ? ` · ${must} must map` : ""}
+          </span>
         </span>
       </Summary>
       <div className="px-3 pb-3">
