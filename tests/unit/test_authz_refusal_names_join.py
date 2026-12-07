@@ -2,9 +2,9 @@
 
 Every code row is private and the join is the read, so a principal holding no grant
 on a code namespace is one click from access — the refusal text must say so. A caller
-who holds a grant there has joined, and a token whose own role or ceiling refuses is
-not helped by a join: their refusals say nothing of it, nor does a refusal on an
-ordinary memory namespace or a restricted one. A role refusal on a repository or a
+who holds a grant there has joined, and a scoped token whose own role refuses, or a
+delegated token whose ceiling does, is not helped by a join: their refusals say nothing
+of it, nor does a refusal on an ordinary memory namespace or a restricted one. A role refusal on a repository or a
 memory namespace also says how the role is held. Pure unit: the repo config and the
 grant lookup are patched; no CH (the scoped-resolve path is CH-free by invariant and
 this pins that it makes no read: the fake CH client raises on any use)."""
@@ -477,6 +477,7 @@ async def test_a_refusal_below_the_role_reads_no_grant(
         return "ann" if sa_subject == "sa:bot" else None
 
     monkeypatch.setattr(authz, "grant_role_for", _read)
+    monkeypatch.setattr(authz, "_lookup_grant", _read)
     monkeypatch.setattr(grant_cache, "grant_map", _map)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _creator)
     auth = AuthInfo(

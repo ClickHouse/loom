@@ -957,7 +957,8 @@ def _refused(
     """The refusal for a namespace-bound check. On a repository namespace the refusal
     also says how to get in: the join IS the read, so "no access" on a code namespace is
     an invitation the caller could not see. A caller a join would not help (one holding a
-    grant there, a token whose own role refuses) passes `offer_join=False`. The kind comes
+    grant there, a scoped token whose own role refuses, a delegated token whose ceiling
+    does) passes `offer_join=False`. The kind comes
     from the in-memory repo config this path already consults (`_is_code_namespace`): no
     directory read, no CH, so the scoped-resolve path stays CH-free. The error class, and
     so the AUTH_INSUFFICIENT code the transport maps it to, is unchanged."""
