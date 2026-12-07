@@ -131,7 +131,7 @@ the operations reference.
 | `knowledge.upsert`           | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                  |
 | `knowledge.search`           | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                     |
 | `knowledge.get`              | viewer | One document's full text and metadata by `source_uri`.                                                         |
-| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix.                         |
+| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag, date and URI prefix.                   |
 | `knowledge.outline`          | viewer | A document's table of contents, and optionally one section's assembled text.                                   |
 | `knowledge.synthesize`       | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                |
 | `knowledge.citations.check`  | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                          |
@@ -1458,8 +1458,10 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `lexical_weight`    | `1.0`      | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
 | `namespace_scope`   | `all_mine` | `this` searches only `namespace`; `all_mine` fans out over the caller's namespaces.                                                                                                                                                              |
 | `uri_prefix`        | `[]`       | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
-| `tags`              | `[]`       | Keep chunks carrying any of these tags.                                                                                                                                                                                                          |
-| `since_seconds`     | unset      | Only chunks ingested in the window.                                                                                                                                                                                                              |
+| `tags`              | `[]`       | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
+| `tags_every`        | `false`    | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
+| `since_seconds`     | unset      | Only chunks Loom wrote in the window: the write time, whatever the source's date.                                                                                                                                                                |
+| `since`, `until`    | unset      | Only chunks of documents dated inside the range, both bounds inclusive ([filtering by date](#filtering-by-date)).                                                                                                                                |
 | `formats`           | `[]`       | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or `""` for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
 | `block_types`       | `[]`       | Only chunks of these block types (`sql_statement`, `toml_key`, `paragraph`, `mixed`, ...).                                                                                                                                                       |
 | `collapse_sections` | `true`     | One hit per (document, section); the survivor reports `siblings_folded`.                                                                                                                                                                         |
@@ -1474,6 +1476,35 @@ read: `revision` is the document revision the chunk was written as and `format` 
 document's format. A chunk of an [ingested file](#ingesting-files) also carries its
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
+
+### Filtering by date
+
+`since` and `until` on `knowledge.search` and `knowledge.list` keep the documents dated
+inside the range. Each is an ISO 8601 time with an offset (`2024-03-01T00:00:00Z`,
+`2024-03-01T09:00:00+02:00`); a time without one is refused (422). Both bounds are
+inclusive, either may be sent alone, and a range that holds no document answers an empty
+page. `until` earlier than `since` is refused with 422 `DATE_RANGE_EMPTY`: swap them.
+
+The date compared is the document's
+[`dated_at`](../architecture/clickhouse.md#the-final-write-rule): its
+[`source_modified_at`](#source-link-and-source-date) when the writer gave one, else the
+time Loom wrote the document. A namespace that mixes dated and undated documents is
+therefore filtered whole: an undated document is inside the range when it was written
+inside it. `since_seconds` on `knowledge.search` reads only the write time, and a search
+that sends it with `since` or `until` applies both.
+
+The range and `tags_every` are terms of the statements that select candidates, in every
+leg and in the pass over a [mirrored source's](#who-reads-a-sources-copies) copies, so a
+filtered search fills its page from the documents inside the filter. They read no
+index of their own: a search already reads its namespaces' range of the table's sort key,
+and the terms drop rows inside it. On `knowledge.list` the same two bounds filter the
+documents listed, mirrored copies included.
+
+```bash
+loom call knowledge.search query="deploy window" tags:='["runbook","prod"]' \
+  tags_every:=true since=2024-03-01T00:00:00Z
+loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
+```
 
 **The hit's document.** Every hit also carries three fields of its document, so an agent
 cites where the passage came from and a person opens it:
