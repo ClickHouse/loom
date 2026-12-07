@@ -102,7 +102,10 @@ async def test_scoped_token_refused_a_write_on_a_repository_is_not_told_to_join(
 async def test_flat_viewer_refused_on_a_repository_names_the_join(plane) -> None:
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(_flat_viewer(), Role.VIEWER, org=ORG, namespace=CODE_NS)
-    assert JOIN in str(ei.value)
+    assert str(ei.value) == (
+        f"principal 'someone@x' cannot access {ORG}/{CODE_NS} (JWT namespaces + no grant)."
+        f"{authz._JOIN_HINT}"
+    )
 
 
 @pytest.mark.asyncio
@@ -216,8 +219,8 @@ async def test_a_member_below_the_role_is_told_what_they_hold_and_not_to_join(
         )
     else:
         said = (
-            f"principal 'someone@x' holds VIEWER on {ORG}/{namespace}, which does not allow "
-            "WRITER. An admin of the namespace can raise the grant."
+            f"principal 'someone@x' has VIEWER on {ORG}/{namespace} through a grant, which "
+            "does not allow WRITER. An admin of the namespace can raise the grant."
         )
     assert str(ei.value) == said
 
@@ -438,34 +441,58 @@ async def test_an_end_user_refused_on_a_repository_is_not_told_to_join(plane) ->
 
 
 @pytest.mark.asyncio
-async def test_a_service_account_that_inherits_is_told_its_creator_holds_the_grant(
-    plane, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("subject", "maps"),
+    [
+        # A token minted with the service-account claim for a person's subject.
+        pytest.param("alice", {"alice": "viewer"}, id="sa-claim"),
+        # A service account that holds no grant there and reads through its creator's.
+        pytest.param("sa:bot", {"ann": "viewer"}, id="inherits"),
+    ],
+)
+async def test_a_refusal_below_the_role_reads_no_grant(
+    plane, monkeypatch: pytest.MonkeyPatch, subject: str, maps: dict[str, str]
 ) -> None:
-    """The role is its creator's, so the refusal names the grant an admin can find."""
+    """A listing's gate refuses each namespace where the grant is below the role; the
+    refusal's text is the same whoever holds the grant, so it reads nothing more."""
     import server.auth.service_accounts as service_accounts
+    import server.core.grant_cache as grant_cache
 
-    async def _viewer(*_a: object) -> Role:
-        return Role.VIEWER
+    reads: list[tuple[object, ...]] = []
 
-    async def _none(*_a: object) -> None:
-        return None
+    async def _read(*a: object) -> None:
+        reads.append(a)
 
-    async def _ann(*_a: object, **_k: object) -> str:
-        return "ann"
+    class _Map:
+        def __init__(self, role: str | None) -> None:
+            self.role = role
 
-    monkeypatch.setattr(authz, "_lookup_grant", _viewer)
-    monkeypatch.setattr(authz, "grant_role_for", _none)
-    monkeypatch.setattr(service_accounts, "inheriting_creator", _ann)
+        def rank(self, namespace: str) -> int | None:
+            return grant_rank(self.role) if self.role else None
+
+    async def _map(org: str, of: str) -> _Map:
+        return _Map(maps.get(of))
+
+    async def _creator(org: str, sa_subject: str, **_k: object) -> str | None:
+        return "ann" if sa_subject == "sa:bot" else None
+
+    monkeypatch.setattr(authz, "grant_role_for", _read)
+    monkeypatch.setattr(grant_cache, "grant_map", _map)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _creator)
     auth = AuthInfo(
-        subject="sa:bot",
+        subject=subject,
         org=ORG,
         namespaces=("personal",),
         roles=(Role.WRITER,),
         is_service_account=True,
     )
+    assert not await authz.CachedGate(auth, ORG).admits(MEMORY_NS, Role.WRITER)
+    assert reads == []
     with pytest.raises(PermissionError) as ei:
-        await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=MEMORY_NS)
+        await authz.check_authorized(
+            auth, Role.WRITER, org=ORG, namespace=MEMORY_NS, known_grant=Role.VIEWER
+        )
     assert str(ei.value) == (
-        f"principal 'sa:bot' reads through its creator 'ann', who holds VIEWER on {ORG}/{MEMORY_NS}, "
-        "which does not allow WRITER. An admin of the namespace can raise the grant."
+        f"principal {subject!r} has VIEWER on {ORG}/{MEMORY_NS} through a grant, which does "
+        "not allow WRITER. An admin of the namespace can raise the grant."
     )

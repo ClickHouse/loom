@@ -422,7 +422,13 @@ async def _check_authorized_claims(
             offer_join=grant_role is None,
         )
     if not covered and grant_role is not None:
-        raise await _held_role_refusal(auth, required_role, org, namespace, grant_role)
+        # The grant can be a service account's inheriting creator's: the text says what a
+        # grant gives, not whose it is, so building it reads nothing.
+        raise PermissionError(
+            f"principal {auth.subject!r} has {grant_role.name} on {org}/{namespace} through a "
+            f"grant, which does not allow {required_role.name}. An admin of the namespace "
+            f"can raise the grant."
+        )
     if not covered:
         # An end user's grant comes from an admin: the join ops are not open to it.
         raise _refused(
@@ -440,28 +446,6 @@ async def _check_authorized_claims(
         org,
         namespace,
         offer_join=grant_role is None,
-    )
-
-
-async def _held_role_refusal(
-    auth: AuthorizationClaims, required_role: Role, org: str, namespace: str, held: Role
-) -> PermissionError:
-    """A caller whose grant is below the role: the grant it holds, named under the account
-    that holds it, which for a service account that inherits is its creator."""
-    holder = auth.subject
-    if auth.is_service_account and await grant_role_for(org, namespace, auth.subject) is None:
-        from server.auth.service_accounts import inheriting_creator
-
-        try:
-            holder = await inheriting_creator(org, auth.subject) or auth.subject
-        except Exception:  # noqa: BLE001 — a read for the wording must not change the refusal
-            holder = auth.subject
-    who = f"principal {auth.subject!r}"
-    if holder != auth.subject:
-        who += f" reads through its creator {holder!r}, who"
-    return PermissionError(
-        f"{who} holds {held.name} on {org}/{namespace}, which does not allow "
-        f"{required_role.name}. An admin of the namespace can raise the grant."
     )
 
 
