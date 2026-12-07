@@ -161,7 +161,8 @@ class NamespaceRegisterInput(BaseModel):
     # `private` = members-only; `public` = read-by-anyone-in-org + appears in
     # namespace.browse. Write access still requires membership.
     visibility: VisibilityStr | None = None  # fresh: private
-    # When true, writer/admin self-joins go pending; viewer stays auto-approved.
+    # Read only under `inherit`: when true, every self-join, viewer included, waits for an
+    # admin.
     requires_approval: bool | None = None
     # How the namespace is joined. None keeps the stored value
     # (a settings write never resets it); `inherit` derives the rule from
@@ -313,7 +314,8 @@ class NamespaceGetOutput(BaseModel):
     warm_days: int | None = None
     # `private` (members only) or `public` (readable org-wide, listed by `namespace.browse`).
     visibility: VisibilityStr | None = None
-    # True when writer/admin self-joins wait for an admin's approval.
+    # Read only under `inherit`: true makes every self-join, viewer included, wait for an
+    # admin.
     requires_approval: bool | None = None
     # The stored word and the resolved one (inherit folded).
     join_policy: str | None = None

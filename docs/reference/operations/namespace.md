@@ -122,7 +122,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `retention_days` | `int \| None` | Rows older than this many days are deleted, except memory, document and chunk rows under the Postgres authority; 0 inherits the global retention. |
 | `warm_days` | `int \| None` | Rows older than this many days move to the warm tier; 0 inherits the global tiering. |
 | `visibility` | `Literal['private', 'public'] \| None` | `private` (members only) or `public` (readable org-wide, listed by `namespace.browse`). |
-| `requires_approval` | `bool \| None` | True when writer/admin self-joins wait for an admin's approval. |
+| `requires_approval` | `bool \| None` | Read only under `inherit`: true makes every self-join, viewer included, wait for an admin. |
 | `join_policy` | `str \| None` | The stored word and the resolved one (inherit folded). |
 | `effective_join_policy` | `str \| None` | `open`, `approval` or `closed`: the join rule in force once `inherit` is resolved. |
 | `retrieval_defaults` | `dict[str, Any] \| None` | The set retrieval knobs; None when the namespace has none. |
@@ -224,7 +224,7 @@ What one namespace holds and who appears in it, with what was not counted.
 
 ## `namespace.join`
 
-Self-join a namespace or ask its admins for a role: viewer on an open namespace whose directory row is not restricted is granted at once, and a join for more than the caller holds waits for an…
+Self-join a namespace or ask its admins for a role.
 
 `POST /v1/namespace.join` · MCP `loom_namespace_join` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -373,7 +373,7 @@ Create a shared memory workspace within an org; caller becomes admin.
 | `retention_days` | `int \| None` | `None` | Days rows are kept, except memory, document and chunk rows under the Postgres authority; 0 inherits the global retention, a positive value overrides it per (org, namespace). |
 | `warm_days` | `int \| None` | `None` | Rows older than this many days move to the warm storage tier; 0 inherits the global tiering setting. |
 | `visibility` | `Literal['private', 'public'] \| None` | `None` | `private` = members-only; `public` = read-by-anyone-in-org + appears in namespace.browse. |
-| `requires_approval` | `bool \| None` | `None` | When true, writer/admin self-joins go pending; viewer stays auto-approved. |
+| `requires_approval` | `bool \| None` | `None` | Read only under `inherit`: when true, every self-join, viewer included, waits for an admin. |
 | `join_policy` | `Literal['inherit', 'open', 'approval', 'closed'] \| None` | `None` | How the namespace is joined. |
 | `retrieval_defaults` | `NamespaceRetrievalDefaults \| None` | `None` | The retrieval knobs an unpinned memory.search on this namespace runs with (mode, k, auto_touch, include_tags, bodies, reinforcement_weight). |
 | `rerank_endpoint` | `str \| None` | `None` | Optional reranker for memory.search: "builtin:openai[:<model>]", "builtin:cohere[:<model>]" or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (a URL is refused); empty ⇒ cosine + entity_boost. builtin:cohere is refused while the… |

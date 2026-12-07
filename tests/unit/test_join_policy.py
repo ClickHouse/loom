@@ -686,3 +686,15 @@ async def test_code_registry_writes_open_for_a_public_repo_and_approval_otherwis
         by["code-priv"]["join_policy"] == "approval" and by["code-priv"]["visibility"] == "private"
     )
     assert by["code-priv"]["classification"] == "restricted"
+
+
+def test_the_join_help_row_is_one_whole_sentence() -> None:
+    """namespace.join is listed in no toolset by default, so its help row is the first text
+    an agent reads of it: one whole sentence, cut nowhere."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
+
+    purpose = mcp_op._purpose(OPERATIONS_BY_NAME["namespace.join"])
+    assert purpose == "Self-join a namespace or ask its admins for a role."
+    assert TOOL_DESCRIPTIONS["namespace.join"].startswith(purpose + " ")

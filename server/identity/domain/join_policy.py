@@ -7,7 +7,8 @@
                   ``requires_approval``; every other self-join pends;
 * ``open``      — a viewer self-join is active at once (writer/admin still pend);
 * ``approval``  — every self-join pends until a namespace admin approves;
-* ``closed``    — self-join is refused; membership only through grants.create.
+* ``closed``    — self-join is refused; an admin adds a person with grants.invite
+                  and a service account with grants.create.
 
 Code namespaces (``kind = 'code'``) have two roles: ``viewer``
 is a *reader*, ``admin`` is a *maintainer* who approves readers, names other
