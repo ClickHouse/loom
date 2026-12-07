@@ -9,7 +9,8 @@ not pin / lock / redact, not any `code.*` op, not namespace admin, not any other
 namespace kind, not a read. Admins keep their full rights through the ordinary gate,
 which runs first. A private repository follows the same rule for its own members: the
 member test is a live grant plus the ordinary read gate, which enforces the
-restricted-namespace rules.
+restricted-namespace rules, and a token that may write there: a join never takes a
+scoped or delegated token past its own claim.
 
 `authorize_op` is the transports' gate; `assert_own_row` is the handlers'
 second check, once the row is known.
@@ -50,22 +51,28 @@ async def code_member_may_write(
     Member = a live grant on the namespace (the subject's own, or a service
     account's creator's — a join writes one; an org-readable read alone is not
     membership) AND the ordinary read gate passes (a restricted namespace also
-    needs a token that names it). Any other namespace kind, op, or a missing
-    identity is False. No widening for reads: this is asked only after the
+    needs a token that names it). The token must also be one that may write there
+    (`ceiling_role`): a scoped token's role map names the namespace, and a scoped or
+    delegated token's write claim reaches it. Any other namespace kind, op, or a
+    missing identity is False. No widening for reads: this is asked only after the
     ordinary gate refused a write."""
     from server.auth.authz import _is_code_namespace, _lookup_grant, check_authorized
+    from server.auth.delegation import ceiling_role
     from server.core.errors import IdentityIncompleteError
     from server.operations.base import Role
 
     if auth is None or not org or not namespace or op_name not in CODE_MEMBER_WRITE_OPS:
         return False
-    if not _is_code_namespace(org, namespace):
+    if (
+        not _is_code_namespace(org, namespace)
+        or ceiling_role(auth, org, namespace, write=True) is None
+    ):
         return False
     subject = str(getattr(auth, "subject", "") or "")
     if not subject or await _lookup_grant(org, namespace, subject) is None:
         return False
     try:
-        # Membership writes retain token ceilings even when platform authority reads more.
+        # The read is the member's own: a platform admin's repository read is not membership.
         await check_authorized(
             auth, Role.VIEWER, org=org, namespace=namespace, allow_repository_read=False
         )

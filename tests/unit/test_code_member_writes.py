@@ -146,6 +146,72 @@ async def test_the_rule_never_widens_a_read() -> None:
     assert cmw.CODE_MEMBER_WRITE_OPS == {"memory.set", "memory.update", "memory.delete"}
 
 
+def _token(**claims: Any) -> AuthInfo:
+    """A token of bob, who holds viewer on the repository: the gate above admits his
+    read there, as the real one reads a repository through the grant."""
+    return AuthInfo(
+        **{"subject": "bob", "org": ORG, "roles": (), "is_service_account": True, **claims}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "auth",
+    [
+        pytest.param(
+            _token(namespaces=("team-notes",), ns_roles=(("team-notes", "writer"),)),
+            id="scoped-names-no-repository",
+        ),
+        pytest.param(
+            _token(
+                namespaces=("code-clickhouse", "team-notes"),
+                ns_roles=(("code-clickhouse", "writer"), ("team-notes", "writer")),
+                write_namespaces=("team-notes",),
+            ),
+            id="scoped-write-claim-leaves-it-out",
+        ),
+        pytest.param(
+            _token(
+                namespaces=("code-clickhouse", "team-notes"),
+                roles=(Role.WRITER,),
+                write_namespaces=("team-notes",),
+                creator="ann",
+            ),
+            id="delegated-write-claim-leaves-it-out",
+        ),
+    ],
+)
+async def test_a_member_writes_only_where_the_token_may_write(auth: AuthInfo) -> None:
+    set_current_auth(auth)
+    with pytest.raises(PermissionError):
+        await cmw.authorize_op(
+            auth, OPERATIONS_BY_NAME["memory.set"], org=ORG, namespace="code-clickhouse"
+        )
+    assert cmw.admitted_as_code_member() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "auth",
+    [
+        pytest.param(
+            _token(namespaces=("code-clickhouse",), ns_roles=(("code-clickhouse", "viewer"),)),
+            id="scoped-names-the-repository",
+        ),
+        pytest.param(
+            _token(namespaces=("code-clickhouse",), roles=(Role.WRITER,), creator="ann"),
+            id="delegated-claim-covers-it",
+        ),
+    ],
+)
+async def test_a_token_that_may_write_the_repository_writes_as_a_member(auth: AuthInfo) -> None:
+    set_current_auth(auth)
+    await cmw.authorize_op(
+        auth, OPERATIONS_BY_NAME["memory.set"], org=ORG, namespace="code-clickhouse"
+    )
+    assert cmw.admitted_as_code_member() is True
+
+
 # --- the handlers' own-row check -----------------------------------------------------
 
 
