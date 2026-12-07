@@ -211,7 +211,19 @@ async def _drop_links_of(
         for memory_id, sha, a, b in drop
         if memory_id in high and not {a, b} <= high[memory_id]
     ]
-    await edge_row_links.delete_links(ch, org=input.org, namespace=input.namespace, links=deleted)
+    # One statement for the values of these links, not one per batch of links. Of the
+    # links read it matches `deleted` and no other: a link outside `drop` is of a pair
+    # in `keep`, and one whose row names it now is of a pair in `high`. A link written
+    # to one of these values since the first read goes with them unless one of the two
+    # lists names its pair; a later value's links are not matched.
+    await edge_row_links.delete_links_outside(
+        ch,
+        org=input.org,
+        namespace=input.namespace,
+        values=sorted({(memory_id, sha) for memory_id, sha, *_ in deleted}),
+        kept=keep,
+        named=high,
+    )
     try:
         await _restore_kept_links(input, drop, set(deleted), close_ids, ch=ch)
     except Exception as e:  # noqa: BLE001 — recorded; the projection repair restores them

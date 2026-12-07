@@ -1040,13 +1040,36 @@ async def test_a_replayed_drop_ends_the_edges_when_the_row_was_made_high(
     )
 
 
-async def test_a_bulk_making_hundreds_of_rows_high_drops_every_mined_link(ch, org) -> None:
+async def _after_writes_done() -> None:
+    """Every task a write scheduled beside its response has ended. One `drain` waits ten
+    seconds and returns with the tasks still running, which a drop of hundreds of rows
+    on a busy ClickHouse outlasts."""
+    from server.memory.app import after_write
+
+    while await after_write.drain():
+        pass
+
+
+async def test_a_bulk_making_hundreds_of_rows_high_drops_every_mined_link(
+    ch, org, monkeypatch
+) -> None:
     """300 rows of ten entities each re-set high in one bulk write: the drop's links
-    exceed what one query parameter carries, so it reads, deletes and ends them in
-    chunks, and resolves its intent."""
+    exceed what one query parameter carries, so it reads and ends them in chunks,
+    deletes them with one statement, and resolves its intent. Fails when the drop
+    sends a delete per batch of links: each is a mutation that rewrites the part."""
     from server.memory.api.models_bulk import MemoryBulkSetInput
-    from server.memory.app import after_write, intent_marks
+    from server.memory.app import intent_marks
     from server.memory.app.bulk_set import handle_memory_bulk_set
+
+    deletes: list[str] = []
+    execute = type(ch).execute
+
+    async def counted(self: Any, sql: str, *args: Any, **kwargs: Any) -> Any:
+        if "DELETE FROM loom.entity_edge_rows" in sql:
+            deletes.append(sql)
+        return await execute(self, sql, *args, **kwargs)
+
+    monkeypatch.setattr(type(ch), "execute", counted)
 
     names = [f"{first} Vance" for first in ("Arlo", "Bryn", "Cato", "Dara", "Eris")]
     names += [f"{first} Calder" for first in ("Fenn", "Gale", "Hale", "Ivo", "Juno")]
@@ -1066,18 +1089,74 @@ async def test_a_bulk_making_hundreds_of_rows_high_drops_every_mined_link(ch, or
         )
 
     await handle_memory_bulk_set(write(high=False))
-    await after_write.drain()
+    await _after_writes_done()
     assert await _edge_links(ch, org) == 300 * 45
     await handle_memory_bulk_set(write(high=True))
-    await after_write.drain()
+    await _after_writes_done()
     await intent_marks.drain()
     assert await _edge_links(ch, org) == 0
+    assert len(deletes) == 1, len(deletes)
     assert await _open_edge_pairs(ch, org) == set()
     for _ in range(50):  # the mark is a mutation
         if await _drop_intents(ch, org) == ["resolved"]:
             break
         await asyncio.sleep(0.2)
     assert await _drop_intents(ch, org) == ["resolved"]
+
+
+async def test_the_drops_delete_takes_only_the_links_its_rows_do_not_name(ch, org) -> None:
+    """The delete of a drop names values and the entities their rows keep. Fails when it
+    takes a link of a pair the row named at either read, a link of another value of the
+    row, a link of a row outside the drop, or a link in another namespace or org."""
+    from server.memory.store import edge_row_links
+    from tests.integration._resources import unique_org
+
+    dropped, other = str(uuid.uuid4()), str(uuid.uuid4())
+    sha, later = "a" * 64, "b" * 64
+    in_drop = {"org": org, "namespace": NS, "memory_id": dropped, "content_sha256": sha}
+
+    def link(a: str, b: str, **where: str) -> dict[str, Any]:
+        return {**in_drop, "user_id": USER, "entity_a": a, "entity_b": b, **where}
+
+    kept = [
+        link("alice", "bob"),  # named at the drop's first read
+        link("alice", "erin"),  # named at its second
+        link("carol", "dave", content_sha256=later),  # a value the drop did not read
+        link("carol", "dave", memory_id=other),  # a row outside the drop
+        link("carol", "dave", namespace="elsewhere"),
+        link("carol", "dave", org=unique_org("same-key")),
+    ]
+    gone = [
+        link("alice", "carol"),
+        link("bob", "erin"),  # each entity named, by a different read
+        link("carol", "dave"),
+    ]
+    await ch.insert("loom.entity_edge_rows", kept + gone)
+    await edge_row_links.delete_links_outside(
+        ch,
+        org=org,
+        namespace=NS,
+        values=[(dropped, sha)],
+        kept={dropped: {"alice", "bob"}},
+        named={dropped: {"alice", "erin"}},
+    )
+    left = await ch.query_all(
+        """
+        SELECT toString(org) AS org, toString(namespace) AS namespace,
+               toString(memory_id) AS memory_id, user_id,
+               toString(content_sha256) AS content_sha256,
+               toString(entity_a) AS entity_a, toString(entity_b) AS entity_b
+        FROM loom.entity_edge_rows
+        WHERE org IN {orgs:Array(String)}
+        SETTINGS select_sequential_consistency = 1
+        """,
+        params={"orgs": sorted({row["org"] for row in kept})},
+    )
+
+    def ordered(rows: list[dict[str, Any]]) -> list[list[tuple[str, str]]]:
+        return sorted(sorted(row.items()) for row in rows)
+
+    assert ordered(left) == ordered(kept)
 
 
 @pytest.mark.parametrize(

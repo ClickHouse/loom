@@ -829,7 +829,10 @@ edges fence on `HOLDS_VALUE_SQL`, which never counts it. A row made `high` (by
 row re-set naming fewer entities, drops its links to any other pair (a write, after its
 response, with one intent for the whole write), and those edges end, when that write
 landed, unless another row names them; a failed drop is left to `projection_repair`. The
-drop, and its replay, reads the row as it is then: a row no longer `high` is skipped (a
+drop deletes its links with one statement per parameter batch of rows, not of links: it
+names each row's values and the entities the row keeps, because a delete is a mutation
+that rewrites every part holding a matching link together with the part's `by_fact`
+projection. The drop, and its replay, reads the row as it is then: a row no longer `high` is skipped (a
 later plain write's links are its own), and one still `high` keeps only the edges of the
 entities on it, whatever later write (a pin, a lock, a relabel) kept it high. A write of
 the row that lands during the drop keeps its links and edges: after its DELETE the drop

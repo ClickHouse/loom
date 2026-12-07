@@ -1,0 +1,123 @@
+"""The delete of a drop of undeclared edge links: how many statements it sends, and
+which rows, values and entities each one names. Every statement is a mutation that
+rewrites the parts holding a matching row."""
+
+from __future__ import annotations
+
+import uuid
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.core.ch_params import fits
+from server.memory.store import edge_row_links
+from tests.unit.ch_fake import RecordingCH
+
+_DELETE = "DELETE FROM loom.entity_edge_rows"
+_NAMES = [f"person {n}" for n in range(10)]
+_PAIRS = [(a, b) for i, a in enumerate(_NAMES) for b in _NAMES[i + 1 :]]
+
+
+def _ids(count: int) -> list[str]:
+    return sorted(str(uuid.UUID(int=n + 1)) for n in range(count))
+
+
+def _sha(memory_id: str) -> str:
+    return memory_id.replace("-", "") * 2
+
+
+async def test_a_drop_of_hundreds_of_rows_mined_links_sends_one_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the drop names every link: 300 rows of ten entities hold 13,500 links,
+    # which is one statement per parameter batch of them.
+    from server.memory.app import edge_links, projections
+
+    async def nothing(*a: Any, **kw: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(projections, "end_edges", nothing)
+    monkeypatch.setattr(edge_links, "_restore_kept_links", nothing)
+    ids = _ids(300)
+    links = [
+        {"id": memory_id, "sha": _sha(memory_id), "entity_a": a, "entity_b": b}
+        for memory_id in ids
+        for a, b in _PAIRS
+    ]
+    ch = RecordingCH()
+    ch.on("FROM loom.entity_edge_rows", lambda sql, params: links)
+    ch.on("FROM loom.memory FINAL", lambda sql, params: [{"id": i, "entities": []} for i in ids])
+    await edge_links._drop_links_of(
+        SimpleNamespace(org="o", namespace="ns"),
+        {memory_id: set() for memory_id in ids},
+        dict.fromkeys(ids, 1),
+        ch=ch,
+        op="memory.bulk_set",
+    )
+    assert len(links) == 13_500
+    (delete,) = ch.statements(_DELETE, kind="execute")
+    assert delete.params == {
+        "org": "o",
+        "ns": "ns",
+        "ids": ids,
+        "values": [(memory_id, _sha(memory_id)) for memory_id in ids],
+        "kept": [],
+        "named": [],
+    }
+
+
+async def test_a_delete_of_more_rows_than_one_parameter_carries_is_split_by_row() -> None:
+    # Fails when a statement binds a list ClickHouse refuses as one form field, when a
+    # value is named twice or not at all, or when a row's entities travel in another
+    # statement than its values: that statement would take the links the row names.
+    ids = _ids(3000)
+    values = [(memory_id, _sha(memory_id)) for memory_id in ids]
+    ch = RecordingCH()
+    await edge_row_links.delete_links_outside(
+        ch,
+        org="o",
+        namespace="ns",
+        values=values,
+        kept={memory_id: {"alice", "bob"} for memory_id in ids},
+        named={memory_id: {"alice", "carol"} for memory_id in ids},
+    )
+    deletes = ch.statements(_DELETE, kind="execute")
+    assert 1 < len(deletes) < 20
+    assert sorted(v for d in deletes for v in d.params["values"]) == values
+    for delete in deletes:
+        params = delete.params
+        assert all(fits(params[name]) for name in ("ids", "values", "kept", "named"))
+        rows = sorted({memory_id for memory_id, _ in params["values"]})
+        assert params["ids"] == rows
+        assert params["kept"] == [(i, e) for i in rows for e in ("alice", "bob")]
+        assert params["named"] == [(i, e) for i in rows for e in ("alice", "carol")]
+
+
+async def test_a_row_with_two_values_is_named_once_with_both() -> None:
+    # Fails when the statement names a row once per value: its entity lists would
+    # repeat, and a row could be split between two statements.
+    (row,) = _ids(1)
+    ch = RecordingCH()
+    await edge_row_links.delete_links_outside(
+        ch,
+        org="o",
+        namespace="ns",
+        values=[(row, "b" * 64), (row, "a" * 64), (row, "a" * 64)],
+        kept={row: {"alice"}},
+        named={},
+    )
+    (delete,) = ch.statements(_DELETE, kind="execute")
+    assert delete.params["ids"] == [row]
+    assert delete.params["values"] == [(row, "a" * 64), (row, "b" * 64)]
+    assert delete.params["kept"] == [(row, "alice")]
+    assert delete.params["named"] == []
+
+
+async def test_no_value_sends_no_delete() -> None:
+    # Fails when an empty drop sends a mutation that matches nothing.
+    ch = RecordingCH()
+    await edge_row_links.delete_links_outside(
+        ch, org="o", namespace="ns", values=[], kept={}, named={}
+    )
+    assert ch.calls == []
