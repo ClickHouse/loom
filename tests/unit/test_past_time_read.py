@@ -387,6 +387,22 @@ async def test_the_history_of_a_high_key_past_its_expiry_lists_nothing(
     assert not kept.hides(listed[0])
 
 
+async def test_the_history_of_a_key_behind_its_head_lists_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the history is behind a key's head, a read of a version it holds answers
+    `pending` with no text: the version it lacks may withhold the ones below it.
+    `memory.history` lists no version of the key and probes none of its texts."""
+    listed = [_listed(5)]
+    head = _head(9)
+    read = _judge(_bounds(5), head, rows=[_as_read(listed[0])], instants=_exact(5))
+    assert read.verdict == "pending" and read.row is None
+    guard, probed = await _guard(monkeypatch, listed, _bounds(5), head)
+    assert guard.hides(listed[0]) and probed == []
+    caught_up, probed = await _guard(monkeypatch, listed, _bounds(5), _head(5))
+    assert not caught_up.hides(listed[0]) and probed == ["text of 5"]
+
+
 async def test_the_history_lists_no_version_of_an_earlier_life_the_window_removed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

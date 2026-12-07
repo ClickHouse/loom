@@ -703,8 +703,10 @@ class HistoryGuard:
 
     memory_key: str
     # Keys no version of which is listed: the erasure fence drops the key, or its head
-    # check drops it or answers `not_retained` (no head, an erasure stamped in place, a
-    # window that has passed, a `high` key past its expiry).
+    # check answers anything but `serve` (no head, an erasure stamped in place, a
+    # window that has passed, a history behind the head, a `high` key past its expiry).
+    # A read of a version answers `pending` while the history is behind: the version
+    # it lacks may be the one that withholds those below it.
     hidden: frozenset[KeyId]
     # Per key, the newest version an expiry anonymized, with its redaction time and reason.
     anonymized: dict[KeyId, tuple[int, datetime | None, str]]
@@ -765,7 +767,7 @@ async def history_guard(
         key
         for key, versions in by_key.items()
         if fence.drops(versions, key)
-        or head_verdict(heads.get(key), bounds.get(key), window, now) in ("drop", "not_retained")
+        or head_verdict(heads.get(key), bounds.get(key), window, now) != "serve"
     )
     aged = frozenset((r.memory_id, r.version) for r in rows if aged_out(r.created_at, window, now))
     anonymized: dict[KeyId, tuple[int, datetime | None, str]] = {}

@@ -1209,10 +1209,11 @@ async def test_readers_agree_with_the_model_under_revision(client, me, ch_client
 
 async def test_history_missing_a_version_answers_pending(client, me, ch_client) -> None:
     """A head the history has no row for (the history is behind) answers `pending`,
-    never an older text."""
+    never an older text, by record time and by exact version; `memory.history` lists no
+    revision of the key until the history holds its head."""
     now = _now()
     t1, t2 = now - timedelta(hours=3), now - timedelta(hours=2)
-    _put(ch_client, me, "k", "older text", t1)
+    v1 = _put(ch_client, me, "k", "older text", t1)
     v2 = _put(ch_client, me, "k", "newest text", t2, created_at=t1)
     ch_client.command(
         "ALTER TABLE loom.memory_versions DELETE WHERE org = {org:String}"
@@ -1224,3 +1225,9 @@ async def test_history_missing_a_version_answers_pending(client, me, ch_client) 
     assert (out["found"], out["verdict"]) == (False, "pending"), out
     assert "older text" not in str(out)
     assert {"kind": "memory", "reason": "pending", "count": None} in out["coverage"]["gaps"]
+    exact = await _get(client, me, "k", version=v1)
+    assert (exact["found"], exact["verdict"]) == (False, "pending"), exact
+    body = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT, "memory_key": "k"}
+    history = await _post(client, "memory.history", body)
+    assert history.status_code == 200, history.text
+    assert history.json()["rows"] == [] and "older text" not in history.text

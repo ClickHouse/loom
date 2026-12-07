@@ -89,11 +89,12 @@ reverse an automatic tombstone within 14 days when no permanent refusal exists.
 `memory.history` lists a revision, and returns its text, only where a read of that
 version would. A key with no row today, a key an unfinished erasure may reach, a key
 past the namespace's retention window and a key labelled `high` in any version whose
-row is past its expiry list no revisions. A key deleted and written again lists no
-revision of the earlier life once the retention window has removed that life. Every
-revision of a key an expiry anonymized is listed as its redaction marker, with no text
-or hash. A revision whose text matches a deletion is listed with `withheld: "refused"`
-and no text.
+row is past its expiry list no revisions. Neither does a key whose newest write has not
+reached the version history yet: a read of one of its versions answers `pending` until
+it has. A key deleted and written again lists no revision of the earlier life once the
+retention window has removed that life. Every revision of a key an expiry anonymized is
+listed as its redaction marker, with no text or hash. A revision whose text matches a
+deletion is listed with `withheld: "refused"` and no text.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
