@@ -24,13 +24,15 @@ MAX_INPUTS = 10  # not a setting: the bound of one record read whole
 MAX_REF_CHARS = 512  # not a setting: an identifier's bound, the longest document address
 MAX_REPORT_ID_CHARS = 64  # not a setting: the report id's own bound
 MAX_ATTEMPTS = 20  # not a setting: the two digits an id ends in hold more than it
+MAX_REASON_CHARS = 500  # not a setting: a stored reason is a sentence, not a document
 
 # A correction whose plan is in one of these states is still the opener's to finish.
 RESUMED_PLAN_STATES: frozenset[str] = frozenset({"awaiting_review", "partly_applied"})
 
 # The review calls a caller may make on a correction, by state: op's last word -> the
-# states it is offered in. No review op exists yet, so no action is listed.
-_REVIEW_ACTIONS: dict[str, frozenset[str]] = {}
+# states it is offered in. Whoever reads a correction, its opener or an admin of the
+# namespace, may make each one.
+_REVIEW_ACTIONS: dict[str, frozenset[str]] = {"cancel": frozenset({"open"})}
 
 ID_PATTERN = r"^cor-[0-9a-f]{20}-[0-9]{2}$"
 
@@ -101,6 +103,11 @@ def correction_id(base: str, attempt: int) -> str:
     return f"{base}-{attempt:02d}"
 
 
+def base_of(correction_id: str) -> str:
+    """The id base of a correction id: the id without its dash and two attempt digits."""
+    return correction_id[:-3]
+
+
 def attempt_range(base: str) -> tuple[str, str]:
     """The half-open id range [low, high) that holds every attempt of `base`: '.' is the
     character after '-'."""
@@ -138,3 +145,12 @@ def actions(row: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
     offered = [name for name, states in _REVIEW_ACTIONS.items() if row["state"] in states]
     refused = {name: "state" for name in _REVIEW_ACTIONS if name not in offered}
     return offered, refused
+
+
+def trimmed(text: str, field: str) -> str:
+    """A stored reason or label: `text` without its outer whitespace, 1 to
+    `MAX_REASON_CHARS` characters. Refuses any other, naming the `field` that held it."""
+    kept = text.strip()
+    if not 1 <= len(kept) <= MAX_REASON_CHARS:
+        raise CorrectionRefused(f"{field} is 1 to {MAX_REASON_CHARS} characters")
+    return kept

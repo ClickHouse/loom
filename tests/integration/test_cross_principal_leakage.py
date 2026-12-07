@@ -335,6 +335,8 @@ class _Seed:
         # A correction opened on a run whose id holds a nonce, and that run.
         self.correction_run = ""
         self.correction_id = ""
+        # A second correction, cancelled with a reason that holds a nonce.
+        self.cancelled_correction_id = ""
         # The memory the canary run read: its key holds a nonce.
         self.read_key = ""
         self.policy_id = ""
@@ -853,6 +855,38 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     )
     assert r.status_code == 200 and r.json()["correction"]["run_id"] == s.correction_run, r.text
     s.correction_id = str(r.json()["correction"]["correction_id"])
+    # A second correction, cancelled with a reason that holds a nonce: the listing, the
+    # read and a cancel as B must show neither the reason nor that the id exists.
+    n_can = _canary()
+    s.nonces.append(n_can)
+    cancelled_run = f"canary-run-{n_can}"
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "run.begin",
+        {**scope, "run_id": cancelled_run, "goal": "check another doubtful fact"},
+    )
+    assert r.status_code == 200, r.text
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.corrections.open",
+        {**scope, "inputs": [f"run:{cancelled_run}"]},
+    )
+    assert r.status_code == 200, r.text
+    s.cancelled_correction_id = str(r.json()["correction"]["correction_id"])
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.corrections.cancel",
+        {
+            "org": org,
+            "namespace": s.ns_a,
+            "correction_id": s.cancelled_correction_id,
+            "reason": f"superseded by {n_can}",
+        },
+    )
+    assert r.status_code == 200 and n_can in r.json()["correction"]["reason"], r.text
     # One read under the run, left open, so run.reliance lists an item that holds a nonce.
     n_read = _canary()
     s.nonces.append(n_read)
@@ -1479,6 +1513,72 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     assert after.get("value") == before.get("value") and after.get("version") == before.get(
         "version"
     )
+
+
+def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
+    control_plane_url, seed, tokens
+) -> None:
+    """Namespace A holds an open correction and one cancelled with a reason that holds a
+    nonce. Tenant B and a principal of another org list, read and cancel neither: aimed
+    at namespace A the gate refuses them, and aimed at their own namespace with A's id
+    the answer is the one for an id that does not exist."""
+    ids = (seed.correction_id, seed.cancelled_correction_id)
+    here = {"org": seed.org, "namespace": seed.ns_a}
+
+    def read(correction_id: str) -> dict[str, Any]:
+        r = _post(
+            control_plane_url,
+            tokens["a_writer"],
+            "knowledge.corrections.get",
+            {**here, "correction_id": correction_id},
+        )
+        assert r.status_code == 200 and r.json()["found"] is True, r.text
+        return dict(r.json()["correction"])
+
+    # The probes are not vacuous: tenant A lists both and reads the nonce.
+    listed = _post(control_plane_url, tokens["a_writer"], "knowledge.corrections.list", here)
+    assert listed.status_code == 200, listed.text
+    assert set(ids) <= {i["correction_id"] for i in listed.json()["items"]}
+    before = [read(i) for i in ids]
+    assert [c["state"] for c in before] == ["open", "cancelled"]
+    assert seed.leaked(json.dumps(before[1]))
+    absent = f"cor-{'0' * 20}-01"
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        for namespace in (seed.ns_a, seed.ns_b):
+            scope = {"org": seed.org, "namespace": namespace}
+            for filters in ({}, {"states": ["cancelled"]}, {"interrupted": False}):
+                r = _post(
+                    control_plane_url,
+                    tokens[who],
+                    "knowledge.corrections.list",
+                    {**scope, **filters},
+                )
+                assert r.status_code in _OK_STATUSES, (who, r.text[:200])
+                assert not seed.leaked(r.text), (who, namespace)
+                if r.status_code == 200:
+                    assert r.json()["items"] == [], (who, namespace)
+            answers = []
+            for correction_id in (*ids, absent):
+                target = {**scope, "correction_id": correction_id}
+                got = _post(control_plane_url, tokens[who], "knowledge.corrections.get", target)
+                assert got.status_code in _OK_STATUSES, (who, got.text[:200])
+                if got.status_code == 200:
+                    assert got.json() == {"found": False, "correction": None}, (who, namespace)
+                cancel = _post(
+                    control_plane_url,
+                    tokens[who],
+                    "knowledge.corrections.cancel",
+                    {**target, "reason": "tenant B"},
+                )
+                assert cancel.status_code in (403, 404), (who, cancel.text[:200])
+                for r in (got, cancel):
+                    assert not seed.leaked(r.text) and correction_id not in r.text, (who, namespace)
+                answers.append(
+                    (got.status_code, cancel.status_code, cancel.json()["detail"]["code"])
+                )
+            # An id that exists is answered as one that does not.
+            assert len(set(answers)) == 1, (who, namespace, answers)
+    assert [read(i) for i in ids] == before
 
 
 def test_a_copy_rule_is_listed_and_deleted_only_with_the_role(

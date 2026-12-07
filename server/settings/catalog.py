@@ -6803,9 +6803,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # server/knowledge/app/corrections.py: an open takes the claim on its inputs (Keeper
     # round trips), reads the newest attempt with FINAL, reads each of up to ten inputs and
     # inserts synchronously; a get is one FINAL point read, and for a reader other than the
-    # opener the inputs' reads.
+    # opener the inputs' reads; a list is one FINAL read of a page of the namespace's key
+    # range with no JSON column; a cancel is two point reads, the claim and one insert.
     "knowledge.corrections.open": 400,
     "knowledge.corrections.get": 150,
+    "knowledge.corrections.list": 200,
+    "knowledge.corrections.cancel": 300,
     # A publish takes the claim on the namespace's suites, reads every suite's current
     # selection and this suite's cases, and inserts one row; a read is one aggregate over
     # the namespace's rows, and a get also checks its cases' origin runs in one read.

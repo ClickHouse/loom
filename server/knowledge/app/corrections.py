@@ -4,8 +4,9 @@ A host opens a correction on reports, memories, documents, knowledge gaps, runs 
 reflections. Each input is read under the caller's own token and kept as a reference
 with the revision and content hash read, never its text. The same opener opening the
 same inputs again gets the stored correction back, so a host that stopped resumes it.
-The opener and the namespace's admins read a correction; anyone else is answered as
-for an id that does not exist. A correction changes no memory. Rules live in
+The opener and the namespace's admins read a correction, list the namespace's
+corrections (an opener their own) and cancel an open one with a reason; anyone else is
+answered as for an id that does not exist. A correction changes no memory. Rules live in
 `server.knowledge.domain.corrections`, statements in `server.knowledge.store.corrections`
 (docs/architecture/corrections.md).
 """
@@ -18,11 +19,13 @@ from typing import Any, NamedTuple
 
 from server.auth import machines
 from server.core import ch
+from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     LoomServerError,
+    NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -31,8 +34,13 @@ from server.knowledge.api.models_corrections import (
     Correction,
     CorrectionInput,
     CorrectionLimits,
+    CorrectionListItem,
+    KnowledgeCorrectionsCancelInput,
+    KnowledgeCorrectionsCancelOutput,
     KnowledgeCorrectionsGetInput,
     KnowledgeCorrectionsGetOutput,
+    KnowledgeCorrectionsListInput,
+    KnowledgeCorrectionsListOutput,
     KnowledgeCorrectionsOpenInput,
     KnowledgeCorrectionsOpenOutput,
 )
@@ -40,6 +48,9 @@ from server.knowledge.app import record_writes, report_refs
 from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
 from server.memory.app.provenance import writer_actor
+from server.memory.domain.sensitivity import reads_high
+
+LIST_OP = "knowledge.corrections.list"
 
 
 class Caller(NamedTuple):
@@ -87,6 +98,7 @@ def _served(row: dict[str, Any], inputs: list[dict[str, Any]]) -> Correction:
         state=row["state"],
         result=row["result"],
         reason=row["reason"],
+        decided_by=row["decided_by"],
         cost_usd=float(row["cost_usd"]),
         limits=CorrectionLimits(**limits, max_idle_s=int(row["max_idle_s"])),
         inputs=[CorrectionInput(**i) for i in inputs],
@@ -236,13 +248,22 @@ async def read_correction(
     reader has each input read again under their own token, and one they cannot read now
     is served with its kind alone."""
     row = await corrections_store.latest(org, namespace, correction_id)
-    if row is None:
+    if row is None or not _reads(row, caller):
         return KnowledgeCorrectionsGetOutput(found=False)
-    mine = bool(caller.opener) and row["opened_by"] == caller.opener
-    if not (mine or caller.admin):
-        return KnowledgeCorrectionsGetOutput(found=False)
+    return KnowledgeCorrectionsGetOutput(found=True, correction=await _served_to(row, caller))
+
+
+def _reads(row: dict[str, Any], caller: Caller) -> bool:
+    """Whether `caller` reads the correction: its opener, or an admin of the namespace."""
+    return caller.admin or (bool(caller.opener) and row["opened_by"] == caller.opener)
+
+
+async def _served_to(row: dict[str, Any], caller: Caller) -> Correction:
+    """The correction as `caller`, who reads it, is served it: its inputs as stored for
+    the opener, and for an admin each one read again, with its kind alone where that
+    read finds nothing."""
     inputs: list[dict[str, Any]] = json.loads(row["inputs"])
-    if not mine:
+    if not (caller.opener and row["opened_by"] == caller.opener):
         reads = await report_refs.read_each(
             row, [i["ref"] for i in inputs], admin=caller.admin, person=caller.person
         )
@@ -250,7 +271,121 @@ async def read_correction(
             i if read is not None else {"ref": "", "kind": i["kind"], "revision": 0, "sha256": ""}
             for i, read in zip(inputs, reads, strict=True)
         ]
-    return KnowledgeCorrectionsGetOutput(found=True, correction=_served(row, inputs))
+    return _served(row, inputs)
+
+
+async def list_corrections(
+    input: KnowledgeCorrectionsListInput, caller: Caller
+) -> KnowledgeCorrectionsListOutput:
+    """One page of the namespace's corrections, newest change first: every one for an
+    admin, the caller's own for anyone else, none for a caller no token names. The
+    filters, the page and `interrupted` are the statement's; the cursor is the last
+    row's `(updated_at, correction_id)`, bound to the org and the namespace."""
+    scope = [LIST_OP, input.org, input.namespace]
+    after = decode_bound_cursor(input.cursor, scope) if input.cursor else None
+    if not (caller.admin or caller.opener):
+        return KnowledgeCorrectionsListOutput()
+    rows = await corrections_store.list_corrections(
+        input.org,
+        input.namespace,
+        # One more than the page: its presence says another page follows.
+        limit=input.limit + 1,
+        opener=None if caller.admin else caller.opener,
+        states=input.states or None,
+        plan_states=input.plan_states or None,
+        interrupted=input.interrupted,
+        report_id=input.report_id,
+        after=after,
+    )
+    page = rows[: input.limit]
+    if len(rows) <= input.limit:
+        next_cursor = ""
+    else:
+        last = page[-1]
+        next_cursor = encode_bound_cursor(
+            scope, to_naive_utc(last["updated_at"]), last["correction_id"]
+        )
+    return KnowledgeCorrectionsListOutput(
+        items=[CorrectionListItem(**row) for row in page], next_cursor=next_cursor
+    )
+
+
+def screened(text: str, field: str) -> str:
+    """The reason or label a correction stores from `text`: trimmed, 1 to 500 characters,
+    and nothing that reads as a credential, a card or identity number or a stated PIN.
+    Refuses any other with the name of the `field` that held it."""
+    try:
+        kept = rules.trimmed(text, field)
+    except rules.CorrectionRefused as e:
+        raise ValidationError(str(e), field=field) from e
+    if reads_high(kept):
+        raise ValidationError(
+            f"{field} reads as a credential, a card or identity number or a PIN; write it"
+            " without one",
+            reason="sensitive_text",
+            field=field,
+        )
+    return kept
+
+
+def _absent() -> NotFoundError:
+    """The answer for an id that does not exist, also given to a caller who may not read
+    the correction."""
+    return NotFoundError("no such correction")
+
+
+def _cancelled(row: dict[str, Any], reason: str, caller: Caller) -> dict[str, Any]:
+    """The next version of `row`, cancelled by `caller` for `reason`: every other column
+    is the one read. `decided_by` is the canceller's person, whom a user erasure matches,
+    '-' when the token stands for none."""
+    now = naive_utc_now()
+    changed = {
+        **row,
+        "version": int(row["version"]) + 1,
+        "state": "cancelled",
+        "reason": reason,
+        "decided_by": caller.person or "-",
+        "updated_at": now.replace(microsecond=now.microsecond // 1000 * 1000),
+    }
+    return record_writes.stamped(changed, caller.opener)
+
+
+async def cancel_correction(
+    org: str, namespace: str, correction_id: str, reason: str, caller: Caller
+) -> KnowledgeCorrectionsCancelOutput:
+    """End an open correction for its opener or an admin of the namespace, with a
+    `reason` that `screened` passed. A cancelled one is answered as stored, whatever the
+    repeat's reason; a closed one is refused with its state. A caller who may not read
+    the correction is answered as for a missing id before any claim is taken."""
+    started_s = int(time.time())
+    row = await corrections_store.latest(org, namespace, correction_id)
+    if row is None or not _reads(row, caller):
+        raise _absent()
+    name = rules.claim_name(org, namespace, rules.base_of(correction_id))
+    async with record_writes.claim(name) as held:
+        if not held:
+            raise OverloadedError(
+                "another change of this correction is running; retry", retry_after_s=1
+            )
+        row = await corrections_store.latest(org, namespace, correction_id)
+        if row is None:
+            raise _absent()
+        if row["state"] != "cancelled":
+            if "cancel" not in rules.actions(row)[0]:
+                raise PreconditionFailedError(
+                    f"a {row['state']} correction cannot be cancelled",
+                    reason="state",
+                    state=row["state"],
+                )
+            row = _cancelled(row, reason, caller)
+            await record_writes.fenced_insert(
+                row,
+                started_s,
+                {*row["people"], row["decided_by"]},
+                lease=rules.writer_lease_name(org),
+                insert=corrections_store.insert_version,
+            )
+    return KnowledgeCorrectionsCancelOutput(correction=await _served_to(row, caller))
 
 
 async def _caller(org: str, namespace: str, *, reads: bool) -> Caller:
@@ -281,3 +416,21 @@ async def handle_knowledge_corrections_get(
     # The caller is resolved before the read, so a refusal never says whether the id exists.
     caller = await _caller(input.org, input.namespace, reads=True)
     return await read_correction(input.org, input.namespace, input.correction_id, caller)
+
+
+async def handle_knowledge_corrections_list(
+    input: KnowledgeCorrectionsListInput,
+) -> KnowledgeCorrectionsListOutput:
+    # A listing matches the principal alone: no directory read names the caller's person.
+    admin = await record_writes.maintainer(input.org, input.namespace)
+    return await list_corrections(input, Caller(writer_actor(), None, admin))
+
+
+async def handle_knowledge_corrections_cancel(
+    input: KnowledgeCorrectionsCancelInput,
+) -> KnowledgeCorrectionsCancelOutput:
+    # The fleet and the reason are checked before the directory names the caller's person.
+    await record_writes.require_rollout(every_replica_stores_corrections, "corrections")
+    reason = screened(input.reason, "reason")
+    caller = await _caller(input.org, input.namespace, reads=False)
+    return await cancel_correction(input.org, input.namespace, input.correction_id, reason, caller)

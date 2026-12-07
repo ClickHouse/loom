@@ -1,0 +1,328 @@
+"""`loom corrections` (the Python SDK's command): `list` prints a namespace's corrections,
+`show` prints one with its inputs and review calls, and `cancel` ends an open one.
+
+These tests fail when a cancel is sent without `--apply` or sends anything but the id,
+the namespace and the reason, when the listing loses the `interrupted` mark, the applied
+count or the next cursor, when `show` prints an unreadable input's reference or drops a
+revision or a review call, and when a refusal exits 0 or hides the server's message.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from loom import cli, cli_proposals
+
+from server.cli.login import SDK_COMMANDS
+from server.knowledge.api.models_corrections import (
+    Correction,
+    CorrectionInput,
+    CorrectionLimits,
+    CorrectionListItem,
+    KnowledgeCorrectionsCancelInput,
+    KnowledgeCorrectionsCancelOutput,
+    KnowledgeCorrectionsGetInput,
+    KnowledgeCorrectionsGetOutput,
+    KnowledgeCorrectionsListInput,
+    KnowledgeCorrectionsListOutput,
+)
+from tests.unit.clock_fake import ManualClock
+from tests.unit.test_cli_curator import _wired
+
+NOW = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
+CID = "cor-0123456789abcdef0123-01"
+HINT = "dry run: nothing was sent; re-run with --apply to send it"
+AT = "2027-01-15 09:00:00.000"
+SESSION = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"}
+
+
+def _item(correction_id: str, **more: Any) -> dict[str, Any]:
+    fields = {
+        "version": 1,
+        "state": "open",
+        "opened_by": "human:ann",
+        "attempt": 1,
+        "opened_at": AT,
+        "updated_at": AT,
+        **more,
+    }
+    return CorrectionListItem(correction_id=correction_id, **fields).model_dump(mode="json")
+
+
+def _correction(**more: Any) -> dict[str, Any]:
+    fields = {
+        "correction_id": CID,
+        "version": 1,
+        "namespace": "team",
+        "agent": "cli",
+        "user_id": "-",
+        "session_id": "-",
+        "opened_by": "human:ann",
+        "attempt": 2,
+        "state": "open",
+        "limits": CorrectionLimits(max_stages=5, max_refs=12, max_usd=1.5, max_idle_s=600),
+        "inputs": [
+            CorrectionInput(ref="report:r1", kind="report", revision=3),
+            CorrectionInput(ref="", kind="memory"),
+        ],
+        "actions": ["cancel"],
+        "opened_at": AT,
+        "updated_at": AT,
+        **more,
+    }
+    return Correction(**fields).model_dump(mode="json")
+
+
+class _Server:
+    """A deployment's three correction operations. Each body is kept and read through
+    the operation's input model, and each answer is its output model's."""
+
+    def __init__(
+        self,
+        items: list[dict[str, Any]] | None = None,
+        correction: dict[str, Any] | None = None,
+        next_cursor: str = "",
+        refusal: tuple[int, dict[str, Any]] | None = None,
+    ) -> None:
+        self.items = items or []
+        self.correction = correction
+        self.next_cursor = next_cursor
+        self.refusal = refusal
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        body = json.loads(request.content)
+        # The session's own identity rides every call; the rest is what the command sent.
+        session = {name: body.pop(name) for name in SESSION}
+        assert session == SESSION, session
+        self.calls.append((op, body))
+        if self.refusal:
+            return httpx.Response(self.refusal[0], json={"detail": self.refusal[1]})
+        answer: Any
+        if op == "knowledge.corrections.list":
+            KnowledgeCorrectionsListInput.model_validate(body)
+            answer = KnowledgeCorrectionsListOutput(
+                items=[CorrectionListItem(**i) for i in self.items], next_cursor=self.next_cursor
+            )
+        elif op == "knowledge.corrections.get":
+            KnowledgeCorrectionsGetInput.model_validate(body)
+            answer = KnowledgeCorrectionsGetOutput(
+                found=self.correction is not None,
+                correction=Correction(**self.correction) if self.correction else None,
+            )
+        else:
+            assert op == "knowledge.corrections.cancel", op
+            asked = KnowledgeCorrectionsCancelInput.model_validate(body)
+            cancelled = {**(self.correction or _correction()), "state": "cancelled"}
+            answer = KnowledgeCorrectionsCancelOutput(
+                correction=Correction(**{**cancelled, "reason": asked.reason.strip()})
+            )
+        return httpx.Response(200, json=answer.model_dump(mode="json"))
+
+
+@pytest.fixture(autouse=True)
+def _clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(NOW).time)
+
+
+def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = cli.main(["corrections", *args, "--namespace", "team", "--org", "acme"])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_the_command_is_in_both_command_lists() -> None:
+    assert "corrections" in cli.COMMANDS and "corrections" in SDK_COMMANDS
+
+
+def test_cancel_is_a_dry_run_without_apply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    code, out, err = _run(capsys, "cancel", CID, "--reason", "The host stopped.")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [f"would cancel {CID}: The host stopped.", HINT, ""]
+    code, out, err = _run(capsys, "cancel", CID, "--reason", "The host stopped.", "--json")
+    assert (code, err) == (0, HINT + "\n")
+    assert json.loads(out) == {"correction_id": CID, "reason": "The host stopped."}
+    assert server.calls == []
+    # With --apply one call carries the id, the namespace and the reason, and no more.
+    code, out, err = _run(capsys, "cancel", CID, "--reason", "The host stopped.", "--apply")
+    assert (code, err) == (0, "")
+    assert out == f"cancelled: {CID} (The host stopped.)\n"
+    assert server.calls == [
+        (
+            "knowledge.corrections.cancel",
+            {
+                "org": "acme",
+                "namespace": "team",
+                "correction_id": CID,
+                "reason": "The host stopped.",
+            },
+        )
+    ]
+    # A cancel names its reason, and both flags at once are refused.
+    for argv in (("cancel", CID), ("cancel", CID, "--reason", "x", "--apply", "--dry-run")):
+        with pytest.raises(SystemExit) as refused:
+            _run(capsys, *argv)
+        assert refused.value.code == 2
+    capsys.readouterr()
+    assert len(server.calls) == 1
+
+
+def test_list_prints_interrupted_and_the_applied_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    items = [
+        _item("cor-a-01", interrupted=True, updated_at="2027-01-13 12:00:00.000"),
+        _item(
+            "cor-b-01",
+            state="closed",
+            result="plan",
+            plan_state="partly_applied",
+            plan_items=5,
+            applied_items=2,
+            opened_by="process:sa:host",
+        ),
+    ]
+    server = _wired(monkeypatch, tmp_path, _Server(items=items, next_cursor="bmV4dA"))
+    code, out, err = _run(
+        capsys,
+        "list",
+        "--state",
+        "open",
+        "--state",
+        "closed",
+        "--plan-state",
+        "partly_applied",
+        "--interrupted",
+        "--report",
+        "r1",
+        "--limit",
+        "2",
+        "--cursor",
+        "cHJldg",
+    )
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    # Columns are padded to one width and parted by two spaces or more.
+    assert [re.split(r" {2,}", line) for line in lines[:2]] == [
+        ["cor-a-01", "open, interrupted", "-", "-", "human:ann", "2d"],
+        ["cor-b-01", "closed", "plan", "partly_applied 2/5", "process:sa:host", "3h"],
+    ]
+    assert lines[2:] == ["more: --cursor bmV4dA", ""]
+    assert server.calls == [
+        (
+            "knowledge.corrections.list",
+            {
+                "org": "acme",
+                "namespace": "team",
+                "states": ["open", "closed"],
+                "plan_states": ["partly_applied"],
+                "interrupted": True,
+                "report_id": "r1",
+                "limit": 2,
+                "cursor": "cHJldg",
+            },
+        )
+    ]
+    # Without a filter the body names none, and --json prints the answer.
+    code, out, _ = _run(capsys, "list", "--json")
+    assert code == 0 and [i["correction_id"] for i in json.loads(out)["items"]] == [
+        "cor-a-01",
+        "cor-b-01",
+    ]
+    assert server.calls[-1][1] == {"org": "acme", "namespace": "team"}
+
+
+def test_an_empty_listing_says_so_and_exits_0(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Server())
+    code, out, err = _run(capsys, "list", "--interrupted")
+    assert (code, err) == (0, "")
+    assert out == "No correction in this namespace matches the filters.\n"
+
+
+def test_show_prints_each_input_with_its_revision_and_the_actions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(correction=_correction(interrupted=True)))
+    code, out, err = _run(capsys, "show", CID)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        CID,
+        "  state           open, interrupted",
+        "  result          -",
+        "  reason          -",
+        "  opened by       human:ann (attempt 2)",
+        "  last write      2027-01-15T09:00:00 (3h ago)",
+        "  limits          5 stages, 12 references, 1.5 USD, idle after 600 s",
+        "  inputs",
+        "    report      report:r1  revision 3",
+        "    memory      not readable by you",
+        "  review calls",
+        "    cancel      offered",
+        "",
+    ]
+    assert server.calls == [
+        ("knowledge.corrections.get", {"org": "acme", "namespace": "team", "correction_id": CID})
+    ]
+    # A cancelled one names who cancelled it and why the call is not offered.
+    server.correction = _correction(
+        state="cancelled",
+        reason="The host stopped.",
+        decided_by="mia",
+        actions=[],
+        action_reasons={"cancel": "state"},
+    )
+    code, out, _ = _run(capsys, "show", CID)
+    lines = out.split("\n")
+    assert code == 0 and lines[1:4] == [
+        "  state           cancelled",
+        "  result          -",
+        "  reason          The host stopped.",
+    ]
+    assert lines[-4:] == [
+        "  cancelled by    mia",
+        "  review calls",
+        "    cancel      not offered: state",
+        "",
+    ]
+
+
+def test_show_of_an_id_that_is_not_found_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Server())
+    code, out, err = _run(capsys, "show", CID)
+    assert (code, out) == (1, "")
+    assert err == "loom corrections show: no correction you can read has this id\n"
+
+
+def test_a_refusal_prints_the_servers_message_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {
+        "code": "PRECONDITION_FAILED",
+        "message": "a closed correction cannot be cancelled",
+        "reason": "state",
+        "state": "closed",
+    }
+    server = _wired(monkeypatch, tmp_path, _Server(refusal=(409, refusal)))
+    code, out, err = _run(capsys, "cancel", CID, "--reason", "The host stopped.", "--apply")
+    assert (code, out) == (1, "")
+    assert err.startswith("loom corrections: ") and "a closed correction cannot be cancelled" in err
+    assert "  reason: state" in err and "private-admin-bearer" not in err
+    assert len(server.calls) == 1
+    # A missing id and one the caller may not read are the same refusal.
+    server.refusal = (404, {"code": "RESOURCE_NOT_FOUND", "message": "no such correction"})
+    code, out, err = _run(capsys, "cancel", CID, "--reason", "The host stopped.", "--apply")
+    assert (code, out) == (1, "") and "no such correction" in err

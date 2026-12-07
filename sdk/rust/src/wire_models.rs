@@ -937,6 +937,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.corrections.list",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.corrections.cancel",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.citations.check",
         true,
         true,
@@ -26268,6 +26282,8 @@ pub struct Correction {
     pub result: String,
     #[serde(default = "default_correction_reason")]
     pub reason: String,
+    #[serde(default = "default_correction_decided_by")]
+    pub decided_by: String,
     #[serde(default = "default_correction_cost_usd")]
     pub cost_usd: f64,
     pub limits: CorrectionLimits,
@@ -26281,6 +26297,58 @@ pub struct Correction {
     pub action_reasons: std::collections::HashMap<String, String>,
     pub opened_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsCancelOutput {
+    pub correction: Correction,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsCancelInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub correction_id: String,
+    pub reason: String,
+}
+impl KnowledgeCorrectionsCancelInput {
+    pub fn new(correction_id: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            correction_id: correction_id.into(),
+            reason: reason.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeCorrectionsCancelOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.corrections.cancel", &self, options)
+            .await
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26331,6 +26399,206 @@ impl KnowledgeCorrectionsGetInput {
     ) -> Result<crate::CallResult<KnowledgeCorrectionsGetOutput>, crate::CallFailure> {
         client
             .call("knowledge.corrections.get", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionListItemState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionListItem {
+    pub correction_id: String,
+    pub version: Integer,
+    pub state: CorrectionListItemState,
+    #[serde(default = "default_correction_list_item_result")]
+    pub result: String,
+    #[serde(default = "default_correction_list_item_plan_state")]
+    pub plan_state: String,
+    #[serde(default = "default_correction_list_item_plan_items")]
+    pub plan_items: Integer,
+    #[serde(default = "default_correction_list_item_applied_items")]
+    pub applied_items: Integer,
+    pub opened_by: String,
+    #[serde(default = "default_correction_list_item_report_ids")]
+    pub report_ids: Vec<String>,
+    pub attempt: Integer,
+    #[serde(default = "default_correction_list_item_cost_usd")]
+    pub cost_usd: f64,
+    #[serde(default = "default_correction_list_item_interrupted")]
+    pub interrupted: bool,
+    pub opened_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsListOutput {
+    #[serde(default = "default_knowledge_corrections_list_output_items")]
+    pub items: Vec<CorrectionListItem>,
+    #[serde(default = "default_knowledge_corrections_list_output_next_cursor")]
+    pub next_cursor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeCorrectionsListInputStatesItem {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeCorrectionsListInputPlanStatesItem {
+    #[serde(rename = "awaiting_review")]
+    AwaitingReview,
+    #[serde(rename = "partly_applied")]
+    PartlyApplied,
+    #[serde(rename = "applied")]
+    Applied,
+    #[serde(rename = "rejected")]
+    Rejected,
+    #[serde(rename = "stale")]
+    Stale,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub states: Option<Option<Vec<KnowledgeCorrectionsListInputStatesItem>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub plan_states: Option<Option<Vec<KnowledgeCorrectionsListInputPlanStatesItem>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub interrupted: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub report_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+}
+impl Default for KnowledgeCorrectionsListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeCorrectionsListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            states: None,
+            plan_states: None,
+            interrupted: None,
+            report_id: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn states(mut self, states: Vec<KnowledgeCorrectionsListInputStatesItem>) -> Self {
+        self.states = Some(Some(states));
+        self
+    }
+    pub fn states_null(mut self) -> Self {
+        self.states = Some(None);
+        self
+    }
+    pub fn plan_states(
+        mut self,
+        plan_states: Vec<KnowledgeCorrectionsListInputPlanStatesItem>,
+    ) -> Self {
+        self.plan_states = Some(Some(plan_states));
+        self
+    }
+    pub fn plan_states_null(mut self) -> Self {
+        self.plan_states = Some(None);
+        self
+    }
+    pub fn interrupted(mut self, interrupted: bool) -> Self {
+        self.interrupted = Some(Some(interrupted));
+        self
+    }
+    pub fn interrupted_null(mut self) -> Self {
+        self.interrupted = Some(None);
+        self
+    }
+    pub fn report_id(mut self, report_id: impl Into<String>) -> Self {
+        self.report_id = Some(report_id.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeCorrectionsListOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.corrections.list", &self, options)
             .await
     }
 }
@@ -73710,6 +73978,9 @@ fn default_correction_result() -> String {
 fn default_correction_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_correction_decided_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_correction_cost_usd() -> f64 {
     serde_json::from_str("0").expect("schema default")
 }
@@ -73748,6 +74019,33 @@ fn default_correction_action_reasons() -> std::collections::HashMap<String, Stri
 }
 fn default_knowledge_corrections_get_output_correction() -> Option<Correction> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_list_item_result() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_list_item_plan_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_list_item_plan_items() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_list_item_applied_items() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_list_item_report_ids() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_list_item_cost_usd() -> f64 {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_list_item_interrupted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_corrections_list_output_items() -> Vec<CorrectionListItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_corrections_list_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_dataset_out_sheet() -> String {
     serde_json::from_str("\"\"").expect("schema default")
