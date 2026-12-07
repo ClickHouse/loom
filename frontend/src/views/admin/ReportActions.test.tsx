@@ -1,0 +1,618 @@
+import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MyNamespaceEntry, WhoAmI } from "../../api";
+import {
+  addEvidence,
+  getReport,
+  listReports,
+  updateReport,
+  type ReportDetail,
+  type ReportState,
+} from "../../api/reports";
+import { toast } from "../../components/Toast";
+import { ApiError } from "../../lib/errors";
+import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
+import { useStore } from "../../lib/state";
+import { axeViolations } from "../../test/axe";
+import { ReportDrawer } from "./ReportDrawer";
+import { ReportsPanel } from "./Reports";
+
+vi.mock("../../api/reports", () => ({
+  listReports: vi.fn(),
+  getReport: vi.fn(),
+  submitReport: vi.fn(),
+  updateReport: vi.fn(),
+  addEvidence: vi.fn(),
+}));
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  listMine: vi.fn(async () => []),
+}));
+vi.mock("../../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/Toast")>()),
+  toast: vi.fn(),
+}));
+
+// A case that types a reason and draws the dialog twice takes about 1 s alone, and several
+// times that under a full parallel run on a loaded host: past the 5 s default.
+vi.setConfig({ testTimeout: 15_000 });
+
+const TAB = "/admin/review_queue?tab=reports";
+const query = (key: string) => new URLSearchParams(window.location.search).get(key);
+const SCOPE = { org: "acme", namespace: "team" };
+const CHANGED_ELSEWHERE = "This report changed elsewhere. Check it and try again.";
+const GONE_REASON = "The reason will not be shown while the item is gone.";
+const BAD_ID = "An id is 1 to 128 letters, digits, '.', '_', ':' or '-'.";
+const NEEDS_ADMIN = "Needs admin on team. An admin of it can grant that.";
+const MAINTAINER = ["Take", "Release", "Ask for evidence", "Dismiss", "Reopen", "Link a related report"];
+
+const person: WhoAmI = {
+  authenticated: true,
+  subject: "o@example.com",
+  org: "acme",
+  roles: ["USER"],
+  namespaces: ["team"],
+};
+const member = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
+  namespace: "team",
+  role,
+  status: "active",
+  visibility: "private",
+  description: "",
+  joined_at: null,
+  is_new: false,
+});
+
+const report = (id: string, over: Partial<ReportDetail> = {}): ReportDetail => ({
+  report_id: id,
+  version: 4,
+  kind: "incorrect",
+  state: "open",
+  target_kind: "memory",
+  target_key: "refund-window",
+  target_version_text: "1765000000000000123",
+  reporter: "ana@example.com",
+  assignee: "",
+  created_at: "2026-11-02T10:00:00Z",
+  updated_at: "2026-11-03T10:00:00Z",
+  target_changed: false,
+  problem: "The window is 14 days.",
+  target_readable: true,
+  filed_by_me: false,
+  target_agent: "support",
+  target_user_id: "u-7",
+  target_session_id: "s-1",
+  ...over,
+});
+
+/** The reports the server holds, by id: a read answers one, and a test changes one to stand
+ *  for a write, its own or another person's. */
+let held: Record<string, ReportDetail>;
+const refused = (status: number, code: string, message: string, detail: Record<string, unknown> = {}) =>
+  new ApiError({ status, code, message, detail });
+
+const onClose = vi.fn();
+const onOpen = vi.fn();
+const onChanged = vi.fn();
+/** The dialog of rep-1 as the server holds it, read and drawn. */
+async function open(over: Partial<ReportDetail> = {}): Promise<HTMLElement> {
+  held["rep-1"] = report("rep-1", over);
+  render(<ReportDrawer {...SCOPE} reportId="rep-1" onClose={onClose} onOpen={onOpen} onChanged={onChanged} />);
+  const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+  await within(dialog).findByRole("group", { name: "Report actions" });
+  return dialog;
+}
+const button = (dialog: HTMLElement, name: string) => within(dialog).getByRole("button", { name });
+const offered = (dialog: HTMLElement) =>
+  within(within(dialog).getByRole("group", { name: "Report actions" }))
+    .getAllByRole("button")
+    .map((b) => b.textContent);
+const alertLine = (dialog: HTMLElement) => within(dialog).getByRole("alert");
+/** A write the test settles when it chooses. */
+function pending<T>() {
+  let settle: (value: T) => void = () => {};
+  const promise = new Promise<T>((resolve) => {
+    settle = resolve;
+  });
+  return { promise, settle };
+}
+
+beforeEach(() => {
+  resetNamespaceRoleCache();
+  for (const call of [listReports, getReport, updateReport, addEvidence, toast]) vi.mocked(call).mockReset();
+  for (const spy of [onClose, onOpen, onChanged]) spy.mockReset();
+  held = { "rep-1": report("rep-1"), "rep-2": report("rep-2", { problem: "The same, on another page." }) };
+  vi.mocked(listReports).mockImplementation(async () => ({ reports: Object.values(held) }));
+  vi.mocked(getReport).mockImplementation(async (_id, reportId) =>
+    held[reportId] ? { found: true, report: { ...held[reportId] } } : { found: false },
+  );
+  vi.mocked(updateReport).mockImplementation(async (_id, reportId) => ({
+    report_id: reportId,
+    state: held[reportId].state,
+    version: held[reportId].version,
+  }));
+  vi.mocked(addEvidence).mockImplementation(async (_id, reportId) => ({
+    report_id: reportId,
+    state: "open",
+    version: held[reportId].version,
+  }));
+  window.history.replaceState(null, "", TAB);
+  act(() => {
+    useStore.setState({
+      identity: { ...SCOPE, agent: "loom-ui" },
+      whoami: person,
+      myNamespaces: [member("admin")],
+      inspectedMemoryKey: null,
+    });
+  });
+});
+afterEach(() => {
+  cleanup();
+  useStore.setState({ whoami: null, myNamespaces: null, inspectedMemoryKey: null });
+});
+
+describe("acting on an opened report", () => {
+  // Fails when `expected_version` is not sent or is not the version of the report on screen,
+  // when the report or the list behind it is not read again, or when nothing says what happened.
+  it("takes and releases with the version it read", async () => {
+    const dialog = await open({ version: 7 });
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      held["rep-1"] = { ...held["rep-1"], state: "taken", version: 8, assignee: "o@example.com" };
+      return { report_id: "rep-1", state: "taken", version: 8 };
+    });
+    await userEvent.click(button(dialog, "Take"));
+    await waitFor(() => expect(offered(dialog)).toContain("Release"));
+    expect(vi.mocked(updateReport).mock.calls).toEqual([[SCOPE, "rep-1", { action: "take", expected_version: 7 }]]);
+    expect(vi.mocked(toast).mock.calls).toEqual([["Taken", "ok"]]);
+    expect(getReport).toHaveBeenCalledTimes(2);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(button(dialog, "Release"));
+    await waitFor(() => expect(updateReport).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(updateReport).mock.calls[1]).toEqual([SCOPE, "rep-1", { action: "release", expected_version: 8 }]);
+    await waitFor(() => expect(vi.mocked(toast).mock.calls[1]).toEqual(["Released", "ok"]));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+  });
+
+  // Fails when Take is offered on a taken report, Release on an open one, Reopen on an open
+  // one, or Dismiss on a resolved one.
+  it.each<[ReportState, string[]]>([
+    ["open", ["Take", "Ask for evidence", "Dismiss", "Link a related report"]],
+    ["taken", ["Release", "Ask for evidence", "Dismiss", "Link a related report"]],
+    ["needs_evidence", ["Take", "Ask for evidence", "Dismiss", "Link a related report"]],
+    ["resolved", ["Reopen", "Link a related report"]],
+    ["dismissed", ["Reopen", "Link a related report"]],
+  ])("offers each state its own actions: %s", async (state, controls) => {
+    expect(offered(await open({ state }))).toEqual(controls);
+  });
+
+  // Fails when one is sent with an empty or white-space reason, untrimmed, or without the
+  // version, or when the form stays open after the write.
+  it.each<[string, ReportState, string, string, string, string]>([
+    ["Dismiss", "open", "Why is this dismissed?", "Dismiss report", "dismiss", "Dismissed"],
+    ["Ask for evidence", "taken", "What evidence is needed?", "Send request", "request_evidence", "Evidence requested"],
+    ["Reopen", "dismissed", "Why is this reopened?", "Reopen report", "reopen", "Reopened"],
+  ])(
+    "asks for a reason before it dismisses, asks for evidence or reopens: %s",
+    async (control, state, label, send, action, done) => {
+      const dialog = await open({ state });
+      await userEvent.click(button(dialog, control));
+      const field = within(dialog).getByRole("textbox", { name: label });
+      expect(field).toHaveFocus();
+      expect(field).toHaveAttribute("maxlength", "2000");
+      expect(button(dialog, send)).toBeDisabled();
+      await userEvent.type(field, "   ");
+      expect(button(dialog, send)).toBeDisabled();
+      await userEvent.click(button(dialog, send));
+      expect(updateReport).not.toHaveBeenCalled();
+      await userEvent.type(field, " The page already says so. ");
+      await userEvent.click(button(dialog, send));
+      await waitFor(() => expect(within(dialog).queryByRole("textbox", { name: label })).toBeNull());
+      expect(vi.mocked(updateReport).mock.calls).toEqual([
+        [SCOPE, "rep-1", { action, reason: "The page already says so.", expected_version: 4 }],
+      ]);
+      expect(vi.mocked(toast).mock.calls).toEqual([[done, "ok"]]);
+    },
+  );
+
+  // Fails when the sentence is missing for `target_readable: false`, shown for a readable
+  // target, or shown on a form that dismisses nothing.
+  it("says the reason of a gone target will not be shown", async () => {
+    const dialog = await open({ target_readable: false, target_changed: true });
+    await userEvent.click(button(dialog, "Ask for evidence"));
+    expect(within(dialog).queryByText(GONE_REASON)).toBeNull();
+    await userEvent.click(button(dialog, "Dismiss"));
+    expect(within(dialog).getByText(GONE_REASON)).toBeVisible();
+    expect(within(dialog).getByRole("textbox", { name: "Why is this dismissed?" })).toHaveAccessibleDescription(
+      GONE_REASON,
+    );
+    cleanup();
+    const readable = await open();
+    await userEvent.click(button(readable, "Dismiss"));
+    expect(within(readable).getByRole("textbox", { name: "Why is this dismissed?" })).toBeVisible();
+    expect(within(readable).queryByText(GONE_REASON)).toBeNull();
+  });
+
+  // Fails when the call's `related` holds more than the new id, when the dialog's list of
+  // links loses an earlier one, or when pressing the link does not set `report=<id>`.
+  it("links a report by its id and opens it", async () => {
+    held["rep-1"] = report("rep-1", { related: ["rep-0"] });
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      held["rep-1"] = { ...held["rep-1"], related: ["rep-0", "rep-2"], version: 5 };
+      return { report_id: "rep-1", state: "open", version: 5 };
+    });
+    window.history.replaceState(null, "", `${TAB}&report=rep-1`);
+    render(<ReportsPanel />);
+    const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+    await within(dialog).findByRole("button", { name: "rep-0" });
+    await waitFor(() => expect(listReports).toHaveBeenCalledTimes(1));
+    await userEvent.click(button(dialog, "Link a related report"));
+    const field = within(dialog).getByRole("textbox", { name: "Report id" });
+    expect(field).toHaveFocus();
+    expect(field).toHaveAttribute("maxlength", "64");
+    expect(button(dialog, "Link report")).toBeDisabled();
+    await userEvent.type(field, " rep-2 ");
+    await userEvent.click(button(dialog, "Link report"));
+    expect(await within(dialog).findByRole("button", { name: "rep-2" })).toBeVisible();
+    expect(button(dialog, "rep-0")).toBeVisible();
+    expect(vi.mocked(updateReport).mock.calls).toEqual([[SCOPE, "rep-1", { related: ["rep-2"], expected_version: 4 }]]);
+    expect(vi.mocked(toast).mock.calls).toEqual([["Linked", "ok"]]);
+    expect(within(dialog).queryByRole("textbox", { name: "Report id" })).toBeNull();
+    // The list behind the dialog is read again once.
+    await waitFor(() => expect(listReports).toHaveBeenCalledTimes(2));
+
+    await userEvent.click(button(dialog, "rep-2"));
+    expect(await screen.findByText("The same, on another page.")).toBeVisible();
+    expect(query("report")).toBe("rep-2");
+    expect(listReports).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails when the form closes or loses its text, the links on screen change, or the refusal
+  // is not in the server's words.
+  it("shows a link that was refused", async () => {
+    const dialog = await open({ related: ["rep-0"] });
+    vi.mocked(updateReport).mockRejectedValueOnce(
+      refused(422, "VALIDATION_FAILED", "related report 'rep-9' was not found"),
+    );
+    await userEvent.click(button(dialog, "Link a related report"));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Report id" }), "rep-9");
+    await userEvent.click(button(dialog, "Link report"));
+    await waitFor(() => expect(alertLine(dialog)).toHaveTextContent("related report 'rep-9' was not found"));
+    expect(within(dialog).getByRole("textbox", { name: "Report id" })).toHaveValue("rep-9");
+    expect(button(dialog, "rep-0")).toBeVisible();
+    expect(within(dialog).queryByRole("button", { name: "rep-9" })).toBeNull();
+    // The report on screen is the one read before: nothing changed, so nothing is read again.
+    expect(getReport).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  // Fails when the control depends on anything but `filed_by_me` and the state: a name that
+  // matches the caller's, an administrator's role, or a state that does not wait for evidence.
+  it.each<[string, Partial<ReportDetail>, boolean]>([
+    ["the reporter of a report that waits for evidence", { state: "needs_evidence", filed_by_me: true }, true],
+    ["another person's report that waits", { state: "needs_evidence", filed_by_me: false }, false],
+    [
+      "a report named as the caller's that the server does not",
+      { state: "needs_evidence", reporter: "o@example.com" },
+      false,
+    ],
+    ["a server that does not say", { state: "needs_evidence", filed_by_me: undefined }, false],
+    ["the reporter's open report", { state: "open", filed_by_me: true }, false],
+    ["the reporter's taken report", { state: "taken", filed_by_me: true }, false],
+    ["the reporter's dismissed report", { state: "dismissed", filed_by_me: true }, false],
+  ])("offers Add evidence to the reporter only: %s", async (_case, over, shown) => {
+    const dialog = await open(over);
+    expect(within(dialog).queryAllByRole("button", { name: "Add evidence" })).toHaveLength(shown ? 1 : 0);
+  });
+
+  // Fails when anything but `run:<id>` is sent, when a pasted `run:<id>` is sent as
+  // `run:run:<id>`, when an id the server would refuse is sent, or when an update is sent.
+  it("builds a run reference from a run id", async () => {
+    act(() => useStore.setState({ myNamespaces: [member("writer")] }));
+    const dialog = await open({ state: "needs_evidence", filed_by_me: true });
+    await userEvent.click(button(dialog, "Add evidence"));
+    const field = within(dialog).getByRole("textbox", { name: "Run id" });
+    expect(field).toHaveFocus();
+    expect(button(dialog, "Send evidence")).toBeDisabled();
+    await userEvent.type(field, "run 7");
+    await userEvent.click(button(dialog, "Send evidence"));
+    expect(within(dialog).getByText(BAD_ID)).toBeVisible();
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(BAD_ID);
+    expect(addEvidence).not.toHaveBeenCalled();
+
+    await userEvent.clear(field);
+    expect(within(dialog).queryByText(BAD_ID)).toBeNull();
+    await userEvent.type(field, " run:r-7.a ");
+    await userEvent.click(button(dialog, "Send evidence"));
+    await waitFor(() => expect(vi.mocked(toast).mock.calls).toEqual([["Evidence added", "ok"]]));
+    expect(vi.mocked(addEvidence).mock.calls).toEqual([[SCOPE, "rep-1", ["run:r-7.a"]]]);
+    expect(updateReport).not.toHaveBeenCalled();
+    expect(within(dialog).queryByRole("textbox", { name: "Run id" })).toBeNull();
+    expect(getReport).toHaveBeenCalledTimes(2);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a caller below administrator is offered the choice, when an administrator is
+  // not, or when the gap id is sent under `run:` or with its prefix twice.
+  it("offers a gap reference only to an administrator", async () => {
+    act(() => useStore.setState({ myNamespaces: [member("writer")] }));
+    const reporter = await open({ state: "needs_evidence", filed_by_me: true });
+    await userEvent.click(button(reporter, "Add evidence"));
+    expect(within(reporter).queryByRole("radiogroup")).toBeNull();
+    expect(within(reporter).queryByRole("textbox", { name: "Gap id" })).toBeNull();
+    cleanup();
+
+    act(() => useStore.setState({ myNamespaces: [member("admin")] }));
+    const dialog = await open({ state: "needs_evidence", filed_by_me: true });
+    await userEvent.click(button(dialog, "Add evidence"));
+    const kinds = within(dialog).getByRole("radiogroup", { name: "Reference" });
+    expect(within(kinds).getByRole("radio", { name: "Run" })).toBeChecked();
+    await userEvent.click(within(kinds).getByRole("radio", { name: "Knowledge gap" }));
+    expect(within(dialog).queryByRole("textbox", { name: "Run id" })).toBeNull();
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Gap id" }), "gap:g-12");
+    await userEvent.click(button(dialog, "Send evidence"));
+    await waitFor(() => expect(vi.mocked(addEvidence).mock.calls).toEqual([[SCOPE, "rep-1", ["gap:g-12"]]]));
+  });
+
+  // Fails when the controls are hidden from a caller below administrator, can be pressed,
+  // or do not say the role they take; or when the evidence form shows for a report that
+  // does not wait for evidence.
+  it("shows the maintainer controls as unavailable below administrator", async () => {
+    act(() => useStore.setState({ myNamespaces: [member("writer")] }));
+    const dialog = await open({ state: "open", filed_by_me: true });
+    expect(offered(dialog)).toEqual(["Take", "Ask for evidence", "Dismiss", "Link a related report"]);
+    for (const name of offered(dialog)) {
+      const control = button(dialog, name ?? "");
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      expect(control).toHaveAccessibleDescription(NEEDS_ADMIN);
+      await userEvent.click(control);
+    }
+    expect(updateReport).not.toHaveBeenCalled();
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Add evidence" })).toBeNull();
+    cleanup();
+
+    // The reporter's own control is theirs at writer, beside the maintainer's they cannot use.
+    const waiting = await open({ state: "needs_evidence", filed_by_me: true });
+    expect(button(waiting, "Add evidence")).not.toHaveAttribute("aria-disabled");
+    expect(button(waiting, "Dismiss")).toHaveAttribute("aria-disabled", "true");
+    cleanup();
+
+    // A reporter whose role fell below writer keeps the control in view, unavailable.
+    act(() => useStore.setState({ myNamespaces: [member("viewer")] }));
+    const viewer = await open({ state: "needs_evidence", filed_by_me: true });
+    expect(button(viewer, "Add evidence")).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(button(viewer, "Add evidence"));
+    expect(within(viewer).queryByRole("textbox")).toBeNull();
+    for (const name of MAINTAINER)
+      for (const control of within(viewer).queryAllByRole("button", { name }))
+        expect(control).toHaveAttribute("aria-disabled", "true");
+  });
+
+  // Fails when a form's field has no name, its hint or error is not tied to it, or the row
+  // of controls has a control axe cannot name.
+  it("has no accessibility violation with a form open", async () => {
+    const dialog = await open({ state: "needs_evidence", filed_by_me: true, target_readable: false });
+    await userEvent.click(button(dialog, "Dismiss"));
+    expect(await axeViolations(dialog)).toEqual([]);
+    await userEvent.click(button(dialog, "Add evidence"));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Run id" }), "not an id");
+    await userEvent.click(button(dialog, "Send evidence"));
+    expect(within(dialog).getByText(BAD_ID)).toBeVisible();
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  // Fails when one form does not replace another, when Cancel leaves the form or its text,
+  // or when the keyboard is left on nothing after a form closes or a control leaves.
+  it("holds one form at a time and returns the focus", async () => {
+    const dialog = await open();
+    await userEvent.click(button(dialog, "Dismiss"));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Why is this dismissed?" }), "Not a problem.");
+    expect(button(dialog, "Dismiss")).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(button(dialog, "Link a related report"));
+    expect(within(dialog).getAllByRole("textbox")).toHaveLength(1);
+    expect(within(dialog).getByRole("textbox", { name: "Report id" })).toHaveValue("");
+    expect(button(dialog, "Dismiss")).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(button(dialog, "Cancel"));
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(button(dialog, "Link a related report")).toHaveFocus();
+    await userEvent.click(button(dialog, "Dismiss"));
+    expect(within(dialog).getByRole("textbox", { name: "Why is this dismissed?" })).toHaveValue("");
+
+    // A sent form hands the focus to its control; a control that leaves, to the row.
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      held["rep-1"] = { ...held["rep-1"], state: "dismissed", version: 5 };
+      return { report_id: "rep-1", state: "dismissed", version: 5 };
+    });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Why is this dismissed?" }), "Not a problem.");
+    await userEvent.click(button(dialog, "Dismiss report"));
+    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report"]));
+    expect(within(dialog).getByRole("group", { name: "Report actions" })).toHaveFocus();
+  });
+
+  // Fails when a second press of a button whose write is running sends a second write, or
+  // when another control can start one meanwhile.
+  it("sends one write when a button is pressed twice", async () => {
+    const dialog = await open();
+    const write = pending<{ report_id: string; state: ReportState; version: number }>();
+    vi.mocked(updateReport).mockImplementationOnce(() => write.promise);
+    const take = button(dialog, "Take");
+    await userEvent.dblClick(take);
+    await userEvent.click(take);
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(take).toHaveAttribute("aria-busy", "true");
+    for (const name of ["Ask for evidence", "Dismiss", "Link a related report"]) {
+      expect(button(dialog, name)).toHaveAttribute("aria-disabled", "true");
+      await userEvent.click(button(dialog, name));
+    }
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    held["rep-1"] = { ...held["rep-1"], state: "taken", version: 5 };
+    await act(async () => write.settle({ report_id: "rep-1", state: "taken", version: 5 }));
+    await waitFor(() => expect(offered(dialog)).toContain("Release"));
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(toast).mock.calls).toEqual([["Taken", "ok"]]);
+  });
+
+  // Fails when the report is not read again, when anything is resent, when the line is
+  // missing, or when another person's change is written over.
+  it("reloads a report that changed elsewhere", async () => {
+    const dialog = await open();
+    vi.mocked(updateReport).mockImplementation(async () => {
+      // Another administrator took the report first.
+      held["rep-1"] = { ...held["rep-1"], state: "taken", version: 5, assignee: "eve@example.com" };
+      throw refused(409, "PRECONDITION_FAILED", "report 'rep-1' is at version 5, not 4");
+    });
+    await userEvent.click(button(dialog, "Dismiss"));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Why is this dismissed?" }), "Not a problem.");
+    await userEvent.click(button(dialog, "Dismiss report"));
+    await waitFor(() => expect(offered(dialog)).toContain("Release"));
+    expect(alertLine(dialog)).toHaveTextContent(CHANGED_ELSEWHERE);
+    expect(alertLine(dialog)).not.toHaveTextContent("version 5");
+    expect(within(dialog).getByText("eve@example.com")).toBeVisible();
+    expect(getReport).toHaveBeenCalledTimes(2);
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+    // A taken report can still be dismissed: the form keeps what was typed.
+    expect(within(dialog).getByRole("textbox", { name: "Why is this dismissed?" })).toHaveValue("Not a problem.");
+    // The next press names the version read after the conflict.
+    vi.mocked(updateReport).mockImplementation(async () => ({ report_id: "rep-1", state: "dismissed", version: 6 }));
+    await userEvent.click(button(dialog, "Dismiss report"));
+    await waitFor(() => expect(updateReport).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(updateReport).mock.calls[1][2]).toEqual({
+      action: "dismiss",
+      reason: "Not a problem.",
+      expected_version: 5,
+    });
+  });
+
+  // Fails when a form whose action the changed report no longer offers stays open, or comes
+  // back with its old text once the action is offered again.
+  it("closes the form of an action the changed report does not offer", async () => {
+    const dialog = await open();
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      held["rep-1"] = { ...held["rep-1"], state: "dismissed", version: 5, reason: "Already fixed." };
+      throw refused(409, "PRECONDITION_FAILED", "report 'rep-1' is at version 5, not 4");
+    });
+    await userEvent.click(button(dialog, "Ask for evidence"));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "What evidence is needed?" }), "Which run?");
+    await userEvent.click(button(dialog, "Send request"));
+    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report"]));
+    expect(alertLine(dialog)).toHaveTextContent(CHANGED_ELSEWHERE);
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(updateReport).toHaveBeenCalledTimes(1);
+
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      held["rep-1"] = { ...held["rep-1"], state: "open", version: 6, reason: "Still wrong." };
+      return { report_id: "rep-1", state: "open", version: 6 };
+    });
+    await userEvent.click(button(dialog, "Reopen"));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Why is this reopened?" }), "Still wrong.");
+    await userEvent.click(button(dialog, "Reopen report"));
+    await waitFor(() => expect(offered(dialog)).toContain("Ask for evidence"));
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  // Fails when the dialog or the form closes, the typed reason is lost, the call is repeated
+  // without a press, the server's words or its wait are missing, or the report is read again
+  // and a press after it would write over a change nobody was shown.
+  it.each<[string, ApiError, string[]]>([
+    [
+      "503 OVERLOADED",
+      refused(503, "OVERLOADED", "another change to this report is running; retry", {
+        category: "capacity",
+        retryable: true,
+        retry_after_s: 1,
+      }),
+      ["Loom is busy right now", "another change to this report is running; retry"],
+    ],
+    [
+      "503 OVERLOADED during a rollout",
+      refused(503, "OVERLOADED", "not every replica serves knowledge reports yet", {
+        category: "capacity",
+        retryable: true,
+        retry_after_s: 30,
+      }),
+      ["not every replica serves knowledge reports yet", "Try again in 30 s."],
+    ],
+    [
+      "409 ERASURE_RUNNING",
+      refused(409, "ERASURE_RUNNING", "an erasure reaching this report is running; retry after it"),
+      ["an erasure reaching this report is running; retry after it"],
+    ],
+    [
+      "a refusal that waiting does not change, 403",
+      refused(403, "AUTH_INSUFFICIENT", "knowledge.reports.update needs admin on team"),
+      ["Your role doesn't allow this", "knowledge.reports.update needs admin on team"],
+    ],
+  ])("keeps the drawer open on a retry-later answer: %s", async (_case, error, words) => {
+    const dialog = await open();
+    vi.mocked(updateReport).mockRejectedValue(error);
+    await userEvent.click(button(dialog, "Dismiss"));
+    const field = within(dialog).getByRole("textbox", { name: "Why is this dismissed?" });
+    await userEvent.type(field, "Not a problem.");
+    await userEvent.click(button(dialog, "Dismiss report"));
+    await waitFor(() => expect(alertLine(dialog)).toHaveTextContent(words[0]));
+    for (const text of words) expect(alertLine(dialog)).toHaveTextContent(text);
+    expect(screen.getByRole("dialog", { name: "Problem report" })).toBe(dialog);
+    expect(field).toHaveValue("Not a problem.");
+    expect(button(dialog, "Dismiss report")).not.toHaveAttribute("aria-busy");
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(getReport).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    // The person's next press is the only retry, and a new write clears the old line.
+    const again = pending<never>();
+    vi.mocked(updateReport).mockImplementation(() => again.promise);
+    await userEvent.click(button(dialog, "Dismiss report"));
+    expect(updateReport).toHaveBeenCalledTimes(2);
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  // Fails when a report that went away under a write leaves the dialog open on it, or the
+  // tab does not say that it is gone.
+  it("shows that a report is gone after a write that did not find it", async () => {
+    window.history.replaceState(null, "", `${TAB}&report=rep-1`);
+    render(<ReportsPanel />);
+    const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+    await within(dialog).findByRole("group", { name: "Report actions" });
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      delete held["rep-1"];
+      throw refused(404, "RESOURCE_NOT_FOUND", "report 'rep-1' was not found");
+    });
+    await userEvent.click(button(dialog, "Take"));
+    expect(await screen.findByText("This report does not exist, or it is not yours.")).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  // Fails when a refused write to a report that is still there hides the server's words.
+  it("shows the server's words when its evidence is not found", async () => {
+    const dialog = await open({ state: "needs_evidence", filed_by_me: true });
+    vi.mocked(addEvidence).mockRejectedValueOnce(refused(422, "VALIDATION_FAILED", "evidence 'run:r-9' was not found"));
+    await userEvent.click(button(dialog, "Add evidence"));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Run id" }), "r-9");
+    await userEvent.click(button(dialog, "Send evidence"));
+    await waitFor(() => expect(alertLine(dialog)).toHaveTextContent("evidence 'run:r-9' was not found"));
+    expect(within(dialog).getByRole("textbox", { name: "Run id" })).toHaveValue("r-9");
+    expect(getReport).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a form typed for one report shows, with its text, on the report opened in its place.
+  it("starts with no form on another report", async () => {
+    held["rep-1"] = report("rep-1", { related: ["rep-2"] });
+    window.history.replaceState(null, "", `${TAB}&report=rep-1`);
+    render(<ReportsPanel />);
+    const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Dismiss" }));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Why is this dismissed?" }), "Not a problem.");
+    await userEvent.click(button(dialog, "rep-2"));
+    expect(await screen.findByText("The same, on another page.")).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+});

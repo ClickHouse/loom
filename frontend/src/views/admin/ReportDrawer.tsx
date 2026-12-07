@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -13,6 +13,7 @@ import { focusViewHeading } from "../../lib/place";
 import { kindLabel, noItemWords, stateLabel, stateTone } from "../../lib/reportWords";
 import { useStore } from "../../lib/state";
 import { versionTime } from "../../lib/versionTime";
+import { ReportActions } from "./ReportActions";
 
 // The server withholds the words written about an item, which may quote it, in two cases:
 // the caller cannot read the item now, or it is a mirrored document that changed since the
@@ -41,12 +42,15 @@ export interface ReportDrawerProps {
   onOpen: (reportId: string) => void;
   /** Told whether the notice for a report that was not found stands in the dialog's place. */
   onMissing?: (missing: boolean) => void;
+  /** Told that an act wrote the open report: what lists it is out of date. */
+  onChanged?: () => void;
 }
 
 /**
- * One problem report, read only, in a dialog over the list: what was reported, about which
- * item and revision, by whom, and what a maintainer decided. It reads when a report is
- * named, when another is, on Retry and after a write from the memory drawer.
+ * One problem report in a dialog over the list: what was reported, about which item and
+ * revision, by whom, what a maintainer decided, and the acts the caller may take on it
+ * (`ReportActions`). It reads when a report is named, when another is, on Retry, after a
+ * write from the memory drawer and after an act.
  *
  * The page shows what the server answers and derives nothing from it: a withheld field has
  * its sentence, and a report that does not exist and one the caller may not read are one
@@ -54,7 +58,7 @@ export interface ReportDrawerProps {
  * closed, since it would cover the drawer; the address keeps the report, so it opens again
  * when the drawer closes.
  */
-export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMissing }: ReportDrawerProps) {
+export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMissing, onChanged }: ReportDrawerProps) {
   const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
   // Bumped by every write the memory drawer makes: the item may have changed under the report.
   const memoriesVersion = useStore((s) => s.memoriesVersion);
@@ -63,16 +67,34 @@ export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMiss
   const [error, setError] = useState<unknown>(null);
   const [retry, setRetry] = useState(0);
 
+  const load = (id: string, signal?: AbortSignal) =>
+    getReport({ org, namespace }, id, { signal }).then((r) => ({ id, report: r.found ? (r.report ?? null) : null }));
+
   useAbortableEffect(
     (signal, live) => {
       setError(null);
       if (!reportId) return void setRead(null);
-      getReport({ org, namespace }, reportId, { signal })
-        .then((r) => live() && setRead({ id: reportId, report: r.found ? (r.report ?? null) : null }))
+      load(reportId, signal)
+        .then((answer) => live() && setRead(answer))
         .catch((e: unknown) => live() && setError(e));
     },
     [org, namespace, reportId, retry, memoriesVersion],
   );
+
+  // The report the dialog is on now: an answer about another one is dropped.
+  const place = `${org}/${namespace}/${reportId ?? ""}`;
+  const current = useRef(place);
+  current.current = place;
+  /** Read the open report again after an act on it, with the report on screen meanwhile. */
+  const reread = async () => {
+    if (!reportId) return;
+    try {
+      const answer = await load(reportId);
+      if (current.current === place) setRead(answer);
+    } catch (e) {
+      if (current.current === place) setError(e);
+    }
+  };
 
   // Another report's answer is not this one's: it reads as loading.
   const answer = reportId && read?.id === reportId ? read : null;
@@ -124,7 +146,17 @@ export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMiss
           </Button>
         </div>
       ) : answer?.report ? (
-        <ReportBody report={answer.report} namespace={namespace} onOpen={onOpen} />
+        <ReportBody
+          report={answer.report}
+          org={org}
+          namespace={namespace}
+          onOpen={onOpen}
+          onReread={reread}
+          onWritten={() => {
+            onChanged?.();
+            return reread();
+          }}
+        />
       ) : (
         <Loading label="Loading report" />
       )}
@@ -151,12 +183,18 @@ function resolvedWith(kind: string | undefined, text: string): ReactNode {
 
 function ReportBody({
   report,
+  org,
   namespace,
   onOpen,
+  onReread,
+  onWritten,
 }: {
   report: ReportDetail;
+  org: string;
   namespace: string;
   onOpen: (reportId: string) => void;
+  onReread: () => Promise<void>;
+  onWritten: () => Promise<void>;
 }) {
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
@@ -253,6 +291,15 @@ function ReportBody({
       ) : changed ? (
         <Alert state="info" text="This item changed after the report was filed." />
       ) : null}
+      {/* One report's form is not another's: a report opened in this one's place starts with none. */}
+      <ReportActions
+        key={report.report_id}
+        org={org}
+        namespace={namespace}
+        report={report}
+        onReread={onReread}
+        onWritten={onWritten}
+      />
       <section className="space-y-1">
         <SectionHeading label="Problem" level={3} />
         {report.problem ? (
