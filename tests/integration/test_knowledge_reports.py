@@ -486,15 +486,15 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     upd = {"org": org, "namespace": NS, "report_id": report_id, "action": "resolve"}
     written: set[str] = set()
     lost: list[str] = []
-    # Every resolve that reached the table, a 503 answered after its write included.
-    # The table replaces on the report, so a merge folds rows a count would read.
+    # Every version written after the filing whose insert returned, one answered 503
+    # after it included. The table replaces on the report, so a merge folds rows a
+    # count would read.
     stored: list[str] = []
     insert = reports_store.insert_version
 
     async def recorded(row: dict[str, Any], **kwargs: Any) -> None:
         await insert(row, **kwargs)
-        if row["state"] == "resolved":
-            stored.append(row["resolution_revision"])
+        stored.append(row["resolution_revision"])
 
     monkeypatch.setattr(reports_store, "insert_version", recorded)
 
