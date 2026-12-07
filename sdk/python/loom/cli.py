@@ -425,7 +425,12 @@ def run(args: argparse.Namespace) -> int:
             )
             return 1
         print(f"loom {args.cmd}: {e}", file=sys.stderr)
-        for err in getattr(e, "detail", {}).get("errors") or []:
+        detail = getattr(e, "detail", {})
+        reason = detail.get("reason")
+        if isinstance(reason, str) and reason:
+            # The server's code for why it refused: a script reads it, not the words.
+            print(f"  reason: {reason}", file=sys.stderr)
+        for err in detail.get("errors") or []:
             where = ".".join(str(part) for part in err.get("loc", []))
             print(f"  {where}: {err.get('msg', err)}", file=sys.stderr)
         return 1

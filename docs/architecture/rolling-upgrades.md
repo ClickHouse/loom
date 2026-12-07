@@ -1996,6 +1996,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      check this rule: `tests/integration/test_embedding_worker.py` checks that N's scan
      embeds a head older than the grace and leaves a younger one alone.
 
+116. **A report about a memory is resolved only by a revision served as accepted**
+     (`knowledge.reports.update` with `action: "resolve"`; no migration): N refuses the
+     resolve while the head of the reported row awaits review or is not served, or while
+     the shared copy promoted from it under the same key holds other text, and each
+     refusal of a resolution carries `reason` in the error's detail
+     ([knowledge reports](knowledge-reports.md#maintainers-actions)). N-1 resolves the
+     report with any head revision newer than the reported one and sends no `reason`.
+     So a resolve an N-1 replica answers can close a report whose correction awaits
+     review or promotion; a maintainer who finds one reopens it. A client reads a 422
+     without `reason` as not a refusal of the resolution and shows its message. Both
+     builds store the same columns with the same meaning, so no gate holds the rollout
+     and a rollback leaves nothing behind. `tests/unit/test_knowledge_reports.py` checks
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

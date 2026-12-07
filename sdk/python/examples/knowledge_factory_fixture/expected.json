@@ -798,6 +798,13 @@
         "request_id": ""
       },
       {
+        "name": "resolve_of_unpromoted_correction_refused",
+        "stage": "publication",
+        "passed": true,
+        "detail": "422 VALIDATION_FAILED",
+        "request_id": "<request_id>"
+      },
+      {
         "name": "published_hash_is_the_amended_hash",
         "stage": "publication",
         "passed": true,
