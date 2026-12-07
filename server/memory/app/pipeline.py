@@ -1138,6 +1138,7 @@ async def _step_bulk_write(
                 memory_type=mem_type,
                 confidence=fact_confidence,
                 source_trace=trace,
+                source_class=state.source_class,
                 tags=merged,
                 entities=list(fact.get("entities") or []),
                 relations=rels,

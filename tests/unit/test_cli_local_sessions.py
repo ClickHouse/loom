@@ -23,6 +23,7 @@ from server.cli._local_sessions import (
     load_session,
     window_messages,
 )
+from server.cli._transcript_exports import ExportTurn
 
 # Session files the tests write are dated well before "now", so none reads as a
 # session still running.
@@ -30,6 +31,15 @@ _OLD_MTIME = datetime(2026, 10, 10, tzinfo=UTC).timestamp()
 
 
 def _write_jsonl(path: Path, rows: list[dict[str, Any]], *, mtime: float = _OLD_MTIME) -> None:
+    """Write `rows`, each Claude Code row naming the main-chain row before it as
+    its parent, as Claude Code writes them, unless the row names its own; a
+    subagent's (sidechain) row is off that chain."""
+    prev = None
+    for row in rows:
+        if "uuid" in row:
+            row.setdefault("parentUuid", prev)
+            if not row.get("isSidechain"):
+                prev = row["uuid"]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
     os.utime(path, (mtime, mtime))
@@ -85,9 +95,6 @@ def _claude_fixture(base: Path, *, secret: str = "") -> Path:
             },
         },
     ]
-    # Each row names the one before it, as Claude Code writes them.
-    for prev, row in zip([None, *rows], rows, strict=False):
-        row["parentUuid"] = prev["uuid"] if prev else None
     _write_jsonl(session_file, rows)
     return session_file
 
@@ -343,6 +350,8 @@ class _FakeServer:
         self.import_reason = ""  # "deleted" or "logging_disabled" refuses every turn
         self.fail_extract = False
         self.fail_import_of = ""  # a msg_id whose import answers 503
+        self.expired: set[str] = set()  # msg_ids refused as past retention
+        self.clock = 0  # enqueued_at of the next batch, in minutes after the fixture's day
 
     def urlopen(self, req: Any, timeout: float = 15) -> Any:
         op = req.full_url.rsplit("/v1/", 1)[1]
@@ -352,16 +361,14 @@ class _FakeServer:
             return _resp({"ops": [{"name": "conversation.import"}]})
         if op == "conversation.get":
             agent = body["agent"]
-            ids = (
-                [i for ids in self.stored.values() for i in ids]
-                if agent == "*"
-                else self.stored.get(agent, [])
-            )
-            out: dict[str, Any] = {"found": bool(ids), "msg_count": len(ids)}
+            rows = [(a, i) for a, ids in self.stored.items() if agent in ("*", a) for i in ids]
+            out: dict[str, Any] = {"found": bool(rows), "msg_count": len(rows)}
             if body.get("include_messages"):
-                newest = list(reversed(ids))[: body["limit"]]
+                start = body.get("offset", 0)
+                newest = list(reversed(rows))[start : start + body["limit"]]
                 out["messages"] = [
-                    {"msg_id": i, "metadata": self.metadata.get(i, {})} for i in newest
+                    {"msg_id": i, "agent": a, "metadata": self.metadata.get(i, {})}
+                    for a, i in newest
                 ]
             return _resp(out)
         if op == "conversation.import":
@@ -370,6 +377,8 @@ class _FakeServer:
                 raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
             if self.import_reason:
                 return _resp({"stored": False, "reason": self.import_reason})
+            if body["msg_id"] in self.expired:
+                return _resp({"stored": False, "reason": "deleted"})
             mine = self.stored.setdefault(body["agent"], [])
             if body["msg_id"] in mine:
                 return _resp({"stored": True, "reason": "duplicate"})
@@ -392,11 +401,16 @@ class _FakeServer:
             if self.fail_extract:
                 raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
             self.extracts.append(body)
-            self.queued.append(
-                {"agent": body["agent"], "session_id": body["session_id"], "status": "pending"}
-            )
+            self.queued.append(self.batch(body["agent"], body["session_id"]))
             return _resp({"deferred": True, "queue_id": "q-1"})
         raise AssertionError(f"unexpected op {op}")
+
+    def batch(self, agent: str, session_id: str, at: str = "") -> dict[str, Any]:
+        """A queue row as memory.extraction_status lists it."""
+        if not at:
+            self.clock += 1
+            at = f"2026-10-04T00:{self.clock:02d}:00Z"
+        return {"agent": agent, "session_id": session_id, "status": "pending", "enqueued_at": at}
 
 
 def _resp(payload: dict[str, Any]) -> Any:
@@ -467,7 +481,7 @@ def test_local_import_redacts_and_queues_extraction_before_the_last_turn(
             "namespace": "team/app",
             "agent": "*",
             "session_id": "sess-claude-1",
-            "limit": 50,
+            "limit": 500,
         }
     ]
 
@@ -529,7 +543,7 @@ def test_a_window_whose_last_write_failed_is_queued_again(
     server.fail_import_of = ""
     assert _run(monkeypatch, "--yes") == 0
     assert len(server.extracts) == 2
-    assert server.metadata["a-1"] == {"import_window_end": True}
+    assert server.metadata["a-1"] == {"import_window_end": "a-1"}
 
 
 def _long_session(base: Path, turns: int) -> Path:
@@ -580,31 +594,6 @@ def test_a_long_session_is_extracted_in_windows(
     assert server.stored["ingest-cli"] == [f"t{i:03d}" for i in range(450)]
 
 
-def test_a_grown_session_the_plugin_extracts_is_not_extracted(
-    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With recording off the plugin logs no turns but queues every window of the
-    session, the turns it gained later included."""
-    path = _claude_fixture(tmp_path)
-    server.queued = [{"agent": "claude-code", "session_id": "sess-claude-1", "status": "done"}]
-    assert _run(monkeypatch, "--yes") == 0
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    rows += [
-        {
-            "type": kind,
-            "sessionId": "sess-claude-1",
-            "uuid": f"later-{i}",
-            "timestamp": f"2026-10-03T09:00:0{i}Z",
-            "message": {"content": f"a later {kind} turn about rotation"},
-        }
-        for i, kind in enumerate(("user", "assistant"))
-    ]
-    _write_jsonl(path, rows)
-    assert _run(monkeypatch, "--yes") == 0
-    assert server.extracts == []
-    assert server.stored["ingest-cli"] == ["u-2", "a-1", "later-0", "later-1"]
-
-
 def test_thread_id_is_refused_with_project(
     tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -644,18 +633,6 @@ def test_a_session_another_agent_logged_is_skipped(
     assert _run(monkeypatch, "--yes") == 0
     assert "1 already captured by another agent" in capsys.readouterr().out
     assert server.imports == []
-    assert server.extracts == []
-
-
-def test_a_session_the_plugin_extracted_without_recording_is_not_extracted_again(
-    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With recording off the plugin logs no turns but still queues the session's
-    extraction under its own agent."""
-    _claude_fixture(tmp_path)
-    server.queued = [{"agent": "claude-code", "session_id": "sess-claude-1", "status": "done"}]
-    assert _run(monkeypatch, "--yes") == 0
-    assert server.stored == {"ingest-cli": ["u-2", "a-1"]}
     assert server.extracts == []
 
 
@@ -768,3 +745,225 @@ def test_security_and_edge_case_hardening(tmp_path: Path, monkeypatch: pytest.Mo
         ["loom", "ingest-transcript", "--namespace", "ns", "--project", "sym", "--file", "a.md"],
     )
     assert cli_main() == 4
+
+
+def _append_turns(path: Path, *turns: tuple[str, str, str, str]) -> None:
+    """Append Claude Code rows `(uuid, type, timestamp, text)` to a session file."""
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows += [
+        {
+            "type": kind,
+            "sessionId": rows[0]["sessionId"],
+            "cwd": rows[0]["cwd"],
+            "uuid": uuid,
+            "timestamp": ts,
+            "message": {"content": text},
+        }
+        for uuid, kind, ts, text in turns
+    ]
+    _write_jsonl(path, rows)
+
+
+_LATER = (
+    ("later-0", "user", "2026-10-03T09:00:00Z", "And how is the signing key rotated?"),
+    ("later-1", "assistant", "2026-10-03T09:00:01Z", "A new signing key is minted weekly."),
+)
+
+
+def test_a_session_the_plugin_extracted_without_recording_is_not_extracted_again(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With recording off the plugin logs no turns but still queues the session's
+    extraction under its own agent; a later batch covers the turns gained later."""
+    path = _claude_fixture(tmp_path)
+    server.queued = [server.batch("claude-code", "sess-claude-1", "2026-10-02T00:00:00Z")]
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.stored == {"ingest-cli": ["u-2", "a-1"]}
+    assert server.extracts == []
+
+    _append_turns(path, *_LATER)
+    server.queued.append(server.batch("claude-code", "sess-claude-1", "2026-10-03T10:00:00Z"))
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.extracts == []
+    assert server.stored["ingest-cli"] == ["u-2", "a-1", "later-0", "later-1"]
+
+
+def test_turns_after_another_agents_last_batch_are_extracted_here(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch the plugin queued at an early Stop covers the turns before it only."""
+    path = _claude_fixture(tmp_path)
+    _append_turns(path, *_LATER)
+    server.queued = [server.batch("claude-code", "sess-claude-1", "2026-10-02T00:00:00Z")]
+    assert _run(monkeypatch, "--yes") == 0
+    [batch] = server.extracts
+    assert [m["content"] for m in batch["messages"]] == [t[3] for t in _LATER]
+
+
+def test_turns_the_plugin_did_not_store_are_imported(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plugin stores a session's turns by their uuid and flushes at most 50 at a
+    time, so a session it stored in part has turns only the import can store."""
+    _claude_fixture(tmp_path)
+    server.stored = {"claude-code": ["u-2"]}
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.stored["ingest-cli"] == ["a-1"]
+    [batch] = server.extracts
+    assert [m["role"] for m in batch["messages"]] == ["user", "assistant"]
+
+
+def test_a_session_the_plugin_logged_under_its_own_ids_is_left_to_it(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client with no readable transcript is logged from hook events, under ids
+    no local turn has: the session is the plugin's."""
+    _claude_fixture(tmp_path)
+    server.stored = {"claude-code": ["sess-claude-1-j0", "sess-claude-1-j1"]}
+    assert _run(monkeypatch, "--yes") == 0
+    assert "ingest-cli" not in server.stored
+    assert server.extracts == []
+
+
+def test_turns_past_retention_are_not_sent_to_extraction(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _long_session(tmp_path, 12)
+    server.expired = {f"t{i:03d}" for i in range(6)}
+    assert _run(monkeypatch, "--yes") == 0
+    [batch] = server.extracts
+    sent = [m["content"] for m in batch["messages"]]
+    assert sent == [f"turn {i} of the long session about caching" for i in range(6, 12)]
+
+
+def test_a_rewound_session_imports_its_active_branch_once(tmp_path: Path) -> None:
+    """A rewind leaves the abandoned turns in the file and Claude Code can write a
+    row twice; the active branch, each turn once, is the conversation."""
+    common = {"sessionId": "s-fork", "cwd": "/tmp/fork"}
+
+    def row(uuid: str, parent: str | None, kind: str, text: str, **extra: Any) -> dict[str, Any]:
+        return {
+            **common,
+            **extra,
+            "type": kind,
+            "uuid": uuid,
+            "parentUuid": parent,
+            "timestamp": "2026-10-01T10:00:00Z",
+            "message": {"content": text},
+        }
+
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "-tmp-fork" / "s-fork.jsonl",
+        [
+            row("u1", None, "user", "first question"),
+            row("a1", "u1", "assistant", "first answer"),
+            row("u2", "a1", "user", "abandoned question"),
+            row("a2", "u2", "assistant", "abandoned answer"),
+            row("u2b", "a1", "user", "edited question"),
+            row("a1", "u1", "assistant", "first answer"),
+            row("s1", "u2b", "user", "summary of the session", isCompactSummary=True),
+            row("a2b", "s1", "assistant", "edited answer"),
+        ],
+    )
+    [f] = _find(tmp_path)
+    sess = load_session(f)
+    assert sess is not None
+    assert [t.msg_id for t in sess.turns] == ["u1", "a1", "u2b", "a2b"]
+
+
+def test_project_matches_the_escaped_path_discover_prints(tmp_path: Path) -> None:
+    _write_jsonl(
+        tmp_path / ".codex" / "sessions" / "2026" / "10" / "03" / "s.jsonl",
+        [
+            {"type": "session_meta", "payload": {"id": "s1", "cwd": "/tmp/tab\there"}},
+            {
+                "type": "response_item",
+                "timestamp": "2026-10-03T09:00:00Z",
+                "payload": {"type": "message", "role": "user", "content": "hello world"},
+            },
+        ],
+    )
+    files = _find(tmp_path)
+    for needle in ("/tmp/tab\there", "/tmp/tab\\there"):
+        matched, _ = filter_sessions(files, projects=[needle], now=datetime.now(UTC))
+        assert len(matched) == 1, needle
+
+
+def test_windows_are_sized_on_the_redacted_text() -> None:
+    """Redaction can lengthen a turn (`token=a` becomes `token=[redacted]`)."""
+    from server.cli._transcript_exports import redact_head
+
+    def redact(text: str, n: int) -> str:
+        return redact_head(text, n)
+
+    turns = [
+        ExportTurn(
+            msg_id=f"m{i}",
+            role="user" if i % 2 == 0 else "assistant",
+            content="token=a " * 80,
+            ts=None,
+        )
+        for i in range(400)
+    ]
+    windows = extraction_windows(turns, redact)
+    assert len(windows) > 2
+    for w in windows:
+        assert sum(len(m["content"]) for m in window_messages(w, redact)) <= 120_000
+
+
+def test_a_prompt_waiting_for_its_reply_is_extracted_with_it(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _claude_fixture(tmp_path)
+    _append_turns(path, _LATER[0])
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
+    assert "later-0" in server.stored["ingest-cli"]
+    assert server.metadata["later-0"] == {}
+
+    _append_turns(path, _LATER[1])
+    assert _run(monkeypatch, "--yes") == 0
+    assert [m["content"] for m in server.extracts[1]["messages"]] == [t[3] for t in _LATER]
+
+
+def test_local_turns_are_stored_whole_and_extracted_as_imported(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 8,000-character cut is an export archive's; a local turn keeps its text."""
+    path = _claude_fixture(tmp_path)
+    long_answer = "The cache key hashes org, namespace and key. " * 400
+    _append_turns(
+        path,
+        ("long-q", "user", "2026-10-03T09:00:00Z", "Explain the cache key in full."),
+        ("long-a", "assistant", "2026-10-03T09:00:01Z", long_answer),
+    )
+    assert _run(monkeypatch, "--yes") == 0
+    sent = {b["msg_id"]: b["content"] for b in server.imports}
+    assert sent["long-a"] == long_answer.strip()
+    assert all(e["source_class"] == "imported" for e in server.extracts)
+
+
+def test_window_bounds_stay_within_the_ops_message_limit() -> None:
+    from server.cli import _local_sessions
+    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+
+    [limit] = [
+        m.max_length
+        for m in MemorySetFromMessagesInput.model_fields["messages"].metadata
+        if hasattr(m, "max_length")
+    ]
+    assert _local_sessions._WINDOW_TURNS <= limit
+
+
+def test_discover_skips_symlinked_session_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Discovery lists the files `--project` imports, so a symlink is in neither."""
+    real = _codex_fixture(tmp_path / "elsewhere")
+    link = tmp_path / ".codex" / "sessions" / "2026" / "10" / "02" / "linked.jsonl"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["loom", "ingest-transcript", "--discover"])
+    assert cli_main() == 0
+    assert "No Claude Code or Codex sessions found." in capsys.readouterr().out

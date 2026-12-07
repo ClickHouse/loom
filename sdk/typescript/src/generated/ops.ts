@@ -8760,6 +8760,7 @@ export interface MemorySetFromMessagesInput {
   run_id?: string;
   messages: Message[];
   extra_tags?: string[];
+  source_class?: "derived" | "external" | "imported" | null;
   recalled_keys?: string[];
   session_values?: string[];
   changed_files?: ChangedFile[] | null;

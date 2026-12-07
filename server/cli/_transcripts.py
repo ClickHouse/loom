@@ -44,16 +44,6 @@ class SessionInfo:
     turns: list[SessionTurn]
 
 
-@dataclass(frozen=True)
-class ProjectSummary:
-    project: str
-    sources: tuple[str, ...]
-    session_count: int
-    earliest_date: str
-    latest_date: str
-    total_bytes: int
-
-
 def _extract_claude_text(content: Any) -> str:
     if isinstance(content, str):
         return content.strip()
@@ -115,7 +105,7 @@ def _read_jsonl_records(path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _active_claude_branch(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def active_claude_branch(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Follow parentUuid from the most recent message or leafUuid marker."""
     by_uuid: dict[str, dict[str, Any]] = {}
     tip = ""
@@ -167,7 +157,7 @@ def parse_claude_jsonl(path: Path) -> SessionInfo | None:
         if not project and isinstance(rec.get("cwd"), str):
             project = rec["cwd"].strip()
 
-    for rec in _active_claude_branch(records):
+    for rec in active_claude_branch(records):
         ts = str(rec.get("timestamp") or "").strip()
 
         if rec.get("isSidechain") or rec.get("isMeta") or rec.get("isCompactSummary"):
@@ -267,72 +257,6 @@ def parse_jsonl_session(path: Path) -> SessionInfo | None:
         if rec_type in {"user", "assistant"} and isinstance(rec.get("message"), dict):
             return parse_claude_jsonl(path)
     return parse_claude_jsonl(path) or parse_codex_jsonl(path)
-
-
-def _accumulate_project(grouped: dict[str, dict[str, Any]], sess: SessionInfo) -> None:
-    acc = grouped.setdefault(
-        sess.project,
-        {"sources": set(), "count": 0, "earliest": "", "latest": "", "bytes": 0},
-    )
-    acc["sources"].add(sess.source)
-    acc["count"] += 1
-    acc["bytes"] += sess.size_bytes
-    for ts in (sess.first_ts, sess.last_ts):
-        if len(ts) < 10:
-            continue
-        day = ts[:10]
-        if not acc["earliest"] or day < acc["earliest"]:
-            acc["earliest"] = day
-        if not acc["latest"] or day > acc["latest"]:
-            acc["latest"] = day
-
-
-def discover_sessions(
-    claude_dir: Path | None = None, codex_dir: Path | None = None
-) -> list[ProjectSummary]:
-    """Scan local Claude Code and Codex directories and group sessions by project."""
-    c_dir = claude_dir if claude_dir is not None else Path.home() / ".claude" / "projects"
-    x_dir = codex_dir if codex_dir is not None else Path.home() / ".codex" / "sessions"
-
-    grouped: dict[str, dict[str, Any]] = {}
-    if c_dir.is_dir():
-        for path in sorted(c_dir.glob("*/*.jsonl")):
-            try:
-                parsed = parse_claude_jsonl(path)
-            except OSError:
-                continue
-            if parsed is not None:
-                _accumulate_project(grouped, parsed)
-
-    if x_dir.is_dir():
-        for path in sorted(x_dir.rglob("*.jsonl")):
-            try:
-                parsed = parse_codex_jsonl(path)
-            except OSError:
-                continue
-            if parsed is not None:
-                _accumulate_project(grouped, parsed)
-
-    summaries = [
-        ProjectSummary(
-            project=project,
-            sources=tuple(sorted(acc["sources"])),
-            session_count=acc["count"],
-            earliest_date=acc["earliest"] or "unknown",
-            latest_date=acc["latest"] or "unknown",
-            total_bytes=acc["bytes"],
-        )
-        for project, acc in grouped.items()
-    ]
-    summaries.sort(
-        key=lambda s: (
-            "" if s.latest_date == "unknown" else s.latest_date,
-            s.session_count,
-            s.project,
-        ),
-        reverse=True,
-    )
-    return summaries
 
 
 def format_bytes(num_bytes: int) -> str:

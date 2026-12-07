@@ -688,6 +688,7 @@ async def _set_from_messages(
         operator_policy=operator_policy,
         max_tokens=input.max_tokens,
         extra_tags=list(input.extra_tags or []),
+        source_class=input.source_class,
         valid_at=input.valid_at,
         rule_agent=rule_agent,
         agent_learnings=learnings_on,

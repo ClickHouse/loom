@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,7 +22,9 @@ from server.cli._transcript_exports import (
     normalize_turn_timestamps,
     parse_epoch_ts,
     parse_iso_ts,
+    sanitize_display_title,
 )
+from server.cli._transcripts import active_claude_branch
 
 SessionSource = Literal["claude-code", "codex"]
 
@@ -61,6 +63,9 @@ class SessionFile:
     started_at: datetime | None
     ended_at: datetime | None
     modified_at: datetime | None
+    # The first and last timestamps the records carry; None when they carry none.
+    first_record_at: datetime | None = None
+    last_record_at: datetime | None = None
 
     @property
     def project_name(self) -> str:
@@ -243,6 +248,8 @@ def _session_file(
         # A last line longer than the tail read holds no whole timestamp.
         ended_at=last or mtime or first,
         modified_at=mtime,
+        first_record_at=first or last,
+        last_record_at=last or first,
     )
 
 
@@ -289,8 +296,9 @@ def scan_codex_file(path: Path) -> SessionFile:
 
 def _claude_turn(obj: dict[str, Any], session_id: str, idx: int) -> ExportTurn | None:
     otype = obj.get("type")
-    # A subagent's own turns are not the conversation the user had.
-    if otype not in ("user", "assistant") or obj.get("isSidechain"):
+    # A subagent's own turns are not the conversation the user had, and a
+    # compaction summary is the client's, not a turn of it.
+    if otype not in ("user", "assistant") or obj.get("isSidechain") or obj.get("isCompactSummary"):
         return None
     msg = obj.get("message")
     if not isinstance(msg, dict):
@@ -352,14 +360,24 @@ def _codex_turn(obj: dict[str, Any], session_id: str, idx: int) -> ExportTurn | 
 
 
 def load_session(file: SessionFile) -> LocalSession | None:
-    """Parse the turns of a discovered session file; None when it holds none."""
-    parse: Callable[[dict[str, Any], str, int], ExportTurn | None] = (
-        _claude_turn if file.source == "claude-code" else _codex_turn
-    )
+    """Parse the turns of a discovered session file; None when it holds none.
+
+    A Claude Code file is read along its active branch (`parentUuid`, a rewind's
+    `leafUuid`), as `--file` reads it, so an edited fork's abandoned turns stay out.
+    A turn the client wrote twice is kept once.
+    """
+    objs: Iterable[dict[str, Any]]
+    if file.source == "claude-code":
+        objs = active_claude_branch(list(_iter_jsonl(file.path)))
+        parse: Callable[[dict[str, Any], str, int], ExportTurn | None] = _claude_turn
+    else:
+        objs, parse = _iter_jsonl(file.path), _codex_turn
     turns: list[ExportTurn] = []
-    for obj in _iter_jsonl(file.path):
+    seen: set[str] = set()
+    for obj in objs:
         turn = parse(obj, file.session_id, len(turns))
-        if turn is not None:
+        if turn is not None and turn.msg_id not in seen:
+            seen.add(turn.msg_id)
             turns.append(turn)
     if not turns:
         return None
@@ -414,11 +432,68 @@ def _walk_jsonl(root: Path) -> Iterator[Path]:
             yield entry
 
 
+@dataclass(frozen=True)
+class ProjectSummary:
+    """One project's sessions, as `--discover` lists them."""
+
+    project: str
+    sources: tuple[str, ...]
+    session_count: int
+    earliest_date: str
+    latest_date: str
+    total_bytes: int
+
+
+_SOURCE_LABELS: dict[str, str] = {"claude-code": "claude", "codex": "codex"}
+
+
+def discover_projects(
+    claude_dir: Path | None = None, codex_dir: Path | None = None
+) -> list[ProjectSummary]:
+    """The session files `find_local_sessions` finds, grouped by project, newest first.
+
+    Discovery and `--project` see the same files: symlinks are skipped, and each
+    file is read only at its head and tail."""
+    grouped: dict[str, list[SessionFile]] = {}
+    for f in find_local_sessions(claude_dir=claude_dir, codex_dir=codex_dir):
+        grouped.setdefault(f.project, []).append(f)
+
+    def day(ts: datetime | None) -> str:
+        return ts.strftime("%Y-%m-%d") if ts is not None else ""
+
+    summaries = []
+    for project, files in grouped.items():
+        days = sorted(
+            d for f in files for d in (day(f.first_record_at), day(f.last_record_at)) if d
+        )
+        summaries.append(
+            ProjectSummary(
+                project=project,
+                sources=tuple(sorted({_SOURCE_LABELS[f.source] for f in files})),
+                session_count=len(files),
+                earliest_date=days[0] if days else "unknown",
+                latest_date=days[-1] if days else "unknown",
+                total_bytes=sum(f.size_bytes for f in files),
+            )
+        )
+    summaries.sort(
+        key=lambda s: (
+            "" if s.latest_date == "unknown" else s.latest_date,
+            s.session_count,
+            s.project,
+        ),
+        reverse=True,
+    )
+    return summaries
+
+
 def _matches_project(f: SessionFile, needle: str) -> bool:
-    """A full path matches that project exactly; a bare name matches its folder name."""
+    """A full path matches that project exactly, raw or as `--discover` prints it
+    escaped; a bare name matches its folder name."""
     if "/" in needle or "\\" in needle:
         want = str(Path(needle).expanduser()).rstrip("/\\")
-        return f.project.rstrip("/\\") == want
+        raw = f.project.rstrip("/\\")
+        return want in (raw, sanitize_display_title(raw))
     n = needle.lower()
     return f.project_name.lower() == n or f.project_key.lower() == n
 
@@ -448,24 +523,34 @@ def filter_sessions(
     return ordered, sum(1 for f in matched if f.is_active(current))
 
 
-# One `memory.set_from_messages` window, as the plugins send a session's turns: at
-# most this many user and assistant turns, each cut to `_MSG_CHARS`, and at most
-# `_WINDOW_CHARS` characters in all.
+# One `memory.set_from_messages` window, as the plugins' `sessionMemoryBody` sends a
+# session's turns: at most this many user and assistant turns, each cut to
+# `_MSG_CHARS`, and at most `_WINDOW_CHARS` characters in all, measured on the text
+# sent (redacted, then cut).
+# not a setting: the plugins' window size; at most memory.set_from_messages' 400 messages
 _WINDOW_TURNS = 200
 _MSG_CHARS = 6000
+# not a setting: the plugins' window size, so both extract a session in the same pieces
 _WINDOW_CHARS = 120_000
 _MIN_TEXT_BYTES = 40
 
 
-def extraction_windows(turns: Sequence[ExportTurn]) -> list[list[ExportTurn]]:
+def _sent_text(t: ExportTurn, redact_fn: Callable[[str, int], str] | None) -> str:
+    return redact_fn(t.content, _MSG_CHARS) if redact_fn else t.content[:_MSG_CHARS]
+
+
+def extraction_windows(
+    turns: Sequence[ExportTurn], redact_fn: Callable[[str, int], str] | None = None
+) -> list[list[ExportTurn]]:
     """`turns` cut, in order, into runs whose user and assistant turns fit one
-    extraction window. Tool turns ride in the run they fall in; every turn is in
-    exactly one run, so a run's last turn can mark where its window ends."""
+    extraction window, sized on the text `window_messages` sends with the same
+    `redact_fn`. Tool turns ride in the run they fall in; every turn is in exactly
+    one run, so a run's last turn can mark where its window ends."""
     windows: list[list[ExportTurn]] = []
     current: list[ExportTurn] = []
     said = chars = 0
     for t in turns:
-        size = min(len(t.content), _MSG_CHARS) if t.role in ("user", "assistant") else 0
+        size = len(_sent_text(t, redact_fn)) if t.role in ("user", "assistant") else 0
         if size and current and (said == _WINDOW_TURNS or chars + size > _WINDOW_CHARS):
             windows.append(current)
             current, said, chars = [], 0, 0
@@ -495,7 +580,7 @@ def window_messages(
         return []
     msgs: list[dict[str, str]] = []
     for t in said:
-        text = redact_fn(t.content, _MSG_CHARS) if redact_fn else t.content[:_MSG_CHARS]
+        text = _sent_text(t, redact_fn)
         entry: dict[str, str] = {"role": t.role, "content": text}
         if t.ts is not None:
             entry["timestamp"] = t.ts.isoformat()

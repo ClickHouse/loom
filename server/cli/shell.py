@@ -23,13 +23,11 @@ from server.cli._client import (
 )
 from server.cli._paths import write_private
 from server.cli._transcript_exports import redact_secrets, sanitize_display_title
-from server.cli._transcripts import (
-    discover_sessions,
-    format_bytes,
-    parse_jsonl_session,
-)
+from server.cli._transcripts import format_bytes, parse_jsonl_session
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from server.cli._local_sessions import SessionFile
     from server.cli._transcript_exports import ExportTurn
 
@@ -398,6 +396,8 @@ class _ImportTally:
     skipped: int = 0
     duplicates: int = 0
     logging_disabled: bool = False
+    # Turns the server refused to store (past retention), by msg_id.
+    refused: set[str] = field(default_factory=set)
 
 
 def _import_turns(
@@ -410,8 +410,10 @@ def _import_turns(
     token: str,
     tally: _ImportTally,
     metadata: dict[str, Any] | None = None,
+    clip: bool = True,
 ) -> int:
-    """POST each turn to `conversation.import` with its own `ts`, redacted first.
+    """POST each turn to `conversation.import` with its own `ts`, redacted first,
+    and cut to `transcript_export_max_content_chars` when `clip` (an export's turn).
 
     Returns 0, or the exit code of the first failure. Stops early with
     `tally.logging_disabled` set when the namespace records no transcripts.
@@ -427,7 +429,11 @@ def _import_turns(
             "thread_id": thread_id,
             "msg_id": turn.msg_id,
             "role": turn.role,
-            "content": redact_head(turn.content, token=token),
+            "content": (
+                redact_head(turn.content, token=token)
+                if clip
+                else redact_secrets(turn.content, token=token)
+            ),
             "source_class": "imported",
         }
         if metadata:
@@ -452,6 +458,7 @@ def _import_turns(
                 tally.logging_disabled = True
                 return 0
             tally.skipped += 1
+            tally.refused.add(turn.msg_id)
         elif reason == "duplicate":
             tally.skipped += 1
             tally.duplicates += 1
@@ -518,53 +525,69 @@ def _post_op(
     return (6 if status else 7), {}
 
 
-# The metadata key on the turn that closes an extraction window of a local import.
-# The turn is written only once its window is queued, so this agent's newest marked
-# turn is where the next run resumes.
+# The metadata key on the turn this importer wrote last in an extraction window,
+# naming the window's last turn: written only once the window is queued, so the
+# newest one is where the next run resumes.
 _WINDOW_END = "import_window_end"
 
 
-def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, int, int, str]:
-    """`(exit code, turns under every agent, turns under this agent, the msg_id of
-    this agent's newest turn that closed an extraction window, or '')`."""
-    code, every = _post_op(
-        run,
-        "conversation.get",
-        {**run.identity, "agent": "*", "thread_id": thread_id},
-        f"reading thread {thread_id}",
-    )
+def _read_thread(run: _LocalRun, thread_id: str, agent: str) -> tuple[int, list[dict[str, Any]]]:
+    """Every stored turn of `thread_id` under `agent` ("*" for all), newest first."""
+    out: list[dict[str, Any]] = []
+    page = 1000
+    while True:
+        code, resp = _post_op(
+            run,
+            "conversation.get",
+            {
+                **run.identity,
+                "agent": agent,
+                "thread_id": thread_id,
+                "include_messages": True,
+                "order": "desc",
+                "limit": page,
+                "offset": len(out),
+            },
+            f"reading thread {thread_id}",
+        )
+        if code != 0:
+            return code, []
+        raw = resp.get("messages")
+        got = [m for m in raw if isinstance(m, dict)] if isinstance(raw, list) else []
+        out.extend(got)
+        if len(got) < page:
+            return 0, out
+
+
+def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, set[str], int, str]:
+    """`(exit code, msg_ids another agent stored, how many turns it stored, the
+    window end this importer marked last or '')`."""
+    code, every = _read_thread(run, thread_id, "*")
     if code != 0:
-        return code, 0, 0, ""
-    code, own = _post_op(
-        run,
-        "conversation.get",
-        {
-            **run.identity,
-            "thread_id": thread_id,
-            "include_messages": True,
-            "order": "desc",
-            "limit": 1000,
-        },
-        f"reading thread {thread_id}",
-    )
-    raw = own.get("messages")
-    messages: list[Any] = raw if isinstance(raw, list) else []
+        return code, set(), 0, ""
+    me = run.identity["agent"]
+    peer = [m for m in every if str(m.get("agent") or "") not in ("", me)]
+    code, own = _read_thread(run, thread_id, me)
+    if code != 0:
+        return code, set(), 0, ""
     marked = next(
         (
-            str(m.get("msg_id") or "")
-            for m in messages
-            if isinstance(m, dict)
-            and isinstance(m.get("metadata"), dict)
-            and m["metadata"].get(_WINDOW_END)
+            str(m["metadata"][_WINDOW_END])
+            for m in own
+            if isinstance(m.get("metadata"), dict)
+            and isinstance(m["metadata"].get(_WINDOW_END), str)
         ),
         "",
     )
-    return code, int(every.get("msg_count") or 0), int(own.get("msg_count") or 0), marked
+    return 0, {str(m.get("msg_id") or "") for m in peer}, len(peer), marked
 
 
-def _extracted_by_another_agent(run: _LocalRun, session_id: str) -> tuple[int, bool]:
-    """Whether another agent, such as the plugin with recording off, has a batch
-    for `session_id` queued or done. The queue keeps a batch for 30 days."""
+def _extracted_by_others_until(run: _LocalRun, session_id: str) -> tuple[int, datetime | None]:
+    """When another agent, such as the plugin, last queued an extraction of
+    `session_id` that has not failed: the turns up to then are its to extract.
+    The queue keeps a batch for 30 days."""
+    from server.cli._transcript_exports import parse_iso_ts
+
     code, resp = _post_op(
         run,
         "memory.extraction_status",
@@ -573,29 +596,37 @@ def _extracted_by_another_agent(run: _LocalRun, session_id: str) -> tuple[int, b
             "namespace": run.identity["namespace"],
             "agent": "*",
             "session_id": session_id,
-            "limit": 50,
+            "limit": 500,
         },
         f"reading extraction status of {session_id}",
     )
     raw = resp.get("batches")
     batches: list[Any] = raw if isinstance(raw, list) else []
-    return code, any(
-        isinstance(b, dict)
+    times = [
+        parse_iso_ts(b.get("enqueued_at"))
+        for b in batches
+        if isinstance(b, dict)
         and b.get("status") != "failed"
         and b.get("agent") != run.identity["agent"]
-        for b in batches
-    )
+    ]
+    known = [t for t in times if t is not None]
+    return code, max(known) if known else None
 
 
 def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     """Import one session's turns and queue each extraction window once.
 
-    The turns go in windows the size the plugins send. A window's last turn is
-    written, marked, only after the window is queued, so a rerun resumes after the
-    newest marked turn: a window whose queueing failed is queued again, a finished
-    session queues nothing, and turns the session gained after its import are
-    queued in new windows. A window queued whose last write then failed is queued
-    again on the rerun.
+    Turns another agent stored (the plugin logs a session by the transcript's
+    uuids) are not written again; when it stored turns under none of the local
+    ids, it logged the session its own way and the session is left to it. The
+    turns go in windows the size the plugins send. The turn this importer writes
+    last in a window is written, marked with the window's end, only once the
+    window is queued, so a rerun resumes after the newest mark: a window whose
+    queueing failed is queued again, a finished session queues nothing, and turns
+    the session gained later go in new windows. A window another agent's batch
+    already covers, or that holds too little to extract, is written unmarked, as is
+    a closing prompt with no reply yet, so a later run can join those turns to new
+    ones.
     """
     from server.cli._local_sessions import extraction_windows, load_session, window_messages
     from server.cli._transcript_exports import redact_head
@@ -604,19 +635,24 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     if sess is None:
         return 0
     thread_id = file.session_id
-    code, every, own, marked = _thread_state(run, thread_id)
+    code, held, peer_count, marked = _thread_state(run, thread_id)
     if code != 0:
         return code
-    if every > own:
-        # The plugin, or another importer, logged this session already, and extracted
-        # it at its end: a second copy would only pay for the same facts again.
+    ids = [t.msg_id for t in sess.turns]
+    if peer_count and (not held & set(ids) or set(ids) <= held):
         run.captured += 1
         return 0
-    ids = [t.msg_id for t in sess.turns]
-    pending = sess.turns[ids.index(marked) + 1 :] if marked in ids else sess.turns
+    pending = list(sess.turns[ids.index(marked) + 1 :] if marked in ids else sess.turns)
     if not pending:
         return 0
-    code, elsewhere = _extracted_by_another_agent(run, thread_id)
+    # A prompt still waiting for its reply waits, unmarked, to be extracted with it.
+    replied = max((i for i, t in enumerate(pending) if t.role == "assistant"), default=-1)
+    waiting = pending[replied + 1 :] if replied >= 0 else []
+    if any(t.role == "user" for t in waiting):
+        pending = pending[: replied + 1]
+    else:
+        waiting = []
+    code, covered_until = _extracted_by_others_until(run, thread_id)
     if code != 0:
         return code
 
@@ -630,25 +666,44 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
             token=run.token,
             tally=run.tally,
             metadata=metadata,
+            clip=False,
         )
 
+    def redact(text: str, n: int) -> str:
+        return redact_head(text, n, token=run.token)
+
     written_before = run.tally.written
-    for window in extraction_windows(pending):
-        *head, last = window
-        before = (run.tally.written, run.tally.duplicates)
+    for window in extraction_windows(pending, redact):
+        mine = [t for t in window if t.msg_id not in held]
+        if not mine:
+            continue  # another agent logged this window
+        *head, last = mine
         code = write(head)
         if code != 0 or run.tally.logging_disabled:
             return code
-        # Some of the window is stored: not every turn was past retention.
-        live = run.tally.written > before[0] or run.tally.duplicates > before[1]
-        msgs = window_messages(window, lambda s, m: redact_head(s, m, token=run.token))
-        if msgs and live and not elsewhere:
+        # Turns past retention were refused, and turns up to another agent's last
+        # batch are its to extract: neither goes to extraction here.
+        todo = [
+            t
+            for t in window
+            if t.msg_id not in run.tally.refused
+            and (covered_until is None or t.ts is None or t.ts > covered_until)
+        ]
+        msgs = window_messages(todo, redact)
+        mark: dict[str, Any] | None = None
+        if msgs:
             code = _queue_window(run, file, msgs)
             if code != 0:
-                return code  # the window's last turn stays unwritten: a rerun queues it
-        code = write([last], {_WINDOW_END: True})
+                return code  # the window's mark stays unwritten: a rerun queues it
+            mark = {_WINDOW_END: window[-1].msg_id}
+        elif not any(t.role in ("user", "assistant") for t in todo):
+            mark = {_WINDOW_END: window[-1].msg_id}  # nothing here is this run's to extract
+        code = write([last], mark)
         if code != 0 or run.tally.logging_disabled:
             return code
+    code = write([t for t in waiting if t.msg_id not in held])
+    if code != 0 or run.tally.logging_disabled:
+        return code
     if run.tally.written > written_before:
         run.sessions_written += 1
     return 0
@@ -668,6 +723,8 @@ def _queue_window(run: _LocalRun, file: SessionFile, msgs: list[dict[str, str]])
                 f"project:{file.project_name}",
             ],
             "observation_date": file.ended_at.strftime("%Y-%m-%d") if file.ended_at else "",
+            # Facts from a backfilled transcript carry the imported class.
+            "source_class": "imported",
             "defer": True,
         },
         f"queueing extraction of {file.session_id}",
@@ -686,7 +743,7 @@ def _ingest_local_sessions(args: argparse.Namespace, token: str) -> int:
         load_session,
         window_messages,
     )
-    from server.cli._transcript_exports import sanitize_display_title
+    from server.cli._transcript_exports import redact_head, sanitize_display_title
 
     projects = [str(p) for p in args.project]
     if any(not p.strip() for p in projects):
@@ -720,11 +777,17 @@ def _ingest_local_sessions(args: argparse.Namespace, token: str) -> int:
     # One session's turns in memory at a time.
     turn_counts: dict[Path, int] = {}
     extract_count = 0
+
+    def redact(text: str, n: int) -> str:
+        return redact_head(text, n, token=token or None)
+
     for f in selected:
         sess = load_session(f)
         turn_counts[f.path] = len(sess.turns) if sess else 0
         if sess is not None:
-            extract_count += sum(1 for w in extraction_windows(sess.turns) if window_messages(w))
+            extract_count += sum(
+                1 for w in extraction_windows(sess.turns, redact) if window_messages(w, redact)
+            )
     if args.dry_run:
         print(
             f"would ingest {sum(turn_counts.values())} turns across {len(selected)} session(s) "
@@ -804,7 +867,9 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 4
-        summaries = discover_sessions()
+        from server.cli._local_sessions import discover_projects
+
+        summaries = discover_projects()
         if not summaries:
             print("No Claude Code or Codex sessions found.")
             return 0

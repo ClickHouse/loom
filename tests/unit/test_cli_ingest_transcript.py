@@ -556,7 +556,7 @@ def test_claude_jsonl_follows_active_branch_and_dedups_replayed_uuids(tmp_path: 
 def test_discover_sorts_undated_projects_after_dated_projects(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from server.cli._transcripts import discover_sessions
+    from server.cli._local_sessions import discover_projects
 
     monkeypatch.setenv("HOME", str(tmp_path))
     _write_jsonl(
@@ -574,7 +574,7 @@ def test_discover_sorts_undated_projects_after_dated_projects(
             }
         ],
     )
-    summaries = discover_sessions()
+    summaries = discover_projects()
     assert [s.project for s in summaries] == ["/work/dated", "/work/undated"]
 
 
