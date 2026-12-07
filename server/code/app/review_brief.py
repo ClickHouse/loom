@@ -37,7 +37,10 @@ from server.code.app.index import pr_overlay as po
 from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
+from server.code.app.symbol.impact import STAGE_READ_TTL_S, placement_held
+from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.epistemic import CAUSE_PLACEMENT_PENDING
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.memory.app.recall_credit import is_measurement_label
@@ -314,9 +317,16 @@ async def _build_at(
 REBUILT_FOR = "rebuilt_for"
 REBUILD_NOTES = "rebuild_notes"
 REBUILD_FAILED = "rebuild failed"
-# `code.impact` places no line in the namespace now (`placement_pending`): a build then is
-# not stored, and the marker it writes would stop the rebuild once placement runs
+# `code.impact` may place no line of the PR's files now (`placement_pending`): a build then
+# is not stored, and the marker it writes would stop the rebuild once placement runs
 PLACEMENT_PENDING = "placement pending"
+_HELD_BUILD = review_brief_build.impact_failure(CAUSE_PLACEMENT_PENDING)
+
+
+# Stored briefs, by org, namespace, PR, the row's commit (an open PR's head or the merge
+# commit) and payload version, whose last build reported `placement_pending`: served stale,
+# unbuilt, on this replica for as long as a stage read is kept (`impact.STAGE_READ_TTL_S`)
+_HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], bool] = TtlCache(STAGE_READ_TTL_S)
 
 
 async def _rebuild(
@@ -333,7 +343,6 @@ async def _rebuild(
     open PR's head or the merge commit), and store it in its place, at most once per row
     and version; docs/features/code-index/history-and-prs.md says when the stored one is
     served instead."""
-    from server.code.app.symbol.impact import placement_held
     from server.code.domain.index.repos import repo_for_namespace
 
     pr_number = int(stale.get("pr_number") or 0)
@@ -347,7 +356,9 @@ async def _rebuild(
     gap = "" if is_open else await _merge_gap(git_dir, sha)
     if gap:  # no build and no marker: a read once a mirror holds the merge builds it
         return _stale_served(stale, gap)
-    if await placement_held(repo, org, ns):  # nor here, until placement runs
+    # nor here, until placement runs on the PR's files
+    held_key = (org, ns, pr_number, sha, int(stale.get("v") or 0))
+    if held_key in _HELD_REBUILDS or await placement_held(repo, org, ns, _brief_paths(stale)):
         return _stale_served(stale, PLACEMENT_PENDING)
     with code_span("review_brief.rebuild") as sp, degradations.scoped() as own:
         try:
@@ -371,6 +382,12 @@ async def _rebuild(
     if fresh is not None and fresh.get("stored", True):
         degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
         return fresh, source
+    if fresh is not None:
+        symbols = (fresh.get("sections") or {}).get("symbols") or {}
+        if _HELD_BUILD in (symbols.get("failed") or []):
+            # a file the stored brief does not list was held: no marker, as above
+            _HELD_REBUILDS.put(held_key, True)
+            return _stale_served(stale, PLACEMENT_PENDING)
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:
@@ -395,6 +412,18 @@ async def _rebuild(
     except Exception as e:  # noqa: BLE001 — unmarked, the next read builds it again
         logger.warning("code.review_brief: rebuild of PR %s not recorded: %s", pr_number, e)
     return _stale_served(stale, REBUILD_FAILED, notes)
+
+
+def _brief_paths(payload: dict[str, Any]) -> list[str] | None:
+    """The changed paths a stored brief lists; None when it lists none or they may be cut
+    (the first `PATHS_ROWS` of `rows_total`, or impact's list in a brief of payload
+    version 1), so the namespace's state decides."""
+    paths_sec = (payload.get("sections") or {}).get("paths") or {}
+    rows = paths_sec.get("rows") or []
+    cut = len(rows) < int(paths_sec.get("rows_total") or 0)
+    if not rows or cut or (int(payload.get("v") or 0) < 2 and len(rows) >= rb.SEED_FILES):
+        return None
+    return [str(r["path"]) for r in rows if r.get("path")]
 
 
 async def _merge_gap(git_dir: str, sha: str) -> str:

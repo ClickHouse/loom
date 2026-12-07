@@ -35,13 +35,14 @@ from server.memory.api.models_curator import (
     CuratorStatusInput,
     CuratorStatusOutput,
 )
-from server.memory.app import curator_gates as gates
 from server.memory.app import (
+    curator_drafts,
     curator_opinions,
     curator_questions,
     curator_status,
     finding_evidence,
 )
+from server.memory.app import curator_gates as gates
 from server.memory.domain import context_layout
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
@@ -131,6 +132,7 @@ def _gates(
     capture: str | Exception = "query",
     shared: bool | Exception = True,
     mirrored: bool | Exception = False,
+    open_drafts: int | Exception = 0,
 ) -> list[dict[str, Any]]:
     """Answer the reads behind the prerequisites and the budget, so no test reaches a
     server: `fleet` as whether every replica has the mode's migration, `restricted` as
@@ -139,8 +141,9 @@ def _gates(
     spent, `guide` as the namespace's, `spend` as the budget read's answer or what it
     raises, `gaps` as the deployment's knowledge-gap switch, `capture` as the
     namespace's capture level, `shared` as whether it holds a shared document and
-    `mirrored` as whether it mirrors a document source, each of the last three also as
-    what its read raises. The org's model calls are on. Returns the arguments of each
+    `mirrored` as whether it mirrors a document source and `open_drafts` as the drafted
+    answers that wait for review in it, each of the last four also as what its read
+    raises. The org's model calls are on. Returns the arguments of each
     budget read."""
     asked: list[dict[str, Any]] = []
 
@@ -188,6 +191,15 @@ def _gates(
     monkeypatch.setattr(gates.capture_consent, "level_uncached", answering(capture))
     monkeypatch.setattr(gates.document_reads, "has_shared_document", answering(shared))
     monkeypatch.setattr(gates.source_access, "has_active_mirrored_sources", answering(mirrored))
+
+    async def open_curator_drafts(org: str, ns: str, *, limit: int) -> int:
+        # One more than the cap: the read stops where the answer is known.
+        assert limit == codes.DRAFT_OPEN_MAX + 1 == 21
+        if isinstance(open_drafts, Exception):
+            raise open_drafts
+        return min(open_drafts, limit)
+
+    monkeypatch.setattr(gates.learnings, "open_curator_drafts", open_curator_drafts)
     monkeypatch.setattr(curator_status, "budget_snapshot", budget_snapshot)
     switch_off()
     return asked
@@ -528,6 +540,12 @@ _SETUP_WORDS = [
         "needed_for": "drafts",
         "changed_by": "namespace_admin",
     },
+    {
+        "code": "under_draft_cap",
+        "title": "Fewer than 20 drafted answers wait for review in the namespace",
+        "needed_for": "drafts",
+        "changed_by": "namespace_admin",
+    },
 ]
 
 
@@ -567,14 +585,17 @@ async def test_every_prerequisite_is_listed_once_with_who_changes_it(
     ]
     assert len({entry["title"] for entry in _SETUP_WORDS}) == len(_SETUP_WORDS)
     # One read an entry, and each read is one the worker's tick and pass, the model
-    # step or the question walk calls. The deployment's switch is the exception: the
+    # step, the question walk or the draft step calls. The deployment's switch is the exception: the
     # supervisor starts the worker by its registry row, and the entry is whether that
     # row is enabled.
     assert list(gates.GATES) == [p.code for p in codes.SETUP]
     reads = {read.__name__ for read in gates.GATES.values()}
     assert len(reads) == len(gates.GATES)
     called = (
-        _gates_called(worker) | _gates_called(curator_opinions) | _gates_called(curator_questions)
+        _gates_called(worker)
+        | _gates_called(curator_opinions)
+        | _gates_called(curator_questions)
+        | _gates_called(curator_drafts)
     )
     assert called == reads - {"deployment_on"}
     (row,) = [w for w in registry._WORKERS if w.name == worker.WORKER]
@@ -597,7 +618,7 @@ async def test_every_prerequisite_is_listed_once_with_who_changes_it(
         "document_reads",
         "source_access",
     ):
-        for module in (worker, curator_opinions, curator_questions):
+        for module in (worker, curator_opinions, curator_questions, curator_drafts):
             assert not hasattr(module, name), (module.__name__, name)
 
 
@@ -616,6 +637,7 @@ async def test_each_prerequisite_follows_its_own_read(monkeypatch: pytest.Monkey
         "capture_on": {"capture": "off"},
         "shared_documents": {"shared": False},
         "no_mirrored_source": {"mirrored": True},
+        "under_draft_cap": {"open_drafts": 20},
     }
     assert list(closed) == [p.code for p in codes.SETUP]
     for code, how in closed.items():
@@ -631,6 +653,7 @@ async def test_each_prerequisite_follows_its_own_read(monkeypatch: pytest.Monkey
             capture=how.get("capture", "query"),
             shared=how.get("shared", True),
             mirrored=how.get("mirrored", False),
+            open_drafts=how.get("open_drafts", 19),
         )
         monkeypatch.setattr(settings, "restricted_serve", how.get("serve", True))
         if how.get("off"):
@@ -682,6 +705,9 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         "no_mirrored_source": lambda: monkeypatch.setattr(
             gates.source_access, "has_active_mirrored_sources", failing
         ),
+        "under_draft_cap": lambda: monkeypatch.setattr(
+            gates.learnings, "open_curator_drafts", failing
+        ),
     }
     noted: dict[str, list[str]] = {}
     for code, fail in unread.items():
@@ -705,6 +731,7 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         "capture_on": ["curator.status: prerequisite_unread (capture_on)"],
         "shared_documents": ["curator.status: prerequisite_unread (shared_documents)"],
         "no_mirrored_source": ["curator.status: prerequisite_unread (no_mirrored_source)"],
+        "under_draft_cap": ["curator.status: prerequisite_unread (under_draft_cap)"],
     }
     # The guide's note reaches the answer of a call whose sections do not read the guide
     # themselves. One that asks for the primer reads it again and fails, and so does any
