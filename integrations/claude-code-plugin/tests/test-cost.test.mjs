@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { removeSandbox } from "./hook-sandbox.mjs";
+import { memoryMode, QUIET, removeSandbox, unindexed } from "./hook-sandbox.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { claim as flagsClaim, flagsKey, renderFlag } from "../lib/command-flags.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
@@ -1363,8 +1363,6 @@ const endSession = (box, extra) =>
 const ask = (box, { prompt = BUG, extra, script = "loom-record" } = {}) =>
   run(`${script}.mjs`, "UserPromptSubmit", box.env(extra), { cwd: box.cwd, prompt });
 const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
-/** What a hook that had nothing to add leaves: no output, and no error. */
-const QUIET = { code: 0, stdout: "", stderr: "" };
 
 /** Wait until the server has `op`, and every detached job is done. */
 async function arrived(server, box, op) {
@@ -1974,18 +1972,20 @@ test("a read that fails, or has not answered within its bound, prints no line an
   assert.equal(failing.sent("memory.get").length, 2);
   assert.equal(fs.existsSync(failed.row), false);
 
-  // The row's answer comes five seconds after it is asked for: the read is
-  // given up at its bound, 2,500 ms, and the pointers are printed without it.
+  // The row's answer comes five seconds after it is asked for, inside a
+  // request bound of eight: the read is given up at its own bound, 2,500 ms,
+  // which a higher request bound does not raise, and the pointers are printed
+  // without the line.
   const slow = await loom(t, { get: row(), getStall: 5000 });
   const box = sandbox(t, slow);
   const started = Date.now();
-  const r = await ask(box);
+  const r = await ask(box, { extra: { LOOM_HOOK_TIMEOUT_MS: "8000" } });
   const took = Date.now() - started;
-  assert.equal(r.code, 0);
+  assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: "" });
   assert.equal(context(r), BLOCK);
   assert.equal(slow.sent("memory.get").length, 1);
-  // The prompt waited for the read as long as its bound, and no longer than the answer took.
-  assert.ok(took >= 2500, `the hook returned after ${took} ms`);
+  // The prompt waited for the read as long as its bound, and not for the answer.
+  assert.ok(took >= 2500 && took < 5000, `the hook returned after ${took} ms`);
   // Nothing is kept of a read that did not answer: the next bug report asks again.
   assert.equal(fs.existsSync(box.row), false);
   await settled(box);
@@ -2002,19 +2002,6 @@ test("a row that answers after the search, inside its bound, prints its line; a 
   assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
   assert.equal(server.sent("memory.get").length, 2);
 });
-
-/** The install's endpoint in memory mode, as the plugin's `server_url` names it. */
-const memoryMode = (server) => ({
-  CLAUDE_PLUGIN_OPTION_SERVER_URL: `${server.url}/mcp?toolset=coding&schema_profile=plugin&mode=memory`,
-});
-
-/** Have the last lookup of `box`'s checkout say no index holds it. */
-function unindexed(box, server) {
-  fs.writeFileSync(
-    cachePathFor(box.cwd, box.tmp, { serverUrl: server.url, token: "t" }),
-    JSON.stringify({ ts: Date.now(), indexed: false }),
-  );
-}
 
 test("a bug report carries the cost line with the code pointers off, in memory mode and in a checkout no index holds", {
   skip: WINDOWS,
@@ -2049,6 +2036,10 @@ test("the prompt's context off stops the cost line, with the code pointers on or
     { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", LOOM_PROMPT_PACK: "off" },
   ]) {
     assert.deepEqual(await ask(box, { extra }), QUIET, JSON.stringify(extra));
+  }
+  // The row script reads the switch itself, as a hook of its own does.
+  for (const extra of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
+    assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra }), QUIET, JSON.stringify(extra));
   }
   assert.deepEqual(server.sent("memory.get"), []);
   assert.deepEqual(server.sent("code.search"), []);

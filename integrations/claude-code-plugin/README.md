@@ -556,9 +556,10 @@ host writes itself when a background command ends (it opens with
 
 A prompt that reads as a bug report also gets the repository's test cost line
 and command conventions lines (**What a whole run costs** and **Command
-conventions**, above). They are read from memory by key, send no prompt text
-and need no code index: `prompt_pack` off removes only the pointer block,
-`mode=memory` keeps the lines, and `prompt_context` off removes them too.
+conventions**, above). Their script reads the two rows from memory by key,
+sends no prompt text and needs no code index: `prompt_pack` off removes only
+the pointer block, `mode=memory` keeps the lines, and `prompt_context` off
+removes them too.
 
 - **At the default, `auto`, a prompt goes only to the index of the checkout's
   own repository.** That is the repository at the checkout's `origin` remote,

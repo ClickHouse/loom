@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { removeSandbox } from "./hook-sandbox.mjs";
+import { memoryMode, QUIET, removeSandbox, unindexed } from "./hook-sandbox.mjs";
 import { hostEnv } from "./host-env.mjs";
 import {
   KEYWORDS,
@@ -1235,8 +1235,6 @@ const kept = (box) => stateOf(fs.readFileSync(box.runs, "utf8"));
 const ask = (box, { prompt = BUG, extra, script = "loom-record", client = "", cwd = box.cwd } = {}) =>
   start(`${script}.mjs`, "UserPromptSubmit", box.env(extra), { cwd, prompt }, client);
 const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
-/** What a hook that had nothing to add leaves: no output, and no error. */
-const QUIET = { code: 0, stdout: "", stderr: "" };
 
 /** Every detached job of the sandbox is done. */
 async function settled(box) {
@@ -1564,19 +1562,6 @@ test("a session whose shell commands are not counted has no state from its start
     assert.deepEqual(kept(box), OPEN, JSON.stringify(extra));
   }
 });
-
-/** The install's endpoint in memory mode, as the plugin's `server_url` names it. */
-const memoryMode = (server) => ({
-  CLAUDE_PLUGIN_OPTION_SERVER_URL: `${server.url}/mcp?toolset=coding&schema_profile=plugin&mode=memory`,
-});
-
-/** Have the last lookup of `box`'s checkout say no index holds it. */
-function unindexed(box, server) {
-  fs.writeFileSync(
-    cachePathFor(box.cwd, box.tmp, { serverUrl: server.url, token: "t" }),
-    JSON.stringify({ ts: Date.now(), indexed: false }),
-  );
-}
 
 // The sessions whose bug report gets no pointer block: the row needs none.
 const NO_POINTERS = [

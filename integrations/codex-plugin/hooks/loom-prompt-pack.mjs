@@ -45,10 +45,6 @@
 // is said about tests, and nothing where LOOM_TEST_GATE says off or block:
 // the line is the test gate's.
 //
-// The lines a bug report gets from the memory rows of the checkout's
-// repository are another script's (hooks/loom-prompt-rows.mjs): this one reads
-// no row and prints none.
-//
 // A search whose query reads as a bug report (twelve words or more, or a word
 // such as `error` or `crash`) asks the server's pick model
 // (LOOM_CODE_SEARCH_PICK_MODEL) to choose the pointers. It carries what is left
