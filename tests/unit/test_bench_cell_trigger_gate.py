@@ -1055,16 +1055,17 @@ async def test_restore_preserves_primary_failure_and_survives_second_cancellatio
 
 
 @pytest.mark.parametrize(
-    ("cleanup_failure", "latency", "verdict"),
+    ("cleanup_failure", "latency", "throughput", "verdict"),
     [
-        (False, "pass", "PASS"),
-        (False, "unresolved", "PASS"),
-        (False, "fail", "FAIL"),
-        (True, "pass", "INVALID"),
+        (False, "pass", True, "PASS"),
+        (False, "unresolved", True, "PASS"),
+        (False, "fail", True, "FAIL"),
+        (False, "unresolved", False, "FAIL"),
+        (True, "pass", True, "INVALID"),
     ],
 )
 def test_final_verdict_follows_the_latency_verdict_native_cleanup_and_artifact_close(
-    monkeypatch, tmp_path, capsys, cleanup_failure, latency, verdict
+    monkeypatch, tmp_path, capsys, cleanup_failure, latency, throughput, verdict
 ):
     import sys
 
@@ -1096,7 +1097,7 @@ def test_final_verdict_follows_the_latency_verdict_native_cleanup_and_artifact_c
         order.append("native_cleanup")
         return {
             "latency_verdict": latency,
-            "throughput_within_limit": True,
+            "throughput_within_limit": throughput,
             "p99_delta_ms": 0.0,
             "p99_delta_bounds_ms": [-1.0, 1.0],
             "throughput_loss": 0.0,
