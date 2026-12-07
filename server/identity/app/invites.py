@@ -114,10 +114,11 @@ def _maker() -> str:
 
 
 def _inviter(maker: str) -> str:
-    """The maker of an invitation, notice or join request as its email names them: a
-    person's handle, else "" for a service account acting as itself or an end user's
-    `user:<id>`, who name nobody the reader knows. A delegated token's creator, or the
-    subject an on-behalf request acts for, is a person."""
+    """`maker` as an email names them: a person's handle, else "" for a service account
+    acting as itself or an end user's `user:<id>`, who name nobody the reader knows. An
+    invitation or notice passes `_maker()`, so a delegated token's creator, or the subject
+    an on-behalf request acts for, is named; a join request passes its requester, the
+    token's own subject, so a delegated token's request names nobody."""
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -244,10 +245,15 @@ async def tell_admins(
         log.warning("join request mail: not sent: %s", type(e).__name__)
         return
     admitted: list[str] = []
+    seen: set[str] = set()
     # One email per mailbox, as the limits spell it, and one address at a time: each limit
     # counts the last address's attempt first.
-    for to in {_mailbox(e): e for e in emails}.values():
+    for to in emails:
         try:
+            box = _mailbox(to)  # raises on a domain IDNA refuses
+            if box in seen:
+                continue
+            seen.add(box)
             if await _may_mail(org, maker, to):
                 admitted.append(to)
         except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it

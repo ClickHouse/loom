@@ -249,17 +249,20 @@ An invitation goes to a password account's address (its `contact_email`,
 notice that links to the page that shows the namespace: the Library for a collection,
 Repositories for a code namespace, the bug board for a tracker namespace, Memories for
 any other. Any other address gets no email: Loom knows no one there, and the inviter
-passes the link on. Each admin of a namespace whose account has an email is told of a new
-`namespace.join` request there, or a member's request for a higher role, after the
-grant's claim, with a link to that page (`namespaces.login_emails` finds the account its
-grant names, by handle or by a verified email), one email per mailbox as the limits below
-fold an address; the same request again, or one made with no token, tells no one. The
-request answers once its emails are sent or past `smtp_timeout_seconds`, held to a
-`mailed` budget of 3,000 ms; the emails go four at a time, and one still queued past
-that timeout is not sent. A
-password account's address is whatever its sign-up typed,
-unchecked: where sign-up is open, anyone can make an outside address count by signing up
-under it, and the limits below, not membership, then bound the mail that address gets.
+passes the link on.
+
+Each admin of a namespace whose account has an email is told of a new `namespace.join`
+request there, or a member's request for a higher role, with a link to that page. The
+email goes after the grant's claim. `namespaces.login_emails` finds the account an
+admin's grant names, by handle or by a verified email, and each mailbox, as the limits
+below fold an address, gets one email. The same request again, or one made with no
+token, tells no one. The request answers once its emails are sent or past
+`smtp_timeout_seconds`, held to a `mailed` budget of 3,000 ms; the emails go four at a
+time, and one still queued past that timeout is not sent.
+
+A password account's address is whatever its sign-up typed, unchecked: where sign-up is
+open, anyone can make an outside address count by signing up under it, and the limits
+below, not membership, then bound the mail that address gets.
 
 The server's mail is no relay for a namespace admin, whom any sign-up can make: it sends
 at most 100 emails an hour per org, which more sign-ups do not multiply, 20 an hour

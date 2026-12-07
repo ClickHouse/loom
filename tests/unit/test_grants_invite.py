@@ -1379,8 +1379,8 @@ async def test_a_limit_that_cannot_be_read_refuses_only_its_address(
         return True
 
     monkeypatch.setattr(mod, "_may_mail", may_mail)
-    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann", "bea"])
-    assert [m["to"] for m in admins] == ["ann@example.com"]
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann", "bea", "cy"])
+    assert [m["to"] for m in admins] == ["ann@example.com", "cy@example.com"]
 
 
 @pytest.mark.asyncio
@@ -1395,6 +1395,21 @@ async def test_a_mailbox_two_admins_share_gets_one_email(
     monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
     await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann", "ann-2", "bea"])
     assert len(admins) == 2 and admins[-1]["to"] == "bea@corp.example"
+
+
+@pytest.mark.asyncio
+async def test_an_address_idna_refuses_leaves_the_others_told(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An SSO account's stored email is checked for an `@` only, so its domain may be one
+    the mail limits cannot fold: that admin is skipped, and the join does not fail."""
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        return ["ann@corp_lab.example", "bea@corp.example"]
+
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann", "bea"])
+    assert [m["to"] for m in admins] == ["bea@corp.example"]
 
 
 @pytest.mark.asyncio
