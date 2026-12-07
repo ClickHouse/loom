@@ -116,7 +116,7 @@ def _send(msg: EmailMessage) -> None:
 # step times out, so a stalled relay holds these, not the threads every other
 # `asyncio.to_thread` caller (name resolution among them) shares.
 THREADS = 4  # not a setting: a bound on blocked threads; the mail limits bound the rate
-_EXECUTOR = ThreadPoolExecutor(max_workers=THREADS, thread_name_prefix="loom-invite-mail")
+_EXECUTOR = ThreadPoolExecutor(max_workers=THREADS, thread_name_prefix="loom-mail")
 
 
 async def send_invite(

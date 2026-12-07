@@ -1588,7 +1588,7 @@ async def test_a_send_runs_on_the_mails_own_threads(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
     assert await invite_mail.send_invite("m@example.com", **args) is True
-    assert [n.startswith("loom-invite-mail") for n in ran_on] == [True]
+    assert [n.startswith("loom-mail") for n in ran_on] == [True]
 
 
 def test_a_mail_server_url_a_send_cannot_connect_to_is_refused_at_load() -> None:

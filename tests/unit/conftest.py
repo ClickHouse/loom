@@ -314,14 +314,14 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 # pytest rewrites this for every phase; it is not a test's state.
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
-# bucket's, the blacklist matchers', the PR overlay's parses, the invitation mail's sends)
+# bucket's, the blacklist matchers', the PR overlay's parses, the mail's sends)
 # outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
     "loom-blacklist",
     "loom-overlay-parse",
-    "loom-invite-mail",
+    "loom-mail",
 )
 _THREAD_JOIN_SECONDS = 2.0
 
