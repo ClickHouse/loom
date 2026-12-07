@@ -363,10 +363,11 @@ async def find_memories_to_reindex(
 
 
 def in_flight_cutoff(version: int) -> int:
-    """The newest version a repair scan drawn at `version` judges:
-    `orphan_vector_reconcile_grace_seconds` below it, in the version's nanoseconds. A
-    write stores its memory rows and then their embedding rows, so a younger row may
-    have its other insert in flight: it is neither an orphan nor drift yet."""
+    """The version below which a repair scan drawn at `version` judges a row:
+    `orphan_vector_reconcile_grace_seconds` below it, in the version's nanoseconds. The
+    orphan scan judges a row at the bound too; the drift scan does not. A write stores
+    its memory rows and then their embedding rows, so a younger row may have its other
+    insert in flight: it is neither an orphan nor drift yet."""
     from server.settings import settings
 
     grace = max(0, int(settings.orphan_vector_reconcile_grace_seconds))

@@ -759,9 +759,9 @@ async def test_a_revision_written_during_a_pass_keeps_its_mark(
 ) -> None:
     """A user's second session rewrites a key the first holds. The write's embedding row
     carries the resolver's mark, which queues the judgement that retires the first value.
-    A worker pass between the write's memory insert and its embedding insert sees a head
-    with no embedding row: a stub for it is filled one version above the writer's row,
-    from columns that hold no mark and no key vector, and the pair is never judged."""
+    A worker pass between the write's memory insert and its embedding insert leaves the
+    head alone: a stub for it would be filled one version above the writer's row, from
+    columns that hold no mark and no key vector, and the pair would never be judged."""
     from server.memory import store as memory_repo
     from server.memory.app import after_write
 
