@@ -561,7 +561,7 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
         won += sum(n or 0 for n in await asyncio.gather(*tasks))
         if stored:
             break
-    # Every other resolve is refused. The stored one can answer 503, so none may succeed.
+    # Every other resolve is refused. The stored one can answer 503, so `won` can be 0.
     assert won <= 1
     assert set(lost) <= {"not_newer", "not_served_revision", "closed", "busy"}
     row = await reports_store.latest(org, NS, report_id)
@@ -759,7 +759,7 @@ async def test_concurrent_references_store_one_whole_reference(
         return 1
 
     won = sum(await asyncio.gather(*(resolve(k, a) for k, a in facts)))
-    # Every other resolve is refused. The stored one can answer 503, so none may succeed.
+    # Every other resolve is refused. The stored one can answer 503, so `won` can be 0.
     assert won <= 1 and set(lost) <= {"closed", "busy"}
     row = await reports_store.latest(org, NS, upd["report_id"])
     assert row is not None
