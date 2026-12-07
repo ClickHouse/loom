@@ -1823,7 +1823,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_document_dated_at.py` runs the migration's statements over rows
      written before and after them; the mixed-version gate does not check this rule.
 
-107. **A document's tags, source link and date in the analyst's grants** (no
+107. **A replacing bulk load** (`replace` on `knowledge.bulk_add`, `unchanged` on its
+     answer): with the flag N replaces the document at each entry's address and skips
+     an entry its live document already matches. N-1 does not know the field: it adds
+     every entry as it does without the flag, which under the ClickHouse authority
+     keeps the earlier version searchable beside the new one, embeds every entry again,
+     answers no `unchanged` and names `replace` in `ignored_args`. So a load replaces
+     only once every replica runs N. A script that reloads during a rollout reads
+     `ignored_args` on each answer and sends a batch that names `replace` there again
+     once every replica runs N: N writes those entries once more, because their
+     addresses serve two versions, and that write retires the earlier ones. The change
+     adds no column and no gate holds the rollout. After a rollback N-1 serves what N
+     wrote as any other document. `tests/unit/test_bulk_add_replace.py` checks N's
+     side; the mixed-version gate does not check this rule.
+
+108. **A document's tags, source link and date in the analyst's grants** (no
      migration): N's allowlist for `insights.query` adds `tags`, `source_link` and
      `dated_at` of `loom.documents`, the columns of rule 106, and the analyst entity
      version is 8. A build writes the entities only when its version is at least the
