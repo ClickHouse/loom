@@ -44,6 +44,7 @@ from server.code.app.search.definitions import (
 )
 from server.code.app.search.rerank import _PICK_SYSTEM
 from server.code.app.symbol.trace import _MAX_PATH_PARTS, python_frame_paths
+from server.code.domain.extract.treesitter import parse_cpp
 from server.code.domain.idents import (
     _MAX_LITERAL_CHARS,
     marked_literals,
@@ -1323,20 +1324,73 @@ def test_a_long_report_places_a_constant_and_a_macro_but_no_struct_and_no_constr
     ]
 
 
+def _cpp(sources: dict[str, str]) -> _Defined:
+    """The leg's reads over the symbols the C++ parser writes for `sources`, by path."""
+    symbols = [
+        (path, symbol)
+        for path, text in sources.items()
+        for symbol in parse_cpp(path, text.encode()).symbols
+    ]
+    return _Defined(
+        *((path, symbol.qualified_name) for path, symbol in symbols),
+        kinds={symbol.qualified_name: symbol.kind for _, symbol in symbols},
+    )
+
+
 def test_a_long_report_places_no_constructor_of_a_class_template() -> None:
-    # the rows the C++ parser writes for `template <typename T> struct Quota` whose members
-    # are defined outside it: the owner of each keeps its template argument list
-    repo = _Defined(
-        ("src/Quota.h", "DB::Quota"),
-        ("src/Quota.cpp", "DB::Quota<T>::Quota"),
-        ("src/Quota.cpp", "DB::Quota<T>::limit"),
-        kinds={"DB::Quota": "struct"},
+    # a member defined outside its class template keeps the template argument list in
+    # its owner, and one of a partial specialisation a nested list
+    repo = _cpp(
+        {
+            "src/Quota.h": "namespace DB {\n"
+            "template <typename T> struct Quota { Quota(); int limit(); };\n"
+            "template <typename T> Quota<T>::Quota() {}\n"
+            "template <typename T> int Quota<T>::limit() { return 1; }\n"
+            "template <typename T> Quota<std::vector<T>>::Quota() {}\n"
+            "}\n"
+        }
     )
     text = "A `Quota` is wrong in limit()."
     assert _framed_leg(repo, text, long_report=True)[0] == ["DB::Quota<T>::limit"]  # type: ignore[arg-type]
     assert sorted(_framed_leg(repo, text, long_report=False)[0]) == [  # type: ignore[arg-type]
         "DB::Quota",
         "DB::Quota<T>::Quota",
+        "DB::Quota<std::vector<T>>::Quota",
+    ]
+    # a class nested in a specialisation has the argument list in its own qualified name
+    nested = _cpp(
+        {
+            "src/Outer.h": "template <> struct Outer<int> {\n"
+            "  struct Inner {\n    Inner() {}\n    int get() { return 1; }\n  };\n};\n"
+        }
+    )
+    text = "An `Inner` is wrong in get()."
+    assert _framed_leg(nested, text, long_report=True)[0] == ["Outer<int>::Inner::get"]  # type: ignore[arg-type]
+
+
+def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> None:
+    # the file opens the namespace of the class, so the owner of each member is the
+    # class without it
+    repo = _cpp(
+        {
+            "src/Quota.h": "namespace DB { class Quota { public: Quota(int); int limit(); }; }\n",
+            "src/Quota.cpp": "using namespace DB;\n"
+            "Quota::Quota(int) {}\nint Quota::limit() { return 1; }\n",
+        }
+    )
+    text = "A `Quota` is wrong in limit()."
+    assert _framed_leg(repo, text, long_report=True)[0] == ["Quota::limit"]  # type: ignore[arg-type]
+    assert sorted(_framed_leg(repo, text, long_report=False)[0]) == ["DB::Quota", "Quota::Quota"]  # type: ignore[arg-type]
+    # a function named as the class with no owner, or with another owner, keeps its place
+    others = _Defined(
+        ("src/Quota.h", "DB::Quota"),
+        ("src/make.cpp", "Quota"),
+        ("pkg/Quota.py", "pkg.Quota::Quota"),
+        kinds={"DB::Quota": "class"},
+    )
+    assert sorted(_framed_leg(others, "A `Quota` is wrong.", long_report=True)[0]) == [  # type: ignore[arg-type]
+        "Quota",
+        "pkg.Quota::Quota",
     ]
 
 

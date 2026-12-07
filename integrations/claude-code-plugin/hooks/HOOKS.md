@@ -862,11 +862,13 @@ in.
   lines, headings included, redacted the same way and cut at 20,000
   characters (`report`): the index reads the definitions a request names from that text, the innermost
   frames of a pasted Python traceback, which are printed last and one to a
-  line, and the names spelled as code, except a class, struct or Java record
-  that a long request with a pasted block writes without an owner
+  line, and the names spelled as code, except a class, struct or Java record,
+  or a member function named after one, that a long request with a pasted
+  block writes without an owner
   ([what a prompt gets](../../../docs/features/integrations/claude-code.md#what-a-prompt-gets)).
   A server that does not know the field reads the query alone and names the
-  field in `ignored_args`. Under either gate each unit of the answer is held to the
+  field in `ignored_args`. Under either gate each unit of the answer is held
+  to the
   place test on its own, and only the units that pass, the answer's places to
   edit, are sent, one pointer per place, because the model re-reads the
   pointers on every later request: a unit that is not a place is not carried

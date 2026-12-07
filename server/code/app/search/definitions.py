@@ -67,7 +67,8 @@ _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
 # model, are placed like any definition.
 _NOUN_KINDS = frozenset({"class", "struct", "record"})
 # One template argument list with none nested in it. The C++ parser keeps the list in the
-# owner of a member defined outside its class (`Quota<T>::Quota`).
+# owner of a member defined outside its class (`Quota<T>::Quota`), and in the name of a
+# class nested in a specialisation (`Outer<int>::Inner`).
 _TEMPLATE_ARGS = re.compile(r"<[^<>]*>")
 # Literals read from one query, and the chunks one read returns for each. A literal
 # with that many chunks is held by more definitions than say where, or by one function
@@ -162,18 +163,17 @@ def _reached_by_bare_call(path: str, qualified_name: str) -> bool:
 def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
     """The `(path, qualified name)` definitions among `symbols` that a bare name of a
     long report does not place: a class, a struct or a record (`_NOUN_KINDS`), and the
-    member function named after it (`Quota::Quota`, `Quota.Quota`, and `Quota<T>::Quota`
-    of a class template), which the same word reaches. That is the constructor in C++
-    and Java, and in every other language a
-    method named after its type, a Go `func (l *Quota) Quota()` among them: no language
-    is read. The kind is the symbol's: a chunk's `class_skeleton` is also that of a
-    constant or a macro. A function that shares its file and its qualified name with a
-    struct, as C allows (`struct stat`, `stat()`), has the struct's key and is dropped
-    with it."""
+    member function named after it, which the same word reaches. That is the constructor
+    in C++ and Java, and in every other language a method named after its type, a Go
+    `func (l *Quota) Quota()` among them: no language is read. The kind is the symbol's:
+    a chunk's `class_skeleton` is also that of a constant or a macro. A function that
+    shares its file and its qualified name with a struct, as C allows (`struct stat`,
+    `stat()`), has the struct's key and is dropped with it."""
     constructors = {
-        f"{row['qualified_name']}{sep}{row['name']}"
+        f"{owner}{sep}{row['name']}"
         for row in symbols
         if row["kind"] in _NOUN_KINDS
+        for owner in _spellings(_untemplated(str(row["qualified_name"])))
         for sep in ("::", ".")
     }
     return {
@@ -183,9 +183,20 @@ def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
     }
 
 
+def _spellings(qualified_name: str) -> list[str]:
+    """`qualified_name` as a member defined outside it can spell its owner: whole, and
+    without its leading namespaces, which a C++ file that opens them with `using
+    namespace` leaves out (`Quota::Quota` of `DB::Quota`). A qualified name does not tell
+    that spelling from any other function whose owner is the type's name alone, a Python
+    function named after its top-level module (`Quota` of `Quota.py`) among them, which
+    is dropped where a type of the name is indexed."""
+    parts = qualified_name.split("::")
+    return ["::".join(parts[at:]) for at in range(len(parts))]
+
+
 def _untemplated(qualified_name: str) -> str:
     """`qualified_name` without its template argument lists, nested ones included:
-    `DB::Quota<T>::Quota` is the constructor of `DB::Quota`."""
+    `Quota<std::vector<T>>::Quota` is the constructor of `Quota`."""
     while (bare := _TEMPLATE_ARGS.sub("", qualified_name)) != qualified_name:
         qualified_name = bare
     return qualified_name
