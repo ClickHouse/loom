@@ -1,20 +1,12 @@
 // Another tab's sign-in, sign-out or refused token, heard through the storage event. It
 // ships in the session card's chunk (which App fetches as it loads), not the shell's.
 import { ownsToken, signedOut, storedToken, type WhoAmI } from "../api";
-import { dropInviteLinkAtSignOut } from "./inviteLink";
 import { reloadPage } from "./navigation";
 import { endSession, sessionEndedNote, whoamiWhenReady } from "./session";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 
 let recheck: ReturnType<typeof setTimeout> | undefined;
-
-/** This page's person is gone (signed out, or someone else signed in): forget the
- *  invitation link this tab kept for their org, as their own sign-out does, and load afresh. */
-function freshPage(before: WhoAmI): void {
-  dropInviteLinkAtSignOut(before.org);
-  reloadPage();
-}
 
 /** Another tab of this origin stored a token (a sign-in there) or dropped it. Dropped by a
  *  sign-out: this tab reloads to a plain sign-in. Dropped by a refusal: this tab's session
@@ -31,14 +23,14 @@ export async function tokenChangedElsewhere(token: string | null, lost: string |
   const before = s().whoami;
   if (!before) return;
   if (token === null) {
-    if (signedOut()) freshPage(before);
+    if (signedOut()) reloadPage();
     else if (!s().sessionExpired) endSession(lost);
     return;
   }
   // A token naming someone else is a fresh page at once: until a reload, every call here
   // would carry it under the last person's page.
   if (!before.subject || !ownsToken(token)) {
-    freshPage(before);
+    reloadPage();
     return;
   }
   let now: WhoAmI;
@@ -61,7 +53,7 @@ export async function tokenChangedElsewhere(token: string | null, lost: string |
   }
   // Anyone else (a token whose claims the page could not read) gets a fresh page.
   if (now.subject !== before.subject || (now.org ?? "") !== (before.org ?? "")) {
-    freshPage(before);
+    reloadPage();
     return;
   }
   // The card going away is the sign that the session is back.

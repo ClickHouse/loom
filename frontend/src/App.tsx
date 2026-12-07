@@ -69,7 +69,6 @@ import {
   useDock,
 } from "./lib/assistantDock";
 
-import { dropInviteLinkAtSignOut } from "./lib/inviteLink";
 import { reloadPage } from "./lib/navigation";
 import { endSession, lostReason, sessionEndedNote, whoamiWhenReady } from "./lib/session";
 
@@ -136,13 +135,7 @@ const LinkTokenConfirm = lazy(() => import("./flows/TokenGate").then((m) => ({ d
 // rather than an error page in place of the page.
 const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
   default: () => null,
-  // Unread, the change may be someone else's sign-in or a sign-out: a signed-in page's
-  // kept invitation link goes, as the handler drops it then.
-  tokenChangedElsewhere: () => {
-    const before = useStore.getState().whoami;
-    if (before) dropInviteLinkAtSignOut(before.org);
-    reloadPage();
-  },
+  tokenChangedElsewhere: reloadPage,
 }));
 const SessionExpiredBar = optionalLazy(
   () => sessionCard,

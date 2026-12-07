@@ -3,13 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSavedNamespace, listMine } from "../api";
 import { acceptInvite } from "../api/invites";
-import {
-  dropInviteLink,
-  dropInviteLinkAtSignOut,
-  INVITE_LINK,
-  keptInviteLink,
-  takeInviteLink,
-} from "../lib/inviteLink";
+import { dropInviteLink, INVITE_LINK, keptInviteLink, takeInviteLink } from "../lib/inviteLink";
 import { ApiError } from "../lib/errors";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
@@ -35,50 +29,45 @@ beforeEach(() => {
   vi.mocked(acceptInvite).mockReset();
   vi.mocked(listMine).mockClear();
   invalidateShared();
-  useStore.setState({ identity: { org: "dev", namespace: "home", agent: "loom-ui" } });
+  useStore.setState({
+    identity: { org: "dev", namespace: "home", agent: "loom-ui" },
+    whoami: { authenticated: true, subject: "ann", org: "dev", roles: [] },
+  });
 });
 afterEach(() => cleanup());
 
+// The person signed in, for whom the tab keeps a link it takes.
+const ANN = { subject: "ann", org: "dev" };
+// A link the tab took while `keeper` was signed in.
+const keep = (link: { secret: string; org: string; namespace: string }, keeper = ANN) =>
+  sessionStorage.setItem(INVITE_LINK, JSON.stringify({ ...link, keeper }));
+
 describe("takeInviteLink", () => {
   it("does not bring back an older link storage held once one it refused is dropped", () => {
-    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "old", org: "dev", namespace: "stale" }));
+    keep({ secret: "old", org: "dev", namespace: "stale" });
     const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });
     try {
       history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
-      takeInviteLink();
+      takeInviteLink(ANN);
       dropInviteLink("s3cret");
-      expect(keptInviteLink()).toBeNull();
+      expect(keptInviteLink(ANN)).toBeNull();
     } finally {
       refuse.mockRestore();
       history.replaceState(null, "", "/");
     }
   });
 
-  it("is forgotten at sign-out of its org or of an org not known, and kept for another org's sign-in", () => {
-    const keep = (org: string) =>
-      sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org, namespace: "team" }));
-    keep("dev");
-    dropInviteLinkAtSignOut("dev");
-    expect(keptInviteLink()).toBeNull();
-    keep("dev");
-    dropInviteLinkAtSignOut(undefined);
-    expect(keptInviteLink()).toBeNull();
-    keep("acme");
-    dropInviteLinkAtSignOut("dev");
-    expect(keptInviteLink()).toEqual({ secret: "s3cret", org: "acme", namespace: "team" });
-    sessionStorage.removeItem(INVITE_LINK);
-  });
-
   it("moves the link out of the address into the session", () => {
     history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=team-alerts");
-    takeInviteLink();
+    takeInviteLink(ANN);
     expect(window.location.pathname + window.location.hash).toBe("/spaces");
     expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")).toEqual({
       secret: "s3cret",
       org: "dev",
       namespace: "team-alerts",
+      keeper: ANN,
     });
   });
 
@@ -86,25 +75,50 @@ describe("takeInviteLink", () => {
     "keeps a link to %s, a name the server registers though the create dialog refuses it",
     (namespace) => {
       history.replaceState(null, "", `/spaces#invite=s3cret&org=dev&namespace=${namespace}`);
-      expect(takeInviteLink()).toEqual({ secret: "s3cret", org: "dev", namespace });
-      expect(keptInviteLink()).toEqual({ secret: "s3cret", org: "dev", namespace });
+      expect(takeInviteLink(ANN)).toEqual({ secret: "s3cret", org: "dev", namespace, keeper: ANN });
+      expect(keptInviteLink(ANN)).toEqual({ secret: "s3cret", org: "dev", namespace, keeper: ANN });
     },
   );
 
+  it.each([
+    ["someone else in the org it was kept in", null, { subject: "bob", org: "dev" }],
+    ["the same person", "s3cret", ANN],
+    ["anyone in another org, for the sign-in the link asks for", "s3cret", { subject: "bob", org: "acme" }],
+  ])("keeps a link for its keeper: read by %s, it is %s", (_, left, who) => {
+    keep({ secret: "s3cret", org: "dev", namespace: "alerts" });
+    expect(keptInviteLink(who)?.secret ?? null).toBe(left);
+    expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")?.secret ?? null).toBe(left);
+  });
+
   it("leaves any other fragment alone", () => {
     history.replaceState(null, "", "/spaces#token=x");
-    takeInviteLink();
+    takeInviteLink(ANN);
     expect(window.location.hash).toBe("#token=x");
     expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
   });
 });
 
 function opened(): void {
-  sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org: "dev", namespace: "alerts" }));
+  keep({ secret: "s3cret", org: "dev", namespace: "alerts" });
   render(<InvitationCard />);
 }
 
 describe("InvitationCard", () => {
+  it("shows no link kept for someone else signed in to this org, and forgets it", () => {
+    keep({ secret: "s3cret", org: "dev", namespace: "alerts" });
+    useStore.setState({ whoami: { authenticated: true, subject: "bob", org: "dev", roles: [] } });
+    render(<InvitationCard />);
+    expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+    expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
+  });
+
+  it("keeps a link it takes for the person signed in", () => {
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+    render(<InvitationCard />);
+    expect(screen.getByRole("region", { name: "Invitation" })).toBeInTheDocument();
+    expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")?.keeper).toEqual(ANN);
+  });
+
   it.each([
     ["namespace", "dev", "Call the help desk", "You're invited to a namespace."],
     ["org", "Call the help desk", "alerts", "in another org. Sign in to that org to accept it."],
@@ -112,7 +126,7 @@ describe("InvitationCard", () => {
     ["org", "evil.example/help-desk", "alerts", "in another org. Sign in to that org to accept it."],
     ["org", "login-acme.example", "alerts", "in another org. Sign in to that org to accept it."],
   ])("opens a link whose %s is not in a name's shape without printing it", (field, org, namespace, said) => {
-    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org, namespace }));
+    keep({ secret: "s3cret", org, namespace });
     render(<InvitationCard />);
     const card = screen.getByRole("region", { name: "Invitation" });
     expect(card).toHaveTextContent(said);
@@ -323,7 +337,7 @@ describe("InvitationCard", () => {
   });
 
   it("shows the link the address carries over an older one storage still holds", () => {
-    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "old", org: "dev", namespace: "stale" }));
+    keep({ secret: "old", org: "dev", namespace: "stale" });
     const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });
@@ -431,12 +445,12 @@ describe("InvitationCard", () => {
     await act(async () => settle());
     expect(useStore.getState().identity?.namespace).toBe("home");
     expect(getSavedNamespace()).toBeNull();
-    expect(keptInviteLink()).toBeNull();
+    expect(keptInviteLink(ANN)).toBeNull();
   });
 
   it("names another org in a name's shape however it is spelled", () => {
     useStore.setState({ identity: { org: "acme", namespace: "home", agent: "loom-ui" } });
-    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org: "Acme_Labs", namespace: "alerts" }));
+    keep({ secret: "s3cret", org: "Acme_Labs", namespace: "alerts" });
     render(<InvitationCard />);
     expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("Sign in to Acme_Labs to accept it.");
   });

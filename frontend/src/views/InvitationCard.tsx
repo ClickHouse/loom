@@ -4,7 +4,13 @@ import { setSavedNamespace } from "../api";
 import { acceptInvite } from "../api/invites";
 import { Alert } from "../components/ui";
 import { toast } from "../components/Toast";
-import { dropInviteLink as drop, keptInviteLink, type InviteLink, takeInviteLink } from "../lib/inviteLink";
+import {
+  dropInviteLink as drop,
+  type InviteLink,
+  type Keeper,
+  keptInviteLink,
+  takeInviteLink,
+} from "../lib/inviteLink";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { isCollectionName, isReferenceKind, NAMESPACE_NAME, repoRoleWord } from "../lib/namespace";
@@ -15,9 +21,15 @@ import { useStore } from "../lib/state";
 // with no dot, a host to sign in at.
 const ORG_WORD = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
+/** The person signed in, for whom this tab keeps a link it takes. */
+function person(): Keeper {
+  const s = useStore.getState();
+  return { subject: s.whoami?.subject ?? "", org: s.identity?.org ?? "" };
+}
+
 function stashed(): InviteLink | null {
   // An address opened signed in, or after a password sign-in, still carries it.
-  return takeInviteLink() ?? keptInviteLink();
+  return takeInviteLink(person()) ?? keptInviteLink(person());
 }
 
 /** The invitation link this tab opened, for the signed-in person to accept. */
@@ -47,7 +59,7 @@ export function InvitationCard() {
   // the address carries now: one Not now set aside stays aside.
   useEffect(() => {
     const opened = () => {
-      const next = takeInviteLink();
+      const next = takeInviteLink(person());
       if (!next) return;
       setLink(next);
       setRefusedSecret(null);

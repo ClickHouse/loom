@@ -310,11 +310,12 @@ A password account's email is never verified, which is why an email reaches one 
 through an invitation: the link went to that address, and opening it proves the reader
 got it. The whole link is a fragment, which a browser never sends to a server or puts in a
 Referer. Namespaces in your org moves it out of the address into the tab's session
-storage, where it waits until the person accepts it or closes the card, the server
-refuses it, or the person signed in to its org leaves the tab: a sign-out in this tab or
-another, or another account's sign-in in another tab. A link to another org stays for the
-sign-in there it asks for, and one opened before anyone signed in waits for that sign-in;
-where the browser refuses that storage, the page holds it until it reloads.
+storage, where it waits until the person accepts it or closes the card, or the server
+refuses it; where the browser refuses that storage, the page holds it until it reloads. It
+is kept for the person signed in when the page took it: a page signed in to that org as
+anyone else drops it unread, so however that person left the tab, the next account
+signed in there is never offered it. A link kept in another org stays for the sign-in to
+the org it names, which it asks for.
 
 ## Consistency
 
