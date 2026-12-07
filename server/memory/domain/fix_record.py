@@ -108,6 +108,9 @@ _SUMMARY = re.compile(
 # done`, `while kill -0 $PID; do sleep 5; done`, `for i in 1 2; do [ -f ok ] && break;
 # sleep 9; done`, `timeout 60 bash -c '...'`).
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+# The same, with the `<<` a quoted word of a here-document follows (`<<'EOF'`): that
+# word is kept where the quoted text of a line is taken out.
+_QUOTED_OR_WORD = re.compile(r"(<<-?\s*)?(?:" + _QUOTED.pattern + ")")
 _PART = re.compile(r"&&|\|\||[;|\n]")
 _SHOWS = re.compile(
     r"\s*(?:\{\s+)?(?:(?:until|while|do|if|then|else|elif|!|timeout\s+\S+)\s+)*"
@@ -245,14 +248,15 @@ def _command(payload: str) -> str:
 
 def _script(command: str) -> list[str]:
     """The lines of `command` that the shell runs: without the text of a here-document,
-    and a line a backslash continues as one."""
+    and a line a backslash continues as one. A `<<` inside quoted text opens no
+    here-document (`grep -c "<<EOF" run.sh`)."""
     lines: list[str] = []
     until = ""  # the word that ends the here-document being passed over
     for line in command.replace("\\\n", " ").splitlines():
         if until:
             until = "" if line.strip() == until else until
             continue
-        opened = _HEREDOC.search(line)
+        opened = _HEREDOC.search(_QUOTED_OR_WORD.sub(lambda m: m[0] if m[1] else "''", line))
         until = opened[1] if opened else ""
         lines.append(line)
     return lines
@@ -369,7 +373,8 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     a runner's summary (`_SUMMARY`) and it does more than show text (`_shows_only`). A
     tool input that is JSON and names no command ran none: a poll of a background
     command's output. A command whose every run was made with the change stashed
-    (`_stashed`) is no test run either; one with a run on each side has no verdict."""
+    (`_stashed`) is no test run either; one with a run on each side has no verdict, and
+    neither has one that names no runner and holds a stash that puts the change away."""
     kind = str(step.get("kind") or "")
     narrative = str(step.get("narrative") or "")
     asked = _INPUT.search(narrative)

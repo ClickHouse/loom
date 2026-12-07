@@ -267,10 +267,10 @@ the text of a here-document are no part of it.
 
 A part that waits for a background run to end is read like one that shows text: one that
 starts with `pgrep`, `ps`, `kill -0`, `test`, `[`, `true`, `:` or `break`. The words of a
-loop or a condition may stand around it: `until`, `while`, `for ... in`, `do`, `done`,
-`if`, `then`, `else`, `elif`, `fi` and `!`. So may a time limit (`timeout 60`) and the
-shell such a script is handed to, named by its path or not (`bash -c '...'`,
-`/bin/sh -c '...'`). `until grep -q ok t.log; do sleep 5; done` and
+loop or a condition may stand before a part that shows text or waits: `until`, `while`,
+`for ... in`, `do`, `done`, `if`, `then`, `else`, `elif`, `fi` and `!`. So may a time
+limit (`timeout 60`) and the shell such a script is handed to, named by its path or not
+(`bash -c '...'`, `/bin/sh -c '...'`). `until grep -q ok t.log; do sleep 5; done` and
 `while kill -0 $PID; do sleep 5; done` run no test.
 
 A summary shown any other way (`python -c`, a script that prints a log, a loop built of

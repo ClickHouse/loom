@@ -235,7 +235,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
         ],
         [_edit(), _run("+    2 passed in 0.03s", "git diff tests/unit/test_parse.py")],
         [_run("", "pytest -q"), _edit(), _POLL],
-        # Nor did a loop that waits for a background run to end and then shows its output.
+        # Nor did a loop or a condition that waits for a background run to end and then
+        # shows its output.
         *(
             [_run("", "pytest -q"), _edit(), _run(_PASS, waits)]
             for waits in (
@@ -1406,6 +1407,24 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
         'grep -E "pytest|unittest" setup.cfg; pytest tests -q | tail -40',
     ):
         assert fix_record.session_activity([_edit(), _ended(long + _PASS, once)])
+    # a part that only waits, or a comment line, is no second run of a command, named or
+    # not
+    for command in (
+        "[ -f .env ]; bin/test core",
+        "if [ -x ./runtests.py ]; then ./runtests.py; fi",
+        "# core tests\nbin/test core",
+        "# run pytest again\npytest -q tests",
+        # nor is a part that shows text in a script handed to a shell named by its path
+        "/bin/sh -c 'cat t.log; ./run.sh'",
+    ):
+        waited = _ended(_SECOND_PASSED, command)
+        assert fix_record.session_activity([_edit(), waited]) is not None, command
+    # nor is a runner named in the quoted text of a script a shell is handed, whose
+    # escaped quotes are the script's own
+    handed = _ended(
+        _SECOND_PASSED, 'bash -c "echo \\"next: pytest -q a.py; pytest -q b.py\\"; pytest -q tests"'
+    )
+    assert fix_record.session_activity([_edit(), handed]) is not None
     # An output stored whole shows every run of the command.
     both = _run(_PASS + "\n" + _PASS, "pytest tests/a.py -q; pytest tests/b.py -q")
     assert fix_record.session_activity([_edit(), both])
@@ -1435,6 +1454,12 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
         ("12 runs, 30 assertions, 0 failures, 0 errors, 0 skips", "bin/rails t", None),
         # A brace group is a command, not a tool input that names none.
         ("Ran 3 tests in 0.093s\n\nOK", "{ ./run_tests.sh; } 2>&1 | tail -5", None),
+        # A `<<` inside quoted text opens no here-document: the next line is the run.
+        (
+            "Ran 3 tests in 0.093s\n\nOK",
+            'grep -c "<<EOF" run.sh\n./run_tests.sh',
+            'grep -c "<<EOF" run.sh ./run_tests.sh',
+        ),
     ],
 )
 def test_a_command_that_names_no_runner_is_a_test_run_by_its_closing_summary(
@@ -1532,24 +1557,6 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
     ):
         activity = fix_record.session_activity([_edit(), _run(_PASS, command)])
         assert activity is not None and activity.commands == (command,), command
-    # a part that only waits, or a comment line, is no second run of a command, named or
-    # not
-    for command in (
-        "[ -f .env ]; bin/test core",
-        "if [ -x ./runtests.py ]; then ./runtests.py; fi",
-        "# core tests\nbin/test core",
-        "# run pytest again\npytest -q tests",
-        # nor is a part that shows text in a script handed to a shell named by its path
-        "/bin/sh -c 'cat t.log; ./run.sh'",
-    ):
-        waited = _ended(_SECOND_PASSED, command)
-        assert fix_record.session_activity([_edit(), waited]) is not None, command
-    # nor is a runner named in the quoted text of a script a shell is handed, whose
-    # escaped quotes are the script's own
-    handed = _ended(
-        _SECOND_PASSED, 'bash -c "echo \\"next: pytest -q a.py; pytest -q b.py\\"; pytest -q tests"'
-    )
-    assert fix_record.session_activity([_edit(), handed]) is not None
     # a stash brought back on the next line: the run's own line is listed
     lines = _run(_PASS, "git stash\ngit stash apply\npytest -q tests")
     activity = fix_record.session_activity([_edit(), lines])
