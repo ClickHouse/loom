@@ -738,8 +738,8 @@ async def test_a_drifted_merged_brief_with_no_placement_mark_is_rebuilt_once(
 async def test_a_failed_rebuild_of_an_unplaced_drifted_brief_is_marked_at_its_version(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The rebuild of a drifted brief built before placement that is not stored marks the
-    row with the version that tried, as for a brief of an older version: the next read
+    """The rebuild of a drifted brief stored without `drift_placed` that is not stored marks
+    the row with the version that tried, as for a brief of an older version: the next read
     serves it stale without building. An open PR's brief read as merged, and a drifted brief
     of a newer payload version, are not rebuilt for their drift."""
     repo = demo["repo"]

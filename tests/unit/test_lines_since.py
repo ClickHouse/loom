@@ -27,9 +27,9 @@ def test_the_index_moves_each_line_no_hunk_changed_as_placed_does() -> None:
 def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:
     """A later insertion just above a hunk moves it and one just after its last line leaves
     it in place; one between two of its lines, a rewrite of one of them (a context line
-    too), for a hunk of no old lines a change to the line after its insertion point, or
-    for a hunk at the top of the file an insertion above it, leaves it unplaced. A removal
-    above moves it up."""
+    too), for a hunk of no old lines a change to the line after its insertion point, or for
+    a hunk at the top of the file an insertion above it, leaves it unplaced. A removal above
+    moves it up."""
 
     def moved(hunks: list[Hunk], start: int, count: int) -> int | None:
         return moved_start(HunkIndex(hunks), start, count)

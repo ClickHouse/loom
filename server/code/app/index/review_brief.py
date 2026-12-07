@@ -78,12 +78,11 @@ logger = logging.getLogger(__name__)
 
 # The version of the rules a brief is built and answered by. Bump it in the change that
 # alters what a build stores (a section, a row field, a cap, a cause) or what
-# `brief_verdict` answers over a stored brief, unless the previous release serves the change
-# as it is, as it does `DRIFT_PLACED`: a read of a brief stored at a lower version builds it
-# again (`server.code.app.review_brief._rebuild`), and `_outdated` also rebuilds a drifted
-# brief of this version stored without `DRIFT_PLACED`. The previous release answers a brief
-# of this version by its own rules, so a new cause ships its reading there first
-# (rolling-upgrades rule 103).
+# `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
+# builds it again (`server.code.app.review_brief._rebuild`). A change that only some stored
+# briefs need rebuilt marks the builds that have it and lets `_outdated` rebuild the rest,
+# as `DRIFT_PLACED` does. The previous release answers a brief of this version by its own
+# rules, so a new cause ships its reading there first (rolling-upgrades rule 103).
 PAYLOAD_VERSION = 6
 
 SECTION_ORDER: tuple[str, ...] = (

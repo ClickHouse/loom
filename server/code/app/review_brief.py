@@ -1,9 +1,9 @@
-"""code.review_brief handler: a point read of the brief the ingest step built for a merged PR;
-on a miss, or for a stored brief that is outdated (`_outdated`, `_rebuild`), build it from the
-ledger and the mirror, store it, serve it. A PR the ledger never saw is built from the merge
-commit the read or the stored row names, else the one the mirror's first-parent chain names
-for the PR number (`source: built_from_mirror`, `ledger: absent`), and the on-demand store
-is the caller's `store` flag — never for a measurement consumer.
+"""code.review_brief handler: a point read of the brief the ingest step built for a merged
+PR; on a miss, or for a stored brief that is outdated (`_outdated`, `_rebuild`), build it
+from the ledger and the mirror, store it, serve it. A PR the ledger never saw is built from
+the merge commit the read or the stored row names, else the one the mirror's first-parent
+chain names for the PR number (`source: built_from_mirror`, `ledger: absent`), and the
+on-demand store is the caller's `store` flag — never for a measurement consumer.
 
 A merged PR is briefed only when the namespace's indexed head contains it: the ledger and
 stored-brief reads carry the head bound, and a merge commit the mirror names is asked of
