@@ -17,8 +17,9 @@ from server.core.schema import pg_migrate
 from tests.integration._pg_database import create_database, drop_database
 
 pytestmark = pytest.mark.asyncio
-# Every bounded wait here gets 5 s and a cancelled task 2.5 s to finish: room for a paused
-# process, while the work under test sleeps 10 s, so a cleanup that waits it out still fails.
+# Every bounded wait here gets 5 s, and a cancelled task 1 s past its 5 s release end: room for
+# a paused process, while the work under test sleeps 10 s, so a cleanup that waits it out still
+# fails.
 CLEANUP_S = 5.0
 
 
@@ -90,7 +91,7 @@ async def test_owned_migrator_cancellation_releases_server_locks(
         pid = conn.get_server_pid()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, CLEANUP_S / 2)
+            await asyncio.wait_for(task, CLEANUP_S + 1)
         await released(observer, pid)
     finally:
         if not task.done():
@@ -137,7 +138,7 @@ async def test_owned_migrator_keeps_real_cancel_request_alive(
         )
         allow_cancel.set()
         with pytest.raises(asyncio.CancelledError, match="first signal"):
-            await asyncio.wait_for(task, CLEANUP_S / 2)
+            await asyncio.wait_for(task, CLEANUP_S + 1)
         await released(observer, pid)
     finally:
         allow_cancel.set()

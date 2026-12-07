@@ -23,8 +23,15 @@ import pytest
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_waiting_one_second_moves_the_clock_one_second(pg_clock):
+    from server.cli import cell_control
+    from server.core import pg
+    from server.core.schema import pg_migrate
+    from server.insights.app import provider_barrier
+
     await asyncio.sleep(1)
-    assert pg_clock() == 1
+    assert asyncio.get_running_loop().time() == pg_clock() == 1
+    assert pg.time.monotonic() == pg_migrate.time.monotonic() == 1
+    assert cell_control.time.monotonic() == provider_barrier.monotonic() == 1
 
 
 async def test_on_the_session_loop(pg_clock):

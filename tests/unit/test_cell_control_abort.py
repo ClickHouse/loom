@@ -13,6 +13,9 @@ from server.cli import cell_control
 pytestmark = pytest.mark.asyncio
 ERRORS = (ValueError, asyncio.CancelledError, SystemExit, KeyboardInterrupt)
 ABORT_ERRORS = (RuntimeError, asyncio.CancelledError, SystemExit, KeyboardInterrupt)
+# A close that can cancel itself keeps its test on the wall clock: a close that spins on it would
+# hang a manual clock. This allowance, and the waits sized from it, are far above a process pause.
+SELF_CANCEL_EXIT_S = 10.0
 
 
 async def outcome(work):
@@ -37,8 +40,7 @@ async def test_direct_owner_keeps_first_close_failure_and_retrieves_child(
             aborted.append(True)
             raise secondary
 
-    # On the wall clock for the reason the outer-signal test below gives.
-    owner = cell_control.Owner(exit_s=10)
+    owner = cell_control.Owner(exit_s=SELF_CANCEL_EXIT_S)
     owner.conn = Connection()
     close = AsyncMock(side_effect=first)
     monkeypatch.setattr(cell_control.pg, "close_owned", close)
@@ -59,9 +61,7 @@ async def test_outer_signal_wins_over_later_close_and_abort_failures(
     first, secondary = first_kind("close failed after signal"), abort_kind("abort failure")
     seen = []
     actual_wait = asyncio.wait
-    # On the wall clock: with CancelledError the close cancels itself, and a close that spins on
-    # it would hang a manual clock. The allowance and the waits are far above any process pause.
-    owner = cell_control.Owner(exit_s=10)
+    owner = cell_control.Owner(exit_s=SELF_CANCEL_EXIT_S)
 
     class Connection:
         def terminate(self):
@@ -84,13 +84,13 @@ async def test_outer_signal_wins_over_later_close_and_abort_failures(
     monkeypatch.setattr(cell_control.asyncio, "wait", wait)
     task = asyncio.create_task(outcome(owner.close))
     try:
-        await asyncio.wait_for(entered.wait(), timeout=5)
+        await asyncio.wait_for(entered.wait(), timeout=SELF_CANCEL_EXIT_S / 2)
         original_end = owner.close_end
         task.cancel("original outer cancellation")
         await asyncio.sleep(0)
         assert len(seen) == 1 and not task.done()
         finish.set()
-        done, _ = await asyncio.wait({task}, timeout=5)
+        done, _ = await asyncio.wait({task}, timeout=SELF_CANCEL_EXIT_S / 2)
         if not done:
             raise TimeoutError("owned test task did not finish")
         result = await task
@@ -160,8 +160,7 @@ async def test_self_cancelled_close_is_terminal_even_when_abort_fails(monkeypatc
         calls.append("close")
         raise first
 
-    # On the wall clock for the reason the outer-signal test gives.
-    owner = cell_control.Owner(exit_s=10)
+    owner = cell_control.Owner(exit_s=SELF_CANCEL_EXIT_S)
     owner.conn = Connection()
     monkeypatch.setattr(cell_control.pg, "close_owned", close)
     started = time.monotonic()
