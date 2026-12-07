@@ -9,9 +9,9 @@ words, and a table that declares it outscores the function that emits or reads i
 A name the text only calls in a fenced Python block names no method of a Python file.
 The lexical leg scores a chunk that defines a name like any chunk that calls it. A
 caller that searches with the opening of a longer text hands the leg the whole text
-(`report`); when that text pastes a block and the query is long, a name it writes
-without an owner places no class, struct or record and no member function named after
-one (`_nouns`)."""
+(`report`); when that text pastes a block and the query is long, a name the report
+writes without an owner places no class, struct or record and no member function
+named after one (`_nouns`)."""
 
 from __future__ import annotations
 
@@ -165,30 +165,39 @@ def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
     a chunk's `class_skeleton` is also that of a constant or a macro. A function that
     shares its file and its qualified name with a struct, as C allows (`struct stat`,
     `stat()`), has the struct's key and is dropped with it."""
-    constructors = {
-        f"{owner}{sep}{row['name']}"
-        for row in symbols
-        if row["kind"] in _NOUN_KINDS
-        for owner in _spellings(_untemplated(str(row["qualified_name"])))
-        for sep in ("::", ".")
-    }
+    types: dict[str, list[str]] = {}  # by its name, the qualified names of each type
+    for row in symbols:
+        if row["kind"] in _NOUN_KINDS:
+            types.setdefault(str(row["name"]), []).append(_untemplated(str(row["qualified_name"])))
     return {
         (str(row["path"]), str(row["qualified_name"]))
         for row in symbols
         if row["kind"] in _NOUN_KINDS
-        or (row["kind"] == "function" and _untemplated(str(row["qualified_name"])) in constructors)
+        or (
+            row["kind"] == "function"
+            and _named_after_owner(_untemplated(str(row["qualified_name"])), types)
+        )
     }
 
 
-def _spellings(qualified_name: str) -> list[str]:
-    """The ways a member defined outside the type `qualified_name` can write that type
-    as the member's owner: whole, and without its leading namespaces, which a C++ file
-    that opens them with `using namespace` leaves out (`Quota::Quota` of `DB::Quota`).
-    A qualified name does not tell that spelling from any other function whose owner is
-    the type's name alone, a Python function named after its top-level module (`Quota`
-    of `Quota.py`) among them, which is dropped where a type of the name is indexed."""
-    parts = qualified_name.split("::")
-    return ["::".join(parts[at:]) for at in range(len(parts))]
+def _named_after_owner(function: str, types: dict[str, list[str]]) -> bool:
+    """Whether the qualified name `function` is a member named after its type: a type
+    of `types`, `::` or `.`, and that type's name. A member defined outside its type
+    writes the type whole or without its leading namespaces, which a C++ file that
+    opens them with `using namespace` leaves out (`Quota::Quota` of `DB::Quota`). A
+    qualified name does not tell that owner from any other function whose owner is the
+    type's name alone, a Python function named after its top-level module (`Quota` of
+    `Quota.py`) among them, which is dropped where a type of the name is indexed. The
+    owner is compared with the end of each type's name, so a name of many parts is
+    read once and not once for each part."""
+    for name, qualified in types.items():
+        for sep in ("::", "."):
+            if not function.endswith(sep + name):
+                continue
+            owner = function[: -len(sep + name)]
+            if any(owner == q or q.endswith("::" + owner) for q in qualified):
+                return True
+    return False
 
 
 def _untemplated(qualified_name: str) -> str:

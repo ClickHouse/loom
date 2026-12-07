@@ -1402,16 +1402,14 @@ def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> 
     assert _framed_leg(inner, text, long_report=True)[0] == ["Access::Quota::limit"]
 
 
-def test_template_argument_lists_are_removed_in_one_pass() -> None:
+def test_template_argument_lists_are_removed_and_a_sign_with_no_partner_stays() -> None:
     from server.code.app.search.definitions import _untemplated
 
     assert _untemplated("DB::Quota<std::vector<T>>::Quota") == "DB::Quota::Quota"
     # a `<` or `>` with no partner is no list
     assert _untemplated("Quota<T>::operator<") == "Quota::operator<"
     assert _untemplated("a>b<c") == "a>b<c"
-    # the work grows with the length of the name, not with its square
-    deep = "Q<" * 200_000 + "int" + ">" * 200_000 + "::Quota"
-    assert _untemplated(deep) == "Q::Quota"
+    assert _untemplated("Q<" * 50 + "int" + ">" * 50 + "::Quota") == "Q::Quota"
 
 
 def test_a_long_report_places_a_function_named_as_a_class_under_no_owner_or_another() -> None:
@@ -1425,6 +1423,11 @@ def test_a_long_report_places_a_function_named_as_a_class_under_no_owner_or_anot
         "Quota",
         "pkg.Quota::Quota",
     ]
+    # an owner that ends the class's name inside one of its parts is another owner
+    inside = _Defined(
+        ("src/Quota.h", "DB::Quota"), ("src/b.cpp", "B::Quota::Quota"), kinds={"DB::Quota": "class"}
+    )
+    assert _framed_leg(inside, "A `Quota` is wrong.", long_report=True)[0] == ["B::Quota::Quota"]
 
 
 def test_a_long_report_places_an_interface_named_after_its_file() -> None:

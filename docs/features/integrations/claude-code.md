@@ -1218,18 +1218,13 @@ Two lookups can answer a prompt before the model reads it. Memory recall sends t
 search text, secrets redacted, to the server, and what comes back is added to the
 request as additional context. The code search also sends a prompt of more lines or
 characters with its lines, redacted and cut at 20,000 characters: the index reads the
-frames of a pasted traceback and the names a prompt spells as code from that text. When
-that text pastes a block (a fenced block, `{{{ }}}`, `<details>` or an HTML comment,
-each opened at the start of a line) and the first 2,000 characters of the search text
-hold more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS`, a name the prompt writes
-without an owner does not get its class, struct or Java record served directly after the
-first result, nor a member function named after that type. The ranking can still return
-either, and a function that holds a literal the prompt marks as code is still served
-there. To have the type served there, spell it with an owner its qualified name holds,
-such as `quota.QuotaCache` for a class a Python `quota.py` defines
-([query patterns](../../architecture/code-index-architecture.md#query-patterns) lists
-the owners). A server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug
-report by the prose of the text sent with its lines, without the code it pastes.
+frames of a pasted traceback and the names a prompt spells as code from that text. For a
+long prompt that pastes a block, a name the prompt writes without an owner does not get
+its class, struct or Java record served directly after the first result
+([query patterns](../../architecture/code-index-architecture.md#query-patterns) gives
+the rule, and the owners to spell the type with). A server with
+`LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the prose of the
+text sent with its lines, without the code it pastes.
 
 | Install option   | Variable              | Default | Effect                                                                                                                                                                                                                                                                                       |
 | ---------------- | --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

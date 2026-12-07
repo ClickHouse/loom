@@ -185,23 +185,17 @@ build the same block, byte for byte.
 
 What the plugins do and the SDKs do not:
 
-- **Send the request with its lines.** Beside a query that is not the whole request (a
-  request of several lines, or of more than 2,000 characters) a plugin sends up to
+- **Send the request with its lines.** Beside a query that is not the whole request
+  (a request of several lines, or of more than 2,000 characters) a plugin sends up to
   20,000 characters of the request with its line breaks, credentials replaced
   (`report`). The index reads the definitions the text names from it: the frames of a
-  pasted traceback and the names spelled as code. When the text pastes a block (a fenced
-  block, `{{{ }}}`, `<details>` or an HTML comment, each opened at the start of a line)
-  and the query has more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS`, a class, a
-  struct or a Java record the text writes without an owner (``a `Dataset` with ...``) is
-  not read as one of those definitions, and neither is a member function named after
-  that type (the constructor in C++ or Java, and in any language a method that has the
-  name of its type): a bug report names the class as a noun, and its skeleton does not
-  say where the fault is. A request written in prose alone, and a shorter one, keep the
-  class they name. With `LOOM_CODE_SEARCH_REPORT_PROSE` on the index also searches a
-  long report by the prose of the text, whose line breaks tell a pasted code block from
-  a sentence ([query
-  patterns](../architecture/code-index-architecture.md#query-patterns)). The SDKs send
-  the query alone, so for such a task the two searches can answer differently.
+  pasted traceback and the names spelled as code. With
+  `LOOM_CODE_SEARCH_REPORT_PROSE` on it also searches a long report by the prose of
+  that text, whose line breaks tell a pasted code block from a sentence
+  ([query patterns](../architecture/code-index-architecture.md#query-patterns)). That
+  page also gives the rule for a long report that pastes a block: a name the report
+  writes without an owner places no class, struct or Java record. The SDKs send the
+  query alone, so for such a task the two searches can answer differently.
 - **Name themselves in the search trace.** A plugin's request carries
   `consumer: "claude-code-prompt-pack"`. An SDK's carries the consumer its Agent was
   built with and none otherwise: build the Agent with one (`consumer="issue-pointers"`)
