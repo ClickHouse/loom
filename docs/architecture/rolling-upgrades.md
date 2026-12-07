@@ -120,7 +120,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    position in N, after the org hash in its second string. N-1 reads that string whole
    as the queue's position, where it sorts as the hash does, so its page is the same; it
    writes the cursor back without the scan's position, and N's scan starts over
-   (rule 81). The re-extraction's progress record (the `extractor_stamp` row's detail in
+   (rule 81). The `adoption_telemetry` resume cursor appends the last processed snapshot
+   timestamp after the report window. The suffix preserves N-1's report window comparison.
+   If N-1 advances the report cursor, N can send a snapshot on its next pass.
+   The re-extraction's progress record (the `extractor_stamp` row's detail in
    `code_index_state`) names in N the last path healed (`through`) and the language families
    healed (`languages`). N writes both at once, an exception to this rule that is safe
    because N-1 ignores `through` and reads `languages` as the families it would compute
