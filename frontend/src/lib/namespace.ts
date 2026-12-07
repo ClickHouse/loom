@@ -124,8 +124,8 @@ export function reachableNamespaces(claims: readonly string[], mine: readonly My
   return allowed;
 }
 
-/** list_mine's `rows` and the namespaces a platform admin opened by link that they do not
- *  name (`reachedNamespaces` in the store): list_mine has no row for a namespace reached
+/** list_mine's `rows` and the namespaces a platform admin reached by link or saved pick that
+ *  they do not name (`reachedNamespaces` in the store): list_mine has no row for a namespace reached
  *  only by that role, and the views and the picker read a namespace's kind from its row. */
 export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamespaceEntry[]): MyNamespaceEntry[] {
   const extra = reached.filter((r) => !rows.some((m) => m.namespace === r.namespace));

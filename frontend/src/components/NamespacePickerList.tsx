@@ -159,7 +159,7 @@ export function NamespacePickerList({
 
   const current = identity?.namespace || "—";
   // The stored rows until the panel's read lands, and again if it fails; the panel's read
-  // keeps the namespaces a platform admin opened by link, as the stored rows do.
+  // keeps the namespaces a platform admin reached by link or saved pick, as the stored rows do.
   const known = useMemo(
     () => (unread ? (stored ?? []) : rows ? withReached(rows, reached) : stored),
     [unread, stored, rows, reached],

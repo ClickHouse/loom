@@ -429,7 +429,7 @@ export interface AppState {
    *  boot. null = not fetched / the fetch failed, which the role helpers
    * treat as "unknown", not "no access". */
   myNamespaces: MyNamespaceEntry[] | null;
-  /** Namespaces a platform admin opened by link though no claim or grant names them, as
+  /** Namespaces a platform admin reached by link or saved pick though no claim or grant names them, as
    *  token rows with the kind `namespace.get` gave: merged into `myNamespaces` where its rows
    *  do not name them, and dropped with it when whoami loses platform_admin. */
   reachedNamespaces: MyNamespaceEntry[];

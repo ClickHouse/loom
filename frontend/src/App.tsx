@@ -494,22 +494,31 @@ export default function App() {
         // link opens, behind a page that says so (`ViewSwitch`). Every address the app writes
         // names its namespace, so a reload is a link too: when the membership read failed, the
         // saved pick still opens (the server answers every read), and any other link's page
-        // says its access could not be checked. For a platform admin, the link's namespace, or
-        // with no link the saved pick (one picked from such a row), that no claim or active
-        // grant opens, a pending request's included, opens when namespace.get finds it live
-        // and serves it (never a restricted one other than a repository), with its kind as a
-        // token row.
+        // says its access could not be checked.
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
-        const reached = linked ?? (isCollectionName(saved) ? null : saved);
-        if (reached && known && hasPlatformAdminClaim(w) && !canReadNamespace(reached, claims, known)) {
-          try {
-            const row = await platformReachRow(effectiveOrg, reached);
+        // A platform admin's link that no claim or active grant opens (a pending request's
+        // too) opens when namespace.get finds it live, as a token row with its kind. So does
+        // the saved pick (one made from such a row) the page falls back to when there is no
+        // link or the link stays denied.
+        if (known && hasPlatformAdminClaim(w)) {
+          const reach = async (ns: string) => {
+            const row = await platformReachRow(effectiveOrg, ns);
             if (row) useStore.getState().addReachedNamespace(row);
-            if (linked !== null) readable = row !== null;
-          } catch {
-            // fail-quiet: the server answers each read of a link; a saved pick waits for a row
-            if (linked !== null) readable = true;
+            return row !== null;
+          };
+          if (linked !== null && !readable) {
+            // fail-quiet: the server answers each read of the link
+            readable = await reach(linked).catch(() => true);
+          }
+          if (
+            !readable &&
+            saved &&
+            saved !== linked &&
+            !isCollectionName(saved) &&
+            !canReadNamespace(saved, claims, known)
+          ) {
+            await reach(saved).catch(() => false); // a saved pick without a row is passed over
           }
           mine = useStore.getState().myNamespaces ?? mine;
         }

@@ -645,6 +645,7 @@ describe("a link's namespace", () => {
     // A second boot's row (StrictMode's) adds nothing.
     const [row] = useStore.getState().reachedNamespaces;
     useStore.getState().addReachedNamespace({ ...row });
+    expect(useStore.getState().reachedNamespaces).toEqual([row]);
     expect(useStore.getState().myNamespaces?.filter((m) => m.namespace === "group-b-shared")).toHaveLength(1);
     // A whoami without the role drops the row at once, with no membership read.
     const w = useStore.getState().whoami;
@@ -679,6 +680,34 @@ describe("a link's namespace", () => {
       view: "memories",
       deniedNamespace: null,
     });
+  });
+
+  it("opens a platform admin's saved pick no claim or grant reaches on a deep link that names no namespace", async () => {
+    window.history.replaceState(null, "", "/memories");
+    localStorage.setItem("loom_namespace_v1", "group-b-shared");
+    serve(MINE, ["PLATFORM_ADMIN"], { "group-b-shared": { found: true, active: true, kind: "memory" } });
+    render(<App />);
+    await until(() => useStore.getState().identity?.namespace === "group-b-shared");
+    expect(useStore.getState()).toMatchObject({ view: "memories", deniedNamespace: null });
+  });
+
+  it("leaves a platform admin's denied link on the saved pick a visit without it opens, which only the role reaches", async () => {
+    window.history.replaceState(null, "", "/memories?namespace=nowhere");
+    localStorage.setItem("loom_namespace_v1", "group-b-shared");
+    serve(MINE, ["PLATFORM_ADMIN"], {
+      nowhere: { found: false },
+      "group-b-shared": { found: true, active: true, kind: "memory" },
+    });
+    render(<App />);
+    await until(() => screen.queryByRole("heading", { level: 1, name: "No access to nowhere" }) !== null);
+    expect(useStore.getState()).toMatchObject({
+      identity: { namespace: "group-b-shared" },
+      deniedNamespace: "nowhere",
+    });
+    expect(calls.filter((c) => c.path === "namespace.get").map((c) => c.body?.namespace)).toEqual([
+      "nowhere",
+      "group-b-shared",
+    ]);
   });
 
   it("lands a platform admin's bare link to a repository on Repositories, from namespace.get's kind", async () => {
