@@ -951,13 +951,19 @@ def _versions(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
 
 
 class OlderNotRetired(BackendUnavailableError):
-    """503 — the document rows are in loom.documents, and retiring their sources' older
-    chunk versions failed: the new version is published, and the old one still serves
-    beside it until the retirement runs again (a repeat of the write, or the delivery
-    worker under the Postgres authority). `cause` is the error."""
+    """503 — the document rows are in loom.documents, and a retirement of chunks at
+    their sources did not finish. Of the sources' older versions: the new version is
+    published, and the old one serves beside it until the retirement runs again (a
+    repeat of the write, or the delivery worker under the Postgres authority). Or of
+    the write's own, which it retires where it finds a newer tombstone once its row is
+    in: a write that retires no older version (an add, a load without `replace`, under
+    the ClickHouse authority) stores a further version beside the first when repeated.
+    `cause` is the error."""
 
     def __init__(self, cause: Exception) -> None:
-        super().__init__("the document is written; its earlier version still serves")
+        super().__init__(
+            "the document is written; a retirement of chunks at its source did not finish"
+        )
         self.cause = cause
 
     @staticmethod

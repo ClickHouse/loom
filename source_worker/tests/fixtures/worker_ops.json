@@ -369,6 +369,15 @@
           "maxLength": 2048,
           "type": "string"
         },
+        "tags": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "text_sha256": {
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"

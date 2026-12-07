@@ -769,6 +769,8 @@ def cases() -> list[Case]:
             f"{MS}.graph",
             _graph_legs,
             {"hops": (1, 2), "triples": (False, True), "accessible": (False, True)},
+            # A count above zero, so the aggregate goes on to its item list.
+            rows=rows_by_substring({"SELECT count() AS cnt, sum(numeric_value)": [{"cnt": 1}]}),
         ),
         Case(
             "summary_legs",
