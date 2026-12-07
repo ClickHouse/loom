@@ -1072,6 +1072,35 @@ async def test_a_run_writes_its_bundle_in_the_work_dir_and_each_pass_clears_dead
     assert sorted(p.name for p in work.iterdir()) == left
 
 
+def test_a_sweep_leaves_what_is_not_this_accounts_scratch_and_never_blocks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """In a shared temp dir anyone may plant a scratch's name: a FIFO as its lock, whose
+    open for writing would wait for a reader, a link as its lock, or a link as the
+    directory. The sweep returns at once and removes none of them, nor what a link names."""
+    monkeypatch.setattr(settings, "instance_transfer_work_dir", str(tmp_path))
+    fifo, linked = tmp_path / "loom-transfer-fifo", tmp_path / "loom-transfer-linked"
+    elsewhere = tmp_path / "elsewhere"
+    for d in (fifo, linked, elsewhere):
+        d.mkdir()
+    os.mkfifo(fifo / ".held")
+    (linked / ".held").symlink_to(elsewhere / "lock")
+    (elsewhere / "kept").touch()
+    (tmp_path / "loom-transfer-link").symlink_to(elsewhere, target_is_directory=True)
+    old = time.time() - settings.instance_transfer_max_pass_seconds - 7200
+    os.utime(elsewhere, (old, old))  # a directory with no lock, old enough to go: not by a link
+    done = threading.Event()
+    threading.Thread(target=lambda: (instance_jobs._sweep(), done.set()), daemon=True).start()
+    try:
+        assert done.wait(5), "the sweep is blocked opening a FIFO"
+    finally:
+        if not done.is_set():  # a reader lets the blocked open return
+            os.close(os.open(fifo / ".held", os.O_RDONLY | os.O_NONBLOCK))
+    left = ["elsewhere", "loom-transfer-fifo", "loom-transfer-link", "loom-transfer-linked"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == left
+    assert (elsewhere / "kept").exists()
+
+
 async def test_a_sweep_between_a_scratch_and_its_lock_leaves_the_scratch(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

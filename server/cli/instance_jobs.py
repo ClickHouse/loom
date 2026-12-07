@@ -214,10 +214,16 @@ def _sweep() -> None:
                 continue
             old = Path(entry.path)
             with suppress(OSError):  # BlockingIOError: a live run holds it
-                if not old.is_dir():
+                # This account's directories only: in a shared temp dir, a link or another
+                # account's directory is not this process's to remove.
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                if entry.stat(follow_symlinks=False).st_uid != os.getuid():
                     continue
                 try:
-                    lock = os.open(old / _HELD, os.O_WRONLY)  # flock on NFS needs it
+                    # For writing, as flock on NFS needs; a FIFO or a link planted as the
+                    # lock fails here (ENXIO, ELOOP) rather than blocking the sweep.
+                    lock = os.open(old / _HELD, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
                 except FileNotFoundError:
                     if old.stat().st_mtime < cutoff:
                         shutil.rmtree(old, ignore_errors=True)

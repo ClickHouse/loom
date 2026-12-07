@@ -1513,8 +1513,9 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     # A scan of the bundle's sections, which holds no await: off the event loop.
     p = await in_thread(build_plan, bundle, rules, targets, signs_in)
     await check(ch, bundle, p, targets)
-    # Every section is read whole before any write, so a record the reader refuses stops
-    # the plan rather than an apply part way. The check above read memories and documents.
+    # Every other section is read whole before any write, some of them a second time, so a
+    # record the reader refuses stops the plan rather than an apply part way. The check
+    # above read memories and documents whole.
     for name in sorted(SECTIONS - {"memories", "documents"}):
         async for _ in bundle.arecords(name):
             pass
