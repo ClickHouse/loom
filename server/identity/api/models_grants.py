@@ -135,10 +135,13 @@ class GrantsRevokeOutput(BaseModel):
 class GrantsApproveInput(BaseModel):
     """Approve (or reject) a pending grant request.
 
-    A pending grant arrives when a public namespace has
-    `requires_approval=true` and the joiner asked for writer. Admin
-    promotes it to active with `decision="approve"`, or removes it
-    entirely (same effect as grants.revoke) with `decision="reject"`.
+    A pending grant arrives from a self-join the namespace takes but does not grant at
+    once (`server.identity.domain.join_policy`): a writer or admin join above the role
+    the caller holds, and a viewer join where the rule resolves to approval (`approval`,
+    or `inherit` on a private row or with `requires_approval=true`) or on a restricted
+    row. An admin grants the role asked for with `decision="approve"`; `decision="reject"`
+    drops the request, removing the row of a requester with no base access (as
+    grants.revoke does) and keeping a member's role.
     """
 
     org: str
