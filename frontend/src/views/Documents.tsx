@@ -1832,7 +1832,6 @@ export function Documents() {
             emptyDropAllowed ? (
               <DropZone
                 data-testid="library-empty-drop"
-                className="space-y-3 p-6"
                 onDrop={(e) => {
                   const captured = captureFileDrop(e.dataTransfer);
                   if (!captured.files.length && !captured.entries.length) return;

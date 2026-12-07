@@ -531,17 +531,6 @@ body {
   details[open] > .details-summary > .details-chevron {
     rotate: 90deg;
   }
-  /* ui/DropZone, drawn as Click UI's FileUpload area: FileUpload draws its own title,
-     Browse button and file row, so it cannot hold a dialog's button and file list. Files
-     over it take FileUpload's drag fill, and the accent border that marks a drop target. */
-  .drop-zone {
-    border: 1px dashed var(--click-fileUpload-color-stroke-default);
-    border-radius: var(--click-fileUpload-md-radii-all);
-  }
-  .drop-zone[data-over] {
-    border-color: var(--color-accent);
-    background-color: var(--click-fileUpload-color-background-active);
-  }
 }
 
 /* Popovers, menus, selects and tooltips: Click UI gives them z-index 1–2 and
@@ -1832,6 +1821,26 @@ textarea[aria-invalid="true"]:focus-visible {
       min-width: var(--spacing-hit);
       min-height: var(--spacing-hit);
     }
+  }
+}
+
+/* ui/DropZone, drawn as Click UI's FileUpload area (md): FileUpload draws its own title,
+   Browse button and file row, so it cannot hold a dialog's button and file list. Its
+   children stack at FileUpload's gap, as blocks, so a button keeps its own width. Files
+   over it take FileUpload's drag fill, and the accent border that marks a drop target. */
+@layer components {
+  .drop-zone {
+    padding: var(--click-fileUpload-md-space-y) var(--click-fileUpload-md-space-x);
+    border: 1px dashed var(--click-fileUpload-color-stroke-default);
+    border-radius: var(--click-fileUpload-md-radii-all);
+    background-color: var(--click-fileUpload-color-background-default);
+  }
+  .drop-zone > * + * {
+    margin-block-start: var(--click-fileUpload-md-space-gap);
+  }
+  .drop-zone[data-over] {
+    border-color: var(--color-accent);
+    background-color: var(--click-fileUpload-color-background-active);
   }
 }
 

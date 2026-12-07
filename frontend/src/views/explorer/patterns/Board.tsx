@@ -41,11 +41,10 @@ export interface BoardProps {
 }
 
 const HEAT_STYLE = (share: number): CSSProperties => {
-  if (share <= 0) return { background: "var(--color-surface)" };
+  if (share <= 0) return {};
   // One hue, one token: `--color-warn` at an alpha of the cell's share of the largest count
-  // (8–72 %), laid over the surface.
-  const heat = `color-mix(in oklab, var(--color-warn) ${Math.round(8 + share * 64)}%, transparent)`;
-  return { background: `linear-gradient(${heat}, ${heat}), var(--color-surface)` };
+  // (8–72 %), over the board's surface.
+  return { background: `color-mix(in oklab, var(--color-warn) ${Math.round(8 + share * 64)}%, transparent)` };
 };
 
 /** The cell's DOM id: component and severity joined by a separator no
