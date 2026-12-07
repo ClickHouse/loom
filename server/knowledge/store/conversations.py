@@ -341,6 +341,9 @@ class StoredEmbedding(BaseModel):
     # logged the identical turn share one row, which is no conflict; the row's
     # excerpt never decides it, since different turns can share any prefix.
     key_other_agent: int = 0
+    # Another agent's live user or assistant turn under this key, in
+    # loom.conversations, that is not this turn: its vector may not be written yet.
+    key_other_turn: int = 0
 
 
 async def embedding_state(
@@ -381,7 +384,15 @@ async def embedding_state(
                                  AND tombstoned_at IS NULL AND role = {role:String}
                                  AND lower(hex(SHA256(content))) = {sha:String}))
                            AS key_other_agent,
-                   maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts
+                   maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts,
+                   (SELECT count() FROM loom.conversations
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND thread_id = {tid:String} AND msg_id = {mid:String}
+                      AND agent != {agent:String} AND tombstoned_at IS NULL
+                      AND role IN ('user', 'assistant')
+                      AND NOT (role = {role:String}
+                               AND lower(hex(SHA256(content))) = {sha:String}))
+                       AS key_other_turn
             FROM loom.conversation_embeddings FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND thread_id = {tid:String} AND msg_id = {mid:String}
@@ -409,6 +420,7 @@ async def embedding_state(
         key_current=int(row.get("key_current") or 0),
         key_foreign=int(row.get("key_foreign") or 0),
         key_other_agent=int(row.get("key_other_agent") or 0),
+        key_other_turn=int(row.get("key_other_turn") or 0),
     )
 
 

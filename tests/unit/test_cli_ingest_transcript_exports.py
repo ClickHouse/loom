@@ -1452,6 +1452,17 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
         assert f"Then it printed done{q}" in s19
         s20 = redact_secrets(f'token={q}unclosed\nthe tool said "ok"{q}')
         assert f'the tool said "ok"{q}' in s20
+    # A value on the line after its key, as pretty-printed JSON writes it; a key
+    # followed by prose on the next line keeps the prose.
+    s21 = redact_secrets('{\n  "password":\n    "hunter2-secret"\n}')
+    assert "hunter2" not in s21
+    assert redact_secrets("password:\nOpen the settings page") == (
+        "password:\nOpen the settings page"
+    )
+    # An unfinished quoted value that ends in a lone backslash.
+    for tail in ("", "\nnext line"):
+        s22 = redact_secrets(f'password="abc-secret\\{tail}')
+        assert "abc-secret" not in s22 and s22.endswith(tail)
 
 
 def test_max_timestamp_followed_by_undated_reply_in_zip_and_large_tree_perf(

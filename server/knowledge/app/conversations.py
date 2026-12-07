@@ -423,7 +423,9 @@ async def _append_turn(
                             role=input.role,
                             content=input.content,
                         )
-                    if existing_emb.key_other_agent > 0:
+                    # Decided under the thread lock, before this turn is written: a
+                    # peer's different turn whose vector is still on its way counts.
+                    if existing_emb.key_other_agent > 0 or existing_emb.key_other_turn > 0:
                         _raise_embedding_key_conflict(input.thread_id, msg_id)
                 await _insert_message_row(
                     conversation_repo, msg_row, input, msg_id, once_per_identity=True
@@ -642,12 +644,14 @@ async def _save_message(input: ConversationSaveMessageInput) -> ConversationSave
             role=stored.role if stored is not None else input.role,
             content=stored.content if stored is not None else input.content,
         )
+    # Ownership first: a row another user owns refuses the same way whatever turn
+    # it holds.
+    if emb.foreign or emb.key_foreign:
+        return _save_refused(input, "owner_mismatch")
     # Another agent indexes a different turn under this key; an identical turn it
     # logged too shares the row, and the save re-embeds it under this agent below.
     if emb.key_other_agent > 0:
         _raise_embedding_key_conflict(key.thread_id, key.msg_id)
-    if emb.foreign or emb.key_foreign:
-        return _save_refused(input, "owner_mismatch")
 
     if stored is None:
         # The vector is needed either way, so embed while the row is written.
