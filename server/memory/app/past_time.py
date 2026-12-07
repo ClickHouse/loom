@@ -11,11 +11,13 @@ text its writer deleted) and the label check (a key that is `high` in any versio
 
 A read that serves a key under the identity asked sends four statements: the versions,
 the bounds with the heads and the namespace's directory row, the erasure ledger with
-the sizes of the refusal probe, and the probe's digest match. That count holds where
-the refusal scope holds no anchor. A deletion of a text longer than
-`server.memory.domain.refusals.ANCHOR` tokens records one, and the digest match of a
-served text longer than that then sends up to two more statements: the anchor lookup,
-and the passage lookup when an anchor hits.
+the sizes of the refusal probe, and the probe's digest match. The digest match is one
+statement while its candidates fit one bound parameter (`server.core.ch_params.chunks`:
+64 KiB, about 780 candidates). A served text has one candidate for each run of tokens
+of each literal length the refusal scope holds. Where the scope holds an anchor, which
+a deletion of a text longer than `server.memory.domain.refusals.ANCHOR` tokens records,
+a served text longer than `ANCHOR` tokens adds the anchor lookup, one statement per
+about 960 runs of the text, and the passage lookup when an anchor hits.
 
 A read of the past writes nothing: no touch, no recall count, no usage event.
 """
