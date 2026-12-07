@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 
@@ -10,7 +11,7 @@ import pytest
 
 from server.knowledge.app import private_sync
 from server.workers import pass_context, supervisor
-from server.workers.pass_waits import pass_waits
+from server.workers import pass_waits as waits
 from server.workers.registry import WorkerSpec
 
 WAIT_LINE = "pass near its deadline waits in"
@@ -49,7 +50,9 @@ async def _run(spec: WorkerSpec, deadline: float) -> None:
 
 
 def _waits(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if WAIT_LINE in r.getMessage()]
+    lines = [r for r in caplog.records if WAIT_LINE in r.getMessage()]
+    assert all(r.levelno == logging.WARNING for r in lines)
+    return [r.getMessage() for r in lines]
 
 
 async def _other_pass(gate: asyncio.Event) -> None:
@@ -83,8 +86,6 @@ async def test_a_pass_at_its_deadline_logs_where_its_tasks_wait(
 async def test_tasks_waiting_in_one_place_share_a_line_and_the_chains_are_capped(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.workers import pass_waits as waits
-
     monkeypatch.setattr(waits, "_MAX_LINES", 3)
     gate = asyncio.Event()
 
@@ -146,7 +147,7 @@ async def test_a_deep_chain_keeps_its_innermost_frames() -> None:
         ctx = pass_context.begin("demo")
         task = asyncio.create_task(run(), name="deep")
         await asyncio.sleep(0)
-        lines, more = pass_waits(ctx, task)
+        lines, more = waits.pass_waits(ctx, task)
         assert more == 0 and lines[0].startswith("1 task(s) (deep): ")
         chain = lines[0].split(": ", 1)[1].split(" -> ")
         # 1 + 101 + Event.wait frames: the outermost 39 are left out, named by a marker
@@ -159,8 +160,6 @@ async def test_a_deep_chain_keeps_its_innermost_frames() -> None:
 
 
 async def test_a_chain_ends_where_it_enters_a_context_manager_or_steps_a_generator() -> None:
-    import contextlib
-
     gate = asyncio.Event()
 
     @contextlib.asynccontextmanager
@@ -185,7 +184,7 @@ async def test_a_chain_ends_where_it_enters_a_context_manager_or_steps_a_generat
         entering = asyncio.create_task(enter(), name="enter")
         stepping = asyncio.create_task(step(), name="step")
         await asyncio.sleep(0)
-        lines, _ = pass_waits(ctx, None)
+        lines, _ = waits.pass_waits(ctx, None)
         chains = {line.split(" (", 1)[1].split(")", 1)[0]: line for line in lines}
         # the generator's own frame is out of reach: the chain names the line that enters
         # or steps it

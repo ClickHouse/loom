@@ -489,18 +489,23 @@ lists the checks that prove a call reached the intended provider.
 - **Fix:** follow the exception. A provider error usually means a missing key or quota. For
   an LLM worker on the fake provider, disable the worker or configure a real one. To stop
   one worker while you investigate, set its flag to false and recreate the workers
-  container; the others keep running.
-- **A pass that runs to its deadline:** a second before the deadline, the log names where
-  the pass's still-running tasks wait, at WARNING, one line per distinct chain of awaits
-  with how many tasks wait there; the grep above matches them:
-  `<name>: pass near its deadline waits in <n> task(s) (<names>): ...`. The last frame
-  names the awaited call; a chain that ends in a context manager's `__aenter__` names the
-  line that enters it in the frame before, and one stepping an async generator ends at the
-  `async for` line. Lines with no `pass exceeded its deadline` after them belong to a pass
-  that finished in that last second. The same call at each deadline is a hung call: check
-  the statement, provider or subprocess it names. Different calls at each deadline mean the
-  pass is too large for its interval (a big backlog, a slow provider); `grep '<name>:'`
-  without the filter shows what the pass logged before it.
+  container; the others keep running. For `pass exceeded its deadline`, see
+  [the next entry](#a-worker-pass-runs-to-its-deadline).
+
+### A worker pass runs to its deadline
+
+- **Symptom:** the workers log repeats `<name>: pass exceeded its deadline`.
+- **Check:** a second before the deadline, the log names where the pass's still-running
+  tasks wait, at WARNING, one line per distinct chain of awaits with how many tasks wait
+  there: `docker logs loom-workers 2>&1 | grep '<name>: pass near its deadline'`. The last
+  frame names the awaited call; a chain that ends in a context manager's `__aenter__` names
+  the line that enters it in the frame before, and one stepping an async generator ends at
+  the `async for` line. Wait lines with no `pass exceeded its deadline` after them belong to
+  a pass that ended in that last second; the line after them says how.
+- **Fix:** the same call at each deadline is a hung call: check the statement, provider or
+  subprocess it names. Different calls at each deadline mean the pass is too large for its
+  deadline (a big backlog, a slow provider); `grep '<name>:'` shows what the pass logged
+  before it.
 
 ### No worker runs at all
 
