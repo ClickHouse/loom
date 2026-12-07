@@ -152,6 +152,21 @@ export class WrongCell extends PreconditionFailed {
     return String(this.detail.cell ?? "");
   }
 }
+/**
+ * A request asked an op for another time (`known_as_of`, `as_of` or `version`) and the
+ * answer carries no coverage block: the server that answered did not read the time
+ * field, as an older build during a rolling upgrade does not, and served today's state.
+ * The answer is not one for the time asked; send the request again. `fields` names the
+ * time fields the request sent. Code `PAST_TIME_NOT_ANSWERED`.
+ */
+export class PastTimeNotAnswered extends LoomError {
+  readonly fields: readonly string[];
+
+  constructor(message: string, fields: readonly string[], opts: LoomErrorOptions = {}) {
+    super(message, { ...opts, code: "PAST_TIME_NOT_ANSWERED" });
+    this.fields = fields;
+  }
+}
 /** 429: rate limited past the pacing budget; `retryAfterS` is the server's hint. */
 export class RateLimited extends LoomError {
   readonly retryAfterS: number;

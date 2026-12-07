@@ -161,11 +161,12 @@ export const PAGE_OP_MIN_ROLE = {
   "stewardship.review": "writer",
   "knowledge.reports.submit": "writer",
   // The Review queue's Reports tab reads the list on open and one report when it is opened.
-  // It makes no write: the admin entry tells it who is offered what only an administrator
-  // can use, and which caller reads only the reports they filed.
+  // An administrator acts on the opened report, which also tells the tab which caller reads
+  // only the reports they filed; its reporter adds evidence to it.
   "knowledge.reports.list": "viewer",
   "knowledge.reports.get": "viewer",
   "knowledge.reports.update": "admin",
+  "knowledge.reports.evidence": "writer",
   // The Copy rules page reads on open. A writer saves a rule and deletes their own; the
   // server also lets an admin delete any rule. A writer previews a rule, and the server
   // lets only its owner run it.

@@ -115,6 +115,8 @@ _CALLERS = {
     "server/memory/store/embeddings.py": "filters rows ClickHouse already holds",
     "server/memory/store/history.py": "history to the caller; sends nothing",
     "server/memory/store/lifecycle.py": "decides a delete, which commits",
+    "server/memory/store/past_time.py": "the heads decide whether a read at another time "
+    "serves a key's history; sends nothing",
     "server/memory/store/pg_batch.py": "a newer head copy is read again durably",
     "server/memory/store/pg_publish.py": "live decision writers are read durably",
     "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "

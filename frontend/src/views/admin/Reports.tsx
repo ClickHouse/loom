@@ -61,14 +61,15 @@ const readAddress = () => ({ report: urlParam("report"), key: urlParam("key") })
  * Reports: the problem reports filed about the namespace's knowledge, as the server lists
  * them. A namespace administrator reads every report; anyone else reads the reports they
  * filed. Each row is a report's kind, its state, the item it is about, who filed it, who
- * took it and when it last changed, and opens the report, read only.
+ * took it and when it last changed, and opens the report, which holds the acts on it.
  *
  * The server filters, orders and cuts the list and decides whose reports the caller reads:
  * the panel draws the rows it answers, in its order, and never adds, removes or compares
  * one. The caller's role only chooses words and whether "Assigned to me" is offered. It
- * reads when the tab opens, for a role that reaches the list, when a filter changes and on
- * Retry. The open report and the item filter are the address's (`report`, `key`); the other
- * filters last as long as the panel.
+ * reads when the tab opens, for a role that reaches the list, when a filter changes, on
+ * Retry, after an act on the open report and after a refused act that may mean the report
+ * changed elsewhere. The open report and the item filter are the address's (`report`,
+ * `key`); the other filters last as long as the panel.
  */
 export function ReportsPanel() {
   const identity = useIdentity();
@@ -203,6 +204,7 @@ export function ReportsPanel() {
         onClose={() => openReport(null)}
         onOpen={openReport}
         onMissing={setMissing}
+        onChanged={() => setReload((n) => n + 1)}
       />
       {reporterOnly && <SectionHeading label="Reports you filed" level={2} />}
       <ListToolbar label="Report filters" search={false}>

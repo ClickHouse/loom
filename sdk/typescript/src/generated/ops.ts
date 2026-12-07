@@ -6731,10 +6731,26 @@ export interface MemoryBulkGetInput {
   run_id?: string;
   memory_keys: string[];
   fields?: string[];
+  /** Record time: answer as a read at that instant would have. */
+  known_as_of?: string | null;
+  /** World time: answer what held on that date. */
+  as_of?: string | null;
+  stated_dates_only?: boolean;
 }
 
 export interface MemoryGetOutput {
+  verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
+  recorded_at?: string | null;
+  valid_from?: string | null;
+  valid_basis?: "stated" | "anchor" | "first_write" | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+  status_dated?: boolean | null;
+  redacted_at?: string | null;
+  redaction_reason?: string | null;
+  withheld?: "refused" | null;
   found: boolean;
+  coverage?: Coverage | null;
   unchanged?: boolean;
   memory_id?: string;
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
@@ -6785,6 +6801,49 @@ export interface MemoryGetOutput {
   sensitivity?: string;
 }
 
+export interface Coverage {
+  clock: "record" | "world" | "both";
+  known_as_of: string; // date-time
+  record_defaulted: boolean;
+  as_of: string | null;
+  namespace: string;
+  complete: boolean;
+  kinds: KindCoverage[];
+  gaps: Gap[];
+  todays: string[];
+  precision: Precision;
+  retention_days: number | null;
+  valid_basis?: ValidBasis | null;
+  summary: string;
+}
+
+export interface KindCoverage {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  level: "exact" | "identified" | "today_only" | "none";
+  retained_from?: string | null;
+  reason?: string | null;
+}
+
+export interface Gap {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
+  count?: number | null;
+}
+
+export interface Precision {
+  record_clock?: "server_stamp_ns";
+  tolerance_s?: number;
+  settle_s: number;
+  documents_s?: number;
+  settled: boolean;
+}
+
+export interface ValidBasis {
+  stated?: number;
+  anchor?: number;
+  first_write?: number;
+}
+
 export interface RecallByAgent {
   agent: string;
   count: number;
@@ -6794,6 +6853,7 @@ export interface RecallByAgent {
 export interface MemoryBulkGetOutput {
   results?: Record<string, MemoryGetOutput>;
   missing?: string[];
+  coverage?: Coverage | null;
 }
 
 export interface BulkSetEntry {
@@ -7515,7 +7575,12 @@ export interface MemoryGetInput {
   memory_key: string;
   if_version?: number | null;
   include_recall_breakdown?: boolean;
+  /** Record time: answer as a read at that instant would have. */
+  known_as_of?: string | null;
+  /** World time: answer what held on that date. */
   as_of?: string | null;
+  version?: number | string | null;
+  stated_dates_only?: boolean;
   fields?: string[];
   follow?: boolean;
 }
@@ -7523,12 +7588,28 @@ export interface MemoryGetInput {
 export interface MemoryGetByIdInput {
   org: string;
   memory_id: string;
+  /** Record time: answer as a read at that instant would have. */
+  known_as_of?: string | null;
+  /** World time: answer what held on that date. */
   as_of?: string | null;
+  stated_dates_only?: boolean;
   omit_high_value?: boolean;
 }
 
 export interface MemoryGetByIdOutput {
+  verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
+  recorded_at?: string | null;
+  valid_from?: string | null;
+  valid_basis?: "stated" | "anchor" | "first_write" | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+  status_dated?: boolean | null;
+  redacted_at?: string | null;
+  redaction_reason?: string | null;
+  withheld?: "refused" | null;
   found: boolean;
+  coverage?: Coverage | null;
+  status?: string | null;
   memory_id?: string;
   namespace?: string;
   agent?: string;
@@ -7655,6 +7736,7 @@ export interface MemoryHistoryRow {
   lock_mode?: string;
   lock_reason?: string;
   lock_until?: string | null;
+  withheld?: "refused" | null;
 }
 
 export interface MemoryHistoryOutput {
@@ -12693,6 +12775,10 @@ export interface OpSpec {
   readonly readOnly: boolean;
   /** The attempt timeout while the caller set none (`Operation.client_timeout_s`). */
   readonly clientTimeoutMs?: number;
+  /** The request fields that ask the op for another time; set where the answer carries `coverageField`. */
+  readonly timeFields?: readonly string[];
+  /** The answer field that holds the coverage block of an answer for another time. */
+  readonly coverageField?: string;
 }
 
 export type OpName =
@@ -13779,7 +13865,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.auto_retirements", group: "memory", method: "autoRetirements", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.backlinks", group: "memory", method: "backlinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.brief", group: "memory", method: "brief", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 4000, audit: false, readOnly: true },
-  { name: "memory.bulk_get", group: "memory", method: "bulkGet", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
+  { name: "memory.bulk_get", group: "memory", method: "bulkGet", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false },
@@ -13806,8 +13892,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.extraction_status", group: "memory", method: "extractionStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.extraction_status_mine", group: "memory", method: "extractionStatusMine", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.for_file", group: "memory", method: "forFile", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
-  { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true },
-  { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true },
+  { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage" },
+  { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },

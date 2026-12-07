@@ -1167,6 +1167,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_REINFORCEMENT_CLOSER_WINDOW_DAYS` | `int` | `14` |  | Days a consumer's closer keeps its run-less reads credited. |
 | `LOOM_MEMORY_REINFORCEMENT_CLOSER_CACHE_SECONDS` | `int` | `300` |  | Seconds one (org, consumer) closer answer is cached per worker. |
 | `LOOM_MEMORY_LIST_VIEWER_LIMIT` | `int` | `100` |  | memory.list rows per call for a token below writer on the namespace; it pages with `offset` (wire cap stays 1000). 0 = no viewer cap. |
+| `LOOM_PAST_TIME_RETAINED_FROM` | `bool` | `False` |  | Whether an answer for another time reports where the namespace's retained history starts (`coverage.kinds[].retained_from`). On, each such read computes the oldest version of the namespace, which reads the namespace's whole version range; off, the read only checks that the history reaches the time asked. |
 | `LOOM_MEMORY_SESSION_DIGEST_MAX_INPUT_CHARS` | `int` | `3000` |  | Characters of complete source facts included in an extractive session digest; 0 = the built-in 3000. Facts are never clipped to fit. |
 | `LOOM_MEMORY_DIGEST_LISTING_PAGE_SIZE` | `int` | `256` |  | Raw digest candidates per query while filling listing, outline and export rows. |
 | `LOOM_MEMORY_DIGEST_LISTING_MAX_PAGES` | `int` | `256` |  | Queries allowed to find enough proven digests; exhaustion answers BACKEND_UNAVAILABLE. |
