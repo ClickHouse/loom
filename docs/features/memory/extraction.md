@@ -980,8 +980,9 @@ Cadences and switches: [workers reference](../../reference/workers.md).
 - **Extraction failure is fail-closed.** An error from `loom.llm_extract` answers 502
   `EXTRACTION_FAILED` and writes nothing. Every other step fails open and is named in
   `pipeline_errors`.
-- **Drops are counted, not returned.** Parse, judge, truncation and chunk-cap losses go to
-  `loom.memory_drops` (kept 30 days); `loom drops --namespace NS [--hours 24]` sums them.
+- **Drops are counted, not returned.** Parse, judge, truncation, verifier and chunk-cap
+  losses go to `loom.memory_drops` (kept 30 days); `loom drops --namespace NS [--hours 24]`
+  sums them.
 - **At most 400 messages and 20 `last_messages` per call.** Split longer imports.
 - **Custom pipelines are global and sequential.** No per-namespace pipeline, branching or
   step retry.

@@ -200,6 +200,75 @@ async def test_pipeline_records_a_budget_miss_once_per_call(
 
 
 @pytest.mark.asyncio
+async def test_pipeline_records_each_fact_the_verifier_drops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each fact the durability verifier removes is one ledger row, stage extract.verify,
+    whose item is the fact's key. The reason is the class of the drop alone: the model's
+    own words for a non-durable fact reach no column."""
+    import json
+    from types import SimpleNamespace
+
+    from server.llm.client import LLMResult
+    from server.memory.app import pipeline as mp
+    from server.memory.app.pipeline_state import WorkflowState
+
+    why = "a status snapshot: stale by tomorrow"
+    answer = {
+        "verdicts": [
+            {"i": 0, "keep": False, "why": why},
+            *({"i": i, "keep": True} for i in (1, 2, 3)),
+        ],
+        "same_claim": [{"members": [1, 2], "best": 2}],
+        "stored": [{"i": 3, "s": 0}],
+    }
+
+    class _Verifier:
+        async def complete(self, system, user, max_tokens=1024, response_format=None):
+            return LLMResult(
+                text=json.dumps(answer), tokens_in=1, tokens_out=1, provider="p", model="m"
+            )
+
+    async def _near(state, facts):
+        return [[], [], [], [SimpleNamespace(memory_id="m1", value="The list has an entry.")]]
+
+    reinforced: list[str] = []
+
+    async def _reinforce(state, memory_ids):
+        reinforced.extend(memory_ids)
+
+    monkeypatch.setattr(mp, "_verify_clients", lambda state: [_Verifier()])
+    monkeypatch.setattr(mp, "_stored_neighbours", _near)
+    monkeypatch.setattr(mp, "_reinforce_restated", _reinforce)
+    state = await mp._step_verify_durable(
+        WorkflowState(
+            org="o",
+            namespace="n",
+            agent="a",
+            messages=[],
+            extra_tags=["source:claude-code"],
+            extracted_facts=[
+                {"key": "k0", "value": "The build is green right now."},
+                {"key": "k1", "value": "A claim."},
+                {"key": "k2", "value": "A long, complete claim."},
+                {"key": "k3", "value": "The list has a new entry."},
+            ],
+        ),
+        {},
+    )
+    rows = [(r["stage"], r["reason"], r["item"], r["n"]) for r in drops._peek_for_tests()]
+    assert rows == [
+        ("extract.verify", "non_durable", "k0", 1),
+        ("extract.verify", "same_claim", "k1", 1),
+        ("extract.verify", "already_stored", "k3", 1),
+    ]
+    # Recording changes nothing else: one fact goes on to the write, and the stored
+    # memory the last fact restated is reinforced.
+    assert [f["key"] for f in state.extracted_facts] == ["k2"] and state.skipped_unverified == 3
+    assert reinforced == ["m1"]
+
+
+@pytest.mark.asyncio
 async def test_pipeline_records_key_collision(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app import bulk_set as bulk_set_mod
     from server.memory.app.pipeline import _step_bulk_write
