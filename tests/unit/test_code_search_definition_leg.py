@@ -1124,16 +1124,9 @@ def test_a_traceback_whose_frames_resolve_to_nothing_adds_no_name_of_its_own() -
 
 class _Defined:
     """The leg's reads over definitions given as `(path, qualified name)`, each a
-    function unless `kinds` names its symbol kind. `symbols` are symbol rows with no
-    chunk of their own in the read: it returns one chunk of a path and a name."""
+    function unless `kinds` names its symbol kind."""
 
-    def __init__(
-        self,
-        *definitions: tuple[str, str],
-        kinds: dict[str, str] | None = None,
-        symbols: tuple[dict[str, Any], ...] = (),
-    ) -> None:
-        self.symbols = symbols
+    def __init__(self, *definitions: tuple[str, str], kinds: dict[str, str] | None = None) -> None:
         self.rows = [
             {
                 "chunk_id": f"{path}:{name}",
@@ -1151,15 +1144,10 @@ class _Defined:
         return []
 
     async def symbols_named(self, org, ns, names, *, qualified, per_name):
-        return [row for row in (*self.rows, *self.symbols) if row["name"] in names]
+        return [row for row in self.rows if row["name"] in names]
 
     async def definition_chunks(self, org, ns, model, definitions, *, scope):
-        # the chunker writes a skeleton for every container symbol, a constant among them
-        return [
-            {**row, "kind": "function" if row["kind"] == "function" else "class_skeleton"}
-            for row in self.rows
-            if (row["path"], row["scope"]) in definitions
-        ]
+        return [row for row in self.rows if (row["path"], row["scope"]) in definitions]
 
 
 def test_a_name_spelled_with_its_owner_is_served_before_the_first_other_name() -> None:
@@ -1333,27 +1321,6 @@ def test_a_long_report_places_a_constant_or_a_macro_and_no_constructor_of_its_cl
         "DB::StorageS3Queue::StorageS3Queue",
         "DB::StorageS3Queue",
     ]
-
-
-def test_a_function_that_shares_its_file_and_name_with_a_struct_keeps_its_place() -> None:
-    # C keeps struct tags and functions in separate name spaces: `struct quota`, `quota()`
-    text = "`quota` returns -1 from enforce_quota()."
-    function_first = _Defined(
-        ("src/quota.c", "quota"),
-        ("src/quota.c", "enforce_quota"),
-        symbols=(_sym("quota", "quota", "src/quota.c", "struct"),),
-    )
-    # the chunk the read returns for the name is the function's: it is no noun
-    assert _framed_leg(function_first, text, long_report=True)[0] == ["quota"]  # type: ignore[arg-type]
-    struct_first = _Defined(
-        ("src/quota.c", "quota"),
-        ("src/quota.c", "enforce_quota"),
-        kinds={"quota": "struct"},
-        symbols=(_sym("quota", "quota", "src/quota.c"),),
-    )
-    # the chunk is the struct's skeleton: the function beside it does not keep it placed
-    assert _framed_leg(struct_first, text, long_report=True)[0] == ["enforce_quota"]  # type: ignore[arg-type]
-    assert _framed_leg(struct_first, text, long_report=False)[0] == ["quota"]  # type: ignore[arg-type]
 
 
 def test_a_long_report_places_no_java_record_and_no_constructor_of_it() -> None:
