@@ -116,9 +116,10 @@ rows.
 
 On an `open` namespace a `viewer` join is active at once and a `writer` or `admin` join is
 pending until an admin approves it; on `approval` every join is pending; `closed` refuses
-joins. A restricted namespace admits nobody at once: a join by a caller who holds a grant
-or request there is pending, and to anyone else `namespace.join` answers as for an absent
-name, except on a repository whose rule is `approval`, where their join is pending too.
+joins. A restricted namespace admits nobody at once: unless its rule is `closed`, a join
+for more than a caller holds there is pending, as on `approval`, and to a caller with no
+grant or request there `namespace.join` answers as for an absent name, except on a
+repository whose rule is `approval`, where their join is pending too.
 
 A **restricted** namespace (`classification=restricted` on its directory row, or on its
 entry in `LOOM_CODE_REPOS_JSON`) admits a call only when the token belongs to the
