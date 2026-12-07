@@ -252,6 +252,10 @@ _coordination_session: ContextVar[_CoordinationSession | None] = ContextVar(
 )
 
 
+def _unreported(_stage: str) -> None:
+    """A coordination session whose caller times nothing."""
+
+
 @contextmanager
 def as_analyst(user: str, password: str, extra: dict[str, Any]) -> Iterator[None]:
     """Every statement in this block logs in as `user` and carries `extra`
@@ -1063,11 +1067,17 @@ class CHClient:
             d["_reconnect_lock"] = asyncio.Lock()
 
     @asynccontextmanager
-    async def coordination_session(self) -> AsyncIterator[None]:
+    async def coordination_session(
+        self, *, stage: Callable[[str], None] | None = None
+    ) -> AsyncIterator[None]:
         """Own one transport while keeping the checked session and original client pin.
 
         Every step still attests the backend; a checked session is never recreated.
+        `stage` is told `gate`, `channel` and `ready` as the wait for a slot, the channel
+        open and the ready check each begin: a session refused while it is entered never
+        reaches its caller, so the caller times the entry by these names.
         """
+        report = stage or _unreported
         self._ensure_state()
         if (
             _coordination_session.get() is not None
@@ -1077,6 +1087,7 @@ class CHClient:
             raise CoordinationSessionLost()
         session = _CoordinationSession(self, self.client, self.generation, uuid.uuid4().hex)
         configuration = dict(self._connection_config)
+        report("gate")
         # Lifetime capacity shares the caller's proof deadline, not a statement's wait.
         await self._stream_slots.acquire()
         token = _coordination_session.set(session)
@@ -1095,7 +1106,9 @@ class CHClient:
                     configuration, connector_limit=1, coordination=True
                 )
 
+            report("channel")
             await self._with_retry("coordination_session", open_channel, cls="read")
+            report("ready")
             await self.query_one("SELECT 1 AS coordination_ready")
             session.checked = True
             yield

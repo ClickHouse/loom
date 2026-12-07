@@ -567,3 +567,58 @@ async def test_reused_channel_keeps_the_service_principal_for_each_fresh_session
         assert "Authorization" in client.client.calls[0][2]["transport_settings"]
     finally:
         await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_the_session_reports_its_slot_wait_and_its_channel_open(client: Any) -> None:
+    """Fails when the wait for a slot, the channel open or the ready check is not named
+    to the caller as it begins: a caller times a refused entry by the last name it got."""
+    seen: list[tuple[str, int, int]] = []
+
+    def stage(name: str) -> None:
+        sent = sum(len(channel.calls) for channel in client.proofs)
+        seen.append((name, len(client.proofs), sent))
+
+    async def proof() -> None:
+        async with client.coordination_session(stage=stage):
+            seen.append(("entered", len(client.proofs), len(client.proofs[0].calls)))
+
+    for _ in range(ch.STREAM_SLOTS):
+        await client._stream_slots.acquire()
+    pending = asyncio.create_task(proof())
+    try:
+        for _ in range(3):
+            await asyncio.sleep(0)
+        # Every slot is held: the session waits, with no channel and no statement.
+        assert seen == [("gate", 0, 0)]
+        client._stream_slots.release()
+        await pending
+        assert seen == [("gate", 0, 0), ("channel", 0, 0), ("ready", 1, 0), ("entered", 1, 1)]
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        for _ in range(ch.STREAM_SLOTS - 1):
+            client._stream_slots.release()
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["gate", "channel", "ready"])
+async def test_a_stage_report_that_raises_refuses_the_session_and_returns_its_slot(
+    client: Any, failing: str
+) -> None:
+    """Fails when a caller's report that raises admits the session, keeps its slot or
+    leaves its channel for the next proof."""
+
+    def stage(name: str) -> None:
+        if name == failing:
+            raise RuntimeError("report failed")
+
+    capacity = client._stream_slots._value
+    with pytest.raises(RuntimeError, match="^report failed$"):
+        async with client.coordination_session(stage=stage):
+            pytest.fail("a failed report admitted a proof")
+    assert client._stream_slots._value == capacity
+    assert client._coordination_idle is None
+    assert all(channel.closed for channel in client.proofs)
+    await client.disconnect()
