@@ -44,6 +44,7 @@ from server.code.app.search.definitions import (
 )
 from server.code.app.search.rerank import _PICK_SYSTEM
 from server.code.app.symbol.trace import _MAX_PATH_PARTS, python_frame_paths
+from server.code.domain.extract.lang_typescript import parse_typescript
 from server.code.domain.extract.treesitter import parse_cpp
 from server.code.domain.idents import (
     _MAX_LITERAL_CHARS,
@@ -1325,11 +1326,14 @@ def test_a_long_report_places_a_constant_and_a_macro_but_no_struct_and_no_constr
 
 
 def _cpp(sources: dict[str, str]) -> _Defined:
-    """The leg's reads over the symbols the C++ parser writes for `sources`, by path."""
+    """The leg's reads over the symbols the C++ parser writes for `sources`, by path,
+    and the TypeScript parser for a `.ts` file."""
     symbols = [
         (path, symbol)
         for path, text in sources.items()
-        for symbol in parse_cpp(path, text.encode()).symbols
+        for symbol in (parse_typescript if path.endswith(".ts") else parse_cpp)(
+            path, text.encode()
+        ).symbols
     ]
     repo = _Defined(
         *((path, symbol.qualified_name) for path, symbol in symbols),
@@ -1396,13 +1400,15 @@ def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> 
         "Quota",
         "pkg.Quota::Quota",
     ]
-    # an enum in a namespace of its name is spelled as a constructor and is no function
-    enum = _cpp(
+    # an interface named after its root-level file is spelled as a constructor and is
+    # no function
+    typed = _cpp(
         {
-            "src/Quota.h": "namespace DB { struct Quota {}; }\nnamespace Quota { enum Quota { Hard }; }\n"
+            "src/Quota.h": "namespace DB { struct Quota {}; }\n",
+            "Quota.ts": "export interface Quota {\n  limit: number;\n  window: number;\n}\n",
         }
     )
-    assert _framed_leg(enum, "A `Quota` is wrong.", long_report=True)[0] == ["Quota::Quota"]
+    assert _framed_leg(typed, "A `Quota` is wrong.", long_report=True)[0] == ["Quota::Quota"]
 
 
 def test_a_long_report_places_no_java_record_and_no_constructor_of_it() -> None:

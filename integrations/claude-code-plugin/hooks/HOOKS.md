@@ -282,13 +282,15 @@ record: the run and its usage counters.
 ## What a prompt gets
 
 Two lookups can answer a prompt before the model reads it. Memory recall
-sends the first 2,000 characters of the prompt and the code pointers' search
-the first 2,000 characters of its search text, secrets redacted, to the
-server, and each adds what comes back to the request; the code pointers'
-search also sends a prompt of more lines or characters with its lines, to
-20,000 characters. Three install options decide which run; a variable of
-the same meaning outranks its option, and a wiring with no install option
-(Codex, a hand-wired client) sets the variable.
+sends the first 2,000 characters of the prompt and the code pointers'
+search the first 2,000 characters of its search text (the request on one
+line, without the heading lines of a filled-in form and the sentences that
+only instruct the agent), secrets redacted, to the server, and each adds
+what comes back to the request; the code pointers' search also sends a
+prompt of more lines or characters with its lines, to 20,000 characters.
+Three install options decide which run; a variable of the same meaning
+outranks its option, and a wiring with no install option (Codex, a
+hand-wired client) sets the variable.
 
 | Option           | Variable              | Default | What it does                                                                                                                                                                                                                                                                                                                                |
 | ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

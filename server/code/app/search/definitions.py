@@ -67,8 +67,8 @@ _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
 # model, are placed like any definition.
 _NOUN_KINDS = frozenset({"class", "struct", "record"})
 # One template argument list with none nested in it. The C++ parser keeps the list in
-# the owner of a member defined outside its class (`Quota<T>::Quota`), and in the name
-# of a class nested in a specialisation (`Outer<int>::Inner`).
+# the owner of a member defined outside its class (`Quota<T>::Quota`), and in the
+# qualified name of a class nested in a specialisation (`Outer<int>::Inner`).
 _TEMPLATE_ARGS = re.compile(r"<[^<>]*>")
 # Literals read from one query, and the chunks one read returns for each. A literal
 # with that many chunks is held by more definitions than say where, or by one function
