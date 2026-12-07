@@ -39,9 +39,10 @@ async def handle_namespace_join(
 ) -> NamespaceJoinOutput:
     """Self-grant a role on a namespace.
 
-    `viewer` on a public namespace is auto-active. `writer`/`admin`, any
-    role on a `requires_approval` namespace, and any join of a private
-    namespace land `pending` — zero access until an admin approves; a new
+    `viewer` on a namespace whose rule resolves to `open`
+    (`join_policy.effective_join_policy`) is active at once; any other self-join
+    lands `pending`, with no access until an admin approves, and a `closed`
+    namespace, a collection and a repository `writer` join are refused. A new
     request emails the namespace's admins (`invites.tell_admins`).
     Idempotent: re-joining at or below the current role is a no-op.
     """
