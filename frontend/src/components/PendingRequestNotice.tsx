@@ -25,6 +25,8 @@ export function PendingRequestNotice({
   if (dismissed) return null;
 
   const requested = entry.pending_role || entry.role;
+  // A member's request waits beside the role they hold; a pending row is the request itself.
+  const held = entry.status !== "pending";
   const admins = entry.pending_admins || [];
   const since = entry.pending_since || entry.joined_at;
 
@@ -32,7 +34,9 @@ export function PendingRequestNotice({
     if (
       !(await confirmAction({
         title: `Withdraw your ${requested} request on ${entry.namespace}?`,
-        message: "Keeps your current access; the request just leaves the admin queue.",
+        message: held
+          ? "Keeps your current access; the request just leaves the admin queue."
+          : "The admins stop seeing it. You can ask again any time.",
         confirmLabel: "Withdraw",
       }))
     )
@@ -61,7 +65,10 @@ export function PendingRequestNotice({
           <div className="pr-8">
             <p>
               Your <strong>{requested}</strong> request on <span className="font-mono">{entry.namespace}</span> is
-              awaiting approval. You can read in the meantime; writes are blocked until an admin approves.
+              awaiting approval.{" "}
+              {held
+                ? `You keep your ${entry.role} access meanwhile.`
+                : "You have no access to it until an admin approves."}
             </p>
             {admins.length > 0 && (
               <p className="text-xs mt-1">

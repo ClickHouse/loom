@@ -197,10 +197,11 @@ export function Browse() {
       const isPending = r.status === "pending";
       if (isPending) {
         const admins = (r.pending_admins || []).slice(0, 3).join(", ") || "an admin";
-        toast(
-          `You're in as viewer; your ${r.requested_role || role} request on ${ns} is awaiting approval from ${admins}.`,
-          "ok",
-        );
+        const asked = r.requested_role || role;
+        // A member's request waits beside the role they hold; anyone else's row is the request
+        // itself, which holds no role until an admin approves it.
+        const line = `${asked} request on ${ns} is awaiting approval from ${admins}.`;
+        toast(r.role !== asked ? `You're in as ${r.role}; your ${line}` : `Your ${line}`, "ok");
         setMine((prev) => new Set(prev).add(ns));
         setPending((prev) => new Set(prev).add(ns));
         // Persist to the approval-notification cache so even if the
@@ -211,7 +212,7 @@ export function Browse() {
           const whoami = useStore.getState().whoami;
           const k = pendingKey(whoami?.subject, identity.org);
           const cur: string[] = JSON.parse(localStorage.getItem(k) || "[]");
-          const entry = `${ns}::${r.requested_role || role}`;
+          const entry = `${ns}::${asked}`;
           if (!cur.includes(entry)) cur.push(entry);
           localStorage.setItem(k, JSON.stringify(cur));
         } catch {
@@ -1058,8 +1059,8 @@ function JoinDialog({
           size="small"
           text={
             <>
-              You'll get <strong>viewer</strong> access immediately so you can read. Your <strong>{role}</strong>{" "}
-              request waits in the admin queue — you'll get a notification once it's approved.
+              Your <strong>{role}</strong> request waits in the admin queue — you'll get a notification once it's
+              approved. {isUpgrade ? "You keep your current access meanwhile." : "Until then you have no access."}
             </>
           }
         />

@@ -23,16 +23,22 @@ export interface InviteLink {
 // Where session storage refuses the link, the page holds it until it reloads.
 let held: InviteLink | null = null;
 
+/** The invitation link in the address, when it is whole. */
+function linkInAddress(): Omit<InviteLink, "keeper"> | null {
+  const { hash } = window.location;
+  if (!hash.startsWith("#invite=")) return null;
+  const p = new URLSearchParams(hash.slice(1));
+  const [secret, org, namespace] = [p.get("invite"), p.get("org"), p.get("namespace")];
+  return secret && org && namespace ? { secret, org, namespace } : null;
+}
+
 /** The namespace an invitation link in the address names, leaving the link there: the
  *  name when it has a namespace's shape (the link is anyone's to make up), "" when it has
  *  not, null with no link whole enough for `takeInviteLink` to take. */
 export function invitedNamespace(): string | null {
-  const { hash } = window.location;
-  if (!hash.startsWith("#invite=")) return null;
-  const p = new URLSearchParams(hash.slice(1));
-  const namespace = p.get("namespace");
-  if (!p.get("invite") || !p.get("org") || !namespace) return null;
-  return NAMESPACE_NAME.test(namespace) ? namespace : "";
+  const link = linkInAddress();
+  if (!link) return null;
+  return NAMESPACE_NAME.test(link.namespace) ? link.namespace : "";
 }
 
 /** Take an invitation link out of the address into this tab's session, kept for `keeper`,
@@ -40,11 +46,10 @@ export function invitedNamespace(): string | null {
 export function takeInviteLink(keeper: Keeper): InviteLink | null {
   const { hash, pathname, search } = window.location;
   if (!hash.startsWith("#invite=")) return null;
+  const found = linkInAddress();
   history.replaceState(history.state, "", pathname + search);
-  const p = new URLSearchParams(hash.slice(1));
-  const [secret, org, namespace] = [p.get("invite"), p.get("org"), p.get("namespace")];
-  if (!secret || !org || !namespace) return null;
-  const link = { secret, org, namespace, keeper };
+  if (!found) return null;
+  const link = { ...found, keeper };
   keep(link);
   return link;
 }

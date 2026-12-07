@@ -40,6 +40,8 @@ describe("TokenGate", () => {
     try {
       const { unmount } = gate();
       expect(screen.getByText("Sign in to accept your invitation to alerts.")).toBeInTheDocument();
+      // The link stays in the address, for the invitation card to take once the person is in.
+      expect(window.location.hash).toBe("#invite=s3cret&org=dev&namespace=alerts");
       // A new account lands in the sign-up org, which may not be the link's: no promise there.
       await userEvent.setup().click(screen.getByRole("tab", { name: "Sign up" }));
       expect(screen.getByText("Create a private namespace for your agents.")).toBeInTheDocument();

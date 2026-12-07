@@ -79,4 +79,20 @@ describe("PendingRequestBanner", () => {
     expect(listMine).toHaveBeenCalledWith("dev");
     expect(container).toBeEmptyDOMElement();
   });
+
+  it.each([
+    ["a member's request says they keep their role", pending, "You keep your viewer access meanwhile."],
+    [
+      "a request with no grant beside it says there is no access yet",
+      { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
+      "You have no access to it until an admin approves.",
+    ],
+  ])("%s", async (_, entry, said) => {
+    vi.mocked(listMine).mockResolvedValue([entry]);
+    render(<PendingRequestBanner />);
+    await settle();
+    expect(await screen.findByText(/request on/)).toHaveTextContent(
+      `Your writer request on alerts is awaiting approval. ${said}`,
+    );
+  });
 });

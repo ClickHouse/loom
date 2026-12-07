@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowseEntry, MyNamespaceEntry } from "../api";
 import { useStore } from "../lib/state";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
+import { toast } from "../components/Toast";
 import { Browse } from "./Browse";
 
 // The page reads the caller's memberships through the shared list_mine read, which other
@@ -106,5 +107,38 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
       await sharedMine("acme");
       expect(listMine).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe("Namespaces in your org: a join that waits says what the caller holds meanwhile", () => {
+  it.each([
+    [
+      "a caller with no grant has no access",
+      [],
+      "Join",
+      "Writer",
+      "Until then you have no access.",
+      { joined: false, namespace: "alpha", role: "writer", status: "pending", requested_role: "writer" },
+      "Your writer request on alpha is awaiting approval from ann.",
+    ],
+    [
+      "a member keeps the role they hold",
+      [{ ...entry("active"), role: "writer" }],
+      "Request upgrade",
+      "Admin",
+      "You keep your current access meanwhile.",
+      { joined: true, namespace: "alpha", role: "writer", status: "pending", requested_role: "admin" },
+      "You're in as writer; your admin request on alpha is awaiting approval from ann.",
+    ],
+  ])("%s", async (_, rows, open, pick, warning, reply, said) => {
+    listMine.mockResolvedValue(rows as MyNamespaceEntry[]);
+    joinNamespace.mockResolvedValueOnce({ ...reply, pending_admins: ["ann"], joined_at: "" } as never);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: open }));
+    await user.click(await screen.findByRole("radio", { name: pick }));
+    expect(screen.getByRole("dialog")).toHaveTextContent(warning);
+    await user.click(screen.getByRole("button", { name: `Request ${pick.toLowerCase()}` }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok"));
   });
 });
