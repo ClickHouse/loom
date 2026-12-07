@@ -1467,7 +1467,7 @@ async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The order statement of a knowledge.search ordered by date, bare and narrowed by
     every tag, by the time Loom wrote the chunk and by the document's date; on a later
     page, after its cursor's position, with the read of the documents answered before."""
-    from server.knowledge.app.search import HybridSearchQuery, answered_before, lexical_search
+    from server.knowledge.app.search import HybridSearchQuery, answered_before, recent_page
 
     at = _DT.replace(tzinfo=None)
     f = c["filtered"]
@@ -1485,7 +1485,7 @@ async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         recent=True,
         after=(at, NS, "policies/refunds.md") if c["paged"] else None,
     )
-    await lexical_search(query, ch=ch)
+    await recent_page(query, ch=ch)
     if c["paged"]:
         await answered_before(query, [(NS, "policies/returns.md")], ch=ch)
 

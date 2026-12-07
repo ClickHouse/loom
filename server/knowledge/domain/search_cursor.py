@@ -141,9 +141,13 @@ class PageEdge:
         resume from is the newer of the two passes' own, so neither skips a row."""
         if through is None:
             return PageEdge(self.more or cut, self.resume)
-        # Before every copy dated `through` or earlier.
-        mirrored: Position = (through + timedelta(seconds=1), "", "")
+        mirrored = _before_copies_of(through)
         return PageEdge(True, max(self.resume or mirrored, mirrored), through)
+
+
+def _before_copies_of(through: datetime) -> Position:
+    """The position before every copy dated `through` or earlier."""
+    return (through + timedelta(seconds=1), "", "")
 
 
 def cut_page[H](
@@ -153,14 +157,19 @@ def cut_page[H](
     page continues from; None when no document follows.
 
     The page is the first `top_k` hits that no unread row can precede: every hit when
-    no mirrored pass was cut short, else the ones dated after `edge.mirrored_through`
-    (all of them when none is, so a page always moves on). The next position is the
-    last served hit's, so a row the head check dropped after it is read again, and the
-    edge's own when nothing is served."""
+    no read stopped short, else the ones at or after `edge.resume`, the newer of the two
+    passes' stops. An older hit, a mirrored copy the ordinary pass did not read down to
+    among them, waits for the page that reads the documents before it. Where the
+    mirrored pass alone holds every hit back, as when more copies than its pool holds
+    share one second, every hit is served so that paging moves on. The next position is
+    the last served hit's, so a row the head check dropped after it is read again, and
+    the edge's own when nothing is served."""
     settled = list(hits)
-    if edge.mirrored_through is not None:
+    if edge.resume is not None:
+        settled = [hit for hit in hits if position(hit) >= edge.resume]
         through = edge.mirrored_through
-        settled = [hit for hit in hits if position(hit)[0] > through] or settled
+        if not settled and through is not None and edge.resume == _before_copies_of(through):
+            settled = list(hits)
     page = settled[:top_k]
     if not edge.more and len(page) == len(hits):
         return page, None

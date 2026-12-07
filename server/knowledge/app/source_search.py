@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, replace
-from datetime import datetime
 from typing import Any
 
 from server.core import pg, request_work
@@ -14,6 +13,7 @@ from server.core.diagnostics import private_work
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.domain.access_list import candidate_keys
+from server.knowledge.domain.search_order import newest_first
 from server.knowledge.store import source_candidates as store
 from server.observability import degradations
 
@@ -58,8 +58,10 @@ async def collect_leg(
         for item in await plan.check(batch, chunks=True):
             family = _family(item)
             key = (*family, int(item.candidate["chunk_idx"]))
-            if after is not None and (_dated(item), *family) >= after:
-                continue  # answered on an earlier page, under its original address
+            if after is not None:
+                dated_at = parse_iso_dt(item.candidate.get("dated_at"))
+                if newest_first(dated_at, *family) >= after:
+                    continue  # answered on an earlier page, under its original address
             if family not in ordinary and key not in seen:
                 seen.add(key)
                 out.append(item)
@@ -109,11 +111,6 @@ async def collect_leg(
     if filled is not None and len(out) >= limit:
         filled[leg] = out[-1]
     return out
-
-
-def _dated(item: Admitted) -> datetime:
-    """The date a candidate of the `recent` leg is ordered by."""
-    return parse_iso_dt(item.candidate.get("dated_at")) or datetime.min
 
 
 async def discover(

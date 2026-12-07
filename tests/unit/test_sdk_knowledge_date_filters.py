@@ -61,6 +61,13 @@ def test_search_sends_the_order_only_when_it_is_recent() -> None:
     assert payload["order"] == "recent" and payload["search_mode"] == "lexical"
     assert "order" not in _sent("search", "deploy")
     assert "order" not in _sent("search", "deploy", order="relevance")
+    # An order by date takes the one mode it is served in, and a mode the caller names
+    # is sent as named; relevance order names no mode of its own.
+    assert _sent("search", "deploy", order="recent")["search_mode"] == "lexical"
+    assert (
+        _sent("search", "deploy", order="recent", search_mode="hybrid")["search_mode"] == "hybrid"
+    )
+    assert "search_mode" not in _sent("search", "deploy")
 
 
 def _answered(answer: dict[str, Any], *args: Any, **kwargs: Any) -> tuple[Any, dict[str, Any]]:
@@ -85,12 +92,14 @@ _HIT = {"source_uri": "a", "chunk_idx": 0, "content": "c", "tags": [], "distance
 
 def test_search_page_returns_hits_and_the_next_cursor() -> None:
     """Fails when the page drops the server's `next_cursor`, sends a cursor it was not
-    given, or leaves out the one it was."""
+    given, or leaves out the one it was, or when a call with the defaults sends a
+    request the server refuses: an order by date without the lexical mode."""
     hit = {**_HIT, "similarity": 0.0}
     page, sent = _answered({"results": [hit], "next_cursor": "abc"}, "deploy", top_k=1)
     assert isinstance(page, SearchPage)
     assert [h.source_uri for h in page.hits] == ["a"] and page.next_cursor == "abc"
     assert sent["order"] == "recent" and "cursor" not in sent
+    assert sent["search_mode"] == "lexical"
     last, sent = _answered({"results": []}, "deploy", cursor="abc", search_mode="lexical")
     assert last == SearchPage(hits=[], next_cursor=None)
     assert sent["cursor"] == "abc" and sent["search_mode"] == "lexical"

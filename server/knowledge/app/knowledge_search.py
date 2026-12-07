@@ -11,7 +11,6 @@ import functools
 import heapq
 import logging
 from contextlib import nullcontext, suppress
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.auth.fanout import namespaces_to_search
@@ -445,8 +444,10 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
             query_vec = await embedder.embed(input.query)
     endpoint = "" if recent else _rerank_endpoint(input)
     pool = settings.knowledge_search_rerank_top if endpoint else 0
-    dropped = _Dropped(after=request.after)
-    search = _namespaces_search(input, embedder, query_vec, pool, dropped, checked=checked)
+    dropped = _Dropped()
+    search = _namespaces_search(
+        input, embedder, query_vec, pool, dropped, checked=checked, after=request.after
+    )
     if checked is not None:
         results_per_ns, ordinary, ordinary_dropped = await _search_marked(
             input, namespaces, search, checked, dropped
@@ -645,11 +646,10 @@ async def _rerank(
 @dataclasses.dataclass
 class _Dropped:
     """The candidates a search dropped as not served (`pg_serving`). For a search
-    ordered by date it also carries the position the page continues from, and where
-    its reads stopped: the ordinary pass alone, and what is served."""
+    ordered by date it also records where the page's reads stopped: the ordinary pass
+    alone, and what is served."""
 
     count: int = 0
-    after: Position | None = None
     ordinary: PageEdge = _READ_TO_THE_END
     served: PageEdge = _READ_TO_THE_END
 
@@ -674,7 +674,7 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
 def _position(hit: _SearchHit) -> Position:
     """A served hit's place in a search ordered by date, under the namespace and address
     it is served at."""
-    return (hit._dated_at or datetime.min, hit.namespace, hit.source_uri)
+    return newest_first(hit._dated_at, hit.namespace, hit.source_uri)
 
 
 def _page(
@@ -720,14 +720,15 @@ def _namespaces_search(
     dropped: _Dropped,
     *,
     checked: SearchPasses | None = None,
+    after: Position | None = None,
 ) -> Callable[[list[str]], Awaitable[list[tuple[str, list[ChunkHit]]]]]:
     """A search over several namespaces in the requested mode, one statement per leg
     whatever their number: the vector leg alone (semantic), the lexical leg alone
     (lexical), or in hybrid mode the vector, lexical and exact-key legs fused. The hits
     come back grouped per namespace, each one its source's head serves
     (`pg_serving.served_search`), and what is left out is counted in `dropped`. A search
-    ordered by date reads after `dropped.after` and records in `dropped` where its
-    order statement stopped."""
+    ordered by date reads after the position `after`, the one its cursor names, and
+    records in `dropped` where its order statement stopped."""
     from server.knowledge.app import bm25 as knowledge_bm25
     from server.knowledge.app import pg_serving
     from server.knowledge.app.search import HybridSearchQuery
@@ -769,7 +770,7 @@ def _namespaces_search(
             tokens=tokens,
             keys=keys,
             recent=recent,
-            after=dropped.after if recent else None,
+            after=after if recent else None,
         )
         return await collect(base, input.search_mode, lexical_weight=input.lexical_weight)
 

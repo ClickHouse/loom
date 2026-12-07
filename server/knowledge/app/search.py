@@ -19,6 +19,7 @@ from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.search_cursor import Position
+from server.knowledge.domain.search_order import newest_first
 from server.knowledge.store import source_candidates
 
 
@@ -329,10 +330,7 @@ async def lexical_search(
     least one token, top-K by BM25 descending.
     Each hit also carries its cosine distance so fusion has both legs for every
     candidate. Returns [] when the query has no tokens or the corpus statistics are
-    cold (no avgdl yet). With `q.recent` the leg orders by date instead
-    (`recent_page`)."""
-    if q.recent:
-        return (await recent_page(q, ch=ch)).hits
+    cold (no avgdl yet)."""
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return []
     ch = ch or _default_client()
@@ -432,11 +430,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     cut_at = None
     if page and len(page) >= q.top_k:
         last = page[-1]
-        cut_at = (
-            parse_iso_dt(last["dated_at"]) or datetime.min,
-            last["namespace"],
-            last["source_uri"],
-        )
+        cut_at = newest_first(parse_iso_dt(last["dated_at"]), last["namespace"], last["source_uri"])
     keys = [source_candidates.chunk_key(r) for r in page]
     columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
     for start in range(0, len(keys), 64):

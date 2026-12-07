@@ -517,8 +517,9 @@ class KnowledgeClient:
         zone, or ISO 8601 text with an offset): a document's date is its
         `source_modified_at`, or its write time when it has none.
         `order="recent"` returns the documents that hold a word of the query,
-        newest first by that date, one hit per document; it needs
-        `search_mode="lexical"` and its hits carry no score. `cursor` reads
+        newest first by that date, one hit per document; it is sent with
+        `search_mode="lexical"`, the one mode it is served in, unless the call
+        names another, and its hits carry no score. `cursor` reads
         the page after the one that answered it (`search_page` returns each
         page with its cursor). `**extra` rides
         the body as-is: any field the server accepts is reachable without an
@@ -555,8 +556,10 @@ class KnowledgeClient:
     ) -> SearchPage:
         """One page of `search` with the cursor of the next: pass `next_cursor` back as
         `cursor`, with the same query and filters, until it is None. Only a search with
-        `order="recent"` (the default here) and `search_mode="lexical"` is paged; a
-        page can hold fewer than `top_k` hits and still have a `next_cursor`.
+        `order="recent"` (the default here) is paged, and it is sent with
+        `search_mode="lexical"`, the one mode that order is served in, unless the call
+        names another; a page can hold fewer than `top_k` hits and still have a
+        `next_cursor`.
 
         Raise `LoomError` when the server does not know `cursor`: it answered the
         first page again, so reading on would repeat it."""
@@ -574,6 +577,9 @@ class KnowledgeClient:
         if cursor is not None:
             payload["cursor"] = cursor
         payload.update(extra)
+        if order == "recent":
+            # The one mode an order by date is served in; the server's default is hybrid.
+            payload.setdefault("search_mode", "lexical")
         result = await self._agent.transport.post("/v1/knowledge.search", payload)
         if "cursor" in payload and "cursor" in (result.get("ignored_args") or ()):
             raise LoomError(

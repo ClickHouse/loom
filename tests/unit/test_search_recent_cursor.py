@@ -448,6 +448,32 @@ def test_a_page_serves_only_what_no_unread_copy_can_precede() -> None:
     assert cut_page([], 3, ordinary, lambda h: h) == ([], (at(5), "n", "b"))
 
 
+def test_a_copy_older_than_the_ordinary_stop_waits_for_its_page() -> None:
+    """The order statement stopped at its limit on the 10th and a mirrored copy dated
+    the 3rd matches: the documents between them are unread, so the page holds the hit of
+    the 20th alone, and a page with nothing at or after the stop is empty and continues
+    from the stop. The same holds when the mirrored pass filled its pool on the 5th and
+    a copy of the 7th is older than the stop. Fails when a hit older than the stop is
+    served and the cursor moves past documents that were never read."""
+
+    def at(day: int) -> datetime:
+        return datetime(2024, 3, day, 9)
+
+    newer, copy = (at(20), "n", "e"), (at(3), "docs", "copy")
+    stop = (at(10), "n", "c")
+    ordinary = PageEdge(more=True, resume=stop)
+    edge = ordinary.with_mirrored(None, cut=False)
+    assert cut_page([newer, copy], 3, edge, lambda h: h) == ([newer], newer)
+    assert cut_page([copy], 3, edge, lambda h: h) == ([], stop)
+    # The row the statement stopped at was read: its hit is served.
+    assert cut_page([newer, stop, copy], 3, edge, lambda h: h) == ([newer, stop], stop)
+    both = ordinary.with_mirrored(at(5), cut=False)
+    assert both == PageEdge(True, stop, at(5))
+    between = (at(7), "docs", "copy")
+    assert cut_page([newer, between], 3, both, lambda h: h) == ([newer], newer)
+    assert cut_page([between], 3, both, lambda h: h) == ([], stop)
+
+
 async def test_the_mirrored_pass_continues_after_the_position(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

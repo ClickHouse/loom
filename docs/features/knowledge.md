@@ -1648,8 +1648,11 @@ while True:
 - **Mirrored sources.** The pass over a [mirrored source's](#who-reads-a-sources-copies)
   copies reads in the mirror's own namespace and address order. Where it stops with its
   pool full, the page ends before the copies of that second, so a page can be short. A
-  copy and a document Loom stores at the same address are one hit while both are on one
-  page, and can answer on two pages otherwise.
+  copy older than the last stored document the page read waits for the page that reads
+  down to it. When more copies than one pool (three times `top_k`) share one second, the
+  page is served anyway so that paging moves on, and a document dated that second can
+  be left out; a larger `top_k` avoids it. A copy and a document Loom stores at the same
+  address are one hit while both are on one page, and can answer on two pages otherwise.
 
 The order statement of a later page gains one comparison on the three columns it sorts
 by first, as its first `PREWHERE` condition:
