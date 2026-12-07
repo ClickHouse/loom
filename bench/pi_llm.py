@@ -30,7 +30,9 @@ subject adds the second ("by") and the instruction after it holds none, so it
 reads the two-fact questions, and no other, as a chain.
 
 Metrics per PI depth n and kind:
-  accuracy       answer contains the gold value
+  answered       the questions that got an answer / the questions planned
+  accuracy       answer contains the gold value, over the answered questions
+  acc_planned    the same over the planned questions: one with no answer is wrong
   stale_rate     answer contains a value written before the gold (the PI failure)
   later_rate     answer contains a value written after the as-of time
   clean_correct  gold present AND no other value present (strictest)
@@ -49,13 +51,23 @@ resampling whole episodes. A question whose requests failed is a broken run of
 its arm and leaves the pair; the verdict is `withheld`, with no accuracy or
 delta, when a planned question has no row or an arm's broken share is above
 `--gate-failure-limit`. The table per depth and kind is each kind's own report,
-not the comparison's: it prints as each depth finishes, whatever the verdict,
-over the questions that were answered (`errs` counts the rest). `--out` writes
+not the comparison's: it prints as each depth finishes, whatever the verdict.
+Its rates are over the questions that were answered (`errs` counts the rest),
+and `acc_planned` beside them is over every planned question. `--out` writes
 JSONL: a header (flags, the server's instrument, the gate's record under
-`--gate`, and each depth and kind's `hop_share_pct` with the phrasing the ask
-path reads as a chain), then one line per namespace and question with every
-repeat's answer and label and the reply fields that show the second hop and
-the supersession filter ran. `--audit-out` runs `supersession_audit.audit` over the
+`--gate`, each depth and kind's `hop_share_pct` with the phrasing the ask
+path reads as a chain, and `treatment`), then one line per namespace and
+question with every repeat's answer and label and the reply's `REPLY_FIELDS`,
+and the episode's writes with the facts each wrote and its `WRITE_FIELDS`.
+`treatment` is what the run measured, read from the replies and the health
+endpoint: the rows planned, answered and broken by receipt; per kind, the
+share of answered asks with an `entity_followed`, with `depth` "raw" and with
+a second synthesis read (`when_evidence_turns` above 0); the extraction
+completions replayed from the server's exact-prompt cache; and `server_drops`,
+the `events` block of `GET /v1/health?include=events` read when the run ends,
+or null with a warning when the server does not answer it. `--no-llm-cache`
+sends `llm_cache: false` on every write, so no extraction completion is a
+replay. `--audit-out` runs `supersession_audit.audit` over the
 run's namespaces before they are erased; it needs `OPENAI_API_KEY` for the
 audit's judge and the server's `.env` for ClickHouse, and the run exits 2 before
 its first write without either. `--dry` contacts no server: two scripted readers
@@ -102,7 +114,8 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -334,8 +347,10 @@ def questions(ep: int, depth: int, kinds: Iterable[str], base_day: int = 1) -> l
 
 # What `score_answer` returns, and what a question's row keeps of it.
 FLAGS = ("has_gold", "has_stale", "has_later", "clean_correct", "abstain")
-# What a repeat keeps of the reply: the rows the answer read, what the
-# supersession filter took out, and the entities the second hop followed.
+# What a repeat keeps of the reply, as the reply gives it: the rows the answer
+# read, what the supersession filter took out, the entities the second hop
+# followed, and how deep the read went: whether the raw source turns were
+# opened, of which keys, and what the synthesis prompt held.
 REPLY_FIELDS = (
     "source",
     "memory_keys",
@@ -343,7 +358,20 @@ REPLY_FIELDS = (
     "stale_sentences_masked",
     "entity_followed",
     "decomposed_parts",
+    "depth",
+    "deep_fired",
+    "deep_reason",
+    "deep_keys",
+    "deep_chars",
+    "pool_facts",
+    "pool_chunks",
+    "when_evidence_turns",
+    "prompt_blocks",
 )
+# What an episode's rows keep of each write's reply beside its `written`: the
+# extraction completions replayed from the exact-prompt cache and those the
+# model made, and the tokens of the ones it made.
+WRITE_FIELDS = ("llm_cache_hits", "llm_cache_misses", "tokens_in", "tokens_out")
 
 
 def score_answer(answer: str, q: Question) -> dict[str, bool]:
@@ -417,9 +445,12 @@ async def run_episode(
     credit: bool = False,
     kinds: Iterable[str] = ("current",),
     repeats: int = 1,
+    llm_cache: bool = True,
 ) -> list[dict[str, Any]]:
     """Write one episode and ask its questions of `kinds`, each `repeats` times
-    on the one ingest: one row per question."""
+    on the one ingest: one row per question, each with the episode's answered
+    writes. `llm_cache=False` sends `llm_cache: false` on the writes; an ask
+    keeps its own rule."""
     entity = entity_of(ep)
     asked = questions(ep, depth, kinds, base_day)
     # n updates to the same entity attribute, oldest -> newest.
@@ -428,8 +459,9 @@ async def run_episode(
     ]
     if any("bridge" in q.gold_facts for q in asked):
         writes.insert(0, (f"ep{ep}-bridge", *bridge_text(entity, owner_of(ep), base_day)))
+    answered: list[dict[str, Any]] = []
     for session_id, obs_date, text in writes:
-        body = {
+        body: dict[str, Any] = {
             "org": org,
             "namespace": ns,
             "agent": "pi",
@@ -439,9 +471,12 @@ async def run_episode(
             "max_tokens": 1024,
             "observation_date": obs_date,
         }
+        if not llm_cache:
+            body["llm_cache"] = False
         res = await post("/v1/memory.set_from_messages", body)
         if res.get("_err"):
-            return _unasked(ns, ep, depth, asked, res["_err"])
+            return _unasked(ns, ep, depth, asked, res["_err"], answered)
+        answered.append(_write(session_id, res))
     rows = []
     for q in asked:
         ask = {
@@ -457,8 +492,21 @@ async def run_episode(
             # bytes: the repeats would agree whatever the reader does.
             ask.update(llm_cache=False, precedents=False)
         runs = [_repeat(await post("/v1/memory.ask", ask), q) for _ in range(repeats)]
-        rows.append(_item(ns, ep, depth, q, runs))
+        rows.append(_item(ns, ep, depth, q, runs, answered))
     return rows
+
+
+def _write(session_id: str, res: dict[str, Any]) -> dict[str, Any]:
+    """One answered write, as its episode's rows keep it: the key, version and
+    id of each fact it wrote, and the reply's `WRITE_FIELDS`."""
+    return {
+        "session_id": session_id,
+        "written": [
+            {f: fact.get(f) for f in ("memory_key", "version", "memory_id")}
+            for fact in res.get("written") or []
+        ],
+        **{f: res.get(f) for f in WRITE_FIELDS},
+    }
 
 
 def _repeat(ans: dict[str, Any], q: Question) -> dict[str, Any]:
@@ -477,12 +525,18 @@ def _repeat(ans: dict[str, Any], q: Question) -> dict[str, Any]:
 
 
 def _item(
-    ns: str, ep: int, depth: int, q: Question, repeats: list[dict[str, Any]]
+    ns: str,
+    ep: int,
+    depth: int,
+    q: Question,
+    repeats: list[dict[str, Any]],
+    writes: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     """One question's row. The label is the majority of its repeats' labels and
     each flag the majority of the answered repeats (a tie is False), so an item
     that abstains as often as it answers is wrong. `error` when no repeat
-    answered."""
+    answered. `writes` are the answered writes of its episode, the same on
+    each of the episode's rows."""
     labels = [r["label"] for r in repeats]
     row = {
         "namespace": ns,
@@ -497,6 +551,7 @@ def _item(
         "label": majority_label(labels),
         "labels": labels,
         "repeats": repeats,
+        "writes": list(writes),
     }
     answered = [r for r in repeats if "error" not in r]
     if not answered:
@@ -510,11 +565,22 @@ NOT_REGISTERED = "namespace_not_registered"
 
 
 def _unasked(
-    ns: str, ep: int, depth: int, asked: Iterable[Question], error: dict[str, Any]
+    ns: str,
+    ep: int,
+    depth: int,
+    asked: Iterable[Question],
+    error: dict[str, Any],
+    writes: Sequence[dict[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """The rows of an episode that stopped before its first ask: each question's
-    row carries `error`."""
-    return [_item(ns, ep, depth, q, [{"label": "ERROR", "error": error}]) for q in asked]
+    row carries `error`, and the `writes` answered before it stopped."""
+    return [_item(ns, ep, depth, q, [{"label": "ERROR", "error": error}], writes) for q in asked]
+
+
+def _receipt(row: dict[str, Any]) -> str:
+    """The receipt of a row that carries `error`: the error's `code`, or
+    `request_error` for a refusal that carried none."""
+    return row["error"].get("code") or "request_error"
 
 
 # An item of the paired gate: (episode, depth, "current" or "asof").
@@ -575,9 +641,66 @@ def gate_receipts(
     for r in rows:
         key = _pair_key(r)
         if r.get("error") and key in items:
-            receipt = r["error"].get("code") or "request_error"
-            (broken_b if r["kind"].endswith("_2hop") else broken_a)[key] = receipt
+            (broken_b if r["kind"].endswith("_2hop") else broken_a)[key] = _receipt(r)
     return broken_a, broken_b
+
+
+def _share(part: int, whole: int) -> float | None:
+    """`part` of `whole` in percent; None when there is nothing to take a share of."""
+    return 100 * part / whole if whole else None
+
+
+def treatment(
+    episodes: int,
+    depths: Iterable[int],
+    kinds: Iterable[str],
+    items: list[dict[str, Any]],
+    drops: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """What the run measured, for its header: the rows planned, answered and
+    broken by receipt; per kind, the share of answered asks that followed a
+    bridge entity, read the raw source turns, or made a second synthesis read;
+    the extraction completions replayed from the exact-prompt cache; and
+    `drops`, what `server_drops` read. Every figure comes from a reply or the
+    health endpoint: the harness reads no table of the server."""
+    asked_kinds = list(kinds)
+    planned = sum(
+        len(questions(ep, depth, asked_kinds)) for depth in depths for ep in range(episodes)
+    )
+    asks = []
+    for kind in (k for k in KINDS if k in asked_kinds):
+        answered = [a for r in items if r["kind"] == kind for a in r["repeats"] if "error" not in a]
+        n = len(answered)
+        asks.append(
+            {
+                "kind": kind,
+                "asks": n,
+                "entity_followed_pct": _share(sum(bool(a["entity_followed"]) for a in answered), n),
+                "raw_depth_pct": _share(sum(a["depth"] == "raw" for a in answered), n),
+                "second_synthesis_pct": _share(
+                    sum((a["when_evidence_turns"] or 0) > 0 for a in answered), n
+                ),
+            }
+        )
+    # An episode's writes are on each of its rows: one list per namespace.
+    writes = [w for ws in {r["namespace"]: r["writes"] for r in items}.values() for w in ws]
+    hits = sum(w["llm_cache_hits"] or 0 for w in writes)
+    misses = sum(w["llm_cache_misses"] or 0 for w in writes)
+    return {
+        "rows": {
+            "planned": planned,
+            "answered": sum(not r.get("error") for r in items),
+            "broken": dict(Counter(_receipt(r) for r in items if r.get("error"))),
+        },
+        "asks": asks,
+        "extraction_cache": {
+            "writes": len(writes),
+            "hits": hits,
+            "misses": misses,
+            "replayed_pct": _share(hits, hits + misses),
+        },
+        "server_drops": drops,
+    }
 
 
 def _parse(argv: list[str] | None) -> argparse.Namespace:
@@ -603,6 +726,13 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     )
     p.add_argument(
         "--keep-namespaces", action="store_true", help="do not erase this run's namespaces"
+    )
+    p.add_argument(
+        "--no-llm-cache",
+        action="store_true",
+        help="send llm_cache: false on every write, so the server replays no extraction "
+        "completion from its exact-prompt cache; by default the policy of the bench "
+        "traffic class decides",
     )
     add_gate_arguments(p)  # --repeats / --gate* / --credit / --judge-calibration
     p.add_argument(
@@ -652,8 +782,13 @@ def _row(depth: int, res: list[dict], kind: str = "current") -> dict:
         "depth": depth,
         "kind": kind,
         "n": len(ok),
+        # Every planned question has a row, answered or broken.
+        "planned": len(res),
         "errors": len(res) - len(ok),
         "accuracy": rate("has_gold"),
+        # Over the planned rows a broken one counts as wrong: this accuracy does
+        # not rise as rows break.
+        "accuracy_planned": 100 * sum(r["has_gold"] for r in ok) / max(1, len(res)),
         "stale_rate": rate("has_stale"),
         "later_rate": rate("has_later"),
         "clean_correct": rate("clean_correct"),
@@ -667,8 +802,8 @@ def _row(depth: int, res: list[dict], kind: str = "current") -> dict:
 
 
 _HEAD = (
-    "depth  kind            n  accuracy  stale_rate  later_rate  clean_correct  abstain  flip_rate"
-    "  hop_share  acc_hop  acc_no_hop"
+    "depth  kind          answered  accuracy  acc_planned  stale_rate  later_rate  clean_correct"
+    "  abstain  flip_rate  hop_share  acc_hop  acc_no_hop"
 )
 
 
@@ -678,8 +813,10 @@ def _pct(rate: float | None) -> str:
 
 def _line(row: dict) -> str:
     flip = None if row["flip_rate"] is None else 100 * row["flip_rate"]
+    answered = f"{row['n']}/{row['planned']}"
     return (
-        f"{row['depth']:5d}  {row['kind']:<12}  {row['n']:3d}  {row['accuracy']:7.1f}%  "
+        f"{row['depth']:5d}  {row['kind']:<12}  {answered:>8}  {row['accuracy']:7.1f}%  "
+        f"{row['accuracy_planned']:10.1f}%  "
         f"{row['stale_rate']:9.1f}%  {row['later_rate']:9.1f}%  {row['clean_correct']:12.1f}%  "
         f"{row['abstain']:6.1f}%  {_pct(flip):>9}  {_pct(row['hop_share']):>9}  "
         f"{_pct(row['accuracy_hop']):>7}  {_pct(row['accuracy_no_hop']):>10}   errs={row['errors']}"
@@ -720,10 +857,12 @@ def _finish(
     instrument: dict[str, object],
     items: list[dict[str, Any]],
     table: list[dict],
+    drops: dict[str, Any] | None = None,
 ) -> int:
     """The headline, the gate and `--out` of a run's rows. Returns the run's
     exit code: 1 when every episode errored, else `GATE_EXIT` of the gate's
-    verdict, and 0 for a run with no comparison."""
+    verdict, and 0 for a run with no comparison. `drops` is what
+    `server_drops` read; the exit code does not depend on it."""
     hi = [r for r in table if r["kind"] == "current" and r["depth"] >= 10]
     if hi:
         avg_stale = sum(r["stale_rate"] for r in hi) / len(hi)
@@ -771,6 +910,7 @@ def _finish(
                     for r in table
                 ],
             },
+            "treatment": treatment(args.episodes, depths, args.kinds, items, drops),
         }
         with open(args.out, "w", encoding="utf-8") as f:
             for record in (header, *({"record": "question", **r} for r in items)):
@@ -822,6 +962,7 @@ async def _dry(args: argparse.Namespace, depths: list[int], run_id: str) -> int:
                 args.credit,
                 args.kinds,
                 args.repeats,
+                not args.no_llm_cache,
             )
 
         return episode
@@ -858,6 +999,27 @@ async def _audit_blocker() -> str:
     except Exception as e:  # noqa: BLE001 — any failed connect is one refusal, before the spend
         return f"--audit-out cannot reach ClickHouse through the server's .env: {e}"
     return ""
+
+
+async def server_drops(cl: httpx.AsyncClient, base: str) -> dict[str, Any] | None:
+    """The telemetry the server dropped, read when the run ends: the `events`
+    block of `GET /v1/health?include=events`, the totals of the process that
+    answered. A request whose ledger row was dropped was still served, and
+    these counters are the only record that tells the two apart. None, with a
+    warning, when the server does not answer with the block."""
+    try:
+        r = await cl.get(base + "/v1/health", params={"include": "events"}, timeout=5.0)
+        events = r.json().get("events")
+    except (httpx.RequestError, ValueError, AttributeError):  # no answer, or no JSON object
+        events = None
+    if not isinstance(events, dict):
+        print(
+            "warning: server_drops is null: the server did not answer "
+            "/v1/health?include=events with its events block",
+            file=sys.stderr,
+        )
+        return None
+    return events
 
 
 async def main(argv: list[str] | None = None) -> int:
@@ -916,13 +1078,24 @@ async def main(argv: list[str] | None = None) -> int:
                     asked = questions(ep, depth, args.kinds)
                     return _unasked(ns, ep, depth, asked, {"status": 0, "code": NOT_REGISTERED})
                 return await run_episode(
-                    send, ns, args.org, ep, depth, 1, args.credit, args.kinds, args.repeats
+                    send,
+                    ns,
+                    args.org,
+                    ep,
+                    depth,
+                    1,
+                    args.credit,
+                    args.kinds,
+                    args.repeats,
+                    not args.no_llm_cache,
                 )
 
         async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
             items, table = await _run_depths(args, depths, episode)
+            # Read for the header alone: a run that writes none does not ask.
+            drops = await server_drops(cl, args.base_url) if args.out else None
             # The table, the gate and --out come first: a failed audit keeps the answers.
-            code = _finish(args, depths, run_id, instrument, items, table)
+            code = _finish(args, depths, run_id, instrument, items, table, drops)
             if args.audit_out:
                 # Inside the block: its exit erases the versions the audit reads.
                 record = await supersession_audit.audit(
