@@ -329,8 +329,9 @@ def ensure_loaded(ch: Any, shape: Shape) -> dict[str, Any] | None:
     """Load the corpus of `shape` and merge it, unless this ClickHouse already holds it
     (None then). A partial load, or one of another size, is refused: so is one that holds
     every chunk row but not its supersession rows, or whose chunk rows are not merged
-    into one part. Parts that hold only rows written through the server after the load
-    (the `backfill` leg, a source worker) are not counted: a later call still runs."""
+    into one part. Parts that hold no row of `a`, `b` or `b0` (the `backfill` leg's, or
+    those of a source worker whose source is in another namespace) are not counted: a
+    later call still runs."""
 
     def count(table: str, namespaces: list[str], what: str = "count()") -> int:
         return int(
