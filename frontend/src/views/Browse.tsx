@@ -810,7 +810,8 @@ const SpaceRow = memo(function SpaceRow({
           .then(() => toast(`Copied ${namespace}`, "ok"))
           .catch(() => toast("Couldn't copy the name", "error")),
     },
-    ...(member
+    // A token's claim is no grant to leave: the token names the namespace.
+    ...(member && role !== "jwt"
       ? [{ label: "Leave", icon: "cross" as const, danger: true, onSelect: () => actions.leave(namespace) }]
       : []),
   ];
@@ -1000,16 +1001,17 @@ function JoinDialog({
   target: { ns: string; row: BrowseEntry } | null;
   busy: string | null;
   requiresApproval: boolean;
-  /** Caller's current role on `target.ns`. When set, the dialog
-   *  switches to "Request elevation" mode: default-selects the
-   *  next tier up and re-titles. Undefined for first-time joins. */
+  /** Caller's current role on `target.ns`. A viewer or writer's join is an elevation: the
+   *  dialog says so, offers the roles above it and picks the next. A token's claim (`jwt`)
+   *  is no grant, so its join is a newcomer's. Undefined for first-time joins. */
   currentRole?: "viewer" | "writer" | "admin" | "jwt";
   onCancel: () => void;
   onConfirm: (role: JoinRole) => void;
 }) {
-  const isUpgrade = currentRole === "viewer" || currentRole === "writer" || currentRole === "jwt";
-  const defaultRole: JoinRole =
-    currentRole === "viewer" || currentRole === "jwt" ? "writer" : currentRole === "writer" ? "admin" : "writer";
+  // A grant keeps its role beside a request; a token's claim alone (jwt) is no grant, so the
+  // server decides its join as a newcomer's.
+  const keepsAccess = currentRole === "viewer" || currentRole === "writer";
+  const defaultRole: JoinRole = currentRole === "writer" ? "admin" : "writer";
   const [role, setRole] = useState<JoinRole>(defaultRole);
   // Reset to the right default whenever a new namespace dialog opens.
   useEffect(() => {
@@ -1020,12 +1022,9 @@ function JoinDialog({
   // someone already viewer), and (b) decide whether a given option is an actual elevation
   // for the willPend logic below.
   const roleRank: Record<string, number> = { jwt: 0, viewer: 1, writer: 2, admin: 3 };
-  const visibleRoles = isUpgrade
-    ? JOIN_ROLES.filter((opt) => roleRank[opt.value] > roleRank[currentRole ?? "viewer"])
+  const visibleRoles = keepsAccess
+    ? JOIN_ROLES.filter((opt) => roleRank[opt.value] > roleRank[currentRole])
     : JOIN_ROLES;
-  // A grant keeps its role beside a request; a token's claim alone (jwt) is no grant, so the
-  // server decides its join as a newcomer's.
-  const keepsAccess = currentRole === "viewer" || currentRole === "writer";
   if (!target) return null;
   const willPend = (r: JoinRole) => {
     // An elevation needs an admin's approval only above the role held; asking for a role
@@ -1044,7 +1043,7 @@ function JoinDialog({
       description={
         currentRole === "jwt"
           ? "Your token gives you access here. Pick the role you want."
-          : isUpgrade && currentRole
+          : keepsAccess
             ? `You are currently ${currentRole}. Pick the role you want.`
             : "Pick the role you want."
       }

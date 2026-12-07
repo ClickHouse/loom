@@ -542,25 +542,28 @@ export default function App() {
               const [ns, asked] = key.split("::");
               const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
               if (!row || row.role === "jwt") continue;
-              // The row's granter, which only grants.list names; unread, the line goes without it.
+              // The row's granter, which only grants.list names; unread, an approval is announced
+              // without it and a grant below the request says nothing.
               const granter = await listGrants({ org: effectiveOrg, namespace: ns }).then(
                 (r) => (r.rows || []).find((g) => g.subject === me)?.granted_by ?? "",
                 () => "",
               );
               if (granter === me) continue;
               const word = (role: string) => roleWord(row.kind, role);
-              if (RANK[row.role] >= RANK[asked as MinRole])
+              if (RANK[row.role] >= RANK[asked as MinRole]) {
                 toast(
                   granter
                     ? `${granter} approved your ${word(asked)} request on ${ns}`
                     : `Your ${word(asked)} request on ${ns} was approved`,
                   "ok",
                 );
-              else if (granter)
+              } else if (granter) {
+                // Not drawn as an approval: it may follow a rejection.
                 toast(
                   `Your ${word(asked)} request on ${ns} is no longer waiting: you're a ${word(row.role)} there`,
-                  "ok",
+                  "info",
                 );
+              }
             }
             localStorage.setItem(PENDING_KEY, JSON.stringify(Array.from(nowPending)));
           } catch {

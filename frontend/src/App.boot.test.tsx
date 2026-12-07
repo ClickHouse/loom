@@ -282,26 +282,36 @@ describe("boot order", () => {
 
   it("says how each request gone from the waiting list was decided", async () => {
     const read = bootWith(
-      [member("lab", "writer"), member("ops", "viewer"), member("docs", "viewer"), member("lab2", "writer")],
+      [
+        member("lab", "writer"),
+        member("ops", "viewer"),
+        member("docs", "viewer"),
+        member("lab2", "writer"),
+        member("docs2", "viewer"),
+      ],
       {
         lab: { role: "writer", by: "ann" },
         ops: { role: "viewer", by: "alice" },
         docs: { role: "viewer", by: "bob" },
         lab2: 503,
+        docs2: 503,
       },
-      // Approved; an elevation rejected (alice's own row stays); approved at a lower role (or a role an admin set before a rejection);
-      // approved with its granter unread; a request rejected with no grant left.
-      ["lab::writer", "ops::writer", "docs::admin", "lab2::writer", "gone::viewer"],
+      // Approved; an elevation rejected (alice's own row stays); a grant below the role asked
+      // for (an approval at a lower role, or a role an admin set before a rejection); approved
+      // with its granter unread; a request rejected with no grant left; a grant below the
+      // role asked for with its granter unread.
+      ["lab::writer", "ops::writer", "docs::admin", "lab2::writer", "gone::viewer", "docs2::admin"],
     );
     expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
     // An approval at a lower role and a role an admin set before a rejection read alike.
-    expect(
-      await screen.findByText("Your admin request on docs is no longer waiting: you're a viewer there"),
-    ).toBeInTheDocument();
+    const below = await screen.findByText("Your admin request on docs is no longer waiting: you're a viewer there");
+    // Not drawn as an approval: it may follow a rejection.
+    expect(below.closest("[data-toast-kind]")).toHaveAttribute("data-toast-kind", "info");
     expect(screen.queryByText(/approved your admin request on docs/)).toBeNull();
     expect(await screen.findByText("Your writer request on lab2 was approved")).toBeInTheDocument();
     await until(() => localStorage.getItem("loom_pending_v1_alice") === "[]");
-    expect(screen.queryByText(/ on (ops|gone)\b/)).toBeNull();
+    // A grant below the request whose granter is unread may be the requester's own row.
+    expect(screen.queryByText(/ on (ops|gone|docs2)\b/)).toBeNull();
     // A namespace with no row is not asked about: grants.list would refuse the caller there.
     expect(grantsRead(read, "gone")).toBe(false);
   });

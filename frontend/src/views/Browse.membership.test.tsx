@@ -199,6 +199,16 @@ describe("Namespaces in your org: a join beside a request names the request on f
     },
   );
 
+  it("offers no Leave where the caller's access is the token's claim", async () => {
+    listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" } as unknown as MyNamespaceEntry]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Actions for alpha" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: "Copy name" })).toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: "Leave" })).toBeNull();
+  });
+
   it("tells a caller whose access to a typed name is the token's claim that a request caps it", async () => {
     listMine.mockResolvedValue([
       { ...entry("active"), namespace: "secret-ops", role: "jwt" } as unknown as MyNamespaceEntry,
