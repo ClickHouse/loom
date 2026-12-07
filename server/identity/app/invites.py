@@ -90,9 +90,9 @@ _LISTED = 200
 # namespace admin or a requester (whom any sign-up can make): per org, which more sign-ups
 # do not multiply, per sender, and per mailbox. Past any of them the invitation is still
 # made, and its link is the inviter's to pass on; a grant is made without its notice, and
-# a request waits in the dashboard.
+# a request waits in the dashboard. A key is stored, so it keeps its name.
 _mail_by_org = Attempts("invite.mail.org", 100, 3600)
-_mail_by_inviter = Attempts("invite.mail.inviter", 20, 3600)
+_mail_by_sender = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
 # The most mailboxes one join request asks: one send per mail thread, so none queues
 # behind another of the request, and a bounded share of the org's hourly mail.
@@ -109,7 +109,8 @@ def _role(value: str) -> GrantRoleStr | None:
 
 
 def _maker() -> str:
-    """Whose admin an invitation stands on: a delegated token's creator, else the caller."""
+    """Whose admin an invitation stands on, and whom any email is counted against: a
+    delegated token's creator, else the caller."""
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -391,7 +392,7 @@ async def _may_mail(org: str, maker: str, email: str) -> bool:
     if await _mail_by_address.blocked(mailbox) or await _mail_by_org.blocked(org):
         return False
     return (
-        await _mail_by_inviter.allow(f"{org}/{maker}")
+        await _mail_by_sender.allow(f"{org}/{maker}")
         and await _mail_by_org.allow(org)
         and await _mail_by_address.allow(mailbox)
     )

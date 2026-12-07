@@ -1456,6 +1456,34 @@ async def test_a_join_request_asks_at_most_one_mailbox_per_mail_thread(
 
 
 @pytest.mark.asyncio
+async def test_a_mailbox_past_its_limit_still_counts_toward_the_four(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One refused is not replaced by the next, so a sender past its limit reads at most
+    four limits, and another spelling of a refused mailbox is not asked again."""
+    asked: list[str] = []
+
+    async def may_mail(org: str, maker: str, to: str) -> bool:
+        asked.append(to)
+        return mod._mailbox(to) != "a2@example.com"
+
+    monkeypatch.setattr(mod, "_may_mail", may_mail)
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["a1", "a2", "a3", "a4", "a5"])
+    assert asked == ["a1@example.com", "a2@example.com", "a3@example.com", "a4@example.com"]
+    assert [m["to"] for m in admins] == ["a1@example.com", "a3@example.com", "a4@example.com"]
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        return ["a.2@example.com", "a2+loom@example.com", "bea@example.com"]
+
+    asked.clear()
+    admins.clear()
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["a2", "a2-notes", "bea"])
+    assert asked == ["a.2@example.com", "bea@example.com"]
+    assert [m["to"] for m in admins] == ["bea@example.com"]
+
+
+@pytest.mark.asyncio
 async def test_a_join_request_with_no_token_emails_no_admin(
     world: World, admins: list[dict[str, Any]]
 ) -> None:
