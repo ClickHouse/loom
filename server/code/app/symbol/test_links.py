@@ -263,10 +263,10 @@ async def _teardowns(
     one's). A use the parser tier holds in a definition that is no teardown is that
     definition's, which the node names in `caller`. The parse can be of another revision
     than the compiler tier's, where an edit moved the lines, so a parser row decides a use
-    only when it starts on the line the node's own row starts on (`_anchored`); a use
-    no such row holds (a file the parser tier lacks or parsed after an edit above the use,
-    a read the store cut, a file past the first 200) keeps the compiler tier's attribution,
-    and the node stays a test."""
+    only when it starts on the line the node's own row starts on; a use no such row holds
+    (a file the parser tier lacks or parsed after an edit above the use, a read the store
+    cut, a file past the first 200) keeps the compiler tier's attribution, and the node
+    stays a test."""
     if not lines:
         return
     paths = sorted({str(impacted[sid]["path"]) for sid in lines})
@@ -275,37 +275,26 @@ async def _teardowns(
         repo.functions_for_paths(org, ns, paths, kinds=kinds, source_only=True, per_statement=200),
         repo.symbols_by_ids(org, ns, list(lines)),
     )
-    by_path = _by_path(rows)
+    by_path: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_path.setdefault(str(row["path"]), []).append(row)
     # the start of the row `symbols_by_ids` keeps for the node across the two tiers
     starts = {str(r["symbol_id"]): int(r["start_line"] or 0) for r in own}
     for sid, at in lines.items():
         node = impacted[sid]
-        held = [
-            _anchored(_owner_for_test(by_path.get(str(node["path"]), []), line), starts.get(sid))
-            for line in sorted(at)
-        ]
+        held = []
+        for line in sorted(at):
+            owner = _owner_for_test(by_path.get(str(node["path"]), []), line)
+            # a parser row starting off the node's own line may be of a revision an edit
+            # moved: it decides nothing
+            anchored = owner is not None and int(owner["start_line"] or 0) == starts.get(sid)
+            held.append(owner if anchored else None)
         if all(h is not None and _tears_down(h) for h in held):
             node["teardown"] = True
             continue
         caller = next((h for h in held if h and not _tears_down(h)), None)
         if caller is not None:
             node["caller"] = str(caller["qualified_name"])
-
-
-def _by_path(rows: Any) -> dict[str, list[dict[str, Any]]]:
-    out: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        out.setdefault(str(row["path"]), []).append(row)
-    return out
-
-
-def _anchored(row: dict[str, Any] | None, start: int | None) -> dict[str, Any] | None:
-    """`row` when it starts on `start`, the line the node's own row starts on: a C++ test
-    macro's line holds its destructor, a teardown's its own row. A parser row starting
-    elsewhere may be of a revision an edit moved, so it decides nothing."""
-    if row is None or start is None or int(row["start_line"] or 0) != start:
-        return None
-    return row
 
 
 def _tears_down(row: dict[str, Any]) -> bool:
