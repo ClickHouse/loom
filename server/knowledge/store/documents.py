@@ -553,6 +553,10 @@ class DocumentListRow(TypedDict):
     blob_content_type: str
     original_filename: str
     content_preview: str
+    # What the document's `metadata` holds under `source_link` and `source_modified_at`,
+    # '' for none: unchecked, so a read serves them through `source_fields.served`.
+    source_link: str
+    source_modified_at: str
     chunk_count: int
 
 
@@ -612,7 +616,8 @@ async def list_with_chunk_counts(
         SELECT namespace, source_uri, title, description, tags, ingested_at,
                superseded_at, blob_path, blob_size,
                toString(blob_content_type) AS blob_content_type,
-               original_filename, content_preview
+               original_filename, content_preview, source_link,
+               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at
         FROM loom.documents FINAL
         WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
               {extra_where}
@@ -946,13 +951,19 @@ def _versions(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
 
 
 class OlderNotRetired(BackendUnavailableError):
-    """503 — the document rows are in loom.documents, and retiring their sources' older
-    chunk versions failed: the new version is published, and the old one still serves
-    beside it until the retirement runs again (a repeat of the write, or the delivery
-    worker under the Postgres authority). `cause` is the error."""
+    """503 — the document rows are in loom.documents, and a retirement of chunks at
+    their sources did not finish. Of the sources' older versions: the new version is
+    published, and the old one serves beside it until the retirement runs again (a
+    repeat of the write, or the delivery worker under the Postgres authority). Or of
+    the write's own, which it retires where it finds a newer tombstone once its row is
+    in: a write that retires no older version (an add, a load without `replace`, under
+    the ClickHouse authority) stores a further version beside the first when repeated.
+    `cause` is the error."""
 
     def __init__(self, cause: Exception) -> None:
-        super().__init__("the document is written; its earlier version still serves")
+        super().__init__(
+            "the document is written; a retirement of chunks at its source did not finish"
+        )
         self.cause = cause
 
     @staticmethod

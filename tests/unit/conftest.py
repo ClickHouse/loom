@@ -620,6 +620,26 @@ def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     repo_registry.registered = before  # type: ignore[assignment]
 
 
+@pytest.fixture(autouse=True)
+def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A document write reads its sources' versions once its row is in, and retires its
+    own chunks at a source a delete took meanwhile (`writes._retire_overtaken`). Unit
+    fakes of the document store hold no such read, so the check is off unless a test is
+    marked `overtaken_check`."""
+    if request.node.get_closest_marker("overtaken_check"):
+        yield
+        return
+    from server.knowledge.app import writes
+
+    async def _none_overtaken(*_a: object, **_k: object) -> None:
+        return None
+
+    original = writes._retire_overtaken
+    writes._retire_overtaken = _none_overtaken
+    yield
+    writes._retire_overtaken = original
+
+
 @pytest.fixture
 def subjects_not_revoked(monkeypatch: pytest.MonkeyPatch) -> None:
     """Token-minting paths read the subject's revocations from ClickHouse;

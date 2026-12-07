@@ -24,6 +24,8 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.pg_documents import HeadMoved
 
+pytestmark = pytest.mark.overtaken_check
+
 LINK = "https://pages.example.com/page-1"
 
 
