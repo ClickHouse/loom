@@ -54,6 +54,12 @@ Mount these files and directories in the worker:
 - `/run/loom-source-worker/credentials/enrollment-key.pem`: the Ed25519 private
   key, in unencrypted PKCS #8 PEM, that signs enrollment statements, read only
   when `enrollment` is `true`.
+- `/run/loom-source-worker/credentials/state-key`: 32 to 4,096 bytes, used as
+  they are, read only when a profile has an
+  [authorization block](#a-persons-own-authorization).
+- `/run/loom-source-worker/credentials/<client_secret_file>`: the client secret
+  a profile's authorization block names, as visible ASCII of at most 8,192
+  characters with one trailing newline removed.
 - `/run/loom-source-worker/socket`: directory mounted by the worker and proxy.
 
 Run the proxy and worker under the same numeric UID, `10001` in the image. The
@@ -61,8 +67,10 @@ worker requires an owned `0700` directory and creates the socket with mode
 `0600`. Share only the socket directory with the proxy. Keep the credential
 mount out of the proxy and Loom containers. The Vault token file must be a
 regular file owned by root or the worker UID, with mode `0400` or `0440` and
-readable by the worker, and so must the enrollment key. Give that token read
-access only to its dedicated KV v2 connection prefix. Store each record under
+readable by the worker, and so must the enrollment key, the state key and each
+client secret. Give that token read access only to its dedicated KV v2
+connection prefix; a worker with an authorization block needs the
+[capabilities listed there](#a-persons-own-authorization). Store each record under
 the worker UUID and opaque connection UUID; the record binds the owner,
 organization, profile and generation to that connection. The generation must
 match the current secret version. Rotate or revoke at the credential backend; do
@@ -413,6 +421,95 @@ anyone who can read Loom's account rows can confirm a realm they guess. The
 statement carries no credential, realm, bearer audience, endpoint or document
 data. Enrollment holds one of four slots of its own, separate from read slots,
 until it replies or the request disconnects.
+
+## A person's own authorization
+
+A profile may carry an `authorization` block: every address and value an
+authorization-code grant for an account of that profile uses, written where an
+operator reviews it. The worker checks the block when it starts, reads the two
+credential files it needs and can then write a connection into its own prefix of
+the secret mount. It serves no route that starts an authorization, and a read or
+an enrollment of a record it wrote answers `denied` while no token is loaded for
+it.
+
+This profile holds every field of the block, as an operator writes it so that
+a person authorizes their own account through it:
+
+```json
+{
+  "organizations": ["tenant"],
+  "config": {
+    "endpoint": "https://mcp.example/rpc",
+    "bearer_audience": "https://mcp.example/rpc",
+    "limits": { "max_wire_bytes": 2000000 }
+  },
+  "authorization": {
+    "authorization_endpoint": "https://login.example/oauth2/authorize",
+    "token_endpoint": "https://login.example/oauth2/token",
+    "client_id": "loom-source-worker",
+    "redirect_uri": "https://loom.example/source-accounts/callback",
+    "scopes": ["documents.read", "offline_access"],
+    "client_secret_file": "client-docs",
+    "resource_realm": "workspace-7"
+  }
+}
+```
+
+- `authorization_endpoint` and `token_endpoint`: `https` URLs under the spelling
+  rule of the profile's `endpoint`, at most 2,048 characters. The worker calls
+  only the token endpoint; the person's browser opens the other.
+- `client_id`: 1 to 255 visible ASCII characters.
+- `redirect_uri`: an `https` URL under the same rule, or for a local install an
+  `http` URL under it whose host is written exactly `localhost`, `127.0.0.1` or
+  `[::1]`.
+- `scopes` (optional): at most 32 distinct values, each 1 to 255 visible ASCII
+  characters other than `"` and `\`. An empty or absent list sends no scope.
+- `client_secret_file` (optional): the name of a file in
+  `/run/loom-source-worker/credentials`, matching
+  `^client-[a-z0-9][a-z0-9-]{0,54}$` and never a path. Leave it out for a public
+  client. Two profiles may name one file.
+- `resource_realm` (optional): the [realm](#resource-profile-and-credential-example)
+  of every account authorized through the profile, 1 to 255 visible ASCII
+  characters. Set it only when one resource ID names one upstream object for
+  every such account.
+
+A profile with a block needs `config.bearer_audience`, which is the audience of
+every account authorized through it, and the configuration needs
+`"enrollment": true`: Loom links such a connection through the enrollment route.
+A block with an unknown key, a field outside these rules, no audience or no
+enrollment stops the worker with `invalid worker configuration`; a state key or
+client secret that is missing, of another size or not a secret file stops it
+with `invalid state key file` or `invalid client secret file`. A profile's
+digest covers its block with every default. A profile without a block has the
+digest it has under a worker version that knows no block, so its records and
+approvals stay as they are.
+
+**The state key.** Mount the same value in every replica. It protects an
+authorization while it is in flight, which is at most ten minutes, so replacing
+it ends the authorizations in flight and no stored connection.
+
+**The records.** A connection the worker writes is two records in its prefix:
+
+- `<worker id>/<connection id>`: the binding record, written once and never
+  overwritten: the fields of an operator's record with `"auth": "oauth"`, the
+  profile's audience, the block's realm if it names one, and no `token` or
+  `expires_at`. An `oauth` record with either field, or without its audience,
+  answers `denied`. The worker revokes such a connection by writing
+  `"state": "revoked"` into it and removes no binding record.
+- `<worker id>/<connection id>/token`: the token record, `access_token`,
+  `expires_at` (Unix seconds), an optional `refresh_token` and `scope`. Each
+  write names the version it replaces, so of two writers one is refused.
+
+**The mount policy.** Give the token of a worker with a block `create`, `update`
+and `read` on `<mount>/data/<worker id>/*`, and `delete` on
+`<mount>/metadata/<worker id>/+/token`, which removes every version of a token
+record. It can then delete no binding record and no record an operator wrote. A
+worker with no block keeps `read` alone.
+
+**Upgrade order.** Upgrade every worker replica before adding a block to any
+profile: a worker build that knows no block refuses to start on a configuration
+that holds one, and answers `unavailable` for every read and enrollment of an
+`oauth` record. Before rolling back to such a build, remove the blocks.
 
 ## Responses
 

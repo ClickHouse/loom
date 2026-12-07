@@ -20,7 +20,8 @@ contract between the two. Running the worker is in its
 - `source_worker/loom_source_worker/read_service.py` (`ReadService.admitted_read`)
   holds a read slot, checks the connection record and runs the read.
 - `source_worker/loom_source_worker/credential_store.py` (`VaultCredentialStore.get`)
-  reads a connection's record from the KV v2 backend.
+  reads a connection's record from the KV v2 backend; `create_binding`, `put_token`,
+  `delete_token` and `mark_revoked` are its only writes.
 - `source_worker/loom_source_worker/mcp_client.py` (`MCPSourceClient`) reads one
   resource over MCP within the profile's limits;
   `source_worker/loom_source_worker/_mcp_transport.py` (`resolve_public_address`)
@@ -104,6 +105,23 @@ destroyed version, a missing record and an expired bearer token answer `reconnec
 revoked or mismatched record answers `denied`. Credentials are rotated and revoked at
 the backend, never copied into a Loom registration.
 
+There are two kinds of record. An operator writes a record by hand, with the account's
+token in it (`bearer`) or none (`anonymous`). A worker whose profile has an
+`authorization` block writes the other kind itself, as two records under its own id: a
+binding record with `auth: "oauth"` and no token, created only where the path holds
+nothing, and a token record beside it at `<connection id>/token`. An `oauth` record that
+holds a token or lacks its audience answers `denied`, and so does a read or an
+enrollment of one while no token is loaded for it.
+
+Every write names the version it replaces, so a path that already holds a record, of any
+binding, is never overwritten by a create, and of two writers of one token record one is
+refused. The worker writes only under its own id, deletes only token records, and
+revokes a binding record it wrote by rewriting it with `state: "revoked"`; it leaves a
+record an operator wrote as it is. It sets no deletion time and no other metadata. A
+write the mount fails answers `unavailable` and changes nothing. The mount is the one
+store that holds state outside Loom's own
+([storage authority](storage-authority.md#the-source-workers-secret-mount)).
+
 ## Reads
 
 A profile fixes the endpoint, its HTTPS citation origins, the bearer audience, the
@@ -125,7 +143,9 @@ profile field or changes a profile default, like a profile edit, can change a pr
 digest. Each record and grant names one digest, so only the records of a profile whose
 digest changed are rewritten: the old version refuses them as `denied` once rewritten
 and the new one until then, which the README's procedure keeps short by switching
-straight after the rewrite.
+straight after the rewrite. An absent `authorization` block is not part of a profile's
+digest: only a profile that carries one hashes it, with every field and default, so a
+profile without one has the same digest under a build that knows no block.
 
 ## What it does not do
 
