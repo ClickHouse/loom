@@ -161,6 +161,19 @@ def test_generated_client_binds_each_registered_operation_once() -> None:
     assert sorted(routes) == sorted(OPERATIONS_BY_NAME)
 
 
+def test_retry_metadata_matches_every_registered_operation() -> None:
+    _, client = build_sources()
+    policies = {
+        name: (idempotent == "true", read_only == "true")
+        for name, idempotent, read_only in re.findall(
+            r'"([^"]+)":\s*\{idempotent: (true|false), readOnly: (true|false)\}', client
+        )
+    }
+    assert policies == {
+        name: (op.idempotent, op.read_only) for name, op in OPERATIONS_BY_NAME.items()
+    }
+
+
 def test_check_reports_stale_client_without_rewriting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

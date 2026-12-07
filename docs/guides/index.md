@@ -39,8 +39,16 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 ## Evaluate a workflow
 
-- [Compare self-hosted memory tools for coding agents](compare-coding-agent-memory.md).
-  Try the same handoff, source change, and audit across three setups.
+- [Memory tools for coding agents compared](compare-coding-agent-memory.md).
+  What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
+- [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
+  [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
+  [ClickHouse Loom vs Supermemory](loom-vs-supermemory.md).
+  Differences, where the other tool fits, and the sources.
+- [Mem0 alternatives for coding agents](mem0-alternatives.md).
+  Tools a coding agent can use instead of Mem0, and where Mem0 still fits.
+- The [measured fixture](self-hosted-memory-setups.md)
+  runs one handoff, source change and audit across Git instructions, a file-backed MCP server and ClickHouse Loom.
 - [Choose AI software factory tools](software-factory-tools.md). Run a pilot on one
   repository to measure handoffs, required checks, rework, and cost.
 - [Evaluate shared agent memory and code intelligence](../getting-started/evaluate.md).
