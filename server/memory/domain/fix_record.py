@@ -108,7 +108,7 @@ _SUMMARY = re.compile(
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _PART = re.compile(r"&&|\|\||[;|\n]")
 _SHOWS = re.compile(
-    r"\s*(?:\{\s+)?(?:(?:until|while|do|if|then|else|!|timeout\s+\S+)\s+)*"
+    r"\s*(?:\{\s+)?(?:(?:until|while|do|if|then|else|elif|!|timeout\s+\S+)\s+)*"
     r"(?:(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait|\}"
     r"|pgrep|ps|kill\s+-0|test|\[|true|:|break|done|fi|for\s+\w+\s+in)(?:\s|$)"
     r"|(?:do|then|else)\s*$)"
@@ -286,8 +286,10 @@ def _handed(command: str) -> str:
 def _shows_only(command: str) -> bool:
     """Whether `command` ran nothing: each part of it only shows text or waits (`tail -3
     /tmp/t.log`, `cd repo && git diff`), the parts of a script a shell is handed among
-    them."""
-    parts = _PART.split(_QUOTED.sub("''", _handed(command)))
+    them. Its lines are the ones the shell runs (`_script`), and a comment line is no
+    part."""
+    lines = [line for line in _script(command) if not line.lstrip().startswith("#")]
+    parts = _PART.split(_QUOTED.sub("''", _handed("\n".join(lines))))
     return all(_SHOWS.match(part) for part in parts if part.strip())
 
 

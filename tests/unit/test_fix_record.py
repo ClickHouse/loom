@@ -251,6 +251,10 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 # written over several lines
                 "until grep -q passed /tmp/t.out; do\n  sleep 5\ndone\ntail -8 /tmp/t.out",
                 "if pgrep -f runner >/dev/null; then\n  wait\nelse\n  ps\nfi\ntail /tmp/t.out",
+                # a line a backslash continues, and a comment line
+                "while kill -0 $PID 2>/dev/null; do sleep 5; done && \\\n  tail -5 /tmp/t.out",
+                "# wait for the run\nuntil grep -q passed /tmp/t.out; do sleep 5; done\ntail /tmp/t.out",
+                "if pgrep -f a >/dev/null; then wait; elif pgrep -f b; then wait; fi; tail /tmp/t.out",
             )
         ),
         # A run made with the change stashed is not listed: named, known by its summary
@@ -263,6 +267,7 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "git stash -u && bin/test sympy/core; git stash pop",
                 'bash -lc "git stash push -q; pytest -q tests | tail -2; git stash pop"',
                 "git -C /work/repo stash; pytest -q tests; git -C /work/repo stash pop",
+                "git -c core.hooksPath=/dev/null stash; pytest -q tests; git stash pop",
                 # the stash that was dropped or listed brought nothing back
                 "git stash; git stash list; pytest -q tests; git stash pop",
                 "git stash; git stash drop; pytest -q tests",

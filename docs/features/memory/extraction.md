@@ -264,9 +264,10 @@ background command's output). The braces of a group are no command of their own:
 `{ cat a.log; } 2>&1 | tail -5` only shows text. A part that waits for a background run to
 end is read like one that shows text: one that starts with `pgrep`, `ps`, `kill -0`,
 `test`, `[`, `true`, `:` or `break`, with the words of a loop or a condition around it
-(`until`, `while`, `for ... in`, `do`, `done`, `if`, `then`, `else`, `fi`, `!`), a time
-limit (`timeout 60`) and the shell such a script is handed to (`bash -c '...'`), on one
-line or several: `until grep -q ok t.log; do sleep 5; done` and
+(`until`, `while`, `for ... in`, `do`, `done`, `if`, `then`, `else`, `elif`, `fi`, `!`), a
+time limit (`timeout 60`) and the shell such a script is handed to (`bash -c '...'`), on
+one line or several, where a line that a backslash continues is one with the next and a
+comment line is no part: `until grep -q ok t.log; do sleep 5; done` and
 `while kill -0 $PID; do sleep 5; done` run no test. A summary shown any other way
 (`python -c`, a script that prints a log, a loop built of other commands) is read as a
 run, and the record then lists a pass that may have been seen before the last change. A
