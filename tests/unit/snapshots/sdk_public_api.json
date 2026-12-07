@@ -2986,7 +2986,9 @@
           "cursor",
           "namespaces",
           "uri_prefix",
-          "fields"
+          "fields",
+          "since",
+          "until"
         ],
         "outline": [
           "source_uri",
@@ -3003,6 +3005,9 @@
           "since_seconds",
           "top_k",
           "uri_prefix",
+          "tags_every",
+          "since",
+          "until",
           "extra"
         ],
         "synthesize": [

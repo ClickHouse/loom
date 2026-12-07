@@ -10,7 +10,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.knowledge.api.models_query import (
@@ -226,9 +233,22 @@ class KnowledgeSearchInput(BaseModel):
     namespace: str
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
     query: str
-    # Keep only chunks carrying at least one of these tags; empty = no tag filter.
+    # Keep only chunks carrying at least one of these tags, exact case; empty = no tag
+    # filter.
     tags: list[str] = Field(default_factory=list)
-    since_seconds: int | None = None  # optional recency filter
+    # Require every one of `tags` on the chunk's document instead of any one; default off.
+    tags_every: bool = False
+    # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
+    # the source's date. Unset = any age.
+    since_seconds: int | None = None
+    # Keep only chunks of documents dated at or after this time, ISO 8601 with an
+    # offset: a document's date is its `source_modified_at`, or its write time when it
+    # has none. Unset = no lower bound.
+    since: AwareDatetime | None = None
+    # Keep only chunks of documents dated at or before this time, by the date `since`
+    # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper
+    # bound.
+    until: AwareDatetime | None = None
     # At most this many hits are returned (1-100).
     top_k: int = Field(default=5, ge=1, le=MAX_SEARCH_TOP_K)
     # "this" → input.namespace only; "all_mine" → also the caller's own
@@ -615,6 +635,13 @@ class KnowledgeListInput(BaseModel):
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Documents dated at or after this time, ISO 8601 with an offset: a document's date
+    # is its `source_modified_at`, or its write time when it has none. Unset = no lower
+    # bound.
+    since: AwareDatetime | None = None
+    # Documents dated at or before this time, by the date `since` compares; one earlier
+    # than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
+    until: AwareDatetime | None = None
     # Directory scope: documents whose source_uri starts
     # with one of these prefixes; empty = no prefix filter.
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)

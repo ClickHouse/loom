@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -232,7 +232,7 @@ describe("Skills", () => {
     expect(install.parentElement).toHaveTextContent(/^Install them without the plugin \(opens in a new tab\)$/);
     // The count is the server's total, not the number of rows drawn.
     const toolbar = screen.getByLabelText("Search and filters");
-    expect(within(toolbar).getByText("first 3 of 7 skills")).toBeInTheDocument();
+    expect(within(toolbar).getByText("3 of 7 skills")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
 
     await user.click(screen.getByRole("checkbox", { name: "Built into this server" }));
@@ -1378,5 +1378,326 @@ describe("Skills", () => {
     const dialog = await screen.findByRole("dialog", { name: "New skill" });
     expect(within(dialog).getByText(line)).toBeInTheDocument();
     expect(within(dialog).queryByText(/other than you publishes this draft/)).toBeNull();
+  });
+
+  /** `count` published skills of the header's namespace, named by their place from `from`. */
+  const many = (count: number, from = 0): SkillRow[] =>
+    Array.from({ length: count }, (_, i) => ({
+      namespace: "ns",
+      name: `skill-${String(from + i).padStart(3, "0")}`,
+      kind: "team",
+      description: "One of many.",
+      state: "published",
+      published_revision: 1,
+      latest_revision: 1,
+    }));
+  /** A list of five skills answered two a page: the cursor names the place of a page's first row. */
+  const paged = (opts: { cursor?: string } = {}) => {
+    const from = Number(opts.cursor ?? 0);
+    return { skills: many(Math.min(2, 5 - from), from), total: 5, next_cursor: from + 2 < 5 ? String(from + 2) : "" };
+  };
+  const names = () =>
+    within(screen.getByRole("list", { name: "Skills" }))
+      .getAllByRole("listitem")
+      .map((row) => within(row).getAllByRole("button")[0].textContent);
+  /** The cursor of each list read made so far, "" for a first page. */
+  const cursors = () => vi.mocked(listSkills).mock.calls.map((call) => call[1]?.cursor ?? "");
+
+  // Fails if the second read drops the search or a filter, sends no cursor, replaces the
+  // rows drawn, keeps a count of the first page, or leaves the button after the last page.
+  it("loads the next page with the same filters", async () => {
+    vi.mocked(listSkills).mockImplementation(async (_id, opts = {}) => paged(opts));
+    const user = userEvent.setup();
+    const { container } = render(<Skills />);
+    await screen.findByRole("list", { name: "Skills" });
+    await user.type(screen.getByLabelText("Search skills"), "skill");
+    await pick("State", "published");
+    await waitFor(() =>
+      expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ query: "skill", state: "published" }),
+    );
+    const toolbar = screen.getByLabelText("Search and filters");
+    await waitFor(() => expect(within(toolbar).getByText("2 of 5 skills")).toBeInTheDocument());
+    // The first read of a search sends no cursor and no page size: the server's page answers.
+    expect(vi.mocked(listSkills).mock.lastCall?.[1]?.cursor).toBeUndefined();
+    expect(vi.mocked(listSkills).mock.lastCall?.[1]?.limit).toBeUndefined();
+    expect(await axeViolations(container)).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001", "skill-002", "skill-003"]));
+    expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({
+      kind: "all",
+      scope: "all_mine",
+      state: "published",
+      openDraftOnly: false,
+      query: "skill",
+      cursor: "2",
+    });
+    expect(within(toolbar).getByText("4 of 5 skills")).toBeInTheDocument();
+
+    // The last page: the count is the total, the button goes and the focus it held goes to
+    // the first row that page added.
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(names()).toHaveLength(5));
+    expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ query: "skill", state: "published", cursor: "4" });
+    expect(within(toolbar).getByText("5 skills")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(screen.getByRole("button", { name: "skill-004" })).toHaveFocus();
+  });
+
+  // Fails if a cursor of the old filter is sent with the new one, or a page loaded under
+  // the old filter stays drawn under the new one.
+  it("a new filter starts from the first page", async () => {
+    vi.mocked(listSkills).mockImplementation(async (_id, opts = {}) => paged(opts));
+    const user = userEvent.setup();
+    render(<Skills />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(names()).toHaveLength(4));
+    expect(cursors()).toEqual(["", "2"]);
+
+    await user.click(screen.getByRole("checkbox", { name: "Waiting for review" }));
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
+    expect(cursors()).toEqual(["", "2", ""]);
+    await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001"]));
+    expect(within(screen.getByLabelText("Search and filters")).getByText("2 of 5 skills")).toBeInTheDocument();
+  });
+
+  // Fails if a page asked under the old search is added to the rows once the search has
+  // changed: while the new search's read is in flight, or after it answered.
+  it("a page of the old filter that arrives late is dropped", async () => {
+    let late: (page: ReturnType<typeof paged>) => void = () => {};
+    let fresh: (page: ReturnType<typeof paged>) => void = () => {};
+    vi.mocked(listSkills).mockImplementation((_id, opts = {}) => {
+      if (opts.cursor) return new Promise((resolve) => (late = resolve));
+      if (opts.query) return new Promise((resolve) => (fresh = resolve));
+      return Promise.resolve(paged());
+    });
+    const user = userEvent.setup();
+    render(<Skills />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(cursors()).toEqual(["", "2"]));
+    await user.type(screen.getByLabelText("Search skills"), "handover");
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ query: "handover" }));
+
+    // The old search's page lands first: the rows drawn are still the old search's, marked
+    // busy, and it adds none to them.
+    await act(async () => late(paged({ cursor: "2" })));
+    expect(names()).toEqual(["skill-000", "skill-001"]);
+
+    fresh({ skills: [TEAM[1]], total: 1, next_cursor: "" });
+    await waitFor(() => expect(names()).toEqual(["oncall-handover"]));
+    expect(screen.queryByRole("button", { name: "skill-002" })).toBeNull();
+    expect(within(screen.getByLabelText("Search and filters")).getByText("1 skill")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  // Fails if a second press while the page is read sends a second request for its cursor.
+  it("two presses read one page once", async () => {
+    let answer: (page: ReturnType<typeof paged>) => void = () => {};
+    vi.mocked(listSkills).mockImplementation((_id, opts = {}) =>
+      opts.cursor ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(paged()),
+    );
+    const user = userEvent.setup();
+    render(<Skills />);
+    const more = await screen.findByRole("button", { name: "Load more" });
+    await user.click(more);
+    await waitFor(() => expect(more).toHaveAttribute("aria-busy", "true"));
+    await user.click(more);
+    await user.click(more);
+    expect(cursors()).toEqual(["", "2"]);
+
+    answer(paged({ cursor: "2" }));
+    await waitFor(() => expect(names()).toHaveLength(4));
+    expect(cursors()).toEqual(["", "2"]);
+    expect(names()).toEqual(["skill-000", "skill-001", "skill-002", "skill-003"]);
+  });
+
+  // Fails if a later page's failure empties the list or draws the list's error state, if
+  // the failure is not said, if it is said again under the same search read from its first
+  // page, or if Retry reads another cursor than the one that failed.
+  it("a failed page keeps the rows and retries the same cursor", async () => {
+    let fail = true;
+    vi.mocked(listSkills).mockImplementation(async (_id, opts = {}) => {
+      if (opts.cursor && fail) throw new ApiError({ status: 503, message: "the store is away" });
+      return paged(opts);
+    });
+    const user = userEvent.setup();
+    const { container } = render(<Skills />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/^Couldn't load more skills: /);
+    expect(names()).toEqual(["skill-000", "skill-001"]);
+    expect(within(screen.getByLabelText("Search and filters")).getByText("2 of 5 skills")).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load skills")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+
+    // A filter set and taken off reads the same search from its first page: no read of the
+    // list now drawn failed.
+    const waiting = screen.getByRole("checkbox", { name: "Waiting for review" });
+    await user.click(waiting);
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
+    await user.click(waiting);
+    await waitFor(() => expect(cursors()).toEqual(["", "2", "", ""]));
+    expect(await screen.findByRole("button", { name: "Load more" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("alert");
+    fail = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001", "skill-002", "skill-003"]));
+    expect(cursors()).toEqual(["", "2", "", "", "2", "2"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+  });
+
+  // Fails if a page that fails once its list has been read again from the first page is
+  // said under the new rows, where Retry would read another cursor than the one that failed.
+  it("a page that fails after its list was read again is not said", async () => {
+    let failLate: (error: unknown) => void = () => {};
+    vi.mocked(listSkills).mockImplementation((_id, opts = {}) =>
+      opts.cursor === "4" ? new Promise((_, reject) => (failLate = reject)) : Promise.resolve(paged(opts)),
+    );
+    const user = userEvent.setup();
+    render(<Skills />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(names()).toHaveLength(4));
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(cursors()).toEqual(["", "2", "4"]));
+
+    const waiting = screen.getByRole("checkbox", { name: "Waiting for review" });
+    await user.click(waiting);
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
+    await user.click(waiting);
+    await waitFor(() => expect(cursors()).toEqual(["", "2", "4", "", ""]));
+    await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001"]));
+
+    await act(async () => failLate(new ApiError({ status: 503, message: "the store is away" })));
+    expect(await screen.findByRole("button", { name: "Load more" })).not.toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(names()).toEqual(["skill-000", "skill-001"]);
+  });
+
+  /** A published revision of `ns/deploy-notes`, as its writer reads it. */
+  const PUBLISHED: SkillDetail = {
+    ...DRAFT,
+    revision: 2,
+    revision_state: "published",
+    notice: "Revision 2 is the published revision of this skill.",
+    content: TEAM_TEXT,
+    unserved_content: "",
+    unserved_files: [],
+  };
+  const DECLARED = { repo: "https://example.test/team/skills", path: "deploy-notes", commit: "0123456789abcdef0123" };
+  /** A built-in as the server answers it: its tracked path at the serving build's commit. */
+  const BUILTIN_SOURCE = { repo: "", path: "skills/loom-code", commit: "abc1234" };
+  /** The value of the page's Source row. */
+  const sourceRow = async () =>
+    (await screen.findByText("Source", { selector: "dt" })).nextElementSibling as HTMLElement;
+  const WHERE = /\/features\/skills#where-a-skills-text-lives$/;
+
+  // Fails if the row is absent for a revision that declares no source or whose answer
+  // holds no origin, or carries another label.
+  it("names the source of a Loom-managed skill", async () => {
+    for (const origin of [undefined, {}, { source: { repo: "", path: "", commit: "" } }]) {
+      vi.mocked(getSkill).mockResolvedValue({ ...PUBLISHED, origin });
+      at("/skills?skill=ns/deploy-notes&revision=2");
+      const { container } = render(<Skills />);
+      const row = await sourceRow();
+      expect(row).toHaveTextContent(/^Loom-managed/);
+      expect(row).not.toHaveTextContent("declared by the author");
+      expect(await axeViolations(container)).toEqual([]);
+      cleanup();
+    }
+  });
+
+  // Fails if the row carries another label, or drops the declared repository, path or
+  // commit, or that Loom fetched none of them.
+  it("names the source of a repository-backed skill", async () => {
+    vi.mocked(getSkill).mockResolvedValue({ ...PUBLISHED, origin: { source: DECLARED } });
+    at("/skills?skill=ns/deploy-notes&revision=2");
+    render(<Skills />);
+    const row = await sourceRow();
+    expect(row).toHaveTextContent(/^Repository-backed/);
+    expect(within(row).getByText("https://example.test/team/skills deploy-notes at 0123456789ab")).toBeVisible();
+    expect(within(row).getByText("declared by the author; Loom did not fetch it")).toBeVisible();
+    // One declared value is enough.
+    cleanup();
+    vi.mocked(getSkill).mockResolvedValue({
+      ...PUBLISHED,
+      origin: { source: { repo: "", path: "docs/x", commit: "" } },
+    });
+    render(<Skills />);
+    expect(await sourceRow()).toHaveTextContent(/^Repository-backed/);
+  });
+
+  // Fails if a built-in has no Source row, or its tracked path and commit make it
+  // repository-backed or show as a source its author declared.
+  it("names the source of a built-in", async () => {
+    vi.mocked(getSkill).mockResolvedValue({ ...DETAIL, origin: { source: BUILTIN_SOURCE } });
+    at("/skills?skill=builtin/loom-code");
+    const { container } = render(<Skills />);
+    const row = await sourceRow();
+    expect(row).toHaveTextContent(/^Built into this server/);
+    expect(row).not.toHaveTextContent(/Repository-backed|declared by the author|skills\/loom-code/);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if the sentence on how the text changes, or the link to the section that
+  // explains it, is absent under any of the three labels.
+  it("says how the text changes under the label", async () => {
+    const cases: Array<[string, SkillDetail, string]> = [
+      [
+        "/skills?skill=builtin/loom-code",
+        { ...DETAIL, origin: { source: BUILTIN_SOURCE } },
+        "Changes with the server's version.",
+      ],
+      [
+        "/skills?skill=ns/deploy-notes&revision=2",
+        { ...PUBLISHED, origin: { source: DECLARED } },
+        "Loom does not fetch the repository: the text changes only when someone saves it. Two saves from one revision conflict.",
+      ],
+      [
+        "/skills?skill=ns/deploy-notes&revision=2",
+        PUBLISHED,
+        "No repository was declared for this revision (--source-repo declares one). The text changes only by a save here.",
+      ],
+    ];
+    for (const [address, detail, note] of cases) {
+      vi.mocked(getSkill).mockResolvedValue(detail);
+      at(address);
+      render(<Skills />);
+      const row = await sourceRow();
+      expect(row).toHaveTextContent(note);
+      expect(within(row).getByRole("link", { name: /^Where a skill's text lives/ })).toHaveAttribute(
+        "href",
+        expect.stringMatching(WHERE),
+      );
+      cleanup();
+    }
+    // The flag is code, as every name in backticks on the page is.
+    vi.mocked(getSkill).mockResolvedValue(PUBLISHED);
+    render(<Skills />);
+    expect(within(await sourceRow()).getByText("--source-repo").tagName).toBe("CODE");
+  });
+
+  // Fails if the label is the skill's and not the revision's: a draft that declares no
+  // source over a published revision that declares one must each say its own.
+  it("labels a draft and the published revision each by its own source", async () => {
+    vi.mocked(getSkill).mockImplementation(async (_id, _skill, opts = {}) =>
+      opts.revision === 2
+        ? { ...PUBLISHED, origin: { source: DECLARED } }
+        : { ...DRAFT, origin: { source: undefined } },
+    );
+    at("/skills?skill=ns/deploy-notes&revision=3");
+    render(<Skills />);
+    expect(await screen.findByText(/Revision 3 is a draft/)).toBeInTheDocument();
+    expect(await sourceRow()).toHaveTextContent(/^Loom-managed/);
+    cleanup();
+
+    at("/skills?skill=ns/deploy-notes&revision=2");
+    render(<Skills />);
+    expect(await screen.findByText(/Revision 2 is the published revision/)).toBeInTheDocument();
+    expect(await sourceRow()).toHaveTextContent(/^Repository-backed/);
   });
 });

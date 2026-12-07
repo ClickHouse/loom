@@ -41,6 +41,7 @@ from server.knowledge.app.source_listing import Position
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
+from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.domain.sources import json_object
 from server.memory.app.read_receipts import note_document
@@ -116,6 +117,7 @@ class ListRequest:
 
 async def resolve_list(input: KnowledgeListInput) -> ListRequest:
     """Resolve authorized namespaces and the bound cursor before composing read plans."""
+    date_range(input.since, input.until)  # refuses `until` earlier than `since`
     input = input.model_copy(deep=True)
     namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
     cursor = _list_position(input.cursor, input.org, namespaces) if input.cursor else None
@@ -224,6 +226,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 list(request.namespaces),
                 include_superseded=input.include_superseded,
                 tag_filter=list_tag_filter(input.tags, every=input.tags_every),
+                dated=date_range(input.since, input.until),
                 uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
                 cursor=request.cursor,
                 limit=input.limit + 1,

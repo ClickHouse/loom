@@ -4504,6 +4504,8 @@ export interface KnowledgeListInput {
   namespaces?: string[];
   tags?: string[];
   tags_every?: boolean;
+  since?: string | null;
+  until?: string | null;
   uri_prefix?: string[];
   include_superseded?: boolean;
   limit?: number;
@@ -4885,7 +4887,10 @@ export interface KnowledgeSearchInput {
   namespace: string;
   query: string;
   tags?: string[];
+  tags_every?: boolean;
   since_seconds?: number | null;
+  since?: string | null;
+  until?: string | null;
   top_k?: number;
   namespace_scope?: "this" | "all_mine";
   namespaces?: string[];

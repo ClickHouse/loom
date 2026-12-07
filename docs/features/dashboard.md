@@ -286,7 +286,11 @@ revision that is served, and no draft. The Library's empty state and a procedura
 drawer link to the page.
 
 The toolbar searches names and descriptions and shows the server's count of the skills that
-match. Its filters are sent with the read: all your namespaces or the header's alone, a
+match: "73 skills", or "50 of 73 skills" while the list shows fewer than match. **Load
+more**, under the rows, reads the next page with the same search and filters and adds its
+rows; a change of the search, a filter or the header's namespace starts again from the
+first page. When a later page cannot be read, the rows stay and **Retry** reads that page
+again. The filters are sent with the read: all your namespaces or the header's alone, a
 state, **Waiting for review**, and **Built into this server**. When the server left some of
 your namespaces out of the read, the toolbar says how many. On a server that runs without
 sign-in, the empty state says that skills saved there stay drafts.
@@ -306,7 +310,10 @@ and code; a link or an image in it shows as written, and nothing is fetched. The
 tab lists every other file with its size, and a file's text is read when the file is
 picked. **Download**, beside `SKILL.md` and beside each file, saves the file as the
 server stores it, under the file's own name and with no lock file. An address that names
-no skill the server holds, or one you may not read, shows one not-found state. A built-in skill is the server's, so its page stays open when the
+no skill the server holds, or one you may not read, shows one not-found state. The
+**Source** row says [where the text of the revision shown lives](skills.md#where-a-skills-text-lives)
+(**Built into this server**, **Repository-backed** with the repository, path and commit its
+save declared, or **Loom-managed**) and how that text changes. A built-in skill is the server's, so its page stays open when the
 header's namespace changes, and is read again under the new one.
 
 A namespace's skill opens at the revision its address names, and at its latest revision

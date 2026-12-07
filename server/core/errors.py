@@ -77,6 +77,14 @@ class AsOfAmbiguousError(ValidationError):
     status_code = 422
 
 
+class DateRangeEmptyError(ValidationError):
+    """422 — a read names `until` earlier than `since`, a date range that holds no
+    document: swap the two bounds."""
+
+    code = "DATE_RANGE_EMPTY"
+    status_code = 422
+
+
 class PastTimeUnsupportedError(ValidationError):
     """422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the
     op cannot honour, or combines one with an argument that only today's state answers.
