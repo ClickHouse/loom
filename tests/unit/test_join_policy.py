@@ -281,9 +281,9 @@ _ENTRIES = {"code-e-approval", "code-e-inherit", "code-e-open", "code-e-closed"}
 def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stranger(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Browse decides in SQL, before the LIMIT; the join in Python, by
-    `listed_when_restricted` over the resolved rule. For each shape the two agree, and a
-    page as long as the listed rows holds every one of them."""
+    """Browse decides in SQL, before the LIMIT, what the join decides in Python: for each
+    shape it lists the row exactly where `listed_when_restricted` holds over the resolved
+    rule, and a page as long as the listed rows holds every one of them."""
     import asyncio
     from types import SimpleNamespace
 

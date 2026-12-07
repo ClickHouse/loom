@@ -45,10 +45,10 @@ async def handle_namespace_join(
     holds waits for an admin: a caller with no live grant has no access meanwhile, and a
     member keeps the role they hold. A request for more stays on file when `viewer` is
     granted at once beside it. A closed namespace refuses the join, and to a caller with no
-    grant or request there it answers as an absent name does. So does a restricted one,
-    unless it is a repository whose rule is `approval`. A collection and a repository
-    `writer` join are refused. A new request emails the namespace's admins
-    (`invites.tell_admins`).
+    grant or request there it answers as an absent name does. A restricted one also answers
+    a caller with no grant or request there as an absent name does, unless it is a
+    repository whose rule resolves to `approval`. A collection and a repository `writer`
+    join are refused. A new request emails the namespace's admins (`invites.tell_admins`).
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
