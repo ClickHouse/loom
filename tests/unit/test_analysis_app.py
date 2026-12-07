@@ -148,10 +148,7 @@ def test_insights_query_has_its_own_rate_limit_class() -> None:
 def test_a_reserved_scope_read_refused_for_want_of_grants_is_repairable(
     monkeypatch: pytest.MonkeyPatch, ready: None
 ) -> None:
-    async def canary(_: Any) -> bool:
-        return True
-
-    monkeypatch.setattr(app, "_canary_reads", canary)
+    monkeypatch.setattr(app, "_canary_refusal", _returns(("", "")))
     monkeypatch.setattr(
         app.store, "run_statement", _failing("Code: 497. DB::Exception: Not enough privileges")
     )
@@ -1152,7 +1149,10 @@ def test_a_newer_boundary_is_trusted_only_after_its_key_canary(
     async def obsolete(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("an older replica must not probe a newer catalog's retired grants")
 
-    monkeypatch.setattr(app, "_canary_reads", _returns(canary))
+    refusal = (
+        ("", "") if canary else ("the analyst's policies do not accept this replica's key", "")
+    )
+    monkeypatch.setattr(app, "_canary_refusal", _returns(refusal))
     monkeypatch.setattr(app.store, "own_version", own_version)
     monkeypatch.setattr(app.store, "count_rows", obsolete)
     monkeypatch.setattr(app.store, "read_refused", obsolete)
@@ -1164,6 +1164,38 @@ def test_a_newer_boundary_is_trusted_only_after_its_key_canary(
     else:
         assert result == ("the analyst's policies do not accept this replica's key", True, "")
         assert seen == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "problem", "detail"),
+    [
+        (1, "", ""),
+        (0, "the analyst's policies do not accept this replica's key", ""),
+        (
+            RuntimeError("Code: 516. DB::Exception: loom_analyst: Authentication failed"),
+            "ClickHouse refused loom_analyst's login",
+            "Authentication failed",
+        ),
+        (
+            RuntimeError("Code: 497. DB::Exception: Not enough privileges"),
+            "the canary read as loom_analyst failed with Code 497",
+            "Not enough privileges",
+        ),
+    ],
+)
+def test_the_canary_names_why_it_did_not_read(
+    monkeypatch: pytest.MonkeyPatch, ready: None, answer: Any, problem: str, detail: str
+) -> None:
+    # A missing user, a refused read and a key out of force each have their own fix.
+    async def count_rows(*_: Any, **__: Any) -> int:
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(app.store, "count_rows", count_rows)
+    shown, logged = asyncio.run(app._canary_refusal(SECRETS))
+    assert shown.startswith(problem) and (problem or not shown)
+    assert detail in logged and (detail or not logged)
 
 
 def test_guarded_apply_refuses_a_new_key_beside_a_live_analyst_user(

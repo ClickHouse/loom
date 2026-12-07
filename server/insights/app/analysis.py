@@ -402,7 +402,7 @@ async def reprobe() -> None:
     global _loaded
     try:
         stored = _opened(await store.sealed_secrets())
-        if stored is not None and stored != _loaded and await _canary_reads(stored):
+        if stored is not None and stored != _loaded and not (await _canary_refusal(stored))[0]:
             _loaded = stored
         problem, repairable, detail = await _probe()
         manages = await store.can_manage_access()
@@ -512,16 +512,27 @@ def start_probe_loop() -> asyncio.Task[None]:
     return asyncio.get_running_loop().create_task(_run(), name="loom-analysis-probe")
 
 
-async def _canary_reads(secrets_: tuple[bytes, str]) -> bool:
-    """Whether a scope signed with this key reads the canary's one row."""
+async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, str]:
+    """('', '') when a scope signed with this key reads the canary's one row,
+    else why not, for `/v1/health`, and ClickHouse's error line, for the log
+    only. Each cause has its own fix, so none is reported as another."""
     key, password = secrets_
     extra = _scope_extra(boundary.CANARY_ORG, [boundary.CANARY_NAMESPACE], key)
     try:
-        return await store.count_rows(boundary.CANARY_TABLE, password=password, extra=extra) == 1
+        if await store.count_rows(boundary.CANARY_TABLE, password=password, extra=extra) == 1:
+            return "", ""
     except Exception as e:
         if _no_answer(e):
             raise  # no answer about the key
-        return False  # a refused login, a refused or capped read: the key is not in force
+        if error_code(e) == _AUTHENTICATION_FAILED:
+            return (
+                f"ClickHouse refused {boundary.ANALYST_USER}'s login: the user does not exist, "
+                "or its password is not the one in loom.analysis_secrets",
+                error_line(e),
+            )
+        cause, _ = shown_cause(e)
+        return f"the canary read as {boundary.ANALYST_USER} failed with {cause}", error_line(e)
+    return "the analyst's policies do not accept this replica's key", ""
 
 
 def shown_cause(e: BaseException) -> tuple[str, str]:
@@ -571,8 +582,9 @@ async def _probe() -> tuple[str, bool, str]:
             True,
             "",
         )
-    if not await _canary_reads(_loaded):
-        return "the analyst's policies do not accept this replica's key", True, ""
+    canary, detail = await _canary_refusal(_loaded)
+    if canary:
+        return canary, True, detail
     if await store.own_version(_names(), password=_password(), extra={}) > boundary.ENTITY_VERSION:
         # The key canary stays mandatory; the newer build owns its changed catalog and grants.
         return "", False, ""

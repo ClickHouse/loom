@@ -430,7 +430,9 @@ access management:
 
 A signed read of `loom.analysis_canary`, whose one row sits in a reserved scope (the
 empty org and namespace, which `insights.query` refuses as a request's scope) under a
-policy with the same key, must return that row: the policies accept the key.
+policy with the same key, must return that row: the policies accept the key. A refused
+login is named as one (the analyst user does not exist, or its password is not the
+stored one), and any other error by its code, never as a key the policies refuse.
 
 After that check, a stored entity version newer than this build's skips the remaining
 catalog and grant checks: the newer build checks its own entities. A current, older or
