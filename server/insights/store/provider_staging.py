@@ -2,7 +2,7 @@
 
 These helpers require drained writers and an exclusive coordinator lease. They
 never modify a live table. Creation is deliberately not IF NOT EXISTS: an
-interrupted CREATE AS SELECT must not be mistaken for a complete snapshot.
+interrupted copy must not be mistaken for a complete snapshot.
 """
 
 import hashlib
@@ -170,11 +170,15 @@ async def create_snapshot(
     marker = names.marker(schema.table_uuid)
     engine = "ReplicatedMergeTree" if replicated else "MergeTree"
     selected = _source_selection(names, schema)
+    projection = f"SELECT row_number() OVER () AS {_ORDINAL}, {columns} FROM ({selected})"
+    # Replicated databases require separate creation and population of replicated tables.
+    populate = "EMPTY AS" if replicated else "AS"
     await client.execute(
         f"CREATE TABLE loom.{names.snapshot} ENGINE = {engine} ORDER BY {_ORDINAL} "
-        f"COMMENT '{marker}' AS SELECT row_number() OVER () AS "
-        f"{_ORDINAL}, {columns} FROM ({selected})",
+        f"COMMENT '{marker}' {populate} {projection}",
     )
+    if replicated:
+        await client.execute(f"INSERT INTO loom.{names.snapshot} {projection}")
     created = await _owned_snapshot(names, schema.table_uuid, client)
     return UUID(str(created["uuid"]))
 
@@ -222,9 +226,9 @@ def completion_marker(names: StagingNames, schema: SourceSchema) -> str:
 async def complete_snapshot(
     names: StagingNames, schema: SourceSchema, identity: UUID, *, ch: _CHClient | None = None
 ) -> None:
-    """Persist a receipt only after CREATE AS SELECT has returned successfully.
+    """Persist a receipt only after the snapshot copy has returned successfully.
 
-    The caller must have observed CREATE success, not merely found a table. The
+    The caller must have observed the copy succeed, not merely found a table. The
     completion receipt survives a lost application checkpoint or response.
     """
     client = ch or _default_client()
@@ -301,16 +305,18 @@ async def discard_snapshot(
 
 
 async def snapshot_query_running(names: StagingNames, *, ch: _CHClient | None = None) -> bool:
-    """Check this ClickHouse node for our exact CREATE statement prefix.
+    """Check this ClickHouse node for the statements creating or filling this snapshot.
 
     This is a local guard, not a cluster-wide drain acknowledgement. Recovery
     must use the same pinned node as creation and fence old coordinators before
     inspection. A missing query result is unknown, never proof of quiescence.
     """
     client = ch or _default_client()
+    prefixes = [qualify(f"{op} loom.{names.snapshot} ") for op in ("CREATE TABLE", "INSERT INTO")]
     result = await client.query_one(
-        "SELECT count() AS running FROM system.processes WHERE startsWith(query, {prefix:String})",
-        {"prefix": qualify(f"CREATE TABLE loom.{names.snapshot} ")},
+        "SELECT count() AS running FROM system.processes "
+        "WHERE arrayExists(prefix -> startsWith(query, prefix), {prefixes:Array(String)})",
+        {"prefixes": prefixes},
     )
     if result is None or type(result.get("running")) is not int or result["running"] < 0:
         raise ValueError("Cannot establish snapshot query status")

@@ -73,7 +73,14 @@ async def test_snapshot_creation_never_silently_accepts_an_existing_partial_copy
         await staging.create_snapshot(names, schema, ch=client, replicated=replicated)
         == snapshot_uuid
     )
-    (sql,) = client.execute.await_args.args
+    statements = [entry.args[0] for entry in client.execute.await_args_list]
+    if replicated:
+        sql, insert = statements
+        _, projection = sql.split(" EMPTY AS ", 1)
+        assert insert == f"INSERT INTO loom.{names.snapshot} {projection}"
+    else:
+        (sql,) = statements
+        assert " EMPTY AS " not in sql
     engine = "ReplicatedMergeTree" if replicated else "MergeTree"
     assert f"ENGINE = {engine} ORDER BY" in sql
     assert "IF NOT EXISTS" not in sql
