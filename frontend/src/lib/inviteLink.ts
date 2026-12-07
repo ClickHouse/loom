@@ -68,9 +68,9 @@ function stored(): InviteLink | null {
 /** The link this tab keeps for `who`, the person signed in, if any. The link admits whoever
  *  opens it, so it is shown only to its keeper: one kept for someone else in `who`'s org is
  *  dropped unread, since however that person left the tab, the next account signed in there
- *  is not the one it was sent to. A link its keeper opened in another org waits for the
- *  sign-in to the org it names, which it asks for, and that sign-in becomes its keeper; any
- *  other org sees nothing, and the link stays for its keeper. */
+ *  is not the one it was sent to. A link its keeper opened in another org waits for the org
+ *  it names, which it asks to be signed in to; the first account signed in there to read it
+ *  becomes its keeper. Any other org sees nothing, and the link stays for its keeper. */
 export function keptInviteLink(who: Keeper): InviteLink | null {
   const kept = stored();
   if (!kept) return null;
