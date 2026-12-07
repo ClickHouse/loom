@@ -306,10 +306,12 @@ async def test_repeated_cancellation_preserves_first_error_and_original_close_en
     with idle_time(asyncio.get_running_loop(), clock):
         task = asyncio.create_task(pg.close_owned(conn, end=end))
         try:
-            await entered.wait()
+            await asyncio.wait_for(entered.wait(), 1)
             task.cancel("first close cancellation")
             await asyncio.sleep(0)
             task.cancel("second close cancellation")
+            done, _ = await asyncio.wait({task}, timeout=1)
+            assert task in done
             with pytest.raises(asyncio.CancelledError) as found:
                 await task
             assert str(found.value) == "first close cancellation"

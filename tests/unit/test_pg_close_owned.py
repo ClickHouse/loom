@@ -54,25 +54,29 @@ async def test_close_timeout_aborts_within_the_original_deadline() -> None:
     assert conn.aborted and time.monotonic() - started < 0.3
 
 
-async def test_outer_signals_do_not_abort_pending_public_close() -> None:
+@pytest.mark.asyncio(loop_scope="function")
+async def test_outer_signals_do_not_abort_pending_public_close(monkeypatch) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(pg, "time", clock)  # the deadline is spent only while every task waits
     conn = Connection()
-    task = asyncio.create_task(pg.close_owned(conn, end=time.monotonic() + 0.5))
-    try:
-        await conn.started.wait()
-        task.cancel("first close interruption")
-        await asyncio.sleep(0)
-        task.cancel("second close interruption")
-        await asyncio.sleep(0)
-        assert not task.done()
-        assert not conn.aborted
-        conn.finished.set()
-        with pytest.raises(asyncio.CancelledError, match="first close interruption"):
-            await task
-        assert not conn.aborted
-        assert len(conn.timeouts) == 1
-    finally:
-        conn.finished.set()
-        await asyncio.gather(task, return_exceptions=True)
+    with idle_time(asyncio.get_running_loop(), clock):
+        task = asyncio.create_task(pg.close_owned(conn, end=clock() + 0.5))
+        try:
+            await asyncio.wait_for(conn.started.wait(), 1)
+            task.cancel("first close interruption")
+            await asyncio.sleep(0)
+            task.cancel("second close interruption")
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert not conn.aborted
+            conn.finished.set()
+            with pytest.raises(asyncio.CancelledError, match="first close interruption"):
+                await task
+            assert not conn.aborted
+            assert len(conn.timeouts) == 1
+        finally:
+            conn.finished.set()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_self_cancelled_close_child_does_not_spin_to_deadline() -> None:
@@ -171,15 +175,21 @@ async def test_second_cancellation_waits_for_the_original_cleanup_end(monkeypatc
 
     with idle_time(asyncio.get_running_loop(), clock):
         task = asyncio.create_task(supervisor())
-        await supervisor_started.wait()
-        task.cancel()
-        await asyncio.wait_for(conn.started.wait(), 1)
-        task.cancel()
-        await asyncio.sleep(0)
-        assert not conn.aborted
-        with pytest.raises(asyncio.CancelledError, match="operation cancelled"):
-            await asyncio.wait_for(task, 0.3)
-        assert conn.aborted and clock() == end  # aborted at the original deadline
+        try:
+            await supervisor_started.wait()
+            task.cancel()
+            await asyncio.wait_for(conn.started.wait(), 1)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not conn.aborted
+            # Not wait_for: on its timeout it would wait for a task built to outlast a cancel.
+            done, _ = await asyncio.wait({task}, timeout=0.3)
+            assert task in done and conn.aborted and clock() == end  # the original deadline
+            with pytest.raises(asyncio.CancelledError, match="operation cancelled"):
+                await task
+        finally:
+            conn.finished.set()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_failed_public_close_aborts_and_reports_failure() -> None:
@@ -270,6 +280,7 @@ async def test_successful_migration_still_reports_context_exit_failure(
     assert error.value is original
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("cancel_work", [False, True])
 async def test_second_cancellation_during_migration_context_exit_keeps_first_failure(
     monkeypatch, tmp_path, cancel_work
@@ -278,6 +289,9 @@ async def test_second_cancellation_during_migration_context_exit_keeps_first_fai
 
     from server.core.schema import pg_migrate
 
+    clock = ManualClock()
+    for module in (pg, pg_migrate):  # deadlines are spent only while every task waits
+        monkeypatch.setattr(module, "time", clock)
     conn = Connection()
     conn.finished.set()
     started, exiting = asyncio.Event(), asyncio.Event()
@@ -302,16 +316,18 @@ async def test_second_cancellation_during_migration_context_exit_keeps_first_fai
 
     monkeypatch.setattr(pg_migrate, "_migrate", work)
     monkeypatch.setattr(pg, "_RELEASE_TIMEOUT_S", 0.1)
-    task = asyncio.create_task(pg_migrate.migrate(tmp_path, connect=connect, schema="test"))
-    await asyncio.wait_for(started.wait(), 1)
-    before = time.monotonic()
-    if cancel_work:
-        task.cancel("first cancellation")
-    await asyncio.wait_for(exiting.wait(), 1)
-    task.cancel("second cancellation")
+    with idle_time(asyncio.get_running_loop(), clock):
+        task = asyncio.create_task(pg_migrate.migrate(tmp_path, connect=connect, schema="test"))
+        await asyncio.wait_for(started.wait(), 1)
+        before = clock()
+        if cancel_work:
+            task.cancel("first cancellation")
+        await asyncio.wait_for(exiting.wait(), 1)
+        task.cancel("second cancellation")
+        done, _ = await asyncio.wait({task}, timeout=0.3)
+        assert task in done and clock() == before  # ended without waiting out a deadline
     with pytest.raises(BaseException) as result:
-        await asyncio.wait_for(task, 0.3)
-    assert time.monotonic() - before < 0.3
+        await task
     assert result.value is observed[0]
     assert (
         isinstance(result.value, asyncio.CancelledError)
