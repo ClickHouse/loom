@@ -148,7 +148,8 @@ async def test_the_rule_never_widens_a_read() -> None:
 
 def _token(**claims: Any) -> AuthInfo:
     """A token of bob, who holds viewer on the repository: the gate above admits his
-    read there, as the real one reads a repository through the grant."""
+    read there, as the real one reads a repository through the grant (a delegated
+    token's through its creator's, here bob's own)."""
     return AuthInfo(
         **{"subject": "bob", "org": ORG, "roles": (), "is_service_account": True, **claims}
     )
@@ -175,7 +176,7 @@ def _token(**claims: Any) -> AuthInfo:
                 namespaces=("code-clickhouse", "team-notes"),
                 roles=(Role.WRITER,),
                 write_namespaces=("team-notes",),
-                creator="ann",
+                creator="bob",
             ),
             id="delegated-write-claim-leaves-it-out",
         ),
@@ -199,7 +200,7 @@ async def test_a_member_writes_only_where_the_token_may_write(auth: AuthInfo) ->
             id="scoped-names-the-repository",
         ),
         pytest.param(
-            _token(namespaces=("code-clickhouse",), roles=(Role.WRITER,), creator="ann"),
+            _token(namespaces=("code-clickhouse",), roles=(Role.WRITER,), creator="bob"),
             id="delegated-claim-covers-it",
         ),
     ],
