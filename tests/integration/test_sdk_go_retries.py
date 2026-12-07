@@ -96,9 +96,10 @@ async def test_go_retries_against_loom(control_plane_url, mint_test_token, ch_cl
                     "GROUP BY memory_key",
                     parameters={"org": org},
                 )
-                return result.result_rows
+                rows = result.result_rows
+                return rows if len(rows) >= 2 else None
 
-            rows = await eventually(versions, description="the replayed write to be visible")
+            rows = await eventually(versions, description="both replayed writes to be visible")
             assert len(rows) == 2 and all(row[1] == 1 for row in rows), rows
         finally:
             cleared = await client.post("/v1/admin/ratelimit.set", json={**limit, "clear": True})

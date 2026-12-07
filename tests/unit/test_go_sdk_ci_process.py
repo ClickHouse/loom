@@ -6,6 +6,7 @@ import asyncio
 import os
 import signal
 import sys
+from itertools import chain, repeat
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -13,6 +14,64 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from tests.integration import test_sdk_go_retries as runner
+
+
+@pytest.mark.parametrize(
+    ("snapshots", "error"),
+    [
+        ([[], [["a", 1]], [["a", 1], ["b", 1]]], None),
+        ([[["a", 1]], [["a", 1], ["b", 1]]], None),
+        ([[["a", 1]]], "timed out"),
+        ([[["a", 2]], [["a", 2], ["b", 1]]], "rows"),
+        ([[["a", 1], ["b", 1], ["c", 1]]], "rows"),
+    ],
+    ids=["empty-single-both", "single-both", "missing-key", "duplicate-version", "extra-key"],
+)
+@pytest.mark.asyncio
+async def test_go_runner_waits_for_both_replay_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshots: list, error: str | None
+) -> None:
+    client = AsyncMock()
+    client.post.return_value.raise_for_status = Mock()
+    context = AsyncMock()
+    context.__aenter__.return_value = client
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **_: context)
+    monkeypatch.setattr(runner.shutil, "which", lambda _: "fake-go")
+    process = SimpleNamespace(pid=123, returncode=0, wait=AsyncMock())
+
+    async def spawn(*_, **kwargs):
+        kwargs["stdout"].write(b"--- PASS: TestLoomRetry\n" * 4)
+        return process
+
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(runner.os, "killpg", Mock())
+    query = Mock(
+        side_effect=chain(
+            (SimpleNamespace(result_rows=rows) for rows in snapshots[:-1]),
+            repeat(SimpleNamespace(result_rows=snapshots[-1])),
+        )
+    )
+    eventually = runner.eventually
+
+    async def bounded_poll(predicate, *, description):
+        return await eventually(predicate, description=description, max_wait=1, interval=0.01)
+
+    monkeypatch.setattr(runner, "eventually", bounded_poll)
+    call = runner.test_go_retries_against_loom(
+        "http://unused", lambda **_: "token", SimpleNamespace(query=query), tmp_path
+    )
+    if error is None:
+        await call
+        assert query.call_count == len(snapshots)
+    else:
+        with pytest.raises(AssertionError) as failure:
+            await call
+        if error == "timed out":
+            assert "timed out" in str(failure.value)
+            assert query.call_count > 1
+        else:
+            assert str(snapshots[-1]) in str(failure.value)
+    assert client.post.call_args.kwargs["json"]["clear"] is True
 
 
 @pytest.mark.parametrize("setup_step", ["module", "tests"])
