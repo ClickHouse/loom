@@ -94,9 +94,9 @@ _LISTED = 200
 _mail_by_org = Attempts("invite.mail.org", 100, 3600)
 _mail_by_inviter = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
-# The admins one join request emails: one send per mail thread, so none queues behind
-# another of the request, and a bounded share of the org's hourly mail.
-_ADMINS_ASKED = invite_mail.THREADS
+# The most mailboxes one join request asks: one send per mail thread, so none queues
+# behind another of the request, and a bounded share of the org's hourly mail.
+_MAILBOXES_ASKED = invite_mail.THREADS
 _GONE = (
     "this invitation link admits nobody now: it is used, cancelled or expired, its "
     "namespace is deleted, or its maker no longer stands behind it; ask for a new one"
@@ -232,12 +232,12 @@ async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
 async def tell_admins(
     org: str, namespace: str, kind: str, requester: str, role: str, admins: list[str]
 ) -> None:
-    """Tell up to `_ADMINS_ASKED` of `admins`' mailboxes, the first in address order, that
-    `requester` asks for `role` on `namespace`, as the server sends mail and the mail
-    limits allow. The limits count the
-    person behind the request (`_maker`), so tokens they delegate do not multiply theirs,
-    and a request with no token has nobody to count them against, so it emails nobody.
-    The request is on file, so nothing here fails the join."""
+    """Tell up to `_MAILBOXES_ASKED` mailboxes of `admins`, the first in address order,
+    that `requester` asks for `role` on `namespace`, as the server sends mail and the mail
+    limits allow. The limits count the person behind the request (`_maker`), so tokens
+    they delegate do not multiply theirs, and a request with no token has nobody to count
+    them against, so it emails nobody. The request is on file, so nothing here fails the
+    join."""
     maker = _maker()
     if not admins or not maker or not invite_mail.can_send():
         return
@@ -253,9 +253,9 @@ async def tell_admins(
     admitted: list[str] = []
     seen: set[str] = set()
     # One email per mailbox, as the limits spell it, and one address at a time: each limit
-    # counts the last address's attempt first.
+    # counts one address's attempt before the next is asked.
     for to in emails:
-        if len(seen) == _ADMINS_ASKED:
+        if len(seen) == _MAILBOXES_ASKED:
             break
         try:
             box = _mailbox(to)  # raises on a domain IDNA refuses

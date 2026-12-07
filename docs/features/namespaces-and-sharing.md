@@ -111,7 +111,8 @@ send mail, set `LOOM_SMTP_URL` (`smtps://user:password@host:465`, or `smtp://…
 STARTTLS), `LOOM_MAIL_FROM`, the sender's address, and `LOOM_PUBLIC_BASE_URL`, the
 address people open the dashboard at (such as `https://loom.example.com`), which every
 emailed link starts with. Without them, or when a send fails, the dashboard shows the
-link to copy. The design is in [sharing](../architecture/sharing.md#invitations).
+link to copy, and a join request waits in its admins' pending approvals. The design is in
+[sharing](../architecture/sharing.md#invitations).
 
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in
 the [tokens and grants guide](../guides/tokens-and-grants.md).
