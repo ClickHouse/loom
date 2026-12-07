@@ -6316,8 +6316,8 @@ settings:
   # repository. [restart]
   # tracker_checks_repo: ""
 
-  # Budget of the per-test history reads, the failure-rate and co-failure ones among
-  # them, ms: they scan the whole window by its time key, far past the 300 ms default.
+  # Budget of the CI-checks reads behind the test signal (a test's history, the
+  # fail-hour baseline, its co-failure hours), ms: far past the 300 ms default.
   # [restart]
   # tracker_live_checks_budget_ms: 8000
 

@@ -7536,7 +7536,7 @@
         "tracker_live_checks_budget_ms": {
           "default": 8000,
           "type": "integer",
-          "description": "Budget of the per-test history reads, the failure-rate and co-failure ones among them, ms: they scan the whole window by its time key, far past the 300 ms default."
+          "description": "Budget of the CI-checks reads behind the test signal (a test's history, the fail-hour baseline, its co-failure hours), ms: far past the 300 ms default."
         },
         "tracker_live_serve": {
           "default": true,
