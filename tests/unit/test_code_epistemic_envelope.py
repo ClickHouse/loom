@@ -587,13 +587,21 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     loose = "diff --git a/src/W.h b/src/W.h\n--- a/src/W.h\n+++ b/src/W.h\n"
     loose += "@@ -40,1 +40,1 @@\n-int area(int x);\n+int area(int x = 0);\n"
 
-    # a changed file past `through` with no rows holds unless the diff deletes it
-    gone = "diff --git a/src/Z.cpp b/src/Z.cpp\ndeleted file mode 100644\n"
-    gone += "--- a/src/Z.cpp\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-int z;\n"
+    # a changed file past `through` with no rows holds, and so does one the diff deletes
+    # that the request names (as a brief's build does): it is still at the index's head,
+    # and the running parser may give it rows
     kept = "diff --git a/src/Z.cpp b/src/Z.cpp\n--- a/src/Z.cpp\n+++ b/src/Z.cpp\n"
     kept += "@@ -1,1 +1,1 @@\n-int z;\n+int z = 1;\n"
-    assert await causes(loose + gone, through="src/W.h", **cpp) == ["unmapped_changes"]
     assert await causes(loose + kept, through="src/W.h", **cpp) == pending
+    gone = "diff --git a/src/Z.cpp b/src/Z.cpp\ndeleted file mode 100644\n"
+    gone += "--- a/src/Z.cpp\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-int z;\n"
+    impact._SYMBOL_STAGE_CACHE.clear()
+    heal = {"target": extractor_stamp(), "stages": ["symbol"], "through": "src/W.h", **cpp}
+    repo = _ClassRepo(stamp="an older parser", detail=json.dumps(heal))
+    out = await _impact(
+        impact, repo, diff=loose + gone, files=["src/W.h", "src/Z.cpp"], new_side_sha="c" * 40
+    )
+    assert [c for c in out.causes if c in pending] == pending
     # a stored brief lists paths, not what the diff did: a listed file it deletes waits
     impact._SYMBOL_STAGE_CACHE.clear()
     heal = {"target": extractor_stamp(), "stages": ["symbol"], "through": "src/W.h", **cpp}

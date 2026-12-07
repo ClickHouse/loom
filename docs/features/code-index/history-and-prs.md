@@ -250,8 +250,9 @@ values are tried in this order:
     definition that the brief does not exempt (below), and `symbols:new_side_unread` for
     a changed source file whose new side impact did not read to place the lines the diff
     adds (below), with `symbols:code.impact:new_side_failed` when that read failed and a
-    later read may succeed, and `symbols:code.impact:placement_pending` when impact
-    did not place a line because its file's rows may not be the running parser's (below);
+    later read may succeed, and `symbols:code.impact:placement_pending` when impact did not
+    place a line because rows of a file the request reads may not be the running parser's
+    (below);
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
     side and the commit the index rows are at;
   - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
@@ -550,26 +551,26 @@ uncovered one answers `gaps`.
   heals, in sorted path order, the files of the language families whose extractor moved, and
   records the last path it healed, so a file up to that path, or of a family it does not
   heal, is placed as soon as the state says so, while the rest of the namespace is still
-  re-extracted. While any file the request reads is held, whether the diff changes it or the
-  request only reads it, no prototype is placed: a held file may lack a row the running
-  parser writes (a nested type's method of the prototype's name) or hold one that makes the
-  name ambiguous. A member line that declares no function is still placed on its class; a
-  file the diff deletes that has no rows left holds nothing. A file a commit changed during
-  the heal is extracted by the running parser too, and is still held until the heal passes
-  it. With a file the request reads held, a line placed on nothing names `placement_pending`
-  beside `unmapped_changes`, and a review brief built then is served and not stored, so a
-  read after the heal builds it again; a brief of an older payload version is not rebuilt
-  then (`placement pending`, above). A file whose heal failed keeps its rows, as it does
-  once the namespace converges. An older build serving beside this one during an upgrade is
-  a known gap: the rows it writes before it records a re-extraction, those of the commits it
-  ingests, and those of a heal it starts again onto its own stamp over files this build's
-  progress already records as healed, are its parser's under this build's stamp, so in those
-  files a line of a nested type's body may be placed on the class around it until the file
-  is extracted again. With `code_extractor_rechunk_enabled` off no re-extraction runs: a
-  namespace places the lines of a file only while its recorded symbol stage stamp is the
-  running one, or a re-extraction onto the running stamps recorded before the switch healed
-  the file or leaves its family alone (a bootstrap or a full `loom code backfill` writes the
-  stage stamps when the namespace records no extractor stamp), and names no
+  re-extracted. While any file the request reads is held, whether the diff changes it,
+  deletes it (the file is at the index's head until the deletion merges) or the request only
+  reads it, no prototype is placed: a held file may lack a row the running parser writes (a
+  nested type's method of the prototype's name) or hold one that makes the name ambiguous. A
+  member line that declares no function is still placed on its class. A file a commit
+  changed during the heal is extracted by the running parser too, and is still held until
+  the heal passes it. With a file the request reads held, a line placed on nothing names
+  `placement_pending` beside `unmapped_changes`, and a review brief built then is served and
+  not stored, so a read after the heal builds it again; a brief of an older payload version
+  is not rebuilt then (`placement pending`, above). A file whose heal failed keeps its rows,
+  as it does once the namespace converges. An older build serving beside this one during an
+  upgrade is a known gap: the rows it writes before it records a re-extraction, those of the
+  commits it ingests, and those of a heal it starts again onto its own stamp over files this
+  build's progress already records as healed, are its parser's under this build's stamp, so
+  in those files a line of a nested type's body may be placed on the class around it until
+  the file is extracted again. With `code_extractor_rechunk_enabled` off no re-extraction
+  runs: a namespace places the lines of a file only while its recorded symbol stage stamp is
+  the running one, or a re-extraction onto the running stamps recorded before the switch
+  healed the file or leaves its family alone (a bootstrap or a full `loom code backfill`
+  writes the stage stamps when the namespace records no extractor stamp), and names no
   `placement_pending`.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),

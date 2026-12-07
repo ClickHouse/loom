@@ -118,14 +118,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    writes the cursor back without the scan's position, and N's scan starts over
    (rule 81). The re-extraction's progress record (the `extractor_stamp` row's detail in
    `code_index_state`) names in N the last path healed (`through`) and the language families
-   healed (`languages`). N places a file's lines during its re-extraction only by a record N
-   wrote; one N-1 writes names neither field: N holds every file and starts the heal again
-   at the first path, so the path it records covers no file N-1's index skipped. When N-1
-   and N run the same extractor stamp, N-1 continues N's heal at the index N records; when
-   they do not, each build restarts the heal onto its own stamp, and until N-1 records its
-   restart (and for up to the five minutes N keeps a state read) N places lines on the rows
-   N-1 rewrote in files N's record covers, the same gap as the rows of the commits N-1
-   ingests.
+   healed (`languages`). N writes both at once, an exception to this rule that is safe
+   because N-1 ignores `through` and reads `languages` as the families it would compute
+   itself, the families whose stamps moved. N places a file's lines during its re-extraction
+   only by a record N wrote; one N-1 writes names neither field: N holds every file and
+   starts the heal again at the first path, so the path it records covers no file N-1's
+   index skipped. When N-1 and N run the same extractor stamp, N-1 continues N's heal at the
+   index N records; when they do not, each build restarts the heal onto its own stamp, and
+   until N-1 records its restart (and for up to the five minutes N keeps a state read) N
+   places lines on the rows N-1 rewrote in files N's record covers, the same gap as the rows
+   of the commits N-1 ingests.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.

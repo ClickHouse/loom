@@ -22,7 +22,6 @@ from server.code.app.common import (
     tier_of,
 )
 from server.code.app.index.pr_overlay import parse_symbols, reads_post_image
-from server.code.app.index.review_brief import deleted_paths
 from server.code.app.index.symbol_forms import resolved_by_of
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.coverage import (
@@ -359,12 +358,10 @@ async def _diff_seeds(
     )
     added_rows = _overlay_added_rows(overlay)
     complete = within and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
-    # held: the files whose rows are read, and every other file the request reads or changes
-    # but one the diff deletes (a file with no rows yet may get one)
-    gone = deleted_paths(in_diff) if in_diff else set()
+    # held: the files whose rows are read, and every other file the request reads or changes,
+    # one it deletes included: a file with no rows yet may get one before the diff merges
     lent = {str(r["path"]) for r in [*definitions, *parsed]}
-    read_paths = [p for p in [*seed_paths, *changes] if p not in gone]
-    held_paths = _held(stage, read_paths, prefixes, read=lent)
+    held_paths = _held(stage, [*seed_paths, *changes], prefixes, read=lent)
     structs = [r for r in parsed if str(r.get("kind")) == "struct"]
     signatures = {
         str(r["symbol_id"]): str(r.get("signature") or "")
