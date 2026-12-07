@@ -570,3 +570,35 @@ def test_a_line_rewritten_where_it_stands_is_listed_by_its_flag(
     out, differs = asyncio.run(lines_at.names_at_head(at, ["a.cc:2", "a.cc:3"]))
     assert out == ["a.cc:2", "a.cc:3"]
     assert differs == [{"name": "a.cc:2", "at_head": "a.cc:2", "line_changed_since_at": True}]
+
+
+def test_at_most_eight_files_are_diffed_at_once(tmp_path, monkeypatch) -> None:
+    """Each named file changed since `at_commit` takes one git diff, eight at a time."""
+    wt = _repo(tmp_path, monkeypatch)
+    for n in range(12):
+        (wt / f"f{n}.cc").write_text(_lines(5, "a"))
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "base")
+    old = _git(wt, "rev-parse", "HEAD")
+    for n in range(12):
+        (wt / f"f{n}.cc").write_text("top\n" + _lines(5, "a"))
+    _git(wt, "commit", "-q", "-am", "later")
+    head = _git(wt, "rev-parse", "HEAD")
+    reading = peak = 0
+    headers = lines_at.gitrepo.file_hunk_headers
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        nonlocal reading, peak
+        reading += 1
+        peak = max(peak, reading)
+        try:
+            await asyncio.sleep(0.01)
+            return await headers(*args, **kwargs)
+        finally:
+            reading -= 1
+
+    monkeypatch.setattr(lines_at.gitrepo, "file_hunk_headers", counted)
+    at = at_commit.AtCommit(sha=old, head=head, git_dir=str(wt / ".git"))
+    names = [f"f{n}.cc:3" for n in range(12)]
+    at_head, _ = asyncio.run(lines_at.names_at_head(at, names))
+    assert at_head == [f"f{n}.cc:4" for n in range(12)] and peak == 8

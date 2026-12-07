@@ -14,6 +14,7 @@ from server.code.app.index.ingest_parse import detect_lang, is_lane
 from server.code.app.symbol.diff import changed_line_names
 from server.code.domain.index import repos
 from server.core.errors import ValidationError
+from server.observability.budget_shape import current_budget_shape
 from server.settings import settings
 from tests.unit.code_edit_fakes import GET_IN_X, EditRepo, code_plane_on, edit_row, run_edit_context
 from tests.unit.code_fixtures import repo_config
@@ -193,9 +194,52 @@ def test_a_diffs_runs_are_read_in_one_call_eight_at_a_time(monkeypatch) -> None:
         for n in range(1, 41, 2)
     ]
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 41, 2))
-    out = run_edit_context(EditRepo(rows), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}")
+    shapes: list[str] = []
+    out = run_edit_context(
+        EditRepo(rows),
+        after=lambda: shapes.append(current_budget_shape()),
+        diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}",
+    )
     assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in range(1, 41, 2)]
+    assert all(t.status == "resolved" for t in out.edit_targets) and len(out.definitions) == 20
     assert not out.names_not_read and peak == 8
+    assert shapes == ["diff_batch"]  # more than one round of eight reads
+
+
+def test_a_diff_of_eight_runs_or_fewer_is_priced_as_a_batch() -> None:
+    shapes: list[str] = []
+    run_edit_context(
+        EditRepo([GET_IN_X]), after=lambda: shapes.append(current_budget_shape()), diff=DIFF
+    )
+    assert shapes == ["named_batch"]
+
+
+def test_a_diff_over_many_files_reads_at_most_eight_files_at_once() -> None:
+    """The definitions of a diff's files are read one file per statement, at most eight
+    statements at a time."""
+
+    class Counted(EditRepo):
+        reading = peak = 0
+
+        async def functions_for_paths(self, org, ns, paths, **kw):
+            Counted.reading += 1
+            Counted.peak = max(Counted.peak, Counted.reading)
+            try:
+                await asyncio.sleep(0.01)
+                return await super().functions_for_paths(org, ns, paths, **kw)
+            finally:
+                Counted.reading -= 1
+
+    rows = [
+        {**edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py"), "start_line": 1, "end_line": 3}
+        for n in range(20)
+    ]
+    diff = "".join(
+        f"--- a/pkg/m{n}.py\n+++ b/pkg/m{n}.py\n@@ -2,1 +2,1 @@\n-a\n+b\n" for n in range(20)
+    )
+    out = run_edit_context(Counted(rows), diff=diff)
+    assert all(t.status == "resolved" for t in out.edit_targets) and len(out.edit_targets) == 20
+    assert Counted.peak == 8
 
 
 def test_names_past_the_read_bound_are_listed_not_read(monkeypatch) -> None:

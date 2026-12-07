@@ -814,10 +814,11 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
             f"{EDIT_NAME_CHARS} characters a name allows"
         )
     read = settings.code_edit_context_diff_names
-    # past the request's limit of `names`, which a caller's batch keeps to
+    # model_copy skips validation: a diff's batch may pass the eight names a caller may send
     asked = input.model_copy(update={"diff": "", "names": names[:read]})
     out = await handle_code_edit_context(asked)
-    note_budget_shape("diff_batch")
+    if len(asked.names) > EDIT_CONTEXT_MAX_NAMES:
+        note_budget_shape("diff_batch")  # more than one round of eight reads
     rest = names[read:]
     out.names_not_read = rest[:DIFF_NAMES_LISTED]
     out.names_not_listed = len(rest) - len(out.names_not_read)

@@ -2473,6 +2473,11 @@ settings:
   # Seconds the git diff behind code.conventions may run. [live]
   # code_conventions_diff_timeout_s: 25.0
 
+  # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
+  # time; the rest are listed in `names_not_read`. Its `diff_batch` budget prices 64.
+  # [live]
+  # code_edit_context_diff_names: 64
+
   # Seconds a repository job's egress tunnel waits to connect to its upstream host.
   # [live]
   # code_egress_connect_timeout_s: 15.0
@@ -2481,11 +2486,6 @@ settings:
   # code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value
   # near that serves such a call no `lead` block. [live]
   # code_enrich_timeout_s: 0.5
-
-  # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
-  # time; the rest are listed in `names_not_read`. Its `diff_batch` budget prices 64.
-  # [restart]
-  # code_edit_context_diff_names: 64
 
   # Incoming call sites read before ranking usage examples. The coverage lookup accepts
   # up to 50 paths. [restart]

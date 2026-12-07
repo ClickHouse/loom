@@ -12,6 +12,7 @@ from difflib import get_close_matches
 from typing import Any
 
 from server.code.api.models_common import _safe_path
+from server.code.api.models_symbol import EDIT_CONTEXT_MAX_NAMES
 from server.code.app.common import repo_relative
 from server.code.app.index import symbol_forms
 from server.code.domain.symbol_body import complete_source_span
@@ -114,10 +115,16 @@ async def _symbols_at_location(
 async def symbols_at_locations(
     repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
 ) -> dict[tuple[str, int], list[dict[str, Any]]]:
-    """`_symbols_at_location` for several lines, one read per distinct file, the reads
-    side by side; each file keeps the row bound of a read of it alone."""
+    """`_symbols_at_location` for several lines, one read per distinct file, at most
+    eight side by side; each file keeps the row bound of a read of it alone."""
     paths = list(dict.fromkeys(path for path, _ in locations))
-    reads = await asyncio.gather(*(definitions_at_head(repo, org, ns, [path]) for path in paths))
+    gate = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)  # a diff's batch spans many files
+
+    async def read(path: str) -> list[dict[str, Any]]:
+        async with gate:
+            return await definitions_at_head(repo, org, ns, [path])
+
+    reads = await asyncio.gather(*(read(path) for path in paths))
     by_path = dict(zip(paths, reads, strict=True))
     return {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
 

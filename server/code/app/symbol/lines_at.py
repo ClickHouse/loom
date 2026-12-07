@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from server.code.api.models_symbol import EDIT_CONTEXT_MAX_NAMES
 from server.code.app import at_commit
 from server.code.app.index import gitrepo
 from server.code.app.spans import code_span
@@ -78,9 +79,15 @@ async def names_at_head(
         )
         # a refused or failed file cancels the other files' diffs, which kill their git;
         # a refusal already raised is answered before a retry raised beside it
+        gate = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)  # git processes at once
+
+        async def read(path: str) -> list[Hunk]:
+            async with gate:
+                return await _hunks(at, path, since[path][1])
+
         try:
             async with asyncio.TaskGroup() as group:
-                reads = [group.create_task(_hunks(at, path, since[path][1])) for path in lined]
+                reads = [group.create_task(read(path)) for path in lined]
         except ExceptionGroup as e:
             refused = [x for x in e.exceptions if isinstance(x, ValidationError)]
             first = (refused or e.exceptions)[0]

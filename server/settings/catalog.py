@@ -2064,15 +2064,15 @@ class CodeSettings(BaseModel):
     code_citations_git_call_timeout_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
     # Seconds the git diff behind code.conventions may run.
     code_conventions_diff_timeout_s: Annotated[float, LIVE] = Field(default=25.0, gt=0)
+    # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
+    # time; the rest are listed in `names_not_read`. Its `diff_batch` budget prices 64.
+    code_edit_context_diff_names: Annotated[int, LIVE] = Field(default=64, ge=8, le=256)
     # Seconds a repository job's egress tunnel waits to connect to its upstream host.
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
     # Seconds one enrichment of a code result may take before it is left empty. A code.grep
     # that reads lessons holds it back from its `lead` budget (1 s), so a value near that
     # serves such a call no `lead` block.
     code_enrich_timeout_s: Annotated[float, LIVE] = Field(default=0.5, gt=0)
-    # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
-    # time; the rest are listed in `names_not_read`. Its `diff_batch` budget prices 64.
-    code_edit_context_diff_names: int = Field(default=64, ge=8, le=256)
     # Incoming call sites read before ranking usage examples. The coverage lookup
     # accepts up to 50 paths.
     code_enrich_example_candidate_limit: int = Field(default=50, ge=1, le=50)
