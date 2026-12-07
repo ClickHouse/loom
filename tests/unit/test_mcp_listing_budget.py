@@ -562,8 +562,12 @@ def test_listing_budget_chars_over_four():
     """The ceilings sit a little above the current listings; a new tool or a
     long description pays for itself here."""
     assert _tok({"tools": _listing("core", True)}) <= 9_475
-    assert _tok({"tools": _listing("core", False)}) <= 6_000
-    assert _tok({"tools": _listing("coding", False)}) <= 9_200
+    # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
+    assert _tok({"tools": _listing("core", False)}) <= 6_025
+    # The coding listing carries the sentence of `loom_search` that says how to cite a
+    # knowledge hit (19 tokens): its agents get the document's link on the hit's line
+    # and need the rule that goes with it.
+    assert _tok({"tools": _listing("coding", False)}) <= 9_220
     assert _tok({"tools": _listing("atomic", False)}) <= 4_500
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed

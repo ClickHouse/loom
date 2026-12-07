@@ -474,8 +474,6 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.trust_made(
         ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch
     )
-    # The copies behind a page of search hits, by their addresses.
-    await sources.uploaded_copies(ORG, [(NS, f"source-doc:{item.source_id}:" + "a" * 64)], ch=ch)
 
 
 async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:

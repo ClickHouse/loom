@@ -13368,6 +13368,9 @@ class SearchHit(TypedDict, total=False):
     similarity: Required[float]
     namespace: NotRequired[str]
     ingested_at: NotRequired[Optional[str]]
+    title: NotRequired[str]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     section_path: NotRequired[list[str]]
     section: NotRequired[str]
     lexical_score: NotRequired[float]
@@ -13394,8 +13397,6 @@ class SyncedFrom(TypedDict, total=False):
     "Where a hit's copy came from: an assigned source's upload or an MCP worker copy."
 
     name: NotRequired[str]
-    title: NotRequired[str]
-    link: NotRequired[str]
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
