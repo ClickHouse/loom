@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -129,10 +131,10 @@ async def test_stub_inserted_directly_gets_embedded(
     assert _embedding_dim(ch_client, ns, "pending_k") > 0
 
 
-async def _seed_memory_row(ns: str, key: str, value: str) -> None:
+async def _seed_memory_row(ns: str, key: str, value: str, **over: str) -> None:
     """The memory row an async-mode memory.set writes beside its stub: the worker
     fills only stubs whose head may keep a vector, and a stub with no head is an
-    orphan."""
+    orphan. `over` replaces columns of the row."""
     import json
     from datetime import UTC, datetime
 
@@ -157,6 +159,7 @@ async def _seed_memory_row(ns: str, key: str, value: str) -> None:
             "actor": "process:itest",
             "source_class": "asserted",
             "version": M.next_version(),
+            **over,
         },
         now=datetime.now(UTC).replace(tzinfo=None),
     )
@@ -323,3 +326,294 @@ async def test_worker_replacement_never_outranks_a_later_write(
     # table (the CI server runs LOOM_BACKGROUND_WORKERS=off)
     # the v2 stub is untouched and the surviving version is exactly its own.
     assert int(version) == 2_000_000, f"stale re-embed won or a later write was outranked: {rows}"
+
+
+# ------------------------------------------- a write that stores no vector queues its row
+
+
+def _model() -> str:
+    """The model the deployment embeds under: a stub of another model is never filled."""
+    from server.embedding import get_embedder
+
+    return get_embedder().model_name
+
+
+_HEADS = """
+SELECT memory_key, agent, memory_type, value, tags, status, source_class,
+       toString(content_sha256) AS content_sha256, created_at, version
+FROM loom.memory FINAL
+WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+ORDER BY memory_key
+"""
+_VECTORS = """
+SELECT memory_key, agent, memory_type, content_excerpt AS value, tags, status, source_class,
+       toString(content_sha256) AS content_sha256, created_at, version,
+       embedding_model, embedding_dim, embed_attempts
+FROM loom.memory_embeddings FINAL
+WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+ORDER BY memory_key, embedding_model
+"""
+# What a stub carries from its memory row, column for column.
+_MIRRORED = (
+    "memory_key",
+    "agent",
+    "memory_type",
+    "value",
+    "tags",
+    "status",
+    "source_class",
+    "content_sha256",
+    "created_at",
+    "version",
+)
+
+
+def _rows(ch_client: Any, sql: str, org: str, ns: str) -> list[dict[str, Any]]:
+    found = ch_client.query(sql, parameters={"org": org, "ns": ns}).named_results()
+    return [dict(row) for row in found]
+
+
+def _queued_by_the_writer(ch_client: Any, org: str, ns: str) -> list[dict[str, Any]]:
+    """The namespace's live embedding rows, each checked as the stub of its memory row:
+    no vector, no attempt, the deployment's model, and every mirrored column the head's."""
+    heads = {h["memory_key"]: h for h in _rows(ch_client, _HEADS, org, ns)}
+    stubs = _rows(ch_client, _VECTORS, org, ns)
+    for stub in stubs:
+        assert (stub["embedding_dim"], stub["embed_attempts"]) == (0, 0), stub
+        assert stub["embedding_model"] == _model(), stub
+        head = heads[stub["memory_key"]]
+        assert {c: stub[c] for c in _MIRRORED} == {c: head[c] for c in _MIRRORED}
+    return stubs
+
+
+async def _one_pass_embeds(
+    ch_client: Any, org: str, ns: str, keys: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """One worker pass fills every stub of `keys` one version above it, and the orphan
+    scan finds nothing to repair."""
+    stubs = {s["memory_key"]: s for s in _rows(ch_client, _VECTORS, org, ns)}
+    with caplog.at_level(logging.WARNING, logger="server.memory.workers.embedding"):
+        result = await run_pass(EmbeddingWorkerConfig(org_filter=org, namespace_filter=ns))
+    assert result.reconciled == [] and "NO embedding row" not in caplog.text
+    embedded = sorted(row["memory_key"] for row in result.embedded)
+    assert embedded == sorted(keys), f"the pass did not embed the queued rows: {result!r}"
+    filled = _rows(ch_client, _VECTORS, org, ns)
+    assert [(v["memory_key"], v["embedding_dim"] > 0) for v in filled] == [
+        (key, True) for key in sorted(keys)
+    ]
+    for vector in filled:
+        assert vector["version"] == stubs[vector["memory_key"]]["version"] + 1
+
+
+@pytest.mark.asyncio
+async def test_a_copied_memory_is_queued_by_its_writer(
+    control_plane_url: str, ch_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """memory.copy_to stores the copy without a vector. Without its own stub the copy has
+    no embedding row until the worker's orphan scan writes one, so the embed backlog
+    reads 0 while the copy cannot be searched."""
+    from tests.integration.test_copy_rule_preview import _Pair
+
+    pair = _Pair(control_plane_url)
+    pair.write("share/deploy", "the staging cluster drains before a deploy")
+    pair.copy("share/deploy")
+
+    stubs = _queued_by_the_writer(ch_client, pair.org, pair.team)
+    assert [s["memory_key"] for s in stubs] == ["share/deploy"]
+    assert stubs[0]["source_class"] == "imported" and stubs[0]["status"] == "active"
+    await _one_pass_embeds(ch_client, pair.org, pair.team, ["share/deploy"], caplog)
+
+
+@pytest.mark.asyncio
+async def test_a_promoted_memory_is_queued_by_its_writer(
+    control_plane_url: str, ch_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """memory.cross_promote, the administrator's copy addressed by id."""
+    from tests.integration.test_copy_rule_preview import _Pair, ok, person
+
+    pair = _Pair(control_plane_url)
+    source_id = pair.write("share/pager", "the pager escalates after ten minutes")["memory_id"]
+    admin = person(pair.org, [pair.team, pair.source], "alice", "admin")
+    body = {
+        "from_org": pair.org,
+        "from_namespace": pair.source,
+        "from_memory_id": source_id,
+        "to_namespace": pair.team,
+        "target_key": "promoted/pager",
+    }
+    assert ok(control_plane_url, admin, "memory.cross_promote", body)["promoted"] is True
+
+    stubs = _queued_by_the_writer(ch_client, pair.org, pair.team)
+    assert [s["memory_key"] for s in stubs] == ["promoted/pager"]
+    await _one_pass_embeds(ch_client, pair.org, pair.team, ["promoted/pager"], caplog)
+
+
+@pytest.mark.asyncio
+async def test_a_copy_rule_run_queues_each_proposal(
+    control_plane_url: str, ch_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A copy rule's run proposes each match. The proposal's stub carries `proposed`, so
+    its vector is not served before a review accepts it."""
+    from tests.integration.test_copy_rule_run import _Run
+
+    pair = _Run(control_plane_url, ch_client)
+    pair.write("share/deploys", "deploys go out on tuesdays")
+    pair.write("share/invoices", "invoices close on the last business day of the month")
+    pair.enable()
+    assert pair.real()["applied"] == 2
+
+    stubs = _queued_by_the_writer(ch_client, pair.org, pair.team)
+    assert [(s["memory_key"], s["status"]) for s in stubs] == [
+        ("share/deploys", "proposed"),
+        ("share/invoices", "proposed"),
+    ]
+    keys = ["share/deploys", "share/invoices"]
+    await _one_pass_embeds(ch_client, pair.org, pair.team, keys, caplog)
+
+
+@pytest.mark.asyncio
+async def test_a_restored_namespace_is_queued_by_its_restore(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """namespace.restore writes the snapshot's memories without their vectors."""
+    from tests.integration.test_copy_rule_preview import ok
+
+    org, tag = unique_org("embwk-restore"), uuid.uuid4().hex[:6]
+    source, target = f"src-{tag}", f"copy-{tag}"
+    token = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
+    for key, text in (("deploy", "deploys go out on tuesdays"), ("pager", "the pager is loud")):
+        row = {"namespace": source, "agent": "a", "memory_key": key, "value": text}
+        ok(control_plane_url, token, "memory.set", {"org": org, **row})
+    snapshot = ok(control_plane_url, token, "namespace.snapshot", {"org": org, "namespace": source})
+    restore = {"org": org, "target_namespace": target, "payload": snapshot}
+    assert ok(control_plane_url, token, "namespace.restore", restore)["restored"] is True
+
+    stubs = _queued_by_the_writer(ch_client, org, target)
+    assert [s["memory_key"] for s in stubs] == ["deploy", "pager"]
+    await _one_pass_embeds(ch_client, org, target, ["deploy", "pager"], caplog)
+
+
+async def _copy(source: str, target: str, key: str) -> None:
+    from server.memory.api.models_lifecycle import MemoryCopyToInput
+    from server.memory.app import copy_ops
+
+    body = MemoryCopyToInput(
+        from_org=ORG, from_namespace=source, memory_key=key, to_namespace=target
+    )
+    assert (await copy_ops.handle_memory_copy_to(body)).copied is True
+
+
+@pytest.fixture
+def signed_in() -> Any:
+    """Sets an administrator of the named namespaces as the caller of a handler run in
+    this process."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    def _as_admin_of(*namespaces: str) -> None:
+        set_current_auth(
+            AuthInfo(
+                subject="alice",
+                org=ORG,
+                namespaces=tuple(namespaces),
+                roles=(Role.ADMIN,),
+                is_service_account=False,
+            )
+        )
+
+    yield _as_admin_of
+    set_current_auth(None)
+
+
+@pytest.mark.asyncio
+async def test_a_high_row_and_an_unsearchable_type_get_no_stub(ch_client: Any) -> None:
+    """A `high` row stays out of search by having no embedding row, and an episodic row
+    is never embedded: a stub for either would be a live embedding row."""
+    from server.core.ch import get_client
+    from server.memory import store as memory_repo
+
+    ns = f"emb-fence-{uuid.uuid4().hex[:6]}"
+    await _seed_memory_row(ns, "plain", "the build cache lives on the shared volume")
+    await _seed_memory_row(ns, "secret", "the vault token rotates weekly", sensitivity="high")
+    await _seed_memory_row(ns, "step", "ran the migration", memory_type="episodic")
+
+    keys = [(ORG, ns, "w", "-", "-", key) for key in ("plain", "secret", "step", "absent")]
+    queued = await memory_repo.queue_for_embedding(keys, embedding_model=_model(), ch=get_client())
+
+    assert [q["memory_key"] for q in queued] == ["plain"]
+    assert [s["memory_key"] for s in _queued_by_the_writer(ch_client, ORG, ns)] == ["plain"]
+    # A second call finds the stub that mirrors the head and writes nothing.
+    assert await memory_repo.queue_for_embedding(keys, embedding_model=_model()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_stub_write_does_not_fail_the_copy(
+    ch_client: Any, signed_in: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy is stored before its stub is written: a stub that fails leaves the op's
+    answer as it is, and the worker's orphan scan queues and embeds the row."""
+    from server.memory import store as memory_repo
+
+    tag = uuid.uuid4().hex[:6]
+    source, target = f"emb-src-{tag}", f"emb-dst-{tag}"
+    await _seed_memory_row(source, "runbook", "restart the ingest pods one at a time")
+    signed_in(source, target)
+
+    async def _down(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the embeddings insert is down")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(memory_repo, "queue_for_embedding", _down)
+        await _copy(source, target, "runbook")
+
+    assert [h["memory_key"] for h in _rows(ch_client, _HEADS, ORG, target)] == ["runbook"]
+    assert _rows(ch_client, _VECTORS, ORG, target) == []
+    result = await run_pass(EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=target))
+    assert result.reconciled == [{"namespace": target, "memory_key": "runbook"}]
+    vectors = _rows(ch_client, _VECTORS, ORG, target)
+    assert [(v["memory_key"], v["embedding_dim"] > 0) for v in vectors] == [("runbook", True)]
+
+
+@pytest.mark.asyncio
+async def test_copies_racing_the_worker_end_embedded_once(ch_client: Any, signed_in: Any) -> None:
+    """100 copies while the worker passes run. A pass may find a copy before its stub and
+    repair it, or fill the stub while the writer still writes it: either way each copy
+    ends with one live vector, and none is left queued or doubled."""
+    tag = uuid.uuid4().hex[:6]
+    source, target = f"emb-src-{tag}", f"emb-dst-{tag}"
+    keys = [f"fact/{n:03d}" for n in range(100)]
+    copying = asyncio.Semaphore(8)
+
+    async def seed(key: str) -> None:
+        async with copying:
+            await _seed_memory_row(source, key, f"note {key} of the release checklist")
+
+    await seed(keys[0])  # connects the shared client once
+    await asyncio.gather(*(seed(key) for key in keys[1:]))
+    signed_in(source, target)
+    cfg = EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=target, batch_size=25)
+    done = asyncio.Event()
+
+    async def copy(key: str) -> None:
+        async with copying:
+            await _copy(source, target, key)
+
+    async def worker() -> None:
+        while not done.is_set():
+            await run_pass(cfg)
+
+    passes = asyncio.create_task(worker())
+    try:
+        await asyncio.gather(*(copy(key) for key in keys))
+    finally:
+        done.set()
+        await passes
+    for _ in range(12):  # what the racing passes left: at most 100 rows, 25 a pass
+        if (await run_pass(cfg)).embedded_count == 0:
+            break
+
+    vectors = _rows(ch_client, _VECTORS, ORG, target)
+    assert [v["memory_key"] for v in vectors] == keys, "a copy has no vector, or two"
+    assert {v["embedding_model"] for v in vectors} == {_model()}
+    assert [v["memory_key"] for v in vectors if v["embedding_dim"] == 0] == []

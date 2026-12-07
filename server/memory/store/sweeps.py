@@ -384,9 +384,9 @@ async def find_memories_without_embedding_rows(
     row to queue, so nothing would ever pick them up: stored, permanently
     unsearchable, while the embed backlog reads 0.
 
-    Reconciliation rather than chasing write paths: any current or future path that
-    inserts a memory without its embedding sibling is repaired here, instead of
-    needing every writer to remember. The worker turns these into ordinary stubs and
+    The repair, not the path: a writer that stores a memory without its vector queues
+    the stub itself (`queue_for_embedding`), and a write that failed between its memory
+    insert and its stub is found here. The worker turns these into ordinary stubs and
     the existing embed loop does the rest.
     """
     ch = ch or _default_client()

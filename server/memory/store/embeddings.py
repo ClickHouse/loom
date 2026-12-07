@@ -6,7 +6,7 @@ override), and the status reconciliation against loom.memory.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,6 +20,7 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.rows import (
     EMBEDDING_PERSISTED_COLS,
+    IDENTITY_COLUMNS,
     IdentityKey,
     KeyInNamespace,
     build_embedding_row,
@@ -29,6 +30,7 @@ from server.memory.store.rows import (
     next_version,
     reemit_version,
 )
+from server.memory.store.sweeps import memory_mirror_rows_for_keys
 
 _log = logging.getLogger(__name__)
 
@@ -481,6 +483,70 @@ async def _live_rows_for_keys(
             "k": list(cols[5]),
         },
     )
+
+
+def embedding_stub_row(mirror: Mapping[str, Any], *, embedding_model: str) -> dict[str, Any]:
+    """The `embedding_dim = 0` row that queues a memory for the embedding worker, from its
+    embedding-mirror row (`memory_mirror_rows_for_keys`). `embedding_model` is the model
+    the fill is written under: it is part of the sort key, so a stub of another model is
+    another row and the fill never replaces it. The stub takes the memory row's version:
+    a later write of the key, a 'high' one's fence included, lands above the stub and
+    above its fill at + 1."""
+    return build_embedding_row(
+        **{k: v for k, v in mirror.items() if k != "created_at"},
+        embedding_model=embedding_model,
+        embedding_dim=0,
+        embedding=[],  # dim 0 marks the stub; the insert pads the vector to the column's width
+        tombstoned_at=None,
+        embed_attempts=0,
+        embed_last_error="",
+        embed_failed_at=None,
+        created_at=mirror["created_at"],
+    )
+
+
+async def queue_for_embedding(
+    keys: Sequence[IdentityKey], *, embedding_model: str, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Queue the memories at `keys` for the embedding worker: one stub
+    (`embedding_stub_row`) per key whose live head is embedded, so a 'high' row, a type
+    with no vector, an empty value and a deleted key get none. A key that holds a live
+    embedding row of the head's content gets none either: that row is its vector, or the
+    stub already queued. For a writer that stores a memory without its vector, called
+    after its memory insert with the keys it wrote. Returns the stubs written."""
+    from server.memory.store.sql import read_your_writes_enabled
+
+    ch = ch or _default_client()
+    sequential = read_your_writes_enabled()
+    wanted = sorted(set(keys))
+    queued: list[dict[str, Any]] = []
+    for start in range(0, len(wanted), _HEAD_READ_BATCH):
+        heads = await memory_mirror_rows_for_keys(
+            wanted[start : start + _HEAD_READ_BATCH], ch=ch, sequential=sequential
+        )
+        if not heads:
+            continue
+        held = await _live_rows_for_keys(
+            ch,
+            [identity_key(h) for h in heads],
+            sequential=sequential,
+            columns=(*IDENTITY_COLUMNS, "content_sha256"),
+        )
+        mirrored = {(identity_key(e), hash_text(e.get("content_sha256"))) for e in held}
+        stubs = [
+            embedding_stub_row(h, embedding_model=embedding_model)
+            for h in heads
+            if not _mirrored(h, mirrored)
+        ]
+        queued += await insert_embedding_rows(stubs, ch=ch)
+    return queued
+
+
+def _mirrored(head: Mapping[str, Any], mirrored: set[tuple[IdentityKey, str]]) -> bool:
+    """A live embedding row of the head's key carries the head's content hash. A head
+    stored without a hash is never taken as mirrored: two defaults prove no shared text."""
+    sha = hash_text(head.get("content_sha256"))
+    return is_content_hash(sha) and (identity_key(head), sha) in mirrored
 
 
 def _unproven_retirement(row: Mapping[str, Any], overrides: Mapping[str, Any] | None) -> bool:

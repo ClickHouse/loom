@@ -449,6 +449,37 @@ async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.find_embedding_stubs(batch_size=10, max_attempts=3, ch=ch)
 
 
+# A live head that no embedding row mirrors, so the queue reaches its keyed read of the
+# key's embedding rows.
+_QUEUE_ROWS = rows_by_substring(
+    {
+        "FROM loom.memory AS m FINAL": [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+                "memory_type": "semantic",
+                "content_excerpt": "a copied fact",
+                "content_sha256": "a" * 64,
+                "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "version": 1,
+            }
+        ]
+    }
+)
+
+
+async def _queue_for_embedding(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A writer's stub for a memory stored without its vector: the keys' live heads,
+    then the hash each key's live embedding rows carry."""
+    from server.memory import store as M
+
+    await M.queue_for_embedding([(ORG, NS, AGENT, "-", "-", "k1")], embedding_model=MODEL, ch=ch)
+
+
 async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
     from server.memory.store import reads
@@ -774,6 +805,13 @@ def cases() -> list[Case]:
             _embedding_stubs,
             {},
             rows=_STUB_ROWS,
+        ),
+        Case(
+            "memory_repo.queue_for_embedding",
+            MR,
+            _queue_for_embedding,
+            {},
+            rows=_QUEUE_ROWS,
         ),
         Case("memory_repo.keys_and_fence", MR, _keys_and_fence, {}),
         Case(
