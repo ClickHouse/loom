@@ -664,7 +664,16 @@ export function MembersDialog({
                   <div className="min-w-0 flex-1">
                     <SubjectName r={r} me={me} org={org} />
                     <div className="text-xs text-text-muted">
-                      Granted <ListTime time={r.granted_at} quiet /> by {r.granted_by}
+                      {/* A request for more rewrites the row as the requester's, from the time they asked. */}
+                      {r.pending_role ? (
+                        <>
+                          Asked for {roleWord(r.pending_role)} <ListTime time={r.pending_since || r.granted_at} quiet />
+                        </>
+                      ) : (
+                        <>
+                          Granted <ListTime time={r.granted_at} quiet /> by {r.granted_by}
+                        </>
+                      )}
                     </div>
                   </div>
                   {canManage && !namesMe(r, me) ? (

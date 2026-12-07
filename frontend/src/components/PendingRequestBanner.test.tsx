@@ -90,7 +90,7 @@ describe("PendingRequestBanner", () => {
     [
       "a request with no grant beside it says there is no access yet",
       { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
-      "You have no access to it until an admin approves.",
+      "The request itself gives no access until an admin approves it.",
       "The admins stop seeing it. You can ask again any time.",
     ],
   ])("%s", async (_, entry, said, onWithdraw) => {
@@ -104,5 +104,14 @@ describe("PendingRequestBanner", () => {
     );
     await user.click(screen.getByRole("button", { name: "Withdraw request" }));
     expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(onWithdraw);
+  });
+
+  it("names a repository's roles reader and maintainer", async () => {
+    vi.mocked(listMine).mockResolvedValue([{ ...pending, kind: "code", pending_role: "admin" } as MyNamespaceEntry]);
+    render(<PendingRequestBanner />);
+    await settle();
+    expect(await screen.findByText(/request on/)).toHaveTextContent(
+      "Your maintainer request on alerts is awaiting approval. You keep your reader access meanwhile.",
+    );
   });
 });

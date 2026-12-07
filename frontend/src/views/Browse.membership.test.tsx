@@ -47,7 +47,8 @@ const row = () => screen.getByRole("button", { name: "alpha" }).closest<HTMLElem
 beforeEach(() => {
   invalidateShared();
   listMine.mockReset();
-  joinNamespace.mockClear();
+  // A reply queued by a test that stopped early must not answer the next one.
+  joinNamespace.mockReset();
   useStore.setState({
     authed: true,
     whoami: { authenticated: true, subject: "alice", org: "acme" },
@@ -117,7 +118,7 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
       [],
       "Join",
       "Writer",
-      "Until then you have no access.",
+      "The request itself gives no access until an admin approves it.",
       { joined: false, namespace: "alpha", role: "writer", status: "pending", requested_role: "writer" },
       "Your writer request on alpha is awaiting approval from ann.",
     ],
@@ -173,5 +174,38 @@ describe("Namespaces in your org: a join beside a request names the request on f
     await user.click(await screen.findByRole("button", { name: "Request upgrade" }));
     await user.click(await screen.findByRole("radio", { name: "Writer" }));
     expect(screen.getByRole("dialog")).toHaveTextContent("Until then you have no access.");
+    // A claim is no grant: on a namespace that takes viewers at once, so does this one.
+    await user.click(screen.getByRole("radio", { name: "Viewer" }));
+    expect(screen.getByRole("button", { name: "Join as viewer" })).toBeInTheDocument();
+  });
+
+  it("names the request on file when a typed name's join changes nothing", async () => {
+    listMine.mockResolvedValue([]);
+    joinNamespace.mockResolvedValueOnce({
+      joined: false,
+      namespace: "secret-ops",
+      role: "writer",
+      status: "pending",
+      requested_role: "writer",
+      pending_admins: [],
+      joined_at: "",
+    } as never);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await screen.findByRole("button", { name: "Join" });
+    await user.type(screen.getByLabelText("Search namespaces"), "secret-ops");
+    await user.click(await screen.findByRole("button", { name: "Request access" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Requested writer on secret-ops. Pending admin approval.", "ok"),
+    );
+  });
+
+  it("offers no guide on a row whose request is all the caller has there", async () => {
+    listMine.mockResolvedValue([{ ...entry("pending"), role: "writer" }]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Actions for alpha" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).queryByRole("menuitem", { name: "Guide" })).toBeNull();
   });
 });

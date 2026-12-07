@@ -453,11 +453,13 @@ export default function App() {
           bootView(initial);
         }
         let mine: MyNamespaceEntry[] = [];
+        let membershipRead = false;
         try {
           // The one list_mine every asker joins — here the read that started before
           // whoami, when the token's org claim matches the verified one.
           const joined = earlyMine && early?.org === effectiveOrg ? await earlyMine : null;
           mine = joined ?? (await sharedMine(effectiveOrg));
+          membershipRead = true;
           useStore.getState().setMyNamespaces(mine); // roles for the admin gate
           rememberKinds(mine); // the next visit's deep link knows its kind
         } catch {
@@ -517,41 +519,45 @@ export default function App() {
           bootView(target.view ?? "memories");
         }
 
-        // Approval-notification check: anything that flipped pending→active since
-        // last visit means an admin approved while the user was gone — toast it.
-        try {
-          // The list fetched above is the same list — one call.
-          const PENDING_KEY = pendingKey(w.subject, effectiveOrg);
-          const priorPending: string[] = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
-          const nowPending = new Set(
-            mine
-              .filter((m) => m.pending_role || m.status === "pending")
-              .map((m) => `${m.namespace}::${m.pending_role || m.role}`),
-          );
-          for (const key of priorPending) {
-            if (nowPending.has(key)) continue;
-            const [ns, requestedRole] = key.split("::");
-            // A rejected or withdrawn request leaves the row as it was (none, or the role held
-            // before), so only a row now holding the role asked for was approved.
-            try {
-              const r = await listGrants({ org: effectiveOrg, namespace: ns });
-              const me = w.subject || "";
-              const my = (r.rows || []).find((row) => row.subject === me);
-              if (
-                my?.status === "active" &&
-                !my.pending_role &&
-                RANK[my.role as MinRole] >= RANK[requestedRole as MinRole]
-              ) {
-                toast(`${my.granted_by} approved your ${requestedRole} request on ${ns}`, "ok");
-              }
-            } catch {
-              /* no grant to read there: rejected, withdrawn, or the read failed; none is an approval */
+        // A request gone from the waiting list since the last visit was decided, and the
+        // membership list says how: no row after a rejected or withdrawn request that had no
+        // grant beside it, the role held before after a rejected or withdrawn elevation (whose
+        // granter is still the requester), and an admin's grant after an approval, at the role
+        // asked for or a lower one. Without that list nothing is decided, and the list is kept.
+        if (membershipRead)
+          try {
+            const PENDING_KEY = pendingKey(w.subject, effectiveOrg);
+            const priorPending: string[] = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
+            const nowPending = new Set(
+              mine
+                .filter((m) => m.pending_role || m.status === "pending")
+                .map((m) => `${m.namespace}::${m.pending_role || m.role}`),
+            );
+            const me = w.subject || "";
+            for (const key of priorPending) {
+              if (nowPending.has(key)) continue;
+              const [ns, asked] = key.split("::");
+              const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
+              if (!row || row.role === "jwt") continue;
+              // The row's granter, which only grants.list names; unread, the line goes without it.
+              const granter = await listGrants({ org: effectiveOrg, namespace: ns }).then(
+                (r) => (r.rows || []).find((g) => g.subject === me)?.granted_by ?? "",
+                () => "",
+              );
+              if (granter === me) continue;
+              if (RANK[row.role] >= RANK[asked as MinRole])
+                toast(
+                  granter
+                    ? `${granter} approved your ${asked} request on ${ns}`
+                    : `Your ${asked} request on ${ns} was approved`,
+                  "ok",
+                );
+              else if (granter) toast(`${granter} gave you ${row.role} on ${ns}`, "ok");
             }
+            localStorage.setItem(PENDING_KEY, JSON.stringify(Array.from(nowPending)));
+          } catch {
+            /* notification check is best-effort */
           }
-          localStorage.setItem(PENDING_KEY, JSON.stringify(Array.from(nowPending)));
-        } catch {
-          /* notification check is best-effort */
-        }
       } catch (e) {
         // Still unavailable after whoami's retries: the toast says so, and the token stays
         // for the next load. A sign-in link refused on the way says so and leaves no note,

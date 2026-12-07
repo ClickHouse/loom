@@ -51,7 +51,11 @@ describe("MembersDialog on a repository", () => {
   it("words a member's role, its icon, a request and a role change as reader and maintainer", async () => {
     signIn("ann", ["ADMIN"]);
     vi.mocked(api.listGrants).mockResolvedValue({
-      rows: [row("bob", "viewer"), row("dan", "viewer", { pending_role: "admin" })],
+      // A request for more rewrites dan's row as his own, from the time he asked.
+      rows: [
+        row("bob", "viewer"),
+        row("dan", "viewer", { pending_role: "admin", granted_by: "dan", pending_since: at }),
+      ],
     } as never);
     const user = userEvent.setup();
     render(dialog());
@@ -62,6 +66,8 @@ describe("MembersDialog on a repository", () => {
     const [asking, member] = screen.getAllByText("dan").map((e) => e.closest("li") as HTMLElement);
     expect(within(asking).getByLabelText("Maintainer")).toBeInTheDocument();
     expect(within(member).getByLabelText("Reader")).toBeInTheDocument();
+    expect(member).toHaveTextContent(/Asked for maintainer/);
+    expect(member).not.toHaveTextContent(/Granted/);
     expect(screen.getByRole("dialog")).toHaveTextContent("Readers (2)");
     await user.click(screen.getByLabelText("Role for bob"));
     // Click UI's Select items carry no option role; the item is its label.
@@ -75,7 +81,7 @@ describe("MembersDialog on a repository", () => {
   it("words a reader's view of a maintainer, and the withdrawal of their own request", async () => {
     signIn("eve", []);
     vi.mocked(api.listGrants).mockResolvedValue({
-      rows: [row("carol", "admin"), row("eve", "viewer", { pending_role: "admin" })],
+      rows: [row("carol", "admin"), row("eve", "viewer", { pending_role: "admin", granted_by: "eve" })],
     } as never);
     const user = userEvent.setup();
     render(dialog());

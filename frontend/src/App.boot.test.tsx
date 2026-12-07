@@ -241,37 +241,73 @@ describe("boot order", () => {
     expect(localStorage.getItem("loom_pending_v1_alice")).toBe(JSON.stringify([`${NS}::writer`]));
   });
 
-  it("says a request was approved only where the row now holds the role asked for", async () => {
-    // Three requests waited at the last visit: lab's was approved, team's elevation was
-    // rejected (the row keeps viewer) and ops' request was rejected (no row, so no read).
-    localStorage.setItem("loom_pending_v1_alice", JSON.stringify(["lab::writer", "team::writer", "ops::viewer"]));
-    const held: Record<string, string> = { lab: "writer", team: "viewer" };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-        const path = url
-          .replace(/^https?:\/\/[^/]+/, "")
-          .split("?")[0]
-          .replace("/v1/", "");
-        if (path === "whoami")
-          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
-        if (path === "namespace.list_mine") return json({ ...GENERIC, rows: MINE });
-        if (path === "grants.list") {
-          const ns = JSON.parse(String(init?.body)).namespace as string;
-          if (!held[ns]) return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
-          return json({
-            ...GENERIC,
-            rows: [{ subject: "alice", role: held[ns], status: "active", granted_by: "ann", granted_at: "" }],
-          });
-        }
-        return json(GENERIC);
-      }),
-    );
+  /** Boot with these membership rows (or list_mine failing with that status), `grants`
+   *  answering alice's row (or a refusal's status) per namespace, and the waiting list saved
+   *  at the last visit. */
+  function bootWith(
+    rows: object[] | number,
+    grants: Record<string, { role: string; by: string } | number>,
+    saved: string[],
+  ) {
+    localStorage.setItem("loom_pending_v1_alice", JSON.stringify(saved));
+    const read = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = url
+        .replace(/^https?:\/\/[^/]+/, "")
+        .split("?")[0]
+        .replace("/v1/", "");
+      if (path === "whoami")
+        return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+      if (path === "namespace.list_mine")
+        return typeof rows === "number"
+          ? new Response("{}", { status: rows })
+          : json({ ...GENERIC, rows: [...MINE, ...rows] });
+      if (path === "grants.list") {
+        const g = grants[JSON.parse(String(init?.body)).namespace as string];
+        if (typeof g !== "object") return new Response(JSON.stringify({ error: "refused" }), { status: g ?? 403 });
+        return json({
+          ...GENERIC,
+          rows: [{ subject: "alice", role: g.role, status: "active", granted_by: g.by, granted_at: "" }],
+        });
+      }
+      return json(GENERIC);
+    });
+    vi.stubGlobal("fetch", read);
     render(<App />);
+    return read;
+  }
+  const member = (namespace: string, role: string) => ({ ...MINE[0], namespace, role });
+  const grantsRead = (read: ReturnType<typeof vi.fn>, ns: string) =>
+    read.mock.calls.some(([u, init]) => String(u).includes("grants.list") && String(init?.body).includes(`"${ns}"`));
+
+  it("says how each request gone from the waiting list was decided", async () => {
+    const read = bootWith(
+      [member("lab", "writer"), member("ops", "viewer"), member("docs", "viewer"), member("lab2", "writer")],
+      {
+        lab: { role: "writer", by: "ann" },
+        ops: { role: "viewer", by: "alice" },
+        docs: { role: "viewer", by: "bob" },
+        lab2: 503,
+      },
+      // Approved; an elevation rejected (alice's own row stays); approved at a lower role;
+      // approved with its granter unread; a request rejected with no grant left.
+      ["lab::writer", "ops::writer", "docs::admin", "lab2::writer", "gone::viewer"],
+    );
     expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+    expect(await screen.findByText("bob gave you viewer on docs")).toBeInTheDocument();
+    expect(await screen.findByText("Your writer request on lab2 was approved")).toBeInTheDocument();
     await until(() => localStorage.getItem("loom_pending_v1_alice") === "[]");
-    expect(screen.queryByText(/request on (team|ops)/)).toBeNull();
+    expect(screen.queryByText(/ on (ops|gone)\b/)).toBeNull();
+    // A namespace with no row is not asked about: grants.list would refuse the caller there.
+    expect(grantsRead(read, "gone")).toBe(false);
+  });
+
+  it("keeps the waiting list when the membership read fails", async () => {
+    const read = bootWith(500, {}, ["lab::writer"]);
+    await until(() => read.mock.calls.some(([u]) => String(u).includes("namespace.list_mine")));
+    await settle();
+    expect(localStorage.getItem("loom_pending_v1_alice")).toBe(JSON.stringify(["lab::writer"]));
+    expect(grantsRead(read, "lab")).toBe(false);
   });
 
   it("corrects the namespace when membership disagrees with the claims, once", async () => {

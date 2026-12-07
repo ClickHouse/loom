@@ -165,7 +165,8 @@ export function Browse() {
       ]);
       setMineRows(mineResult);
       setMine(new Set(mineRead.map((r) => r.namespace)));
-      setMyRole(Object.fromEntries(mineRead.map((r) => [r.namespace, r.role])));
+      // Roles held only: a request's own row holds none until it is approved.
+      setMyRole(Object.fromEntries(mineRead.filter((r) => r.status !== "pending").map((r) => [r.namespace, r.role])));
       setPending(new Set(mineRead.filter((r) => r.pending_role || r.status === "pending").map((r) => r.namespace)));
       // Excludes pending-admin requests — until approved I can't act.
       setAdminNs(mineRead.filter((r) => r.role === "admin" && r.status === "active"));
@@ -1016,14 +1017,14 @@ function JoinDialog({
   const visibleRoles = isUpgrade
     ? JOIN_ROLES.filter((opt) => roleRank[opt.value] > roleRank[currentRole ?? "viewer"])
     : JOIN_ROLES;
-  // A grant keeps its role beside a request; access from the token's claim alone (jwt) is
-  // capped by the request's row, which holds no role until it is approved.
+  // A grant keeps its role beside a request; a token's claim alone (jwt) is no grant, so the
+  // server decides its join as a newcomer's.
   const keepsAccess = currentRole === "viewer" || currentRole === "writer";
   if (!target) return null;
   const willPend = (r: JoinRole) => {
     // An elevation needs an admin's approval only above the role held; asking for a role
     // held changes nothing.
-    if (isUpgrade && currentRole && roleRank[r] > roleRank[currentRole]) return true;
+    if (keepsAccess && roleRank[r] > roleRank[currentRole]) return true;
     const pending = JOIN_ROLES.find((x) => x.value === r)?.pending;
     return pending === "always" || (pending === "if-required" && requiresApproval);
   };
@@ -1059,7 +1060,7 @@ function JoinDialog({
           text={
             <>
               Your <strong>{role}</strong> request waits in the admin queue — you'll get a notification once it's
-              approved. {keepsAccess ? "You keep your current access meanwhile." : "Until then you have no access."}
+              approved. {meanwhile(currentRole)}
             </>
           }
         />
@@ -1082,6 +1083,15 @@ function JoinDialog({
       </ModalFooter>
     </Modal>
   );
+}
+
+/** What a caller can read while a request waits. */
+function meanwhile(currentRole: string | undefined): string {
+  if (currentRole === "viewer" || currentRole === "writer") return "You keep your current access meanwhile.";
+  // A token's claim on a namespace it names is capped by the request's row, which holds no role.
+  if (currentRole === "jwt") return "Until then you have no access.";
+  // A wildcard claim is capped by no row, so only the request is said to give nothing.
+  return "The request itself gives no access until an admin approves it.";
 }
 
 // Inline card that appears when no public row is named what the search holds: the caller
@@ -1120,7 +1130,10 @@ function RequestAccessCard({
       if (r.status === "pending") {
         const admins =
           (r.pending_admins || []).slice(0, 3).join(", ") + ((r.pending_admins?.length || 0) > 3 ? ", …" : "");
-        toast(`Requested ${role} on ${typedName}. Pending admin approval${admins ? ` (${admins})` : ""}.`, "ok");
+        toast(
+          `Requested ${r.requested_role || r.role} on ${typedName}. Pending admin approval${admins ? ` (${admins})` : ""}.`,
+          "ok",
+        );
       } else {
         toast(`Joined ${typedName} as ${r.role}.`, "ok");
       }

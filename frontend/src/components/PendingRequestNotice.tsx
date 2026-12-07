@@ -7,6 +7,7 @@ import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { IconButton } from "./IconButton";
 import { relativeTime } from "../lib/format";
+import { repoRoleWord } from "../lib/namespace";
 
 /** The pending request `PendingRequestBanner` found on the namespace in use: who it waits on,
  *  so a refused call isn't mysterious, with Withdraw and Dismiss. */
@@ -24,7 +25,9 @@ export function PendingRequestNotice({
 
   if (dismissed) return null;
 
-  const requested = entry.pending_role || entry.role;
+  // A repository names its roles reader and maintainer.
+  const word = (role: string) => (entry.kind === "code" ? repoRoleWord(role) : role);
+  const requested = word(entry.pending_role || entry.role);
   // A member's request waits beside the role they hold; a pending row is the request itself.
   const held = entry.status !== "pending";
   const admins = entry.pending_admins || [];
@@ -67,8 +70,8 @@ export function PendingRequestNotice({
               Your <strong>{requested}</strong> request on <span className="font-mono">{entry.namespace}</span> is
               awaiting approval.{" "}
               {held
-                ? `You keep your ${entry.role} access meanwhile.`
-                : "You have no access to it until an admin approves."}
+                ? `You keep your ${word(entry.role)} access meanwhile.`
+                : "The request itself gives no access until an admin approves it."}
             </p>
             {admins.length > 0 && (
               <p className="text-xs mt-1">
