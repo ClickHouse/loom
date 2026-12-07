@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 
 import pytest
 
@@ -153,5 +154,45 @@ async def test_a_deep_chain_keeps_its_innermost_frames() -> None:
         assert chain[-1].endswith("Event.wait")
         gate.set()
         await task
+
+    await asyncio.create_task(pass_())
+
+
+async def test_a_chain_ends_where_it_enters_a_context_manager_or_steps_a_generator() -> None:
+    import contextlib
+
+    gate = asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def held() -> AsyncIterator[None]:
+        await gate.wait()
+        yield
+
+    async def rows() -> AsyncIterator[int]:
+        await gate.wait()
+        yield 1
+
+    async def enter() -> None:
+        async with held():
+            pass
+
+    async def step() -> None:
+        async for _ in rows():
+            pass
+
+    async def pass_() -> None:
+        ctx = pass_context.begin("demo")
+        entering = asyncio.create_task(enter(), name="enter")
+        stepping = asyncio.create_task(step(), name="step")
+        await asyncio.sleep(0)
+        lines, _ = pass_waits(ctx, None)
+        chains = {line.split(" (", 1)[1].split(")", 1)[0]: line for line in lines}
+        # the generator's own frame is out of reach: the chain names the line that enters
+        # or steps it
+        assert chains["enter"].split(" -> ")[-1].endswith("__aenter__")
+        assert chains["enter"].split(" -> ")[-2].endswith("enter")
+        assert chains["step"].split(" -> ")[-1].endswith("step")
+        gate.set()
+        await asyncio.gather(entering, stepping)
 
     await asyncio.create_task(pass_())

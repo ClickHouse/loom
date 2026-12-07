@@ -1,10 +1,11 @@
 """Where a pass waits: the await chain of every task that runs for one pass.
 
-A pass cancelled at its deadline names only the deadline. The tasks still running then
-are the evidence of what it waited on: the supervisor logs their chains of awaits just
-before it cancels them, one line per distinct chain. A pass's tasks are the supervisor's
+A pass cancelled at its deadline names only the deadline. The tasks still running near it
+are the evidence of what it waited on: a second before the deadline, the supervisor logs
+their chains of awaits, one line per distinct chain. A pass's tasks are the supervisor's
 own and every task started under it (gather, TaskGroup, create_task), which inherit its
-pass context.
+pass context; a task started in a fresh context is not one, and a chain awaiting it ends
+at that await.
 
 A chain ends at the last coroutine frame Python links to: the one awaiting a future (an
 event, a lock, a sleep, a socket read, another task, a thread hand-off by `to_thread`), or
@@ -20,8 +21,8 @@ from typing import Any
 
 from server.workers import pass_context
 
-_MAX_DEPTH = 64  # the innermost frames are kept: they name what the task waits on
-_MAX_LINES = 32  # distinct await chains logged; the rest are counted
+_MAX_DEPTH = 64  # not a setting: the innermost frames name what the task waits on
+_MAX_LINES = 32  # not a setting: distinct await chains logged; the rest are counted
 
 
 def await_chain(task: asyncio.Task[Any]) -> list[str]:
@@ -59,9 +60,10 @@ def pass_waits(
         by_chain.setdefault(chain, []).append(t.get_name())
         if t is first:
             lead = chain
-    ordered = sorted(by_chain.items(), key=lambda kv: (kv[0] != lead, -len(kv[1]), kv[1]))
+    named = [(chain, sorted(names)) for chain, names in by_chain.items()]
+    ordered = sorted(named, key=lambda kv: (kv[0] != lead, -len(kv[1]), kv[1]))
     lines = []
     for chain, names in ordered[:_MAX_LINES]:
-        shown = ", ".join(sorted(names)[:3]) + (", ..." if len(names) > 3 else "")
+        shown = ", ".join(names[:3]) + (", ..." if len(names) > 3 else "")
         lines.append(f"{len(names)} task(s) ({shown}): {' -> '.join(chain)}")
     return lines, max(0, len(ordered) - _MAX_LINES)
