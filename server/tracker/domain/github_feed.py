@@ -91,6 +91,8 @@ def writer_grants(lines: list[str], database: str) -> None:
                 and access <= allowed
                 or scope in metadata_scopes
                 and access == {"SELECT"}
+                or scope in {"ReplicatedReplacingMergeTree", "`ReplicatedReplacingMergeTree`"}
+                and access == {"TABLE ENGINE"}
             )
         ):
             raise FeedInputError("writer grants must be direct and limited to the feed database")

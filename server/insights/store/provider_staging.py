@@ -140,7 +140,11 @@ def _source_selection(names: StagingNames, schema: SourceSchema) -> str:
 
 
 async def create_snapshot(
-    names: StagingNames, schema: SourceSchema, *, ch: _CHClient | None = None
+    names: StagingNames,
+    schema: SourceSchema,
+    *,
+    ch: _CHClient | None = None,
+    replicated: bool = False,
 ) -> UUID:
     """Create a full-row source copy with a stable, one-based paging ordinal.
 
@@ -164,9 +168,10 @@ async def create_snapshot(
     # ClickHouse's COMMENT grammar requires a literal, not a query parameter.
     # Both identities are validated UUIDs; the marker contains no user text.
     marker = names.marker(schema.table_uuid)
+    engine = "ReplicatedMergeTree" if replicated else "MergeTree"
     selected = _source_selection(names, schema)
     await client.execute(
-        f"CREATE TABLE loom.{names.snapshot} ENGINE = MergeTree ORDER BY {_ORDINAL} "
+        f"CREATE TABLE loom.{names.snapshot} ENGINE = {engine} ORDER BY {_ORDINAL} "
         f"COMMENT '{marker}' AS SELECT row_number() OVER () AS "
         f"{_ORDINAL}, {columns} FROM ({selected})",
     )
@@ -234,7 +239,11 @@ async def complete_snapshot(
 
 
 async def ensure_snapshot(
-    names: StagingNames, schema: SourceSchema, *, ch: _CHClient | None = None
+    names: StagingNames,
+    schema: SourceSchema,
+    *,
+    ch: _CHClient | None = None,
+    replicated: bool = False,
 ) -> UUID:
     """Resume under the coordinator lease, reusing only a completed matching copy.
 
@@ -257,7 +266,7 @@ async def ensure_snapshot(
         if existing["comment"] != names.marker(schema.table_uuid):
             raise ValueError("Completed snapshot has a different source schema")
         await discard_snapshot(names, schema.table_uuid, identity, ch=client)
-    identity = await create_snapshot(names, schema, ch=client)
+    identity = await create_snapshot(names, schema, ch=client, replicated=replicated)
     await complete_snapshot(names, schema, identity, ch=client)
     return identity
 
