@@ -581,6 +581,9 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     assert await causes(member, through="src/X.cpp", **cpp) == []
     assert await causes(member, through="src/V.h", **cpp) == pending
     assert await causes(member, through="src/V.h", languages=["python"]) == []
+    # a heal cut before its first round holds its own families alone
+    assert await causes(member, through="", languages=["python"]) == []
+    assert await causes(member, through="", **cpp) == pending
     # a list of families this build does not know holds by `through` in every family
     assert await causes(member, through="src/W.h", languages=["bogus"]) == []
     assert await causes(member, through="src/V.h", languages=["bogus"]) == pending

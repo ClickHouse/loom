@@ -358,7 +358,7 @@ async def _rebuild(
         return _stale_served(stale, gap)
     # nor here, until placement runs on the PR's files
     held_key = (org, ns, pr_number, sha, int(stale.get("v") or 0))
-    if _HELD_REBUILDS.get(held_key) or await placement_held(repo, org, ns, _brief_paths(stale)):
+    if held_key in _HELD_REBUILDS or await placement_held(repo, org, ns, _brief_paths(stale)):
         return _stale_served(stale, PLACEMENT_PENDING)
     with code_span("review_brief.rebuild") as sp, degradations.scoped() as own:
         try:

@@ -191,7 +191,7 @@ class SymbolStage(NamedTuple):
         as held until the heal passes it."""
         if self.converged:
             return True
-        if not self.through:
+        if not self.languages:  # no re-extraction this build can read
             return False
         return language_family_of_path(path) not in self.languages or path <= self.through
 

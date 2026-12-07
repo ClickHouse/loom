@@ -73,11 +73,9 @@ CAUSE_NEW_SIDE_UNREAD = "new_side_unread"
 # later call may read (a git call that raised, a mirror not ready, a parse the window did
 # not run or that could not run here); `new_side_unread` is also named.
 CAUSE_NEW_SIDE_FAILED = "new_side_failed"
-# code.impact's diff shape, with `unmapped_changes`. A file the request reads was held:
-# its rows may not be the running parser's (the recorded symbol stage stamp is not the
-# running one or a re-extraction of that stage is under way, and the heal has not passed
-# the file yet, or the state was not read), so no line was placed on them, and
-# `code_extractor_rechunk_enabled` is on: a later call may place them.
+# code.impact's diff shape, with `unmapped_changes`. A file the request reads was held,
+# as the re-extraction has not healed it or the namespace's state was not read, so no line
+# was placed on it, and `code_extractor_rechunk_enabled` is on: a later call may place it.
 CAUSE_PLACEMENT_PENDING = "placement_pending"
 # code.test_gate only. No verified coverage run measured a touched definition: its status
 # comes from the static graph, which cannot show that no test runs it.
