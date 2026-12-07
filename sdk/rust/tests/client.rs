@@ -48,6 +48,9 @@ mod onboarding_review;
 #[path = "routes/mod.rs"]
 mod routes;
 
+#[path = "assistant_stream/mod.rs"]
+mod assistant_stream;
+
 #[path = "retry_scope/mod.rs"]
 mod retry_scope;
 
