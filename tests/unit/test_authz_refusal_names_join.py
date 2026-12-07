@@ -170,7 +170,9 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
         pytest.param(
             _scoped(CODE_NS, "writer", write=("clickgap-public",)),
             0,
-            f"no access there. {NO_WRITE_HOW}",
+            "no access there: its subject's grant there is no longer live. To hold it: a "
+            "token minted with {role} on that namespace and in its write claim, and a live "
+            "grant there.",
             id="no-write-claim-grant-gone",
         ),
     ],
@@ -182,8 +184,9 @@ async def test_a_scoped_token_that_may_not_write_a_repository_is_not_told_to_joi
     repository: a scoped token that names no repository, or whose write claim leaves this
     one out (with no grant row there, or one that is gone), is refused a member's write
     there with the scoped text. One whose role map names the repository is told its write
-    claim leaves it out, and that it holds no write there, or no access where a grant row
-    that is gone caps it."""
+    claim leaves it out, and that it holds no write there; where its subject's grant row
+    there is gone, that it holds no access there and needs a live grant there too, which
+    is all a member's write asks of a grant."""
 
     async def _cap(*_a: object) -> int | None:
         return cap
@@ -324,7 +327,8 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
             _scoped(MEMORY_NS, "writer", write=("other",)),
             "viewer",
             f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no write there. "
-            f"{NO_WRITE_HOW.format(role='WRITER')}",
+            "To hold it: a token minted with WRITER on that namespace and in its write claim, "
+            "and a grant there that allows WRITER.",
             id="no_write_claim_with_a_lower_grant",
         ),
     ],
@@ -336,9 +340,8 @@ async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
     again. A grant never lifts a scoped token above its own role, so offering one there
     would send the caller to ask for a change that admits nothing: where the subject
     holds a grant, the scoped refusal names both limits, as either may be the lower. A
-    token whose write claim leaves the namespace out is told that claim refuses it, beside
-    any grant: a grant below the role is named once a token that may write there is
-    refused."""
+    token whose write claim leaves the namespace out is told that claim refuses it, and,
+    as a token minted anew is capped at the grant there too, a grant below the role."""
 
     async def _cap(auth: AuthInfo, org: str, namespace: str) -> int | None:
         return None if grant is None else grant_rank(grant)

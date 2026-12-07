@@ -791,24 +791,40 @@ def _scoped_refusal(
             namespace,
             offer_join=rank_role(cap) is None and own.value >= required_role.value,
         )
+    if own is None and auth.effective_role(org, namespace) is not None:
+        member_repo = member_write and _is_code_namespace(org, namespace)
+        return _write_claim_refusal(required_role, org, namespace, cap, member_repo=member_repo)
     # A grant never lifts a scoped token above its own role, and nor does a join, so the
-    # refusal offers neither. Where the token names the namespace but its write claim leaves
-    # it out, the remedy names that claim; such a token holds no write there while it reads
-    # there, and no access where a grant row there that is no longer live caps it. A grant
-    # there below the role is named once a token that may write there is refused (the
-    # capped text above).
-    write_claim = own is None and auth.effective_role(org, namespace) is not None
-    claim = " and in its write claim" if write_claim else ""
-    if own is not None:
-        held_there = own.name
-    elif _scoped_role(auth, Role.VIEWER, org, namespace, cap=cap) is not None:
-        held_there = "no write"
-    else:
-        held_there = "no access"
+    # refusal offers neither.
     return PermissionError(
-        f"scoped token: {required_role.name} required on {org}/{namespace}; "
-        f"token grants {held_there} there. To hold it: a token minted with "
-        f"{required_role.name} on that namespace{claim}; a grant does not raise a scoped token."
+        f"scoped token: {required_role.name} required on {org}/{namespace}; token grants "
+        f"{own.name if own else 'no access'} there. To hold it: a token minted with "
+        f"{required_role.name} on that namespace; a grant does not raise a scoped token."
+    )
+
+
+def _write_claim_refusal(
+    required_role: Role, org: str, namespace: str, cap: int | None, *, member_repo: bool
+) -> PermissionError:
+    """A scoped token that names the namespace but whose write claim leaves it out. A
+    token minted anew is capped at the subject's grant row there as this one is, so the
+    remedy names the grant where it is below the role or no longer live; a member's write
+    on a repository needs only a live one (`member_writes`)."""
+    role = required_role.name
+    live = rank_role(cap) if cap is not None else None
+    held = "no write there"
+    if cap is None or (live is not None and live >= required_role):
+        grant = "; a grant does not raise a scoped token"
+    elif live is None:
+        held = "no access there: its subject's grant there is no longer live"
+        grant = (
+            ", and a live grant there" if member_repo else f", and a grant there that allows {role}"
+        )
+    else:
+        grant = "" if member_repo else f", and a grant there that allows {role}"
+    return PermissionError(
+        f"scoped token: {role} required on {org}/{namespace}; token grants {held}. To hold "
+        f"it: a token minted with {role} on that namespace and in its write claim{grant}."
     )
 
 
