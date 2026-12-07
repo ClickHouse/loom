@@ -634,7 +634,9 @@ without having stated it for its current value, or says in a clause the update l
 unchanged; its own loser's or one another pair of the follow would close) is linked to
 that winner the same way, at the winner's current value and in the insert that writes
 the successors' links; a follow that keeps nothing and writes no successor inserts no
-link.
+link. A follow of more than 64 pairs reads its open triples 64 pairs at a time, by the
+links of those pairs' rows or by the subject and object appearing in their text: a
+winner is linked to another read's triple only when its own read fetched that triple.
 
 A write follows up to 1,024 pairs itself and records the rest, or all of them if the
 follow fails, for `projection_repair` to follow; a replay dates an undated winner by its
