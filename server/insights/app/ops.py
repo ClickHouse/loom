@@ -714,7 +714,9 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
     from server.operations.capabilities import capability_snapshot
 
     snap = capability_snapshot()
-    consumer = input.consumer or current_consumer()
+    # as the transport resolved it for this request (token claim, field, subject class),
+    # the consumer every request of the caller is held by
+    consumer = current_consumer()
 
     def held(name: str, spec: dict[str, Any]) -> dict[str, Any]:
         shapes = spec["shape_budgets_p99_ms"]

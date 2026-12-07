@@ -318,28 +318,25 @@ async def test_capabilities_publish_the_budget_the_callers_requests_are_held_to(
 ) -> None:
     """`ops.capabilities` names each op's own p99 target and its shapes', and beside them
     what this deployment holds the caller's requests to: its consumer's override, then
-    the multiplier. A client derives its timeout from the held budget."""
-    from server.core import runtime_overrides as ro
+    the multiplier, for the consumer the request is resolved to, as its requests are."""
     from server.insights.api.models_ops import OpsCapabilitiesInput
     from server.insights.app.ops import handle_ops_capabilities
     from server.observability import budgets
 
-    class _CH:
-        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
-            return {"v": time.time_ns()}
-
-        async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None):
-            pass
-
     b = BudgetOverrides()
     monkeypatch.setattr(budgets, "_overrides", b)
-    monkeypatch.setattr(ro, "_default_client", _CH)
     monkeypatch.setattr(settings, "latency_budget_overrides_by_consumer", "")
     monkeypatch.setattr(settings, "latency_budget_multiplier", 20.0)
     b.set_for_consumer("bench", "*", "2x")
 
     async def op(consumer: str) -> Any:
-        out = await handle_ops_capabilities(OpsCapabilitiesInput(consumer=consumer))
+        # the transport binds the request's consumer (token claim, then the field); the
+        # field alone names none here
+        cons.set_current_consumer(consumer)
+        try:
+            out = await handle_ops_capabilities(OpsCapabilitiesInput(consumer="bench"))
+        finally:
+            cons.set_current_consumer("")
         return next(o for o in out.ops if o.name == "code.edit_context")
 
     plain, bench = await op("plugin"), await op("bench")
