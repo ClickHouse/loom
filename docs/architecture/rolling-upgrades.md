@@ -1837,7 +1837,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      wrote as any other document. `tests/unit/test_bulk_add_replace.py` checks N's
      side; the mixed-version gate does not check this rule.
 
-108. **A shared source's mining switch** (`mine_decisions` on `knowledge.source.add`
+108. **A document's tags, source link and date in the analyst's grants** (no
+     migration): N's allowlist for `insights.query` adds `tags` of `loom.documents`
+     and its `source_link` and `dated_at`, the two columns of rule 106, and the
+     analyst entity version is 8. A build writes the entities only when its version is at least the
+     stored one, so N-1 (version 7) never puts its narrower grants back over N's. The
+     grants are ClickHouse's and every replica runs a statement as the one analyst
+     user: until the first N process has written the entities, a statement that names
+     one of the three columns is refused on every replica (422, ClickHouse's
+     `ACCESS_DENIED`), and after it both builds run it. N-1's `insights.catalog` lists
+     `documents` without the three columns until that replica is upgraded. After a
+     rollback the entities stay at version 8: N-1's probe checks its key canary and
+     leaves the grants to the newer version, a statement that names the columns still
+     runs, and `loom ch-setup` from N-1 refuses to write over them.
+     `tests/unit/test_analysis_boundary.py` pins the version to the digest of the
+     grants, and the mixed-version gate checks that the stored entities are at N's
+     version while both builds answer `insights.query`.
+
+109. **A shared source's mining switch** (`mine_decisions` on `knowledge.source.add`
      and `knowledge.source.update`; no migration): N stores `"mine_decisions": false`
      in the `options_json` of a shared source's row in `loom.knowledge_sources`, and
      no key while mining is on, which is the `{}` N-1 writes for such a row. N-1 does

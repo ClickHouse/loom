@@ -126,7 +126,7 @@ def _comment(ident, number=1):
 
 @pytest.fixture
 def env(monkeypatch, keys, tmp_path, caplog):
-    """A version-3 record that holds one repository with no sealed token, a code host
+    """A current record that holds one repository with no sealed token, a code host
     for it and the key file an operator mounts."""
     (private, public), _ = keys
     key_file = tmp_path / "application.pem"
@@ -161,6 +161,14 @@ def env(monkeypatch, keys, tmp_path, caplog):
     ch.on("AS now_ms", lambda sql, params: [{"now_ms": NOW_MS + next(ticks), "prior_ms": 0}])
     ch.on("AS ms", [{"ms": NOW_MS}])
     ch.on("FROM feed_providers FINAL", [{"provider": "github"}])
+    # What a turn composes its documents from: the issues it wrote, with no comment.
+    ch.on(
+        "FROM feed_issues FINAL",
+        lambda sql, params: [
+            row for row in ch.inserted("feed_issues") if row["number"] in params["numbers"]
+        ],
+    )
+    ch.on("FROM feed_comments FINAL", [])
 
     @asynccontextmanager
     async def fence(name, **kwargs):
@@ -395,11 +403,11 @@ async def test_a_record_ahead_of_the_build_is_refused(env):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2, 3])
+@pytest.mark.parametrize("version", [1, 2, 3, 4])
 async def test_initialize_upgrades_a_version_2_record(env, monkeypatch, version):
     """Fails when `init` leaves an older record's version, writes the marker before a
     table, or rewrites a record that is current."""
-    assert app.SCHEMA_VERSION == 3
+    assert app.SCHEMA_VERSION == 4
     env.version = version
     events = []
 
@@ -420,10 +428,10 @@ async def test_initialize_upgrades_a_version_2_record(env, monkeypatch, version)
     monkeypatch.setattr(app.store, "database_uuid", AsyncMock(return_value=TARGET))
     monkeypatch.setattr(app.store, "owner", lambda ch: _owner(env))
     await app.initialize(ch, "team", OWNER)
-    marker = ("feed_owner", 3)
-    assert events.count(marker) == int(version != 3)
-    assert env.version == 3 and await app.require_owner(ch, "team", OWNER) == 3
-    if version != 3:
+    marker = ("feed_owner", 4)
+    assert events.count(marker) == int(version != 4)
+    assert env.version == 4 and await app.require_owner(ch, "team", OWNER) == 4
+    if version != 4:
         assert events[-1] == marker and len(events) == len(app.store.statements()) + 1
 
 
