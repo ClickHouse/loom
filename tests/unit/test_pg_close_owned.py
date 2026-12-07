@@ -141,7 +141,7 @@ async def test_first_outer_cancel_survives_a_later_close_failure(later: BaseExce
         result = await task
         assert isinstance(result, asyncio.CancelledError)
         assert str(result) == "first close interruption"
-        assert time.monotonic() - started < 5  # the failed close aborted at once
+        assert time.monotonic() - started < 5  # the failed close aborted, not at its 10 s deadline
         assert conn.aborted
     finally:
         conn.finished.set()
