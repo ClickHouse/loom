@@ -9,8 +9,8 @@ not pin / lock / redact, not any `code.*` op, not namespace admin, not any other
 namespace kind, not a read. Admins keep their full rights through the ordinary gate,
 which runs first. A private repository follows the same rule for its own members: the
 member test is a live grant plus the ordinary read gate, which enforces the
-restricted-namespace rules, and a token that may write there: a join never takes a
-scoped or delegated token past its own claim.
+restricted-namespace rules. On every repository the token's own claim must also reach
+it, so a join never takes a token past the claim it was minted with.
 
 `authorize_op` is the transports' gate; `assert_own_row` is the handlers'
 second check, once the row is known.
@@ -51,11 +51,11 @@ async def code_member_may_write(
     Member = a live grant on the namespace (the subject's own, or a service
     account's creator's — a join writes one; an org-readable read alone is not
     membership) AND the ordinary read gate passes (a restricted namespace also
-    needs a token that names it). The token must also be one that may write there
-    (`ceiling_role`): a scoped token's role map names the namespace, and a scoped or
-    delegated token's write claim reaches it. Any other namespace kind, op, or a
-    missing identity is False. No widening for reads: this is asked only after the
-    ordinary gate refused a write."""
+    needs a token that names it). The token's own claim must also reach it for a write
+    (`ceiling_role`): a scoped token's role map names the namespace, a delegated token's
+    claim covers it, and a write claim (`ns_write`), on any token that has one, holds
+    it. Any other namespace kind, op, or a missing identity is False. No widening for
+    reads: this is asked only after the ordinary gate refused a write."""
     from server.auth.authz import _is_code_namespace, _lookup_grant, check_authorized
     from server.auth.delegation import ceiling_role
     from server.core.errors import IdentityIncompleteError
@@ -66,6 +66,7 @@ async def code_member_may_write(
     if (
         not _is_code_namespace(org, namespace)
         or ceiling_role(auth, org, namespace, write=True) is None
+        or (auth.write_namespaces and not auth.can_write(org, namespace))
     ):
         return False
     subject = str(getattr(auth, "subject", "") or "")

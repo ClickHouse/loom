@@ -171,7 +171,8 @@ A call on `(org, namespace)` is allowed when:
    [restricted namespaces](#restricted-namespaces-classificationrestricted));
 2. for a **scoped** token (`ns_roles`): its role for that namespace reaches the op's role,
    and a write also needs the namespace in `ns_write` when the token has one. Nothing else
-   widens it, except that a viewer grant lets it read a code namespace, and that an agent
+   widens it, except that a viewer grant lets it read a code namespace and make a
+   member's writes in a repository it names (below), and that an agent
    of a workload trust settles the conflicts of its own namespace
    ([resolving conflicts](../features/memory/conflicts-and-refusal.md#resolving-conflicts));
 3. for a **flat** token: the token covers the namespace (`namespaces` for reads, `ns_write`
@@ -184,6 +185,11 @@ A call on `(org, namespace)` is allowed when:
    this authority: it keeps its claim and grants, and, holding the role, still passes
    every other check that admits the role, though it changes no person's sign-in and
    registers no platform-admin bot ([the gate](../architecture/security.md#the-gate)).
+
+A repository's members also write its team rows with a viewer grant: `memory.set`, and
+`memory.update` and `memory.delete` of their own rows. The token's own claim must reach
+the repository: a scoped token's `ns_roles` names it, a delegated token's `namespaces`
+covers it, and `ns_write`, on a token that has one, holds it.
 
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read

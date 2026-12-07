@@ -1,7 +1,7 @@
 """Every member of a repository's code namespace may add team
 file rules there, and revise or delete the rules they wrote — nothing more.
 
-The rule is one function (`code_member_writes.code_member_may_write`), asked
+The rule is one function (`member_writes.code_member_may_write`), asked
 by the transports' gate (`authorize_op`) only after the ordinary gate refused;
 the handlers' second check (`assert_own_row`) refuses another principal's row
 with a hint naming its author, key and what a member can do instead.
@@ -9,6 +9,7 @@ with a hint naming its author, key and what a member can do instead.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -150,9 +151,8 @@ def _token(**claims: Any) -> AuthInfo:
     """A token of bob, who holds viewer on the repository: the gate above admits his
     read there, as the real one reads a repository through the grant (a delegated
     token's through its creator's, here bob's own)."""
-    return AuthInfo(
-        **{"subject": "bob", "org": ORG, "roles": (), "is_service_account": True, **claims}
-    )
+    bob = AuthInfo(subject="bob", org=ORG, namespaces=(), roles=(), is_service_account=True)
+    return replace(bob, **claims)
 
 
 @pytest.mark.asyncio
@@ -179,6 +179,15 @@ def _token(**claims: Any) -> AuthInfo:
                 creator="bob",
             ),
             id="delegated-write-claim-leaves-it-out",
+        ),
+        pytest.param(
+            _token(
+                namespaces=("code-clickhouse", "team-notes"),
+                roles=(Role.WRITER,),
+                write_namespaces=("team-notes",),
+                is_service_account=False,
+            ),
+            id="primary-write-claim-leaves-it-out",
         ),
     ],
 )
