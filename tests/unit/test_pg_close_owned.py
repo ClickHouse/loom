@@ -12,14 +12,13 @@ import pytest_asyncio
 from server.core import pg
 from tests.unit.clock_fake import ManualClock, idle_time
 
-pytestmark = pytest.mark.asyncio
+pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def pg_clock(monkeypatch):
     """pg's deadlines and the loop on one manual clock that moves only while every task waits,
-    so a paused process cannot spend a deadline before the close it bounds has started. A test
-    using it runs on its own loop: `@pytest.mark.asyncio(loop_scope="function")`."""
+    so a paused process cannot spend a deadline before the close it bounds has started."""
     clock = ManualClock()
     monkeypatch.setattr(pg, "time", clock)
     with idle_time(asyncio.get_running_loop(), clock):
@@ -58,7 +57,6 @@ async def test_expired_deadline_aborts_without_starting_close() -> None:
     assert conn.aborted and not conn.timeouts
 
 
-@pytest.mark.asyncio(loop_scope="function")
 async def test_close_timeout_aborts_within_the_original_deadline(pg_clock) -> None:
     conn = Connection()
     end = pg_clock() + 0.03
@@ -67,7 +65,6 @@ async def test_close_timeout_aborts_within_the_original_deadline(pg_clock) -> No
     assert conn.started.is_set() and conn.aborted and pg_clock() == end
 
 
-@pytest.mark.asyncio(loop_scope="function")
 async def test_outer_signals_do_not_abort_pending_public_close(pg_clock) -> None:
     conn = Connection()
     task = asyncio.create_task(pg.close_owned(conn, end=pg_clock() + 0.5))
@@ -89,7 +86,6 @@ async def test_outer_signals_do_not_abort_pending_public_close(pg_clock) -> None
         await asyncio.gather(task, return_exceptions=True)
 
 
-@pytest.mark.asyncio(loop_scope="function")
 async def test_self_cancelled_close_child_does_not_spin_to_deadline(pg_clock) -> None:
     class SelfCancelled(Connection):
         async def close(self, **_: Any) -> None:
@@ -101,7 +97,6 @@ async def test_self_cancelled_close_child_does_not_spin_to_deadline(pg_clock) ->
     assert pg_clock() == started  # no time spent toward the deadline
 
 
-@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     "later",
     [
@@ -167,7 +162,6 @@ async def test_abort_failure_cannot_replace_the_close_failure(abort_error: BaseE
     assert result.value is original
 
 
-@pytest.mark.asyncio(loop_scope="function")
 async def test_second_cancellation_waits_for_the_original_cleanup_end(pg_clock) -> None:
     conn = Connection()
     supervisor_started = asyncio.Event()
@@ -214,7 +208,6 @@ async def test_failed_public_close_aborts_and_reports_failure() -> None:
     assert conn.aborted
 
 
-@pytest.mark.asyncio(loop_scope="function")
 async def test_expired_close_child_exception_is_retrieved(pg_clock) -> None:
     release = asyncio.Event()
     errors: list[dict[str, Any]] = []
@@ -292,7 +285,6 @@ async def test_successful_migration_still_reports_context_exit_failure(
     assert error.value is original
 
 
-@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("cancel_work", [False, True])
 async def test_second_cancellation_during_migration_context_exit_keeps_first_failure(
     monkeypatch, tmp_path, cancel_work, pg_clock

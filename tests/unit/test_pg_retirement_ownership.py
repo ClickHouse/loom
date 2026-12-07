@@ -17,7 +17,7 @@ from server.insights.app import provider_barrier as barrier
 from tests.unit import test_pg_close_owned as close_owned
 from tests.unit import test_pg_retirement_settlement as settlement
 
-pytestmark = pytest.mark.asyncio
+pytestmark = pytest.mark.asyncio(loop_scope="function")
 settlement_world = settlement.world
 pg_clock = close_owned.pg_clock
 TARGET = UUID(int=711)
@@ -159,7 +159,6 @@ async def recover(path, world, *, end):
     return await barrier.sweep_stopped(end=end, now=1000.0)
 
 
-@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("path", ["manual", "reaped", "dead-here", "sweep"])
 @pytest.mark.parametrize("backend_live", [False, True])
 async def test_every_death_recovery_path_requires_positive_backend_absence(
@@ -182,7 +181,6 @@ async def test_every_death_recovery_path_requires_positive_backend_absence(
         assert bool(barrier.stale_participants()) is backend_live
 
 
-@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("generic_idle", [False, True])
 async def test_raw_legacy_retired_row_waits_for_all_generic_sessions(
     ownership, generic_idle, pg_clock
@@ -243,7 +241,6 @@ class Pool:
         self.releases.append(conn)
 
 
-@pytest.mark.asyncio(loop_scope="function")
 async def test_failed_close_is_retained_until_later_positive_census(ownership, pg_clock):
     world = ownership
     gate = stopped_gate()
@@ -262,7 +259,6 @@ async def test_failed_close_is_retained_until_later_positive_census(ownership, p
     assert loop not in pg._pools and loop not in pg._closing
 
 
-@pytest.mark.asyncio(loop_scope="function")
 async def test_pending_resistant_close_keeps_one_child_and_ownership(ownership, pg_clock):
     world = ownership
     gate = stopped_gate()
@@ -288,7 +284,6 @@ async def test_pending_resistant_close_keeps_one_child_and_ownership(ownership, 
     assert len(world.rows) == 1 and pool.close_calls == 1
 
 
-@pytest.mark.asyncio(loop_scope="function")
 async def test_repeated_cancellation_preserves_first_error_and_original_close_end(
     ownership, pg_clock
 ):
@@ -581,7 +576,6 @@ async def test_outer_disconnect_never_repeats_terminal_pg_cleanup(
     assert close.await_count == (0 if role and closed else 1)
 
 
-@pytest.mark.asyncio(loop_scope="function")
 async def test_manual_recovery_uses_its_explicit_ch_for_both_authorities(
     ownership, monkeypatch, pg_clock
 ):
@@ -595,7 +589,6 @@ async def test_manual_recovery_uses_its_explicit_ch_for_both_authorities(
     assert len(ownership.rows) == 1 and ownership.censuses
 
 
-@pytest.mark.asyncio(loop_scope="function")
 async def test_verifier_close_failure_prevents_certificate_then_positive_close_recovers(
     ownership, pg_clock
 ):
