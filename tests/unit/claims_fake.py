@@ -82,12 +82,19 @@ def held_leases(monkeypatch: Any) -> list[HeldLease]:
         taken.append(HeldLease(name))
         return taken[-1]
 
-    async def take_free(names: list[str], **_: Any) -> None:
-        return None  # each name through `take`
-
     monkeypatch.setattr(leases, "take", take)
-    monkeypatch.setattr(leases, "take_free", take_free)
+    keys_one_by_one(monkeypatch)
     return taken
+
+
+def keys_one_by_one(monkeypatch: Any) -> None:
+    """Send every wave of a fence through `leases.take`, for tests that stub it: the
+    batched `take_free` answers that some key is held."""
+
+    async def take_free(names: list[str], **_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(leases, "take_free", take_free)
 
 
 class FakeLockTable:

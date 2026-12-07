@@ -15,13 +15,14 @@ from server.memory.app import lock, verify
 from server.memory.store import rows
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError
+from tests.unit.claims_fake import keys_one_by_one
 from tests.unit.test_memory_verify import _row
 
 
 @pytest.fixture(autouse=True)
 def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests stub `leases.take`; a wave of keys goes to it, not to a lock table."""
-    monkeypatch.setattr(lease_writes.leases, "take_free", AsyncMock(return_value=None))
+    """These tests stub `leases.take`."""
+    keys_one_by_one(monkeypatch)
 
 
 class Replica:
@@ -370,7 +371,6 @@ async def test_memory_insert_respects_its_admission_deadline(
     monkeypatch, stage, advance, wait_s, admitted
 ):
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
 
     from server.memory.store import write_fence
     from tests.unit.clock_fake import ManualClock

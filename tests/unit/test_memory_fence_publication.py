@@ -16,15 +16,14 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import bulk_set, set_commit, update
 from server.memory.store.rows import identity_key
 from server.memory.store.write_fence import lease_name
+from tests.unit.claims_fake import keys_one_by_one
 from tests.unit.test_memory_verify import _row
 
 
 @pytest.fixture(autouse=True)
 def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests stub `leases.take`; a wave of keys goes to it, not to a lock table."""
-    from server.core import leases
-
-    monkeypatch.setattr(leases, "take_free", AsyncMock(return_value=None))
+    """These tests stub `leases.take`."""
+    keys_one_by_one(monkeypatch)
 
 
 @pytest.mark.asyncio

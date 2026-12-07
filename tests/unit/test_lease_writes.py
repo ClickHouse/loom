@@ -11,14 +11,15 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import lease_writes as writes
+from tests.unit.claims_fake import keys_one_by_one
 
 _take_free = writes.leases.take_free
 
 
 @pytest.fixture(autouse=True)
 def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests stub `leases.take`; a wave goes to it, not to a lock table."""
-    monkeypatch.setattr(writes.leases, "take_free", AsyncMock(return_value=None))
+    """These tests stub `leases.take`."""
+    keys_one_by_one(monkeypatch)
 
 
 @pytest.mark.asyncio
