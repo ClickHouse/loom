@@ -206,7 +206,7 @@ export function Sources({
                     // and handlers, which ExternalLink does not forward, and an ExternalLink
                     // that forwards them puts the boot bundle over its budget.
                     <Tip content={detail} disabled={!detail}>
-                      <Link href={docs} target="_blank" rel="noreferrer" size="sm" className="inline">
+                      <Link href={docs} target="_blank" rel="noopener noreferrer" size="sm" className="inline">
                         {name} <span className="sr-only">(opens in a new tab)</span>
                         <Icon name="popout" size="xs" aria-hidden="true" className="inline-block align-middle ml-1" />
                       </Link>

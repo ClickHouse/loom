@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   listKnowledgeSources,
@@ -14,6 +15,9 @@ import { useMounted } from "../lib/hooks";
 import {
   actorScope,
   detailsHidden,
+  hasMiningSwitch,
+  MINE_DECISIONS_HELP,
+  MINE_DECISIONS_LABEL,
   sourceItemText,
   sourceLinkProblems,
   sourceLinks,
@@ -68,6 +72,10 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [linksText, setLinksText] = useState("");
   const [items, setItems] = useState(source.items ?? []);
   const [removed, setRemoved] = useState<number[]>([]);
+  // The switch as the server holds it, and as the form has it; null: the source has none.
+  const [storedMining, setStoredMining] = useState(hasMiningSwitch(source) ? source.mine_decisions === true : null);
+  const [mining, setMining] = useState(storedMining);
+  const miningChanged = mining !== storedMining;
   const [review, setReview] = useState<{ stamp: string; links: KnowledgeSourceParsedLink[]; valid: boolean } | null>(
     null,
   );
@@ -75,10 +83,10 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [busy, setBusy] = useState<"preview" | "save" | "reload" | null>(null);
   const [needsReload, setNeedsReload] = useState(false);
   const links = sourceLinks(linksText);
-  const stamp = JSON.stringify([links, removed]);
+  const stamp = JSON.stringify([links, removed, mining]);
   const reviewed = !needsReload && review?.stamp === stamp && review.valid;
   const selected = items.filter((_, index) => removed.includes(index));
-  const changed = links.length > 0 || selected.length > 0;
+  const changed = links.length > 0 || selected.length > 0 || miningChanged;
   // The server decides the source's total, counting a link to an item it holds once; its
   // refusal of a total over the cap keeps the review.
   const problems = sourceLinkProblems(source.kind, links);
@@ -109,6 +117,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         await updateKnowledgeSource({ org, namespace }, source.name, {
           ...(links.length ? { add_links: links } : {}),
           ...(selected.length ? { remove_items: selected } : {}),
+          ...(miningChanged && mining !== null ? { mine_decisions: mining } : {}),
         });
         if (!current()) return;
         onUpdated();
@@ -152,6 +161,9 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       }
       setItems(fresh.items ?? []);
       setRemoved([]);
+      const freshMining = hasMiningSwitch(fresh) ? fresh.mine_decisions === true : null;
+      setStoredMining(freshMining);
+      setMining(freshMining);
       setReview(null);
       setNeedsReload(false);
       // The reload button goes with its note; focus moves to the field that comes next.
@@ -172,7 +184,11 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         if (!open && busy !== "save") onClose();
       }}
       title={`Edit items · ${source.name}`}
-      description="Add content links or remove selected items from this source."
+      description={
+        mining === null
+          ? "Add content links or remove selected items from this source."
+          : "Add content links, remove selected items, or turn decision mining on or off for this source."
+      }
       footer={
         <>
           <CancelButton disabled={busy === "save"} />
@@ -255,6 +271,19 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             autoFocus
           />
         </div>
+        {mining !== null && (
+          <div>
+            <Switch
+              label={MINE_DECISIONS_LABEL}
+              checked={mining}
+              onCheckedChange={(on) => setMining(on === true)}
+              aria-describedby="source-mining-help"
+            />
+            <p id="source-mining-help" className="mt-1 text-xs text-text-muted">
+              {MINE_DECISIONS_HELP}
+            </p>
+          </div>
+        )}
       </fieldset>
       {problems.length > 0 && <ErrorNote>{problems.join(" ")}</ErrorNote>}
       {review?.stamp === stamp && (
@@ -265,6 +294,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
               {[
                 links.length > 0 && `${links.length} ${links.length === 1 ? "link" : "links"} to add`,
                 selected.length > 0 && `${selected.length} ${selected.length === 1 ? "item" : "items"} to remove`,
+                miningChanged && `decision mining turned ${mining ? "on" : "off"}`,
               ]
                 .filter(Boolean)
                 .join(" · ")}

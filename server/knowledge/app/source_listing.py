@@ -289,6 +289,8 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "blob_content_type": row.get("blob_content_type") or "",
         "original_filename": row.get("original_filename") or "",
         "content_preview": row.get("content_preview") or "",
+        "source_link": row.get("source_link") or "",
+        "source_modified_at": row.get("source_modified_at") or "",
     }
 
 

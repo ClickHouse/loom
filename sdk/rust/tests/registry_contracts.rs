@@ -3643,6 +3643,16 @@ fn knowledge_get() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:content_sha256"
     );
+    assert_eq!(
+        encoded["source_link"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:source_link"
+    );
+    assert_eq!(
+        encoded["source_modified_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:source_modified_at"
+    );
 }
 #[test]
 fn knowledge_outline() {
@@ -4317,6 +4327,11 @@ fn knowledge_source_inspect() {
         encoded["uri_prefix"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:uri_prefix"
+    );
+    assert_eq!(
+        encoded["mine_decisions"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:mine_decisions"
     );
     assert_eq!(
         encoded["worker"],
