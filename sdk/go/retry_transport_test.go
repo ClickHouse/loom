@@ -170,6 +170,7 @@ func TestRetryProxyDialRefused(t *testing.T) {
 func TestRetryDoesNotBroadenNetworkFailures(t *testing.T) {
 	for _, cause := range []error{
 		&net.OpError{Op: "proxyconnect", Err: errors.New("proxy authentication refused")},
+		&net.OpError{Op: "readfrom", Err: errors.New("refused")},
 		&net.OpError{Op: "read", Err: &net.OpError{Op: "dial", Err: errors.New("refused")}},
 		errors.New("stream error: stream ID 1; PROTOCOL_ERROR; received from peer"),
 		errors.New("stream error: stream ID 1; CANCEL; received from peer"),

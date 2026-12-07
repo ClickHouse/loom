@@ -167,12 +167,17 @@ func TestGzipErrorClassificationUsesTypedErrors(t *testing.T) {
 }
 
 func TestBodyWriteCutShortIsAmbiguous(t *testing.T) {
-	// The transport's error when the server closes while the body is copied in: over plain
-	// HTTP through TCPConn.ReadFrom, over TLS from tls.Conn once the connection is closed.
+	// The transport's error when the server closes or resets while the body is copied in:
+	// over plain HTTP through TCPConn.ReadFrom, whose write failure the unwrap classifies;
+	// over TLS from tls.Conn once the connection is closed, with no OpError at all.
+	readFrom := func(cause error) error {
+		return &url.Error{Op: "Post", URL: "http://127.0.0.1/v1/memory.get", Err: &net.OpError{
+			Op: "readfrom", Net: "tcp", Err: &net.OpError{Op: "write", Net: "tcp", Err: cause},
+		}}
+	}
 	for _, cut := range []error{
-		&url.Error{Op: "Post", URL: "http://127.0.0.1/v1/memory.get", Err: &net.OpError{
-			Op: "readfrom", Net: "tcp", Err: &net.OpError{Op: "write", Net: "tcp", Err: net.ErrClosed},
-		}},
+		readFrom(errors.New("connection reset by peer")),
+		readFrom(net.ErrClosed),
 		&url.Error{Op: "Post", URL: "https://127.0.0.1/v1/memory.get", Err: net.ErrClosed},
 	} {
 		if !ambiguousNetwork(cut) {
