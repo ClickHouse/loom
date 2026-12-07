@@ -288,12 +288,13 @@ source changes its registration, and the worker subject never assigns one to its
 turn writes inside its source's key range (`source-doc:<source id>:`) and nowhere else.
 Every hit of a copy names the uploader as `uploaded_by` in its `synced_from`.
 
-A `put` sets a copy's text, title, link, source date, media type and tags, and nothing
-else of the row. The server sets the address, the actor, the class and the three tags
-that mark the copy as its source's (`source-kind:design_doc`, `source:<name>`,
-`source-id:<source id>`), and refuses an upload whose `tags` hold one that starts with
-`source:`, `source-id:` or `source-kind:`, so a reader's tag never reads as another
-source's mark ([what a turn uploads](document-sources.md#a-worker-subjects-turn)).
+A `put` sets a copy's text, title, link, source date, media type, tags and the host's id
+and revision in its metadata, and nothing else of the row. The server sets the address,
+the actor, the class and the three tags that mark the copy as its source's
+(`source-kind:design_doc`, `source:<name>`, `source-id:<source id>`), and refuses an
+upload whose `tags` hold one that starts with `source:`, `source-id:` or `source-kind:`,
+so a reader's tag never reads as another source's mark
+([what a turn uploads](document-sources.md#a-worker-subjects-turn)).
 
 The backend itself syncs the home namespace alone: a source of another namespace is
 refused `tool_not_allowed`, so a service account run beside a host is assigned sources

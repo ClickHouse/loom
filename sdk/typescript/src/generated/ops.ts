@@ -5430,7 +5430,7 @@ export interface KnowledgeSourceWorkerPutInput {
   source_link?: string;
   /** What the text is: text/plain or text/markdown. */
   mime_type: string;
-  /** When the host last changed the document, ISO 8601 with an offset; '' for unknown. Not stored when before 1970 or from 2100 on. */
+  /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
   modified_at?: string;
   /** The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. */
   tags?: string[];

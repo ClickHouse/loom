@@ -308,7 +308,7 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         "",
         max_length=40,
         description="When the host last changed the document, ISO 8601 with an offset; "
-        "'' for unknown. Not stored when before 1970 or from 2100 on.",
+        "'' for unknown, and not stored when before 1970 or from 2100 on.",
     )
     tags: list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]] = Field(
         default_factory=list,
