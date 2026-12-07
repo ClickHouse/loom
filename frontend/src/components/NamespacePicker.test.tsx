@@ -12,10 +12,11 @@ import { ToastViewport } from "./Toast";
 // toast: the humanized reason plus the request id to quote, for any thrown value. One the
 // server takes leaves the list, even when the panel's first read failed.
 
+// A member's request for a higher role: the row is active, with the role it waits for.
 const pending: MyNamespaceEntry = {
   namespace: "team",
   role: "viewer",
-  status: "pending",
+  status: "active",
   pending_role: "writer",
   visibility: "private",
   description: "",
@@ -116,7 +117,9 @@ describe("NamespacePicker withdraw", () => {
     expect(screen.getByLabelText("reader")).toBeInTheDocument();
     await userEvent.setup().hover(withdraw);
     await waitFor(() =>
-      expect(withdraw).toHaveAccessibleDescription("maintainer request awaiting admin approval — click to withdraw"),
+      expect(withdraw).toHaveAccessibleDescription(
+        "maintainer request awaiting maintainer approval — click to withdraw",
+      ),
     );
     fireEvent.click(withdraw);
     await waitFor(() =>
@@ -129,18 +132,23 @@ describe("NamespacePicker withdraw", () => {
     expect(await screen.findByText("Withdrew maintainer request")).toBeInTheDocument();
   });
 
-  it("labels a token's claim and a repository's roles in words", async () => {
+  it("labels a token's claim, a request and a repository's roles in words", async () => {
     const rows: MyNamespaceEntry[] = [
       { ...pending, namespace: "team", role: "jwt", pending_role: null, status: "active" },
+      { ...pending, namespace: "requested", role: "admin", pending_role: null, status: "pending" },
       { ...pending, namespace: "code-x", kind: "code", role: "admin", pending_role: null, status: "active" },
+      { ...pending, namespace: "code-ask", kind: "code", role: "admin", pending_role: null, status: "pending" },
     ] as unknown as MyNamespaceEntry[];
     vi.mocked(listMine).mockResolvedValueOnce(rows);
     useStore.setState({ myNamespaces: rows });
     render(<NamespacePicker />);
     fireEvent.click(screen.getByRole("button", { name: /team/ }));
     expect(await screen.findByLabelText("Your token's access")).toBeInTheDocument();
+    // A request with no grant beside it gives no access: its row names the request.
+    expect(await screen.findByLabelText("Your admin request")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: /Repositories/ }));
     expect(await screen.findByLabelText("You're maintainer")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Your maintainer request")).toBeInTheDocument();
   });
 
   it("keeps the withdraw's read over the panel's first read that fails after it", async () => {

@@ -698,7 +698,7 @@ function NamespaceRow({
         aria-current={active ? "true" : undefined}
         className="flex-1 min-w-0 text-left flex items-center gap-2 px-2 py-1.5 rounded-sm text-text"
       >
-        <RoleIcon role={r.role} kind={r.kind} />
+        <RoleIcon role={r.role} kind={r.kind} status={r.status} />
         <span className="flex-1 min-w-0">
           <span className="text-sm truncate block">{first}</span>
           {second && <span className="text-xs text-text-muted truncate block">{second}</span>}
@@ -711,7 +711,7 @@ function NamespaceRow({
           content={
             r.pending_admins && r.pending_admins.length > 0
               ? `${pendingRole} request awaiting approval from: ${r.pending_admins.join(", ")} — click to withdraw`
-              : `${pendingRole} request awaiting admin approval — click to withdraw`
+              : `${pendingRole} request awaiting ${roleWord(r.kind, "admin")} approval — click to withdraw`
           }
         >
           <Button
@@ -729,7 +729,21 @@ function NamespaceRow({
   );
 }
 
-function RoleIcon({ role, kind }: { role: MyNamespaceEntry["role"]; kind?: MyNamespaceEntry["kind"] }) {
+function RoleIcon({
+  role,
+  kind,
+  status,
+}: {
+  role: MyNamespaceEntry["role"];
+  kind?: MyNamespaceEntry["kind"];
+  status?: MyNamespaceEntry["status"];
+}) {
+  // A request with no grant beside it gives no access until it is approved.
+  if (status === "pending") {
+    return (
+      <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label={`Your ${roleWord(kind, role)} request`} />
+    );
+  }
   if (role === "admin") {
     return <Icon name="star" size="xs" color="var(--color-text-muted)" aria-label={`You're ${roleWord(kind, role)}`} />;
   }
