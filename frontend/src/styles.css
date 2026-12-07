@@ -103,12 +103,11 @@
      inverse scale to `--canvas-scale` and `.graph-svg text` multiplies. */
   --canvas-label-min: 12px;
 
-  /* Surfaces — as Loom's docs pages draw them (`docs/theme.css`), after the ClickHouse
-     site's near-black page: the page is Click UI's background darkened with black,
-     so panes, cards and dialogs on Click UI's own background stand off it; the
-     muted background for hover, selected and header rows, the stroke colour for
-     the deepest fill (skeletons, tracks). */
-  --color-bg: color-mix(in srgb, var(--global-color-background-default) 68%, black);
+  /* Surfaces — the ClickHouse site's, from Click UI's dark palette: the page is its
+     neutral 900, so panes, cards and dialogs on Click UI's own background stand off it;
+     the muted background for hover, selected and header rows, the stroke colour for
+     the deepest fill (tracks). */
+  --color-bg: var(--palette-neutral-900);
   --color-surface: var(--global-color-background-default);
   --color-surface-2: var(--global-color-background-muted);
   --color-surface-3: var(--global-color-stroke-default);
@@ -132,10 +131,10 @@
 
   /* Accent — the primary button's background and text. */
   --color-accent: var(--click-button-basic-color-primary-background-default);
-  --color-accent-soft: color-mix(in srgb, var(--click-button-basic-color-primary-background-default) 5%, transparent);
   --color-on-accent: var(--click-button-basic-color-primary-text-default);
-  /* Translucent, so it tints the rail on the page and the phone's More sheet on its dialog alike. */
-  --color-nav-selected: color-mix(in srgb, var(--color-accent) 9%, transparent);
+  /* Click UI's sidebar row when active: translucent, so it lifts the rail's row on the page
+     and the phone's More sheet's tile on its dialog alike. */
+  --color-nav-selected: var(--click-sidebar-main-navigation-item-color-background-active);
 
   /* Semantic — Click UI's opaque badge text colours, which read as text on the
      page and tint as `bg-x/15`. Info is the solid info badge colour. */
@@ -238,25 +237,17 @@ body {
     height: 100dvh;
   }
 
-  /* The header, the rail's brand cell and the phone's bottom bar take the docs pages' header
-     colour; the rail has no fill and shows the page, set off by its stroke. */
+  /* The header, the rail's brand cell and the phone's bottom bar take the ClickHouse site's
+     header colour, Click UI's neutral 800; the rail has no fill and shows the page, set off
+     by its stroke. */
   .workspace-rail-brand,
   .workspace-header,
   .workspace-mobile-nav {
-    background: color-mix(in srgb, var(--global-color-background-default) 79%, black);
+    background: var(--palette-neutral-800);
   }
 
   .workspace-rail-brand {
     border-bottom: 1px solid var(--color-border);
-  }
-
-  .workspace-brand-mark {
-    flex: none;
-    padding: 2px;
-    border: 1px solid color-mix(in srgb, var(--color-accent) 25%, var(--color-border));
-    border-radius: var(--radius-md);
-    background: var(--color-accent-soft);
-    color: var(--color-accent);
   }
 
   .workspace-nav-item {
@@ -283,10 +274,6 @@ body {
     border-radius: var(--radius-sm);
     background: var(--color-accent);
     content: "";
-  }
-
-  .workspace-nav-item[aria-current="page"] > span > span:first-child {
-    color: var(--color-accent);
   }
 
   .workspace-namespace {
@@ -326,7 +313,8 @@ body {
     min-height: 100dvh;
     place-items: center;
     padding: var(--spaces-8) var(--spaces-4);
-    background: radial-gradient(ellipse at top, var(--color-accent-soft), transparent 45%), var(--color-bg);
+    /* Click UI's base gradient, the ClickHouse site's page. */
+    background: var(--palette-gradients-base);
   }
 
   .gate-shell h1 {
@@ -509,6 +497,40 @@ body {
       min-height: var(--spacing-hit);
       min-width: var(--spacing-hit);
     }
+    /* A disclosure's summary is a button too. */
+    summary {
+      min-height: var(--spacing-hit);
+    }
+  }
+}
+
+/* ui/Summary: a <details>'s summary, drawn as Click UI's small Accordion trigger (its gap,
+   and its chevron at Click UI's sm icon size), with no browser marker. Not the Accordion:
+   it names its chevron "accordion icon" in the trigger's name, and a <details> folds with
+   no script. The chevron turns while its own <details> is open. */
+@layer components {
+  .details-summary {
+    display: flex;
+    align-items: center;
+    gap: var(--click-accordion-sm-space-gap);
+    cursor: pointer;
+    list-style: none;
+  }
+  .details-summary::-webkit-details-marker {
+    display: none;
+  }
+  .details-summary > .details-chevron {
+    flex: none;
+    /* Click UI's Accordion icon timing, which has no token (Accordion.css). */
+    transition: rotate 200ms cubic-bezier(0.87, 0, 0.13, 1);
+  }
+  details[open] > .details-summary > .details-chevron {
+    rotate: 90deg;
+  }
+  /* EmptyState's "How it works": the label type and colour of Click UI's small Accordion. */
+  .empty-state-summary {
+    font: var(--click-accordion-sm-typography-label-default);
+    color: var(--click-accordion-color-default-label-default);
   }
 }
 
@@ -569,15 +591,6 @@ body {
   }
 }
 
-@keyframes shimmer {
-  0% {
-    background-position: -200% 0;
-  }
-  100% {
-    background-position: 200% 0;
-  }
-}
-
 /* Top-bar network progress — indeterminate slide. Keeps moving as long
    as the parent is visible; CSS-only so it adds zero JS overhead. */
 @keyframes networkSlide {
@@ -616,19 +629,6 @@ body {
   animation: fadeIn 240ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Skeleton shimmer */
-.skeleton {
-  background: linear-gradient(
-    90deg,
-    var(--color-surface-2) 0%,
-    var(--color-surface-3) 50%,
-    var(--color-surface-2) 100%
-  );
-  background-size: 200% 100%;
-  animation: shimmer 1.4s ease-in-out infinite;
-  border-radius: var(--radius-md);
-}
-
 /* Reduced motion: the stylesheet's animations, Click UI's entrance animations and
    every transition stop for a reader who asks the OS for less motion, so a
    component needs no `motion-reduce:` variant; a spinner keeps turning, it is a
@@ -637,8 +637,7 @@ body {
   .animate-network-slide,
   .animate-view-in,
   .animate-slide-in,
-  .animate-fade-in,
-  .skeleton {
+  .animate-fade-in {
     animation: none;
   }
   /* Click UI's own entrances: dialogs, popovers, menus, selects and tooltips. */
@@ -1284,9 +1283,9 @@ textarea[aria-invalid="true"]:focus-visible {
     overflow-wrap: anywhere;
   }
   .tq-constraint {
-    border-left: 3px solid var(--color-warn);
+    border-left: 3px solid var(--color-border-strong);
     padding: 6px 10px;
-    background: color-mix(in srgb, var(--color-warn) 6%, transparent);
+    background: var(--color-surface-2);
     border-radius: 0 var(--radius-md) var(--radius-md) 0;
     color: var(--color-text-muted);
     white-space: pre-wrap;
@@ -1427,6 +1426,14 @@ textarea[aria-invalid="true"]:focus-visible {
   .list-row-skeleton {
     height: var(--list-row-height);
     pointer-events: none;
+  }
+  /* ui/LoadingSkeleton's shapes. Click UI's Skeleton draws its shimmer as a fixed layer two
+     viewports wide and one tall, clipped to each bar; inside a transformed scroll box (Click
+     UI's Dialog) that layer is laid out in the box and widens its scroll area. Paint
+     containment lays it out in this box instead, on every page, so the sweep runs per
+     skeleton and reaches one viewport height below its top. */
+  .loading-shapes {
+    contain: paint;
   }
   @media (max-width: 639px) {
     .list-row {
@@ -1826,12 +1833,36 @@ textarea[aria-invalid="true"]:focus-visible {
   }
 }
 
-/* The document dialogs' drop zones: most touch screens have no file drag, so there the hint
-   goes and the picker stays. */
+/* ui/DropZone, drawn as Click UI's FileUpload area (md): FileUpload draws its own title,
+   Browse button and file row, so it cannot hold a dialog's button and file list. Its
+   children stack at FileUpload's gap, as blocks, so a button keeps its own width. Files
+   over it take FileUpload's drag fill, and the accent border that marks a drop target. */
+@layer components {
+  .drop-zone {
+    padding: var(--click-fileUpload-md-space-y) var(--click-fileUpload-md-space-x);
+    border: 1px dashed var(--click-fileUpload-color-stroke-default);
+    border-radius: var(--click-fileUpload-md-radii-all);
+    background-color: var(--click-fileUpload-color-background-default);
+    transition: var(--click-fileUpload-transitions-all);
+  }
+  .drop-zone > * + * {
+    margin-block-start: var(--click-fileUpload-md-space-gap);
+  }
+  .drop-zone[data-over] {
+    border-color: var(--color-accent);
+    background-color: var(--click-fileUpload-color-background-active);
+  }
+}
+
+/* The drop zones (the document dialogs, the Library's empty state): most touch screens have
+   no file drag, so there the hint goes and the picker stays, without the gap that followed it. */
 @layer components {
   @media (pointer: coarse) {
     .drop-hint {
       display: none;
+    }
+    .drop-zone > .drop-hint + * {
+      margin-block-start: 0;
     }
   }
 }

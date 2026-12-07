@@ -17,7 +17,7 @@ import { andList, displayAgent, SENTINEL_AGENTS } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import { PageContainer } from "../layout/PageContainer";
 import { ScopeBadge } from "../components/ScopeBadge";
-import { LoadingSkeleton, PageHeader, Stat, TipTarget } from "../components/ui";
+import { LoadingSkeleton, PageHeader, PathSteps, Stat, TipTarget } from "../components/ui";
 import {
   collectionPlace,
   collectionTitleOf,
@@ -289,9 +289,9 @@ export function Sharing() {
                     </Link>
                     <RoleBadge role={n.role} />
                   </div>
-                  <p id={`place-${n.namespace}`} className="mt-1 break-words text-xs text-text-muted">
-                    {collectionPlace(n.namespace, collectionRows)}
-                  </p>
+                  <div id={`place-${n.namespace}`} className="mt-1 break-words text-xs text-text-muted">
+                    <PathSteps steps={collectionPlace(n.namespace, collectionRows)} />
+                  </div>
                 </div>
               </div>
             ))}

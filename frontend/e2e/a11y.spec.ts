@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { boxOf, installApi, MIN_TARGET_PX, ROUTES } from "./fixtures";
+import { boxOf, HEALTH_WARNING, installApi, MIN_TARGET_PX, ROUTES } from "./fixtures";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
 // and the shell's dialog and menu open. Any violation fails. Contrast is only measurable
@@ -25,6 +25,31 @@ for (const width of [1400, 375]) {
     }
   });
 }
+
+test.describe("a health warning on a 375 px touch screen", () => {
+  test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
+
+  test("the banner's headline opens its problems, is a whole target, and holds its dismiss", async ({ page }) => {
+    await installApi(page, { memoryRows: 8 });
+    await page.route("**/v1/health", (r) => r.fulfill({ json: HEALTH_WARNING }));
+    await page.goto("/memories");
+    const banner = page.getByTestId("problems-banner");
+    const headline = banner.locator("summary");
+    await expect(headline).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect((await boxOf(headline)).height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
+    const box = await boxOf(banner.getByTestId("click-alert"));
+    const dismiss = await boxOf(banner.getByRole("button", { name: "Dismiss for this session" }));
+    expect(dismiss.y + dismiss.height).toBeLessThanOrEqual(box.y + box.height);
+    // Its chevron turns while its own <details> is open, with no class on the <details>.
+    const turn = () => headline.locator(".details-chevron").evaluate((el) => getComputedStyle(el).rotate);
+    expect(await turn()).toBe("none");
+    await headline.tap();
+    await expect(banner.getByText("1 code-index tier is failing.")).toBeVisible();
+    await expect.poll(turn).toBe("90deg");
+    expect(await violations(page)).toEqual([]);
+  });
+});
 
 test("the New menu has no WCAG A/AA violations", async ({ page }) => {
   await open(page, "/memories");
@@ -556,6 +581,21 @@ test("the profile section dialog opens on itself and closes on one Escape", asyn
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
+});
+
+// Click UI's skeleton shimmer is a fixed layer two viewports wide; a dialog's loading
+// shapes keep it out of the dialog's scroll area.
+test("a dialog loading its content does not scroll past it", async ({ page }) => {
+  await installApi(page, { profileRows: 3 });
+  await page.goto("/profile");
+  const section = page.getByRole("button", { name: "role", exact: true });
+  await expect(section).toBeVisible();
+  await page.route("**/v1/memory.list", () => {});
+  await section.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator(".loading-shapes[data-shown]")).toBeVisible();
+  const box = await dialog.evaluate((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]);
+  expect(box).toEqual([0, 0]);
 });
 
 // A date field keeps Click UI's active border while focus is anywhere in it, its calendar
