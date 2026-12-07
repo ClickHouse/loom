@@ -1307,6 +1307,23 @@ def test_a_long_report_places_a_constant_or_a_macro_and_no_constructor_of_its_cl
     ]
 
 
+def test_a_long_report_places_no_java_record_and_no_constructor_of_it() -> None:
+    # the rows the Java parser writes for `record Point(int x, int y)` with a constructor
+    repo = _Defined(
+        ("app/Point.java", "app.Point::Point"),
+        ("app/Point.java", "app.Point::Point.Point"),
+        ("app/Point.java", "app.Point::Point.len"),
+        kinds={"app.Point::Point": "record"},
+    )
+    text = "A `Point` is wrong in len()."
+    # a record is a type the report names as a noun, like a class of the same shape
+    assert _framed_leg(repo, text, long_report=True)[0] == ["app.Point::Point.len"]  # type: ignore[arg-type]
+    assert _framed_leg(repo, text, long_report=False)[0] == [  # type: ignore[arg-type]
+        "app.Point::Point",
+        "app.Point::Point.Point",
+    ]
+
+
 def _unit(cid: str, score: float) -> CodeUnit:
     return CodeUnit(unit_id=cid, path=f"src/{cid}.cpp", score=score, via="lexical")
 

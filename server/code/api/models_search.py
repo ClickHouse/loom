@@ -53,12 +53,12 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # from it and not from `query`: the frames of a pasted Python traceback, which
     # prints its innermost frame last, and the names spelled as code. When it pastes a
     # block (fenced, `{{{ }}}`, `<details>`, an HTML comment) beside a query past
-    # code_search_query_max_tokens, a name it writes without an owner places no class
-    # or struct. Every other leg reads `query`, or under code_search_report_prose the
-    # prose of this text for a long report: its line breaks tell its code from its
-    # prose. The call that writes `pick_cause` reads it as sent, and sends up to 6,000
-    # characters of it to the pick model. Clipped like `query`; "" = the query is the
-    # whole text.
+    # code_search_query_max_tokens, a name it writes without an owner places no class,
+    # struct or record. Every other leg reads `query`, or under
+    # code_search_report_prose the prose of this text for a long report: its line
+    # breaks tell its code from its prose. The call that writes `pick_cause` reads it
+    # as sent, and sends up to 6,000 characters of it to the pick model. Clipped like
+    # `query`; "" = the query is the whole text.
     report: str = Field(default="", json_schema_extra=MCP_HIDDEN)
 
     @field_validator("query", "report", mode="before")
