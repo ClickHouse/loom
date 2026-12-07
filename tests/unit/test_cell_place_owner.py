@@ -290,6 +290,7 @@ async def test_repeated_signals_cannot_extend_an_expired_public_close(monkeypatc
             wait=signalled_wait,
         ),
     )
+    started = pg_clock()
     task = asyncio.create_task(owner.close())
     try:
         done, _ = await asyncio.wait({task}, timeout=0.2)
@@ -297,8 +298,8 @@ async def test_repeated_signals_cannot_extend_an_expired_public_close(monkeypatc
         with pytest.raises(asyncio.CancelledError, match="first signal"):
             await task
         assert waits == pytest.approx([0.04, 0.03])
-        assert pg_clock() == pytest.approx(0.04)
-        assert owner.close_end == 0.04
+        assert pg_clock() - started == pytest.approx(0.04)
+        assert owner.close_end == pytest.approx(started + 0.04)
         assert "TERMINATE" in conn.executed
     finally:
         task.cancel()

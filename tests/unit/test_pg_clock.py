@@ -37,7 +37,7 @@ async def test_leaves_a_task(pg_clock):
 """
 
 
-def test_pg_clock_refuses_the_session_loop_and_a_leaked_task(
+def test_pg_clock_drives_the_loop_and_refuses_misuse(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PYTHONPATH", str(_REPO))
@@ -53,6 +53,5 @@ def test_pg_clock_refuses_the_session_loop_and_a_leaked_task(
             "*pg_clock needs pytest.mark.asyncio(loop_scope='function')*",
             "*ERROR at teardown of test_leaves_a_task*",
             "*the test left tasks on its loop*",
-        ],
-        consecutive=False,
+        ]
     )
