@@ -2075,7 +2075,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      served read until the receipt expires or is erased. N-1 never reads the column. No
      gate holds the rollout: the receipts' own gate (rule 75) is unchanged. A process of
      N that writes before the migration ran leaves the column out of its insert and
-     keeps the receipt. After a rollback the column stays, N-1 writes beside it, and
+     keeps the receipt; it reads the table's columns once, so it goes on leaving the
+     column out after the migration until it restarts or a failed insert makes it read
+     them again. After a rollback the column stays, N-1 writes beside it, and
      nothing is undone.
      `tests/unit/test_read_receipts.py` checks the value N stores, and
      `tests/integration/test_read_receipts.py` inserts a row with N-1's column list and

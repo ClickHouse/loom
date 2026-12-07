@@ -793,9 +793,11 @@ An older build writes its receipts without `consumer` (rule 120). The column's d
 fills the row, so it reads as naming no consumer, and a look the older build served
 counts as a served read until the receipt expires or is erased. The older build never
 reads the column, no gate holds the rollout, and a rollback leaves the column in place
-with nothing to undo. A build that writes before the column's migration ran keeps
-its receipts: the insert leaves out a column the table does not have yet, and those rows
-read as naming no consumer too.
+with nothing to undo. A process of this build that writes before the column's migration
+ran keeps its receipts: the insert leaves out a column the table did not have when the
+process first wrote to it, and those rows read as naming no consumer too. The process
+reads the table's columns once, so after the migration it still stores no consumer until
+it restarts or a failed insert makes it read them again.
 
 An older build's `run.reliance` reads the run's own id alone (rule 89). While both
 builds serve, the answer for a run that names a session's run holds the session's reads
