@@ -114,17 +114,10 @@ describe("PendingRequestBanner", () => {
     expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(onWithdraw);
   });
 
-  it("names a repository's maintainers on a request with no grant beside it", async () => {
+  it("names a repository's request with no grant beside it in its words", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", namespaces: [] } });
-    vi.mocked(listMine).mockResolvedValue([
-      {
-        ...pending,
-        kind: "code",
-        status: "pending",
-        pending_role: undefined,
-        pending_admins: ["ann"],
-      } as MyNamespaceEntry,
-    ]);
+    // `namespace.list_mine` names the approvers only of a member's request, never of this one.
+    vi.mocked(listMine).mockResolvedValue([{ ...pending, kind: "code", status: "pending", pending_role: undefined }]);
     vi.mocked(confirmAction).mockResolvedValue(false);
     const user = userEvent.setup();
     render(<PendingRequestBanner />);
@@ -132,19 +125,22 @@ describe("PendingRequestBanner", () => {
     expect(await screen.findByText(/request on/)).toHaveTextContent(
       "Your reader request on alerts is awaiting approval. The request itself gives no access until a maintainer approves it.",
     );
-    expect(screen.getByText(/who can approve/)).toHaveTextContent("Maintainers who can approve: ann");
+    expect(screen.queryByText(/who can approve/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Withdraw request" }));
     expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(
       "The maintainers stop seeing it. You can ask again any time.",
     );
   });
 
-  it("names a repository's roles reader and maintainer", async () => {
-    vi.mocked(listMine).mockResolvedValue([{ ...pending, kind: "code", pending_role: "admin" } as MyNamespaceEntry]);
+  it("names a repository's roles reader and maintainer, and its maintainers", async () => {
+    vi.mocked(listMine).mockResolvedValue([
+      { ...pending, kind: "code", pending_role: "admin", pending_admins: ["ann"] },
+    ]);
     render(<PendingRequestBanner />);
     await settle();
     expect(await screen.findByText(/request on/)).toHaveTextContent(
       "Your maintainer request on alerts is awaiting approval. You keep your reader access meanwhile.",
     );
+    expect(screen.getByText(/who can approve/)).toHaveTextContent("Maintainers who can approve: ann");
   });
 });

@@ -138,7 +138,7 @@ describe("NamespacePicker withdraw", () => {
       { ...pending, namespace: "requested", role: "admin", pending_role: null, status: "pending" },
       { ...pending, namespace: "code-x", kind: "code", role: "admin", pending_role: null, status: "active" },
       { ...pending, namespace: "code-ask", kind: "code", role: "admin", pending_role: null, status: "pending" },
-    ] as unknown as MyNamespaceEntry[];
+    ];
     vi.mocked(listMine).mockResolvedValueOnce(rows);
     useStore.setState({ myNamespaces: rows });
     render(<NamespacePicker />);

@@ -177,7 +177,7 @@ describe("Namespaces in your org: a join beside a request names the request on f
     "tells a caller whose access is the token's claim alone that a grant caps it (approval: %s)",
     async (requires, viewerButton) => {
       browse[0].requires_approval = requires;
-      listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" } as unknown as MyNamespaceEntry]);
+      listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
       const user = userEvent.setup();
       render(<Browse />);
       // A claim is no grant: the row offers a join, and the dialog is a newcomer's.
@@ -206,7 +206,7 @@ describe("Namespaces in your org: a join beside a request names the request on f
   );
 
   it("offers no Leave where the caller's access is the token's claim", async () => {
-    listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" } as unknown as MyNamespaceEntry]);
+    listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
     const user = userEvent.setup();
     render(<Browse />);
     await user.click(await screen.findByRole("button", { name: "Actions for alpha" }));
@@ -216,9 +216,7 @@ describe("Namespaces in your org: a join beside a request names the request on f
   });
 
   it("tells a caller whose access to a typed name is the token's claim that a request caps it", async () => {
-    listMine.mockResolvedValue([
-      { ...entry("active"), namespace: "secret-ops", role: "jwt" } as unknown as MyNamespaceEntry,
-    ]);
+    listMine.mockResolvedValue([{ ...entry("active"), namespace: "secret-ops", role: "jwt" }]);
     const user = userEvent.setup();
     render(<Browse />);
     await screen.findByRole("button", { name: "Join" });
@@ -261,7 +259,7 @@ describe("Namespaces in your org: a join beside a request names the request on f
 
 describe("Namespaces in your org: a row shows the standing a change leaves", () => {
   it.each([
-    ["a token's claim", [{ ...entry("active"), role: "jwt" } as unknown as MyNamespaceEntry]],
+    ["a token's claim", [{ ...entry("active"), role: "jwt" } as MyNamespaceEntry]],
     ["no row", []],
   ])("shows a join granted at once over %s as the role it gave", async (_, before) => {
     listMine.mockResolvedValueOnce(before).mockResolvedValue([entry("active")]);
