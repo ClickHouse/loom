@@ -35,6 +35,7 @@ from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.identity.app.caller_home import home_namespace
 from server.observability import capture_consent, genai, invocation, otel
+from server.observability.budgets import request_time_left_s
 from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
 from server.observability.ledger import required_call_exit, run_id_of
 from server.operations.base import Operation
@@ -423,9 +424,10 @@ async def _call_tool(
     refused = await _admission_refusal(call)
     if refused is not None:
         return refused  # POLICY_FORBIDDEN, AUTH_INSUFFICIENT (read scope) or RATE_LIMITED
-    input_obj = call.input_obj  # names the user a scoped read binds
 
     await _bind_session_run(op, defaults, mcp_session_id, run_caller)
+    # Names the user a scoped read binds, and a stamped run its handler can read.
+    input_obj = await _input_with_readable_run(call)
 
     # Set before the replay gate and the handler: a replay's span needs the
     # tenant's tags for erasure, and the handler's provider spans read this identity.
@@ -532,16 +534,34 @@ def _stamp_session_run(
         if assistant_call():
             return None, False
         # The run row lives in the caller's org and default namespace, whatever
-        # namespace a call names, so every web process files it under one key.
+        # namespace a call names, so every web process files it under one key. An op
+        # that reads its run in the call's namespace takes it only there.
         caller = _mcp_runs.Caller.of_call(current_auth(), op, arguments)
         run_id = _mcp_runs.run_id_for(mcp_session_id, defaults, caller)
-        if run_id and _mcp_runs.stamps_run(op) and not named(str(arguments.get("run_id") or "")):
+        if not run_id or named(str(arguments.get("run_id") or "")):
+            return caller, False
+        if _mcp_runs.stamps_run(op, at_home=_mcp_runs.addressed_home(arguments, defaults)):
             arguments["run_id"] = run_id
             return caller, True
         return caller, False
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
         return None, False
+
+
+async def _input_with_readable_run(call: _AdmittedCall) -> BaseModel:
+    """The admitted input, after `_bind_session_run`. An op whose handler reads its run
+    (`_mcp_runs.reads_run`) keeps the session run stamped into it only once the run's
+    row is written: the call waits for the begin `ensure` started, inside what is left
+    of the request's latency budget, and goes on naming no run when the row is not
+    there by then. Every other call is returned as it is."""
+    if not (call.stamped_run and _mcp_runs.reads_run(call.op)):
+        return call.input_obj
+    run_id = str(call.arguments.get("run_id") or "")
+    if not await _mcp_runs.row_written(run_id, request_time_left_s(call.op.name)):
+        call.arguments.pop("run_id", None)
+        call.input_obj = call.input_obj.model_copy(update={"run_id": ""})
+    return call.input_obj
 
 
 async def _bind_session_run(
