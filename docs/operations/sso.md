@@ -649,7 +649,7 @@ In **Microsoft Entra ID**, on the enterprise application you sign in with:
 3. **Mappings:** keep the user mapping. Entra maps `userPrincipalName` to
    `userName` and `mail` to `emails[type eq "work"].value`, and its ID token's
    `email` claim is `mail`, so Loom takes the email from `mail`. Where a user
-   has no `mail`, map `mail` from the address their ID token carries, not
+   has no `mail`, map `mail` from the address their sign-in carries, not
    from the UPN, which can be another address. Matching on `userName` (the
    default) or on `emails[type eq "work"].value` both work. Set **Provision
    Microsoft Entra ID Groups** to **No**: Loom keeps no groups, and refuses

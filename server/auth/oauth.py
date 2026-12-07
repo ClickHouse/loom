@@ -729,9 +729,9 @@ async def _exchange_at_idp(
         )
         await oidc.revoke(str(tokens.get("refresh_token") or ""))
         raise _Spent from e
-    except Exception as e:  # any other verify failure refuses the login (re-raised)
+    except Exception as e:  # any other ID token or UserInfo failure refuses the login (re-raised)
         await _failed_callbacks_by_address.record(address)
-        log.warning("oidc callback: id_token refused: %s", type(e).__name__)
+        log.warning("oidc callback: the ID token or its UserInfo was refused: %s", type(e).__name__)
         raise OAuthError("oidc_error") from e
     return tokens, id_claims
 
@@ -1608,8 +1608,11 @@ async def _still_in_admin_group(grant: Grant, id_token: str, access_token: str) 
         id_claims = await oidc.with_userinfo(id_claims, access_token)
     except oidc.PROVIDER_AWAY:
         raise  # the refresh is retried with its token put back
-    except Exception as e:  # noqa: BLE001 — an ID token that cannot be verified confers no role
-        log.warning("oauth refresh: the refreshed id_token was refused: %s", type(e).__name__)
+    except Exception as e:  # noqa: BLE001 — an ID token or UserInfo that fails confers no role
+        log.warning(
+            "oauth refresh: the refreshed ID token or its UserInfo was refused: %s",
+            type(e).__name__,
+        )
         return False
     same = scim.normalized(oidc.verified_email(id_claims)) == email
     return same and oidc.in_platform_admin_group(id_claims)
