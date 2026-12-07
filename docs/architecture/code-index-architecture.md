@@ -1094,7 +1094,7 @@ up reach for a changed class or module-level chunk (see Cost).
   module-level chunk or a class skeleton where the fusion scored it. Through MCP, whose
   compact tool schema omits `kind_prior`, a deployment set to `functions_first` serves
   either at that place for a shorter question; the `cursor` of a continuation reaches
-  it at its moved place on a later page.
+  either at its moved place on a later page.
 
 ### Symbol bodies
 

@@ -1365,7 +1365,10 @@ def test_a_long_report_places_no_constructor_of_a_class_template() -> None:
         "DB::Quota<T>::Quota",
         "DB::Quota<std::vector<T>>::Quota",
     ]
-    # a class nested in a specialisation has the argument list in its own qualified name
+
+
+def test_a_long_report_places_no_constructor_of_a_class_nested_in_a_specialisation() -> None:
+    # the class has the argument list of the specialisation in its own qualified name
     nested = _parsed(
         {
             "src/Outer.h": "template <typename T> struct Outer;\ntemplate <> struct Outer<int> {\n"
