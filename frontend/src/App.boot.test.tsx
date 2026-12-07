@@ -729,6 +729,15 @@ describe("a link's namespace", () => {
     expect(useStore.getState()).toMatchObject({ view: "code", deniedNamespace: null });
   });
 
+  it("shows a platform admin's Memories link to a repository as a repository index, from namespace.get's kind", async () => {
+    window.history.replaceState(null, "", "/memories?namespace=code-x");
+    serve(MINE, ["PLATFORM_ADMIN"], { "code-x": { found: true, active: true, kind: "code", visibility: "private" } });
+    render(<App />);
+    await until(() => screen.queryByText("code-x is a repository index") !== null);
+    expect(useStore.getState()).toMatchObject({ view: "memories", deniedNamespace: null });
+    expect(calls.some((c) => c.path.startsWith("memory.") && c.body?.namespace === "code-x")).toBe(false);
+  });
+
   it.each([
     ["not found", { found: false }],
     ["deleted", { found: true, active: false, kind: "memory" }],

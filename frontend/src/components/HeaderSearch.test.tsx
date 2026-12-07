@@ -64,6 +64,7 @@ beforeEach(() => {
     view: "memories",
     inspect,
     inspectProfile,
+    whoami: null,
     reachedNamespaces: [],
   });
 });
@@ -150,8 +151,9 @@ describe("HeaderSearch", () => {
     expect(option).not.toHaveAttribute("href");
   });
 
-  it("offers a namespace the platform admin role reached to jump to, though list_mine has no row", async () => {
+  it("offers a namespace the platform admin role reached to jump to, though list_mine has no row, while whoami holds the role", async () => {
     useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
       reachedNamespaces: [
         {
           namespace: "coffee-ops",
@@ -171,6 +173,8 @@ describe("HeaderSearch", () => {
     await user.type(input, "coffee");
     const jump = await screen.findByRole("group", { name: "Jump to" });
     expect(within(jump).getByText("coffee-ops")).toBeInTheDocument();
+    act(() => useStore.getState().setWhoami({ authenticated: true, subject: "ada", org: "dev", roles: ["ADMIN"] }));
+    expect(screen.queryByText("coffee-ops")).not.toBeInTheDocument();
   });
 
   it("offers no collection as a namespace to jump to", async () => {

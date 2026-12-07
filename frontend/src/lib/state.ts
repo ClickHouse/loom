@@ -425,15 +425,15 @@ export interface AppState {
   /** The server refused the stored token mid-session: a card among the toasts says so and
    *  offers the sign-in, and the page stays as it is, so nothing typed into it is lost. */
   sessionExpired: boolean;
-  /** The caller's namespaces with roles (`namespace.list_mine`), set once at
-   *  boot. null = not fetched / the fetch failed, which the role helpers
-   * treat as "unknown", not "no access". */
+  /** The caller's namespaces with roles: `namespace.list_mine`'s rows plus the reached rows
+   *  they do not name (`reachedNamespaces`). null = not fetched / the fetch failed, which the
+   *  role helpers treat as "unknown", not "no access". */
   myNamespaces: MyNamespaceEntry[] | null;
-  /** Namespaces a platform admin reached by link or saved pick that no claim or grant names
-   *  (`server/auth/authz.py`'s platform reach). list_mine has no row for them, and every view
-   *  and the picker read a namespace's kind from its row, so each is a token row with the kind
-   *  `namespace.get` gave: merged into `myNamespaces` where its rows do not name them, and
-   *  dropped with it when whoami loses platform_admin. */
+  /** Namespaces a platform admin opened by link or saved pick that no claim or active grant
+   *  names (`server/auth/authz.py`'s platform reach). Every view and the picker read a
+   *  namespace's kind from its row, so each is a token row with the kind `namespace.get` gave:
+   *  merged into `myNamespaces` where its rows do not name them (a pending request's row
+   *  stays), and removed from it when whoami loses platform_admin. */
   reachedNamespaces: MyNamespaceEntry[];
   /** The namespace a link named that the account cannot read. The page says so, over the
    *  namespace a visit without the link opens, until a navigation or a pick leaves it. */
