@@ -55,6 +55,7 @@ from server.memory.store import shared as shared_repo
 from server.operations.base import Role, grant_rank
 
 _EVERY_REPLICA = reports_app.every_replica_stores_reports
+_REQUIRE_FLEET = reports_app._require_fleet
 
 ORG, NS = "o", "ns"
 
@@ -78,6 +79,7 @@ class _Store:
         # loom.shared by key (a row, or the error its read raises) and the keys read.
         self.shared: dict[str, Any] = {}
         self.shared_reads: list[str] = []
+        self.shared_strong: list[bool] = []
 
     async def latest(self, org: str, namespace: str, report_id: str, **_: Any) -> Any:
         row = self.rows.get(report_id)
@@ -114,8 +116,11 @@ class _Store:
         docs = (r for r in self.rows.values() if r["target_kind"] == "document")
         return sorted({r["target_copy"] for r in docs if r["target_key"] == target_key})
 
-    async def fetch_shared(self, org: str, namespace: str, memory_key: str, **_: Any) -> Any:
+    async def fetch_shared(
+        self, org: str, namespace: str, memory_key: str, *, strong: bool = False, **_: Any
+    ) -> Any:
         self.shared_reads.append(memory_key)
+        self.shared_strong.append(strong)
         found = self.shared.get(memory_key)
         if isinstance(found, Exception):
             raise found
@@ -128,6 +133,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     for name in ("latest", "latest_many", "insert_version", "list_reports", "copies_at"):
         monkeypatch.setattr(reports_store, name, getattr(s, name))
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
+    monkeypatch.setattr(reports_app, "_require_fleet", AsyncMock())
     monkeypatch.setattr(shared_repo, "fetch_shared", s.fetch_shared)
 
     @asynccontextmanager
@@ -1413,17 +1419,24 @@ def _unread(*_a: Any, **_k: Any) -> Any:
     raise AssertionError("read before the refusal")
 
 
-def test_a_resolve_with_no_revision_is_refused_before_any_read(
+def test_a_resolve_with_no_revision_is_refused_once_the_report_is_read(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With or without a target: the report is not read, so the refusal says nothing of it."""
+    """What a resolve must name depends on whether the report has a target, so the rule
+    runs after the report is read and before its target is. A report that does not exist
+    is not found, whatever the request lacks."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
     _as(monkeypatch, "maria", Role.ADMIN)
-    monkeypatch.setattr(reports_store, "latest", _unread)
     monkeypatch.setattr(reports_app, "_target_now", _unread)
     for revision in ("", "  "):
         with pytest.raises(ValidationError, match="published revision") as refused:
-            _update(report_id="no-such-report", action="resolve", resolution_revision=revision)
+            _update(report_id=rid, action="resolve", resolution_revision=revision)
         assert refused.value.extra == {"reason": "revision_missing"}
+        with pytest.raises(NotFoundError):
+            _update(report_id="no-such-report", action="resolve", resolution_revision=revision)
+    assert (store.rows[rid]["state"], len(store.inserts)) == ("open", 1)
 
 
 def test_a_closed_report_refuses_a_resolve_with_no_reason(
@@ -1563,14 +1576,10 @@ def test_a_document_resolve_reads_no_shared_copy(
     _as(monkeypatch, "alice")
     _target(monkeypatch, (3, "a" * 64))
     rid = _submit(target_kind="document", target_key="docs/plan.md", target_doc_id=DOC_ID).report_id
-    missing = _submit(kind="missing", target_kind="", target_key="").report_id
     _as(monkeypatch, "maria", Role.ADMIN)
     _target(monkeypatch, (5, "b" * 64))
     store.shared["docs/plan.md"] = RuntimeError("loom.shared was read")
-    assert _update(report_id=rid, action="resolve", resolution_revision="5").state == "resolved"
-    # A report with no target reads neither a target nor a shared copy.
-    monkeypatch.setattr(reports_app, "_target_now", _unread)
-    out = _update(report_id=missing, action="resolve", resolution_revision="See the FAQ.")
+    out = _update(report_id=rid, action="resolve", resolution_revision="5")
     assert (out.state, store.shared_reads) == ("resolved", [])
 
 
@@ -1654,38 +1663,25 @@ def test_an_action_without_words_keeps_the_reason_the_report_holds(
     )
 
 
-def test_a_targetless_resolution_names_the_maintainer_who_wrote_it(
+def test_a_stored_worded_resolution_is_served_and_carried_forward(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    missing = {"kind": "missing", "target_kind": "", "target_key": ""}
-    _as(monkeypatch, "alice")
-    _target(monkeypatch, (3, "a" * 64))
-    rid = _submit(**missing, problem="No refund policy.").report_id
-    linked = _submit(**missing, problem="No returns page.").report_id
-    about_memory = _submit().report_id
-    _as(monkeypatch, "mark", Role.ADMIN)
-    _update(report_id=rid, action="request_evidence", reason="Which page did you expect?")
-    _as(monkeypatch, "maria", Role.ADMIN)
-    # Nothing checks a resolution with no target against a revision: it is maria's words,
-    # and the one author `reason_by` names, so mark's question does not stay beside them.
-    _update(report_id=rid, action="resolve", resolution_revision="See the billing FAQ.")
-    row = store.rows[rid]
-    assert (row["resolution_revision"], row["reason"], row["reason_by"]) == (
-        "See the billing FAQ.",
-        "",
-        "maria",
+    """A report resolved with words before a reference was required keeps them: it reads
+    with an empty kind, a link carries the words forward under their author, whose
+    erasure the write waits for, and no row is rewritten."""
+    rid = _missing(monkeypatch)
+    linked = _missing(monkeypatch, "No returns page.")
+    store.rows[rid].update(
+        state="resolved", version=2, resolution_revision="See the billing FAQ.", reason_by="maria"
     )
-    # Linking carries the words forward under mark's version, still naming maria.
     _as(monkeypatch, "mark", Role.ADMIN)
     asked = _erasures(monkeypatch, [])
     _update(report_id=rid, related=[linked])
     row = store.rows[rid]
-    assert (row["resolution_revision"], row["reason_by"]) == ("See the billing FAQ.", "maria")
+    assert (_reference(row), row["reason_by"]) == (("", "", "", "See the billing FAQ."), "maria")
     assert row["actor"] == "human:mark" and "maria" in (asked[-1] or set())
-    # A target's resolution is the checked revision number, no one's words.
-    _target(monkeypatch, (7, "b" * 64))
-    _update(report_id=about_memory, action="resolve", resolution_revision="7")
-    assert store.rows[about_memory]["reason_by"] == ""
+    report = _get(rid).report
+    assert (report.resolution_kind, report.resolution_revision) == ("", "See the billing FAQ.")
 
 
 def test_a_write_carrying_a_reason_stops_at_its_author_s_erasure(
@@ -2117,3 +2113,525 @@ def test_evidence_repeated_from_the_report_does_not_count_toward_the_cap(
         )
     )
     assert out.version == 2 and store.rows[rid]["evidence"] == cited
+
+
+# ---- a report with no target is resolved by a reference ------------------------------
+
+MISSING = {"kind": "missing", "target_kind": "", "target_key": ""}
+
+
+class _Readers:
+    """The item readers a reference is checked with, each recording what it was asked."""
+
+    def __init__(self) -> None:
+        self.memory: list[tuple[str, str, str, str, bool]] = []
+        self.documents: list[tuple[str, str, str | None, bool]] = []
+        # What each read answers: a row, None, or the error it raises.
+        self.row: Any = None
+        self.document: Any = None
+
+    async def readable_version(self, input: Any, *, exact: bool = False) -> Any:
+        assert (input.org, input.namespace) == (ORG, NS)
+        self.memory.append((input.agent, input.user_id, input.session_id, input.memory_key, exact))
+        if isinstance(self.row, Exception):
+            raise self.row
+        return self.row
+
+    async def document_copy(
+        self, org: str, namespace: str, source_uri: str, copy: str | None = None, *, publish: bool
+    ) -> Any:
+        assert (org, namespace) == (ORG, NS)
+        self.documents.append((namespace, source_uri, copy, publish))
+        return self.document
+
+
+@pytest.fixture
+def readers(monkeypatch: pytest.MonkeyPatch) -> _Readers:
+    from server.memory.app import handlers
+
+    r = _Readers()
+    monkeypatch.setattr(handlers, "readable_version", r.readable_version)
+    monkeypatch.setattr(document_reads, "document_copy", r.document_copy)
+    return r
+
+
+def _head(version: int, agent: str = "docs-bot", user_id: str = "-", **kw: Any) -> ReadableRow:
+    """A memory head as `readable_version` answers it: served, awaiting no review."""
+    row = {"status": "active", "requires_review": False, **kw}
+    return ReadableRow(version, served_content_sha256(CORRECTED), agent, user_id, "-", **row)
+
+
+def _missing(monkeypatch: pytest.MonkeyPatch, problem: str = "No refund policy.") -> str:
+    """A missing-knowledge report alice filed, with maria as the admin acting next."""
+    _as(monkeypatch, "alice")
+    rid = _submit(**MISSING, problem=problem).report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    return str(rid)
+
+
+def _reference(row: dict[str, Any]) -> tuple[str, str, str, str]:
+    return (
+        row["resolution_kind"],
+        row["resolution_key"],
+        row["resolution_agent"],
+        row["resolution_revision"],
+    )
+
+
+def _refused_reference(code: str, /, **kw: Any) -> ValidationError:
+    """The 422 an update answers, whose detail carries `code` as its `reason`."""
+    with pytest.raises(ValidationError) as refused:
+        _update(**kw)
+    assert refused.value.extra == {"reason": code}, str(refused.value)
+    return refused.value
+
+
+def test_the_reference_migration_constant_names_its_file() -> None:
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    name = f"{reports_app.REFERENCE_MIGRATION:03d}_knowledge_report_resolution.sql"
+    assert (migrations / name).exists()
+    assert [p.name for p in migrations.glob("*_knowledge_report_resolution.sql")] == [name]
+
+
+def test_a_build_without_the_reference_fields_does_not_refuse_them() -> None:
+    """A replica one release behind has none of the three fields. It refuses an unknown
+    key of a state-changing op only when the key is close to a field it has, so a name
+    close to one would answer `UNKNOWN_ARGUMENT` there, not that build's own rule."""
+    from server.transport import arg_check
+
+    new = ("resolution_kind", "resolution_key", "resolution_agent")
+    older = sorted(f for f in KnowledgeReportsUpdateInput.model_fields if f not in new)
+    assert "resolution_revision" in older
+    assert [arg_check.closest_field(name, older) for name in new] == [None, None, None]
+
+
+@pytest.mark.parametrize("kind", ["memory", "shared", "document"])
+def test_a_targetless_resolution_names_a_served_item(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The item is read where every reader of the namespace is served it, and the stored
+    and served revision is the one that read found."""
+    rid = _missing(monkeypatch)
+    key = "docs/refunds.md" if kind == "document" else "policy/refunds"
+    agent = "docs-bot" if kind == "memory" else ""
+    readers.row = _head(41)
+    store.shared[key] = _shared_copy(CORRECTED, agent="another-agent", version=12)
+    readers.document = (SimpleNamespace(revision=5), "")
+    out = _update(
+        report_id=rid,
+        action="resolve",
+        resolution_kind=kind,
+        resolution_key=key,
+        resolution_agent=agent,
+    )
+    assert (out.state, out.version) == ("resolved", 2)
+    revision = {"memory": "41", "shared": "12", "document": "5"}[kind]
+    assert _reference(store.rows[rid]) == (kind, key, agent, revision)
+    # A memory row under the named agent and no user or session, that row alone; the
+    # shared copy at the key, read strongly; the namespace's own document, no proof kept.
+    assert readers.memory == ([("docs-bot", "-", "-", key, True)] if kind == "memory" else [])
+    assert store.shared_reads == ([] if kind == "document" else [key])
+    assert store.shared_strong == ([] if kind == "document" else [True])
+    assert readers.documents == ([(NS, key, "", False)] if kind == "document" else [])
+    report = _get(rid).report
+    assert (
+        report.resolution_kind,
+        report.resolution_key,
+        report.resolution_agent,
+        report.resolution_revision,
+    ) == (kind, key, agent, revision)
+    # The queue's rows carry no reference.
+    assert "resolution_kind" not in _list()[0].model_dump()
+
+
+def test_a_shared_reference_stores_the_copy_s_version(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = _missing(monkeypatch)
+    readers.row = _head(41)
+    store.shared["policy/refunds"] = _shared_copy(CORRECTED, version=12)
+    _update(
+        report_id=rid, action="resolve", resolution_kind="shared", resolution_key="policy/refunds"
+    )
+    assert _reference(store.rows[rid]) == ("shared", "policy/refunds", "", "12")
+    assert readers.memory == []
+    # A demoted copy is no copy, and neither is a key the shared layer does not hold.
+    other = _missing(monkeypatch, "No returns page.")
+    store.shared["policy/returns"] = _shared_copy(CORRECTED, tombstoned_at=datetime(2026, 1, 5))
+    for key in ("policy/returns", "policy/none"):
+        _refused_reference(
+            "reference_gone",
+            report_id=other,
+            action="resolve",
+            resolution_kind="shared",
+            resolution_key=key,
+        )
+    assert (store.rows[other]["state"], store.rows[other]["version"]) == ("open", 1)
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {"resolution_revision": "See the billing FAQ."},
+        {},
+        {"resolution_key": "policy/refunds"},
+        {"resolution_agent": "docs-bot", "resolution_revision": "41"},
+    ],
+    ids=["words", "nothing", "a key with no kind", "an agent and a revision with no kind"],
+)
+def test_a_targetless_resolution_refuses_words(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch, sent: dict[str, str]
+) -> None:
+    rid = _missing(monkeypatch)
+    said = _refused_reference("reference_missing", report_id=rid, action="resolve", **sent)
+    assert "words go in reason" in str(said)
+    assert (store.rows[rid]["state"], len(store.inserts)) == ("open", 1)
+    assert (readers.memory, readers.documents, store.shared_reads) == ([], [], [])
+
+
+def test_a_revision_sent_with_a_reference_is_refused(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = _missing(monkeypatch)
+    readers.row = _head(41)
+    _refused_reference(
+        "revision_with_reference",
+        report_id=rid,
+        action="resolve",
+        resolution_kind="memory",
+        resolution_key="policy/refunds",
+        resolution_agent="docs-bot",
+        resolution_revision="40",
+    )
+    assert (store.rows[rid]["resolution_revision"], len(store.inserts)) == ("", 1)
+    assert (readers.memory, store.shared_reads) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {"resolution_kind": "memory", "resolution_agent": "docs-bot"},
+        {"resolution_kind": "document", "resolution_key": "  "},
+        {"resolution_kind": "memory", "resolution_key": "policy/refunds"},
+        {"resolution_kind": "memory", "resolution_key": "policy/refunds", "resolution_agent": "*"},
+        {"resolution_kind": "shared", "resolution_key": "policy/refunds", "resolution_agent": "a"},
+    ],
+    ids=["no key", "a blank key", "no agent", "every agent", "an agent beside shared"],
+)
+def test_a_malformed_reference_is_refused_before_the_gate_and_any_read(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch, sent: dict[str, str]
+) -> None:
+    rid = _missing(monkeypatch)
+    monkeypatch.setattr(reports_app, "_require_fleet", _unread)
+    _refused_reference("reference_incomplete", report_id=rid, action="resolve", **sent)
+    assert (store.rows[rid]["state"], len(store.inserts)) == ("open", 1)
+    assert (readers.memory, readers.documents, store.shared_reads) == ([], [], [])
+
+
+def test_an_agent_of_a_dash_is_an_agent(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = _missing(monkeypatch)
+    readers.row = _head(41, agent="-")
+    named = {"resolution_kind": "memory", "resolution_key": "policy/refunds"}
+    _update(report_id=rid, action="resolve", resolution_agent="-", **named)
+    assert _reference(store.rows[rid]) == ("memory", "policy/refunds", "-", "41")
+    assert readers.memory == [("-", "-", "-", "policy/refunds", True)]
+
+
+def test_a_key_only_a_user_s_row_holds_names_nothing(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read names no user and no session, and a row a reader answers under a user,
+    another agent or a session is refused exactly as an absent key is."""
+    rid = _missing(monkeypatch)
+    named = {
+        "report_id": rid,
+        "action": "resolve",
+        "resolution_kind": "memory",
+        "resolution_key": "policy/refunds",
+        "resolution_agent": "docs-bot",
+    }
+    said = set()
+    for found in (
+        None,
+        _head(41, user_id="bob"),
+        _head(41, agent="another-agent"),
+        _head(41)._replace(session_id="s1"),
+    ):
+        readers.row = found
+        said.add(str(_refused_reference("reference_gone", **named)))
+    assert len(said) == 1 and "served to the whole namespace" in said.pop()
+    assert readers.memory == [("docs-bot", "-", "-", "policy/refunds", True)] * 4
+    # Refused before the shared copy is read, so nothing is said about that row's head.
+    assert (store.shared_reads, store.rows[rid]["state"], len(store.inserts)) == ([], "open", 1)
+
+
+def test_the_memory_read_of_a_reference_skips_chunk_keys(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the real reader: a `chunk:` key names nothing, with no statement."""
+    from server.memory.app import handlers
+
+    monkeypatch.setattr(handlers, "_point_lookup", _unread)
+    rid = _missing(monkeypatch)
+    _refused_reference(
+        "reference_gone",
+        report_id=rid,
+        action="resolve",
+        resolution_kind="memory",
+        resolution_key="chunk:s1:0",
+        resolution_agent="docs-bot",
+    )
+
+
+def test_a_mirrored_copy_names_nothing(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the namespace's own document is read: with any other `copy` the read would
+    answer the newest mirrored copy the caller may see, which not every reader is served."""
+    rid = _missing(monkeypatch)
+    readers.document = None
+    said = _refused_reference(
+        "reference_gone",
+        report_id=rid,
+        action="resolve",
+        resolution_kind="document",
+        resolution_key="gdrive:refunds",
+    )
+    assert "a mirrored document cannot be named" in str(said)
+    assert readers.documents == [(NS, "gdrive:refunds", "", False)]
+    assert (store.rows[rid]["state"], len(store.inserts)) == ("open", 1)
+
+
+def test_a_document_with_no_numbered_revision_stores_zero(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = _missing(monkeypatch)
+    readers.document = (SimpleNamespace(revision=0), "")
+    _update(
+        report_id=rid, action="resolve", resolution_kind="document", resolution_key="docs/old.md"
+    )
+    assert _reference(store.rows[rid]) == ("document", "docs/old.md", "", "0")
+
+
+def test_a_memory_reference_must_be_accepted_and_promoted(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = _missing(monkeypatch)
+    named = {
+        "report_id": rid,
+        "action": "resolve",
+        "resolution_kind": "memory",
+        "resolution_key": "pricing/plan",
+        "resolution_agent": "claude-code",
+    }
+    for head in (
+        _head(41, agent="claude-code", requires_review=True),
+        _head(41, agent="claude-code", status="proposed"),
+    ):
+        readers.row = head
+        _refused_reference("not_accepted", **named)
+    # The row is served, and the shared copy promoted from it still holds other text.
+    readers.row = _head(41, agent="claude-code")
+    store.shared["pricing/plan"] = _shared_copy(REPORTED)
+    _refused_reference("awaits_promotion", **named)
+    assert (store.rows[rid]["state"], len(store.inserts)) == ("open", 1)
+    store.shared["pricing/plan"] = _shared_copy(CORRECTED)
+    assert _update(**named).state == "resolved"
+    assert _reference(store.rows[rid]) == ("memory", "pricing/plan", "claude-code", "41")
+
+
+def test_a_report_with_a_target_takes_no_reference(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _target(monkeypatch, (7, "b" * 64))
+    said = _refused_reference(
+        "reference_misplaced",
+        report_id=rid,
+        action="resolve",
+        resolution_revision="7",
+        resolution_kind="shared",
+        resolution_key="pricing/plan",
+    )
+    assert "only by a resolve of a report with no target" in str(said)
+    assert (store.rows[rid]["state"], len(store.inserts), store.shared_reads) == ("open", 1, [])
+    # Without the reference the same resolve is applied, and stores no reference.
+    assert _update(report_id=rid, action="resolve", resolution_revision="7").state == "resolved"
+    assert _reference(store.rows[rid]) == ("", "", "", "7")
+
+
+@pytest.mark.parametrize("action", ["take", "dismiss", None])
+def test_another_action_takes_no_reference(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch, action: str | None
+) -> None:
+    """A field dropped silently would apply the action and leave the caller believing the
+    report names what it sent. A link with no action is refused the same way."""
+    rid = _missing(monkeypatch)
+    other = _missing(monkeypatch, "No returns page.")
+    _refused_reference(
+        "reference_misplaced",
+        report_id=rid,
+        action=action,
+        reason="Covered elsewhere." if action else "",
+        related=[] if action else [other],
+        resolution_kind="shared",
+        resolution_key="policy/refunds",
+    )
+    row = store.rows[rid]
+    assert (row["state"], row["version"], row["related"]) == ("open", 1, [])
+    assert store.shared_reads == []
+
+
+def test_reopen_clears_the_reference(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = _missing(monkeypatch)
+    readers.row = _head(41)
+    _update(
+        report_id=rid,
+        action="resolve",
+        resolution_kind="memory",
+        resolution_key="policy/refunds",
+        resolution_agent="docs-bot",
+    )
+    assert _reference(store.rows[rid]) == ("memory", "policy/refunds", "docs-bot", "41")
+    _update(report_id=rid, action="reopen", reason="The policy changed again.")
+    assert _reference(store.rows[rid]) == ("", "", "", "")
+    assert store.rows[rid]["state"] == "open"
+
+
+def test_a_later_write_carries_the_reference_forward(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = _missing(monkeypatch)
+    other = _missing(monkeypatch, "No returns page.")
+    store.shared["policy/refunds"] = _shared_copy(CORRECTED, version=12)
+    _update(
+        report_id=rid, action="resolve", resolution_kind="shared", resolution_key="policy/refunds"
+    )
+    held = ("shared", "policy/refunds", "", "12")
+    _update(report_id=rid, related=[other])
+    assert (_reference(store.rows[rid]), store.rows[rid]["related"]) == (held, [other])
+    # Evidence is added to an open report: the write builds on the stored row all the same.
+    store.rows[rid]["state"] = "taken"
+    _as(monkeypatch, "alice")
+    asyncio.run(
+        reports_app.handle_knowledge_reports_evidence(
+            KnowledgeReportsEvidenceInput(org=ORG, namespace=NS, report_id=rid, evidence=["run:r2"])
+        )
+    )
+    assert (_reference(store.rows[rid]), store.rows[rid]["version"]) == (held, 4)
+
+
+def test_a_reference_without_a_reason_keeps_the_reason_s_author(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reference is a checked address, no one's words: it names no author, so the
+    question mark asked stays his until an action brings words of its own."""
+    rid = _missing(monkeypatch)
+    again = _missing(monkeypatch, "No returns page.")
+    _as(monkeypatch, "mark", Role.ADMIN)
+    _update(report_id=rid, action="request_evidence", reason="Which page did you expect?")
+    _as(monkeypatch, "maria", Role.ADMIN)
+    store.shared["policy/refunds"] = _shared_copy(CORRECTED, version=12)
+    named = {"resolution_kind": "shared", "resolution_key": "policy/refunds"}
+    _update(report_id=rid, action="resolve", **named)
+    row = store.rows[rid]
+    assert (row["reason"], row["reason_by"], row["actor"]) == (
+        "Which page did you expect?",
+        "mark",
+        "human:maria",
+    )
+    # A resolve that says why is maria's words.
+    _update(report_id=again, action="resolve", reason="Published last week.", **named)
+    row = store.rows[again]
+    assert (row["reason"], row["reason_by"]) == ("Published last week.", "maria")
+    # One that says nothing on a report with no reason names no author at all.
+    third = _missing(monkeypatch, "No shipping page.")
+    _update(report_id=third, action="resolve", **named)
+    assert (store.rows[third]["reason"], store.rows[third]["reason_by"]) == ("", "")
+
+
+@pytest.mark.parametrize("kind", ["memory", "shared"])
+def test_a_reference_read_that_fails_fails_the_resolve(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A failed read is never a found item and never a refusal of the reference."""
+    rid = _missing(monkeypatch)
+    failure = BackendUnavailableError("the read failed")
+    readers.row = failure
+    store.shared["policy/refunds"] = failure
+    with pytest.raises(BackendUnavailableError, match="the read failed"):
+        _update(
+            report_id=rid,
+            action="resolve",
+            resolution_kind=kind,
+            resolution_key="policy/refunds",
+            resolution_agent="docs-bot" if kind == "memory" else "",
+        )
+    assert (store.rows[rid]["state"], store.rows[rid]["version"]) == ("open", 1)
+    assert len(store.inserts) == 1
+
+
+def test_a_closed_report_refuses_a_reference_for_its_state(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The state is checked before the gate and the item read, during a rollout too."""
+    rid = _missing(monkeypatch)
+    _update(report_id=rid, action="dismiss", reason="Out of scope.")
+    monkeypatch.setattr(reports_app, "_require_fleet", _unread)
+    with pytest.raises(ValidationError, match="only by reopen") as refused:
+        _update(
+            report_id=rid,
+            action="resolve",
+            resolution_kind="shared",
+            resolution_key="policy/refunds",
+        )
+    assert refused.value.extra == {} and store.shared_reads == []
+
+
+def test_an_older_replica_blocks_a_reference(
+    store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replica below the migration replaces a report's row without the reference's
+    columns, so none is written while one is live or the fleet is unread. Nothing else
+    waits for it."""
+    from server.core import ch
+
+    at = reports_app.REFERENCE_MIGRATION
+    fleet = _Fleet([{"deployment": 0, "schema_version": v} for v in (at - 1, at)])
+    monkeypatch.setattr(ch, "get_client", lambda: fleet)
+    monkeypatch.setattr(reports_app, "_require_fleet", _REQUIRE_FLEET)
+    rid = _missing(monkeypatch)
+    store.shared["policy/refunds"] = _shared_copy(CORRECTED, version=12)
+    named = {
+        "report_id": rid,
+        "action": "resolve",
+        "resolution_kind": "shared",
+        "resolution_key": "policy/refunds",
+    }
+    older, unread = list(fleet.rows), []
+    for rows in (older, unread):
+        fleet.rows = rows
+        with pytest.raises(OverloadedError, match=f"runs migration {at} yet") as held:
+            _update(**named)
+        assert held.value.extra["retry_after_s"] == 30
+    # Refused before the item is read, and nothing is written.
+    assert (store.shared_reads, len(store.inserts), store.rows[rid]["state"]) == ([], 1, "open")
+    # A resolve of a report about an item, and any other action, pass with the same fleet.
+    fleet.rows = older
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    about = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _target(monkeypatch, (7, "b" * 64))
+    assert _update(report_id=about, action="resolve", resolution_revision="7").state == "resolved"
+    assert _update(report_id=rid, action="take").state == "taken"
+    older[0]["schema_version"] = at
+    assert _update(**named).state == "resolved"
+    assert _reference(store.rows[rid]) == ("shared", "policy/refunds", "", "12")

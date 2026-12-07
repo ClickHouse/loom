@@ -3,7 +3,8 @@
 A report says that a memory claim or a document passage is incorrect or outdated, or
 that knowledge is missing. Maintainers take it, ask for evidence, resolve it with the
 revision that corrected the target, which readers are served as accepted, or dismiss it
-with a reason. A report never edits its target. No I/O here; the handlers in
+with a reason. A report with no target is resolved by a reference: the memory or document
+that holds the knowledge. A report never edits its target. No I/O here; the handlers in
 `server/knowledge/app/reports.py` load and store rows.
 """
 
@@ -42,6 +43,16 @@ RESOLVE_REASONS: tuple[str, ...] = (
     "not_accepted",
     "awaits_promotion",
 )
+# Why a reference was refused, in the order the rules run: the `reason` of the refusal's
+# detail, as `RESOLVE_REASONS` is. A referenced memory also answers `not_accepted` and
+# `awaits_promotion`.
+REFERENCE_REASONS: tuple[str, ...] = (
+    "reference_misplaced",
+    "reference_missing",
+    "revision_with_reference",
+    "reference_incomplete",
+    "reference_gone",
+)
 
 # What `check_accepted` says for each code the memory plane answers.
 _NOT_ACCEPTED: dict[str, str] = {
@@ -52,7 +63,8 @@ _NOT_ACCEPTED: dict[str, str] = {
 
 class ReportRefused(ValueError):
     """The request breaks a report rule; the message says which. `reason` is the code of
-    a refused resolution (`RESOLVE_REASONS`), '' for every other refusal."""
+    a refused resolution (`RESOLVE_REASONS`, `REFERENCE_REASONS`), '' for every other
+    refusal."""
 
     def __init__(self, message: str, *, reason: str = "") -> None:
         super().__init__(message)
@@ -126,18 +138,68 @@ def next_state(state: ReportState, action: str) -> ReportState:
 
 
 def check_action(action: str, *, reason: str, resolution_revision: str) -> None:
-    """A dismissal and an evidence request say why. A resolution names the revision that
-    corrected the target, served as accepted: a draft or a recommendation is not a fix.
-    `reason` is the maintainer's words, never a code."""
+    """A dismissal, an evidence request and a reopen say why, and only a resolve carries
+    a revision. `reason` is the maintainer's words, never a code. What a resolve must
+    name depends on whether the report has a target, so it is `check_reference`'s rule,
+    run once the report is read."""
     if action in ("dismiss", "request_evidence", "reopen") and not reason.strip():
         raise ReportRefused(f"{action} needs a reason")
-    if action == "resolve" and not resolution_revision.strip():
-        raise ReportRefused(
-            "resolve names the published revision that corrected the target",
-            reason="revision_missing",
-        )
     if action != "resolve" and resolution_revision:
         raise ReportRefused("resolution_revision is only for resolve")
+
+
+def check_reference(
+    action: str | None, has_target: bool, kind: str, key: str, agent: str, revision: str
+) -> None:
+    """What a resolve names, by the request's own fields, before anything is read. A
+    report about a target names the revision that corrected it, served as accepted: a
+    draft or a recommendation is not a fix. A report with no target names a reference,
+    the memory or document that holds the knowledge: a kind, a key and, for kind
+    `memory`, the agent the row is stored under ('-' is an agent, '*' is not). The server
+    reads the reference's revision, so the caller sends none. Any other update, a link
+    with no action (`action` None) included, takes no reference. A value of only white
+    space counts as empty."""
+    key, agent, revision = key.strip(), agent.strip(), revision.strip()
+    if (kind or key or agent) and (action != "resolve" or has_target):
+        raise ReportRefused(
+            "a reference is taken only by a resolve of a report with no target",
+            reason="reference_misplaced",
+        )
+    if action != "resolve":
+        return
+    if has_target:
+        if not revision:
+            raise ReportRefused(
+                "resolve names the published revision that corrected the target",
+                reason="revision_missing",
+            )
+        return
+    if not kind:
+        raise ReportRefused(
+            "a report with no target is resolved by naming the memory or document that now"
+            " holds the knowledge; words go in reason",
+            reason="reference_missing",
+        )
+    if revision:
+        raise ReportRefused(
+            "the server reads the revision of a reference: send no resolution_revision",
+            reason="revision_with_reference",
+        )
+    if not key or (agent in ("", "*") if kind == "memory" else bool(agent)):
+        raise ReportRefused(
+            "a reference names a key, and an agent only for kind memory",
+            reason="reference_incomplete",
+        )
+
+
+def reference_gone() -> ReportRefused:
+    """The refusal of a reference no read found. One message for an absent key, a user's
+    private row and a mirrored copy, so the answer confirms none of them."""
+    return ReportRefused(
+        "nothing at that key is served to the whole namespace: a user's private memory and"
+        " a mirrored document cannot be named",
+        reason="reference_gone",
+    )
 
 
 def check_resolution(revision: str, reported: int, served: int | None) -> None:

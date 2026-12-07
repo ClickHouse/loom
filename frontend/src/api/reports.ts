@@ -40,7 +40,14 @@ export interface ReportDetail extends ReportRow {
   evidence?: string[];
   related?: string[];
   reason?: string;
+  /** The revision that corrected the item, or the one the server read at the reference. */
   resolution_revision?: string;
+  /** What a resolved report with no target names; "" otherwise. A server one release
+   *  behind sends none of the three. */
+  resolution_kind?: "" | "memory" | "shared" | "document";
+  resolution_key?: string;
+  /** The agent of a `memory` reference's row. */
+  resolution_agent?: string;
   /** False when the caller cannot read the target now, or it is gone. */
   target_readable?: boolean;
   // A server one release behind sends none of the four below.

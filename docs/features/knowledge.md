@@ -2860,7 +2860,10 @@ An agent or client that finds a memory claim or a document wrong or outdated, or
 knowledge missing, files a report with `knowledge.reports.submit`. A report never edits
 its target. The namespace's admins read the queue with `knowledge.reports.list`, open a
 report with `knowledge.reports.get`, and take, resolve with the revision that fixed the
-target, or dismiss it with `knowledge.reports.update`. A reporter lists the reports they
+target, or dismiss it with `knowledge.reports.update`. A report with no target, about
+missing knowledge, is resolved by naming the memory or document that now holds it
+(`resolution_kind`, `resolution_key` and, for a memory row, `resolution_agent`), and the
+server stores the revision it read there. A reporter lists the reports they
 filed with the same `knowledge.reports.list`, which serves anyone below admin their own
 reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
 

@@ -28780,6 +28780,19 @@ pub enum KnowledgeReportDetailTargetKind {
     Document,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportDetailResolutionKind {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "shared")]
+    Shared,
+    #[serde(rename = "document")]
+    Document,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeReportDetail {
@@ -28815,6 +28828,12 @@ pub struct KnowledgeReportDetail {
     pub reason: String,
     #[serde(default = "default_knowledge_report_detail_resolution_revision")]
     pub resolution_revision: String,
+    #[serde(default = "default_knowledge_report_detail_resolution_kind")]
+    pub resolution_kind: KnowledgeReportDetailResolutionKind,
+    #[serde(default = "default_knowledge_report_detail_resolution_key")]
+    pub resolution_key: String,
+    #[serde(default = "default_knowledge_report_detail_resolution_agent")]
+    pub resolution_agent: String,
     #[serde(default = "default_knowledge_report_detail_target_readable")]
     pub target_readable: bool,
     #[serde(default = "default_knowledge_report_detail_filed_by_me")]
@@ -29413,6 +29432,19 @@ pub enum KnowledgeReportsUpdateInputAction {
     Reopen,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportsUpdateInputResolutionKind {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "shared")]
+    Shared,
+    #[serde(rename = "document")]
+    Document,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeReportsUpdateInput {
@@ -29452,6 +29484,24 @@ pub struct KnowledgeReportsUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub resolution_kind: Option<KnowledgeReportsUpdateInputResolutionKind>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub resolution_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub resolution_agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub related: Option<Vec<String>>,
     #[serde(
         default,
@@ -29469,6 +29519,9 @@ impl KnowledgeReportsUpdateInput {
             action: None,
             reason: None,
             resolution_revision: None,
+            resolution_kind: None,
+            resolution_key: None,
+            resolution_agent: None,
             related: None,
             expected_version: None,
         }
@@ -29495,6 +29548,21 @@ impl KnowledgeReportsUpdateInput {
     }
     pub fn resolution_revision(mut self, resolution_revision: impl Into<String>) -> Self {
         self.resolution_revision = Some(resolution_revision.into());
+        self
+    }
+    pub fn resolution_kind(
+        mut self,
+        resolution_kind: KnowledgeReportsUpdateInputResolutionKind,
+    ) -> Self {
+        self.resolution_kind = Some(resolution_kind);
+        self
+    }
+    pub fn resolution_key(mut self, resolution_key: impl Into<String>) -> Self {
+        self.resolution_key = Some(resolution_key.into());
+        self
+    }
+    pub fn resolution_agent(mut self, resolution_agent: impl Into<String>) -> Self {
+        self.resolution_agent = Some(resolution_agent.into());
         self
     }
     pub fn related(mut self, related: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -73093,6 +73161,15 @@ fn default_knowledge_report_detail_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_report_detail_resolution_revision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_resolution_kind() -> KnowledgeReportDetailResolutionKind {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_resolution_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_resolution_agent() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_report_detail_target_readable() -> bool {

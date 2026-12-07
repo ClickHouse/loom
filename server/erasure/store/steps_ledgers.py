@@ -443,11 +443,14 @@ async def delete_knowledge_gaps_by_user(
 
 # Knowledge reports: the reporter's words, and what a maintainer wrote on them. Each
 # column is cleared only where it names the user; every assignment reads the old row. A
-# target's resolution is a checked revision number and stays; one with no target is words.
+# resolution the server checked stays: a target's revision number, and a reference with
+# the revision read at it, which is an address as `target_key` is and names only rows
+# stored under no user. Only a resolution with no target and no kind is a maintainer's words.
 _REPORT_SCRUB = (
     f"UPDATE assignee = if({REPORT_TAKEN}, '', assignee),"
     f" reason = if({REPORT_REASON_BY}, '', reason),"
-    f" resolution_revision = if(target_kind = '' AND {REPORT_REASON_BY}, '', resolution_revision),"
+    " resolution_revision = if("
+    f"target_kind = '' AND resolution_kind = '' AND {REPORT_REASON_BY}, '', resolution_revision),"
     f" reason_by = if({REPORT_REASON_BY}, '', reason_by),"
     f" actor = if({REPORT_WRITER}, '', actor),"
     f" written_by = if({REPORT_WRITER}, '', written_by)"
