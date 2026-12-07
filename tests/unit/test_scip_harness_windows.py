@@ -586,16 +586,21 @@ def _non_utf8_window(w: _Window | _CppWindow, ext: str, valid: str) -> tuple[str
 
 
 def _assert_non_utf8_names_are_dropped(
-    w: _Window | _CppWindow, delta: dict | None, valid: str, names: dict[str, bytes]
+    w: _Window | _CppWindow,
+    delta: dict | None,
+    valid: str,
+    names: dict[str, bytes],
 ) -> None:
-    """The valid edit converts, the odd names are in neither list, each is named once in
-    a warning, and the file the server reads accepts the delta."""
+    """The valid edit converts, the odd names are in neither list, each is named in a
+    warning (once per list the harness reads it from, so more than once where the
+    harness lists the tree as well as the window), and the file the server reads accepts
+    the delta."""
     assert delta is not None
     assert [f["path"] for f in delta["files"]] == [valid] and delta["deleted_files"] == []
     warned = [ln for ln in w.output.splitlines() if ln.startswith("scip_to_delta: warning:")]
-    assert len(warned) == len(names), warned
     for name in names.values():
-        assert sum(repr(name) in ln for ln in warned) == 1, (name, warned)
+        assert any(repr(name) in ln for ln in warned), (name, warned)
+    assert all(any(repr(n) in ln for n in names.values()) for ln in warned), warned
     opened = open_delta(w.delta)
     assert opened.paths == [valid] and opened.deleted_files == []
 
@@ -603,20 +608,24 @@ def _assert_non_utf8_names_are_dropped(
 @pytest.mark.parametrize("tier", sorted(_TIERS))
 def test_a_window_with_non_utf8_names_converts_the_rest(tmp_path: Path, tier: str) -> None:
     """No tier holds a row under such a name (an index document's path is a `string`), so
-    the converter drops it from both lists with one warning instead of failing the pass."""
+    the converter drops it from both lists with a warning instead of failing the pass."""
     w = _Window(tmp_path, tier)
     head, names = _non_utf8_window(w, w.ext, w.path("a"))
     delta = w.run(head, [w.path("a"), w.path("b")])
     _assert_non_utf8_names_are_dropped(w, delta, w.path("a"), names)
 
 
-def test_a_cpp_window_with_non_utf8_names_converts_the_rest(tmp_path: Path) -> None:
-    """The C++ window lists files of any type: a `.md` with such a name beside a `.cpp`
-    edit does not fail the pass."""
+@pytest.mark.parametrize("ext", ["md", "cpp"])
+def test_a_cpp_window_with_non_utf8_names_converts_the_rest(tmp_path: Path, ext: str) -> None:
+    """The C++ window lists files of any type, and selects its translation units from the
+    list before the converter reads it: an edited, added or deleted file with such a name,
+    a `.cpp` among them, does not fail the pass, and a dropped `.cpp` is not indexed, nor
+    does an added one reconfigure the build."""
     w = _CppWindow(tmp_path)
-    head, names = _non_utf8_window(w, "md", "src/a.cpp")
+    head, names = _non_utf8_window(w, ext, "src/a.cpp")
     delta = w.run(head, ["src/a.cpp"])
     _assert_non_utf8_names_are_dropped(w, delta, "src/a.cpp", names)
+    assert w.cmake_runs == [] and w.compdbs == [["a.cpp"]]
 
 
 _UNKNOWN_BASE = "0123456789abcdef0123456789abcdef01234567"
