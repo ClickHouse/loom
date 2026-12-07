@@ -195,11 +195,12 @@ async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("namespace", [MEMORY_NS, CODE_NS])
 @pytest.mark.parametrize("claimed", [False, True], ids=["unclaimed", "capped"])
-async def test_a_member_below_the_role_is_told_what_they_hold_and_not_to_join(
+async def test_a_member_below_the_role_is_told_to_raise_the_grant_not_to_join(
     plane, monkeypatch: pytest.MonkeyPatch, namespace: str, claimed: bool
 ) -> None:
-    """A viewer asking for WRITER holds a grant there: the refusal says what it allows
-    and who can raise it, and on a repository it does not say to join, which they have."""
+    """A viewer asking for WRITER holds a grant there: the refusal says the grant does not
+    allow it and who can raise it, an unclaimed caller's naming VIEWER, and on a repository
+    it does not say to join, which they have."""
 
     async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
         return grant_rank("viewer") if claimed else None
@@ -412,7 +413,7 @@ async def test_a_caller_with_no_grant_on_a_repository_is_told_to_join(
     delegated token is admitted through its creator, so the hint names the creator."""
 
     async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
-        return 0 if auth.namespaces == (CODE_NS,) and not auth.creator else None
+        return 0 if auth.namespaces == (CODE_NS,) else None
 
     async def _none(*_a: object) -> None:
         return None

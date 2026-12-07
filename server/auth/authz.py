@@ -363,7 +363,7 @@ async def _check_authorized_claims(
         if role is not None and role.value >= required_role.value:
             return
         if not _code_namespace_read(required_role, org, namespace):
-            raise _scoped_refusal(auth, required_role, org, namespace, role, cap=cap)
+            raise _scoped_refusal(auth, required_role, org, namespace, cap=cap)
 
     covered, registry_unread = (
         await _claim_or_platform_coverage(auth, required_role, org, namespace, cap, known_grant)
@@ -751,15 +751,14 @@ def _scoped_refusal(
     required_role: Role,
     org: str,
     namespace: str,
-    role: Role | None,
     *,
     cap: int | None,
 ) -> PermissionError:
+    own = _scoped_role(auth, required_role, org, namespace, cap=None)
     if cap is not None:
         # Either the grant or the token's own role may be the lower one here, and
         # raising one alone admits nothing while the other stays below the role. A join
         # helps only with no live grant there and a token whose own role reaches the op.
-        own = _scoped_role(auth, required_role, org, namespace, cap=None)
         return _refused(
             f"{_capped_message(org, namespace, required_role)} To hold it, the grant held "
             f"there and the token's own role must both allow {required_role.name}.",
@@ -773,7 +772,7 @@ def _scoped_refusal(
     # refusal offers neither.
     return PermissionError(
         f"scoped token: {required_role.name} required on {org}/{namespace}; "
-        f"token grants {role.name if role else 'no access'} there. To hold it: a token "
+        f"token grants {own.name if own else 'no access'} there. To hold it: a token "
         f"minted with {required_role.name} on that namespace; a grant does not raise a "
         f"scoped token."
     )
