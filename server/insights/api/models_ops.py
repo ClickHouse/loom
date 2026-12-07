@@ -134,16 +134,17 @@ class OpCapability(BaseModel):
     mcp_tier: Literal["core", "code", "extended", "hidden"]
     required_role: str
     # The p99 latency target the op is built to: the build's own, the same on every
-    # deployment
+    # deployment.
     budget_p99_ms: int
     # Additive: the p99 target of each request shape the op prices apart; a request of no
-    # shape listed here is priced at `budget_p99_ms`
+    # shape listed here is priced at `budget_p99_ms`.
     shape_budgets_p99_ms: dict[str, int] = Field(default_factory=dict)
     # Additive: this deployment's p99 target for requests of the consumer this one resolves
     # to, the declared budget after its overrides and `latency_budget_multiplier`. 0 or
-    # less (an override of 0) or absent (an older build): none usable, read `budget_p99_ms`
+    # less (an override of 0) or absent (an older build): none usable, read
+    # `budget_p99_ms`.
     held_budget_ms: int = 0
-    # Additive: `held_budget_ms` for each of `shape_budgets_p99_ms`
+    # Additive: `held_budget_ms` for each of `shape_budgets_p99_ms`.
     held_shape_budgets_ms: dict[str, int] = Field(default_factory=dict)
     idempotent: bool
     audit: bool
