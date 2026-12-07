@@ -585,6 +585,12 @@ async def test_backend_failure_cleanup_finishes_before_caller_cancellation(
         await asyncio.gather(task, return_exceptions=True)
 
 
+def _waves_of_16(monkeypatch) -> None:
+    """Fix the wave size the wave tests count statements by (`_wave_size`)."""
+    monkeypatch.setattr(writes.settings, "ch_write_fence_concurrency", 16)
+    monkeypatch.setattr(writes.settings, "ch_pool_maxsize", 64)
+
+
 class _WaveStore:
     """The lock table as the batched path sees it: which names are held, and every
     statement sent, by its first words."""
@@ -617,7 +623,7 @@ async def test_a_wave_of_free_keys_is_taken_and_released_in_three_statements(mon
     take = AsyncMock()
     monkeypatch.setattr(writes.leases, "take", take)
     monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
-    monkeypatch.setattr(writes.settings, "ch_write_fence_concurrency", 16)
+    _waves_of_16(monkeypatch)
     names = [f"memory_insert/{n}" for n in range(16)]
     async with writes.fenced_many(names, ch=store):
         assert store.held == set(names)
@@ -650,6 +656,7 @@ async def test_a_wave_with_a_held_key_is_taken_key_by_key(
     monkeypatch.setattr(writes.leases, "release_shielded", AsyncMock())
     monkeypatch.setattr(writes.leases, "work_left", lambda *args: 24.0)
     monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
+    _waves_of_16(monkeypatch)
     names = [f"memory_insert/{n}" for n in range(4)]
     async with writes.fenced_many(names, ch=store):
         pass
@@ -684,7 +691,7 @@ async def test_a_wave_insert_that_fails_releases_every_wave(monkeypatch, error, 
     store = _SecondWaveFails(error)
     monkeypatch.setattr(writes.leases, "take_free", _take_free)
     monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
-    monkeypatch.setattr(writes.settings, "ch_write_fence_concurrency", 16)
+    _waves_of_16(monkeypatch)
     names = [f"memory_insert/{n}" for n in range(20)]  # a wave of 16, then one of 4
     with pytest.raises(raised):
         async with writes.fenced_many(names, ch=store):
