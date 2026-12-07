@@ -1340,6 +1340,24 @@ def test_a_long_report_places_no_java_record_and_no_constructor_of_it() -> None:
     ]
 
 
+def test_a_long_report_places_no_struct_whose_chunk_is_a_function_chunk() -> None:
+    class _Schema(_Defined):
+        # the rows of `message Quota`: a schema file's symbols are cut as function chunks
+        async def definition_chunks(self, org, ns, model, definitions, *, scope):
+            rows = await super().definition_chunks(org, ns, model, definitions, scope=scope)
+            return [{**row, "kind": "function"} for row in rows]
+
+    repo = _Schema(
+        ("api/quota.proto", "api.quota::Quota"),
+        ("api/check.py", "api.check::check_quota"),
+        kinds={"api.quota::Quota": "struct"},
+    )
+    text = "A `Quota` with no limit is rejected in check_quota()."
+    # a noun is read from the kind of its symbol, whatever kind its chunk has
+    assert _framed_leg(repo, text, long_report=True)[0] == ["api.check::check_quota"]  # type: ignore[arg-type]
+    assert _framed_leg(repo, text, long_report=False)[0] == ["api.quota::Quota"]  # type: ignore[arg-type]
+
+
 def _unit(cid: str, score: float) -> CodeUnit:
     return CodeUnit(unit_id=cid, path=f"src/{cid}.cpp", score=score, via="lexical")
 
