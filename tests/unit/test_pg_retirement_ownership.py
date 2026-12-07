@@ -159,9 +159,9 @@ async def recover(path, world, *, end):
     return await barrier.sweep_stopped(end=end, now=1000.0)
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("path", ["manual", "reaped", "dead-here", "sweep"])
 @pytest.mark.parametrize("backend_live", [False, True])
-@pytest.mark.asyncio(loop_scope="function")
 async def test_every_death_recovery_path_requires_positive_backend_absence(
     ownership, path, backend_live, pg_clock
 ):
