@@ -1815,8 +1815,8 @@ settings:
 
   # --- ingest limits and denylist ---
 
-  # Files above this size are recorded (index_error) and not chunked. 0 = no cap.
-  # [restart]
+  # Files above this size are recorded (index_error) and not chunked, and an open PR's
+  # overlay does not parse them. 0 = no cap. [restart]
   # code_ingest_max_file_bytes: 1000000
 
   # True applies the built-in generated, minified and vendored ingest rules

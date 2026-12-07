@@ -3,10 +3,13 @@ gate over one-fact and two-fact questions, and the offline dry run."""
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import random
 import re
+from collections import Counter
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -520,3 +523,158 @@ async def test_audit_out_reads_the_runs_namespaces_over_the_audits_own_window(
     record = json.loads(out.read_text())
     assert record["namespaces"] == minted and record["days"] == window
     assert (record["pairs"], record["false_supersession_rate"]) == (0, None)
+
+
+class _Server:
+    """A scripted server behind `pi_llm.main`. `refuse` reads a request as it
+    arrives and names the status that refuses it, which is answered at once.
+    Every other request is held for one turn of the event loop, so requests
+    sent together are in flight together, and `peak` is the most the server
+    held at once per op and over every op (`*`)."""
+
+    def __init__(self, refuse: Callable[[str, dict[str, Any]], int | None]) -> None:
+        self.refuse = refuse
+        self.sent: Calls = []
+        self.refused: Calls = []
+        self.in_flight: Counter[str] = Counter()
+        self.peak: Counter[str] = Counter()
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content or b"{}")
+        self.sent.append((op, body))
+        if status := self.refuse(op, body):
+            self.refused.append((op, body))
+            return httpx.Response(status, json={"detail": "refused"})
+        for name in (op, "*"):
+            self.in_flight[name] += 1
+            self.peak[name] = max(self.peak[name], self.in_flight[name])
+        await asyncio.sleep(0)
+        for name in (op, "*"):
+            self.in_flight[name] -= 1
+        return httpx.Response(200, json={"answer": "no module on record"})
+
+
+def _serve(
+    monkeypatch: pytest.MonkeyPatch,
+    refuse: Callable[[str, dict[str, Any]], int | None] = lambda _op, _body: None,
+) -> _Server:
+    """`pi_llm.main` sends its requests to a `_Server` that refuses what
+    `refuse` names."""
+    server = _Server(refuse)
+    monkeypatch.setattr(bench_namespaces, "_MINTED", [])
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(server), **kw),
+    )
+    return server
+
+
+def _questions_of(out: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in out.read_text().splitlines()][1:]
+
+
+async def test_no_request_leaves_outside_the_concurrency_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _serve(monkeypatch)
+    flags = ["--token", "t", "--episodes", "100", "--depths", "1", "--concurrency", "4"]
+    assert await pi_llm.main(flags) == 0
+    ops = Counter(op for op, _ in server.sent)
+    assert ops["namespace.register"] == ops["memory.set_from_messages"] == ops["memory.ask"] == 100
+    # A registration sent before its episode takes a slot is in flight beside
+    # every other episode's: 100 at once, whatever the limit.
+    assert {op: held for op, held in server.peak.items() if held > 4} == {}
+    # The run uses its limit: the server did hold four requests together.
+    assert server.peak["*"] == 4
+
+
+async def test_an_unconfirmed_registration_is_a_named_broken_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Episode 0's registration is refused with a status the harness does not resend.
+    server = _serve(
+        monkeypatch,
+        lambda op, body: (
+            403 if op == "namespace.register" and body["namespace"].endswith("-e0") else None
+        ),
+    )
+    out = tmp_path / "pi_llm.jsonl"
+    kinds = ",".join(pi_llm.KINDS)
+    flags = ["--token", "t", "--episodes", "2", "--depths", "2", "--kinds", kinds, "--gate"]
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 0
+    rows = _questions_of(out)
+    lost = [r for r in rows if r["ep"] == 0]
+    ns = lost[0]["namespace"]
+    # A write into it would make the server register it with its own defaults,
+    # and the episode would be measured on settings the run did not ask for.
+    assert [op for op, body in server.sent if body.get("namespace") == ns] == ["namespace.register"]
+    assert [r["kind"] for r in lost] == list(pi_llm.KINDS)
+    for row in lost:
+        assert row["error"] == {"_err": "namespace_not_registered"}
+        assert row["label"] == "ERROR" and row["labels"] == ["ERROR"]
+    # The gate counts each of its questions as a broken run under that name.
+    planned = pi_llm.planned_pairs(2, (2,), pi_llm.KINDS)
+    named = dict.fromkeys([(0, 2, "current"), (0, 2, "asof")], "namespace_not_registered")
+    assert pi_llm.gate_receipts(rows, planned) == (named, named)
+    gate = json.loads(out.read_text().splitlines()[0])["gate"]
+    assert gate["verdict"] == "withheld"
+    assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"]
+    assert gate["health_a"]["reasons"] == {"namespace_not_registered": 2}
+    # The registered episode is written and asked.
+    assert [r["kind"] for r in rows if r["ep"] == 1 and "error" not in r] == list(pi_llm.KINDS)
+    # A registration that landed before its refusal was read is still erased.
+    op, erasure = server.sent[-1]
+    assert op == "erasure.request" and ns in json.loads(erasure["scope_value"])["namespaces"]
+
+
+async def test_a_registered_episode_writes_and_asks_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = _serve(monkeypatch)
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "1", "--depths", "2", "--out", str(out)]
+    assert await pi_llm.main(flags) == 0
+    # Between the health check and the erasure: the registration, then the episode.
+    (op, registration), *episode = server.sent[1:-1]
+    ns = registration["namespace"]
+    assert op == "namespace.register"
+    assert registration == bench_namespaces.register_body(
+        "dev", ns, description="PI depth 2 episode 0"
+    )
+    alone: Calls = []
+
+    async def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        alone.append((path.rsplit("/", 1)[-1], body))
+        return {}
+
+    args = pi_llm._parse([])
+    await pi_llm.run_episode(post, ns, "dev", 0, 2, 1, args.credit, args.kinds, args.repeats)
+    assert episode == alone
+    assert [op for op, _ in episode] == ["memory.set_from_messages"] * 2 + ["memory.ask"]
+    (row,) = _questions_of(out)
+    assert "error" not in row and (row["label"], row["abstain"]) == ("WRONG", True)
+
+
+@pytest.mark.parametrize("limit", [1, 4])
+async def test_a_refused_first_write_does_not_cascade(
+    limit: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A server with room for as many requests as the run's limit: a write that
+    # arrives while registrations take all of it is refused, and the harness
+    # does not resend that refusal.
+    def refuse(op: str, _body: dict[str, Any]) -> int | None:
+        full = server.in_flight["namespace.register"] >= limit
+        return 409 if op == "memory.set_from_messages" and full else None
+
+    server = _serve(monkeypatch, refuse)
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "100", "--depths", "1", "--concurrency", str(limit)]
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 0
+    # With every registration of the depth in flight at once, the first episode
+    # to write is refused and frees its slot at once, so the next one writes
+    # into the same registrations and is refused too, until they end.
+    assert [body["namespace"] for _, body in server.refused] == []
+    rows = _questions_of(out)
+    assert len(rows) == 100 and [r["ep"] for r in rows if "error" in r] == []
