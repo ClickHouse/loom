@@ -2781,11 +2781,13 @@ The reporter, the read checks, the states and their erasure are in
   vector-only in the meantime.
 - **Search time grows with the namespace.** The vector leg scans every live chunk of the
   namespaces a search reads, and the lexical leg ranks every chunk a query word matches.
-  In a synthetic run on an 8-core host, one namespace of 300,000 chunks answered a
-  vector search in 620 ms at p95 at one search a second, and did not sustain lexical or
-  hybrid search at that rate ([documents at scale](../benchmarks/results.md#documents-at-scale)).
-  Split a larger corpus over namespaces, or search one source at a time with
-  `uri_prefix`, which reads only that source's chunks.
+  A search inside the sources named by `uri_prefix` scans only their chunks in the
+  vector leg. In a synthetic run on an 8-core host, one namespace of 300,000 chunks did
+  not sustain lexical or hybrid search at one search a second
+  ([documents at scale](../benchmarks/results.md#documents-at-scale)). The run names two
+  causes beside the size: the ranked lexical statement reads the text and the full
+  vector of every chunk a query word matches, and under load searches are refused by the
+  session-protection check each one runs, not by the vector statement.
 - **`bulk_add` supersedes under the ClickHouse authority only with `replace`.** Without
   the flag it behaves like `add` per document, and an `add` again at a source keeps its
   earlier text searchable beside the new one; send `replace: true` to
