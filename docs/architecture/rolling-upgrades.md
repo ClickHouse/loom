@@ -1898,9 +1898,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mines and that N writes `{}` while mining is on; the mixed-version gate does not
      check this rule.
 
-111. **Reads of memory at another time** (`known_as_of`, `as_of`, `version` and
+111. **Namespace invitations** (`loom.namespace_invites`, migration
+     `141_namespace_invites.sql`): N-1 serves none of `grants.invite`,
+     `grants.list_invites`, `grants.cancel_invite` and `grants.accept_invite`, and
+     answers one routed to it as an unknown operation. N's dashboard sends a person's
+     add to `grants.invite` and lists a namespace's open invitations through
+     `grants.list_invites` in the members dialog and a repository's Access tab, so while
+     N-1 serves, an add or an acceptance can fail on an N-1 replica and the list can
+     show "Couldn't load the invitations" with Retry; each succeeds on a retry that
+     reaches N. N-1's user erasure does not take the user off the invitations they made:
+     one an N-1 replica runs leaves their `user:<id>` as an invitation's `created_by`
+     until the TTL drops the row, a week after the link expires. Those links admit
+     nobody, since the erasure revoked the user's grants, and the erasure's residue
+     check does not count the table. After a rollback the table stays, its rows dropped
+     by TTL a week after they expire. No gate holds the rollout, and the mixed-version
+     gate does not check this rule.
+
+112. **Reads of memory at another time** (`known_as_of`, `as_of`, `version` and
      `stated_dates_only` on `memory.get`, `memory.get_by_id` and `memory.bulk_get`; no
-     migration and no setting): N answers such a request from `loom.memory_versions`,
+     migration, and one setting only N reads, `past_time_retained_from`): N answers such a request from `loom.memory_versions`,
      which both builds fill, and stores nothing, so nothing a replica keeps differs
      between the builds. N-1 does not know `known_as_of`, `version` or
      `stated_dates_only`: it serves today's row and names the field in `ignored_args`.

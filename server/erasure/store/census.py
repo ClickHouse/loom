@@ -622,9 +622,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Who began each still-open run (KeeperMap: ids and user ids, no run text);
     # dropped beside the runs, not counted.
     "agent_runs.delete": ("loom.agent_run_claims",),
-    # What a grant, a group and the collection tree say about a user as a
-    # principal: identifiers, no memory content; rewritten, not counted.
-    "grants.revoke": ("loom.namespace_grants",),
+    # What a grant, an invitation, a group and the collection tree say about a user
+    # as a principal: identifiers, no memory content; rewritten, not counted.
+    "grants.revoke": ("loom.namespace_grants", "loom.namespace_invites"),
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, and a crawl's

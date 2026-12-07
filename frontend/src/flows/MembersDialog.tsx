@@ -27,12 +27,14 @@ import { fieldError, ListTime, Loading, Unavailable } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { humanizeError } from "../lib/errorWords";
 import { oneOf } from "../lib/oneOf";
-import { isCollectionName } from "../lib/namespace";
+import { isCollectionName, repoRoleWord } from "../lib/namespace";
 import { allGrants, GRANTS_READ } from "../lib/grantPages";
 import { andList, fmtInt } from "../lib/format";
 import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../lib/useShowMore";
 import { grantSpellings, isAgentSubject, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
 import { PlaceLink } from "../components/ui/PlaceLink";
+import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
+import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
 
 /** What Remove's confirm says: who still gets in once the grant here goes. Sign-in off serves
@@ -242,8 +244,16 @@ export function MembersDialog({
   const [cut, setCut] = useState(false);
   const [adding, setAdding] = useState(startAdding);
   const [newSubject, setNewSubject] = useState("");
+  // The invitations adds made, newest first, each with its link to copy (Loom keeps only its
+  // hash, so a link taken off the screen is gone), shown only on the namespace it was made
+  // for (`key`).
+  const [sent, setSent] = useState<{ key: string; email: string; result: InviteResult }[]>([]);
+  // Invitations made here; a change reads the open ones again.
+  const [invited, setInvited] = useState(0);
   // A code index has no writer role, so its default must be one the select offers.
   const defaultRole: GrantRole = isCode ? "viewer" : "writer";
+  // A role as this namespace names it: a repository's are reader and maintainer.
+  const roleWord = (role: string) => (isCode ? repoRoleWord(role) : role);
   const [newRole, setNewRole] = useState<GrantRole>(defaultRole);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -321,12 +331,28 @@ export function MembersDialog({
 
   const onAdd = async () => {
     const subj = newSubject.trim();
-    if (!subj) return;
+    // Enter while an add is in flight would make a second invitation and email.
+    if (!subj || busy === "__add__") return;
     setBusy("__add__");
     setErr(null);
     try {
-      await createGrant({ org, namespace }, subj, newRole);
-      toast(`Added ${subjectLabel(subj, org)} as ${newRole}`, "ok");
+      // A person by handle or email goes through grants.invite, which grants at once or
+      // answers a link. Any other principal is granted as typed.
+      if (isPersonSpelling(subj)) {
+        const out = await invite({ org, namespace }, subj, newRole);
+        if (out.outcome === "invited") {
+          // The link stays on screen to copy, and the add field open for the next person.
+          setSent((s) => [{ key: rowsKey, email: subj, result: out }, ...s]);
+          setInvited((n) => n + 1);
+          setNewSubject("");
+          return;
+        }
+        const told = out.emailed ? ", and emailed them" : "";
+        toast(`Added ${subjectLabel(out.subject, org)} as ${roleWord(newRole)}${told}`, "ok");
+      } else {
+        await createGrant({ org, namespace }, subj, newRole);
+        toast(`Added ${subjectLabel(subj, org)} as ${roleWord(newRole)}`, "ok");
+      }
       setNewSubject("");
       setNewRole(defaultRole);
       setAdding(false);
@@ -345,7 +371,7 @@ export function MembersDialog({
       // The role Select is the one deliberate "lower this member" control;
       // it says so to the server. onAdd never does.
       await createGrant({ org, namespace }, subject, role, { replace: true });
-      toast(`${subjectLabel(subject, org)} → ${role}`, "ok");
+      toast(`${subjectLabel(subject, org)} → ${roleWord(role)}`, "ok");
       load();
       onChanged?.();
     } catch (e) {
@@ -466,6 +492,7 @@ export function MembersDialog({
           // The next open, if the caller keeps the dialog mounted, starts where this one did.
           setAdding(startAdding);
           setErr(null);
+          setSent([]);
         }
         onOpenChange(v);
       }}
@@ -504,6 +531,16 @@ export function MembersDialog({
         {cut && (
           <p className="mb-3 text-xs text-text-muted">{`Only the first ${fmtInt(GRANTS_READ)} grants were read.`}</p>
         )}
+        {canManage && (
+          <OpenInvitations
+            key={rowsKey}
+            scope={{ org, namespace }}
+            version={invited}
+            onJoined={load}
+            onClosed={(inviteId) => setSent((s) => s.filter((x) => x.result.invite_id !== inviteId))}
+            roleWord={roleWord}
+          />
+        )}
         {pendingRows.length > 0 && (
           <div className="mb-4">
             <div className="mb-2 text-xs font-medium text-info">{`Pending requests (${fmtInt(pendingRows.length)})`}</div>
@@ -520,18 +557,18 @@ export function MembersDialog({
                     tabIndex={-1}
                     className="flex items-center gap-3 rounded-lg border border-info/40 bg-info/10 p-2.5"
                   >
-                    <RoleIcon role={r.requested_role} />
+                    <RoleIcon role={r.requested_role} word={roleWord(r.requested_role)} />
                     <div className="min-w-0 flex-1">
                       <SubjectName r={r} me={me} org={org} />
                       <div className="text-xs text-text-muted">
                         {hasBase ? (
                           <>
-                            currently <span className="font-medium">{r.role}</span> · requesting{" "}
-                            <span className="font-medium">{r.requested_role}</span>
+                            currently <span className="font-medium">{roleWord(r.role)}</span> · requesting{" "}
+                            <span className="font-medium">{roleWord(r.requested_role)}</span>
                           </>
                         ) : (
                           <>
-                            requested <span className="font-medium">{r.requested_role}</span>
+                            requested <span className="font-medium">{roleWord(r.requested_role)}</span>
                           </>
                         )}{" "}
                         · <ListTime time={sinceDate} quiet />
@@ -554,7 +591,7 @@ export function MembersDialog({
                             onClick={() => onApprove(r.subject, "approve")}
                             disabled={busy === r.subject}
                           >
-                            {`Approve as ${isCode ? (r.requested_role === "admin" ? "maintainer" : "reader") : r.requested_role}${targets > 1 ? ` on ${targets} branches` : ""}`}
+                            {`Approve as ${roleWord(r.requested_role)}${targets > 1 ? ` on ${targets} branches` : ""}`}
                           </Button>
                         </Unavailable>
                         <Unavailable reason={manageReason}>
@@ -575,7 +612,7 @@ export function MembersDialog({
                         onClick={async () => {
                           if (
                             !(await confirmAction({
-                              title: `Withdraw your ${r.requested_role} request on ${name}?`,
+                              title: `Withdraw your ${roleWord(r.requested_role)} request on ${name}?`,
                               message: "Keeps any current access; the request just leaves the admin queue.",
                               confirmLabel: "Withdraw",
                             }))
@@ -584,7 +621,7 @@ export function MembersDialog({
                           setBusy(r.subject);
                           try {
                             await cancelNamespaceRequest(org, namespace);
-                            toast(`Withdrew ${r.requested_role} request`, "ok");
+                            toast(`Withdrew ${roleWord(r.requested_role)} request`, "ok");
                             // The shared list_mine read still holds the request, which the
                             // pending-request notice and the picker show.
                             invalidateShared("mine:");
@@ -622,7 +659,7 @@ export function MembersDialog({
                   tabIndex={-1}
                   className="flex items-center gap-3 rounded-lg p-2.5 hover:bg-surface-2"
                 >
-                  <RoleIcon role={r.role} />
+                  <RoleIcon role={r.role} word={roleWord(r.role)} />
                   <div className="min-w-0 flex-1">
                     <SubjectName r={r} me={me} org={org} />
                     <div className="text-xs text-text-muted">
@@ -655,7 +692,7 @@ export function MembersDialog({
                     </>
                   ) : (
                     <>
-                      <span className="px-2 text-xs capitalize text-text-muted">{r.role}</span>
+                      <span className="px-2 text-xs capitalize text-text-muted">{roleWord(r.role)}</span>
                       {manageReason && !namesMe(r, me) && (
                         <Unavailable reason={manageReason}>
                           <ClickIconButton
@@ -723,11 +760,11 @@ export function MembersDialog({
             </div>
           </div>
           <p className="text-xs text-text-muted">{roles.find((r) => r.value === newRole)?.desc}</p>
-          {/* An email no verified account holds is stored as typed and reaches nobody: say so
-              before the add, not after. */}
           <SubjectHelp id={ADD_HELP_ID} collection={isCollection} />
         </div>
       )}
+      {/* Outside the add field, which a grant or Cancel closes: an earlier link stays to copy. */}
+      {canManage && <InviteLinks links={sent.filter((x) => x.key === rowsKey)} className="mt-4 space-y-2" />}
 
       {manageReason && (
         <ModalFooter>
@@ -810,7 +847,8 @@ function InheritedSection({ access, me, org }: { access: InheritedAccess; me: re
                 tabIndex={-1}
                 className="flex items-center gap-3 rounded-lg p-2.5"
               >
-                <RoleIcon role={r.role} />
+                {/* A parent is a collection, whose roles are named as they are. */}
+                <RoleIcon role={r.role} word={r.role} />
                 <div className="min-w-0 flex-1">
                   <SubjectName r={r} me={me} org={org} />
                 </div>
@@ -828,8 +866,10 @@ function InheritedSection({ access, me, org }: { access: InheritedAccess; me: re
   );
 }
 
-function RoleIcon({ role }: { role: GrantRole }) {
-  if (role === "admin") return <Icon name="star" size="xs" color="var(--global-color-text-muted)" aria-label="Admin" />;
-  if (role === "writer") return <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label="Writer" />;
-  return <Icon name="eye" size="xs" color="var(--color-text-muted)" aria-label="Viewer" />;
+/** `role`'s icon, labelled `word`: the role as the namespace names it. */
+function RoleIcon({ role, word }: { role: GrantRole; word: string }) {
+  const label = word.charAt(0).toUpperCase() + word.slice(1);
+  if (role === "admin") return <Icon name="star" size="xs" color="var(--global-color-text-muted)" aria-label={label} />;
+  if (role === "writer") return <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label={label} />;
+  return <Icon name="eye" size="xs" color="var(--color-text-muted)" aria-label={label} />;
 }

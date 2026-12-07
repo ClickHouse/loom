@@ -846,7 +846,7 @@ Raised in `server/code/app/repo_admin.py`.
 
 #### `ROLE_CEILING`
 
-Raised in `server/identity/app/grants.py`, `server/identity/app/namespace_membership.py`.
+Raised in `server/identity/app/grants.py`, `server/identity/app/invites.py`, `server/identity/app/namespace_membership.py`.
 
 #### `SANDBOX_UNAVAILABLE`
 
