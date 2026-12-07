@@ -1021,7 +1021,7 @@ not changed since the report or that cannot be read. For a report with no target
 what now holds the knowledge: a memory, by its key and its agent (no agent for a fact
 shared with every agent), or a document, by its address. A refused resolve is one alert
 in that dialog, in words for the rule it broke, and the dialog keeps what was typed.
-For a caller below admin the admin's seven controls stay in view, unavailable, with the
+For a caller below admin the admin's controls stay in view, unavailable, with the
 role they need. The person who filed a report that waits for evidence presses **Add evidence** and gives a run
 id, with or without its `run:` prefix; an admin who filed it may give a knowledge gap's id
 instead. After each act the dialog and the list read again. A report someone else changed
