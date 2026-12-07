@@ -101,8 +101,8 @@ def test_a_partial_load_is_refused_and_a_whole_one_is_not_loaded_again() -> None
         with pytest.raises(SystemExit, match="start from an empty store"):
             ds.ensure_loaded(partial, shape)
         assert partial.commands == []
-    # The `backfill` leg and a source worker write through the server into the current
-    # month's partition: its parts hold no row of the load, so a later call still runs.
+    # The `backfill` leg, and a source worker that uploads to a source in another
+    # namespace, write parts that hold no row of the load: a later call still runs.
     written = _loaded(shape, parts=(1, 10))
     assert ds.ensure_loaded(written, shape) is None
     assert written.commands == []
