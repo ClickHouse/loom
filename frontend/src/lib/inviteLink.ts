@@ -31,13 +31,17 @@ export function takeInviteLink(keeper: Keeper): InviteLink | null {
   const [secret, org, namespace] = [p.get("invite"), p.get("org"), p.get("namespace")];
   if (!secret || !org || !namespace) return null;
   const link = { secret, org, namespace, keeper };
+  keep(link);
+  return link;
+}
+
+function keep(link: InviteLink): void {
   try {
     sessionStorage.setItem(INVITE_LINK, JSON.stringify(link));
     held = null;
   } catch {
     held = link;
   }
-  return link;
 }
 
 function stored(): InviteLink | null {
@@ -62,16 +66,23 @@ function stored(): InviteLink | null {
 }
 
 /** The link this tab keeps for `who`, the person signed in, if any. The link admits whoever
- *  opens it, so one kept for someone else in `who`'s org is dropped unread: however that
- *  person left the tab, the next account signed in there is not the one it was sent to. A
- *  link kept in another org stays for the sign-in to the org it names, which it asks for. */
+ *  opens it, so it is shown only to its keeper: one kept for someone else in `who`'s org is
+ *  dropped unread, since however that person left the tab, the next account signed in there
+ *  is not the one it was sent to. A link its keeper opened in another org waits for the
+ *  sign-in to the org it names, which it asks for, and that sign-in becomes its keeper; any
+ *  other org sees nothing, and the link stays for its keeper. */
 export function keptInviteLink(who: Keeper): InviteLink | null {
   const kept = stored();
-  if (kept && kept.keeper.org === who.org && kept.keeper.subject !== who.subject) {
+  if (!kept) return null;
+  if (kept.keeper.subject === who.subject && kept.keeper.org === who.org) return kept;
+  if (kept.keeper.org === who.org) {
     dropInviteLink(kept.secret);
     return null;
   }
-  return kept;
+  if (kept.org !== who.org) return null;
+  const now = { ...kept, keeper: who };
+  keep(now);
+  return now;
 }
 
 /** Forget `secret`'s link, and not one opened since; with a held link, also the older one

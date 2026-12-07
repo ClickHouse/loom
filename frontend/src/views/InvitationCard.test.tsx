@@ -81,13 +81,22 @@ describe("takeInviteLink", () => {
   );
 
   it.each([
-    ["someone else in the org it was kept in", null, { subject: "bob", org: "dev" }],
-    ["the same person", "s3cret", ANN],
-    ["anyone in another org, for the sign-in the link asks for", "s3cret", { subject: "bob", org: "acme" }],
-  ])("keeps a link for its keeper: read by %s, it is %s", (_, left, who) => {
+    ["its keeper", ANN, "s3cret", "s3cret"],
+    ["someone else in the org it was kept in", { subject: "bob", org: "dev" }, null, null],
+    ["an account in a third org", { subject: "carol", org: "zeta" }, null, "s3cret"],
+  ])("shows a link only to its keeper: read by %s, it is given %s and kept %s", (_, who, given, left) => {
     keep({ secret: "s3cret", org: "dev", namespace: "alerts" });
-    expect(keptInviteLink(who)?.secret ?? null).toBe(left);
+    expect(keptInviteLink(who)?.secret ?? null).toBe(given);
     expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")?.secret ?? null).toBe(left);
+  });
+
+  it("keeps a link opened in another org for the sign-in to its own org, and for no one after", () => {
+    keep({ secret: "s3cret", org: "acme", namespace: "alerts" });
+    const bob = { subject: "bob", org: "acme" };
+    expect(keptInviteLink(bob)?.keeper).toEqual(bob);
+    expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")?.keeper).toEqual(bob);
+    expect(keptInviteLink({ subject: "carol", org: "acme" })).toBeNull();
+    expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
   });
 
   it("leaves any other fragment alone", () => {
@@ -425,7 +434,8 @@ describe("InvitationCard", () => {
 
   it("asks for a sign-in to another org's link instead of offering Accept", () => {
     useStore.setState({ identity: { org: "acme", namespace: "home", agent: "loom-ui" } });
-    opened();
+    keep({ secret: "s3cret", org: "dev", namespace: "alerts" }, { subject: "ann", org: "acme" });
+    render(<InvitationCard />);
     expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("Sign in to dev to accept it.");
     expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
@@ -450,7 +460,7 @@ describe("InvitationCard", () => {
 
   it("names another org in a name's shape however it is spelled", () => {
     useStore.setState({ identity: { org: "acme", namespace: "home", agent: "loom-ui" } });
-    keep({ secret: "s3cret", org: "Acme_Labs", namespace: "alerts" });
+    keep({ secret: "s3cret", org: "Acme_Labs", namespace: "alerts" }, { subject: "ann", org: "acme" });
     render(<InvitationCard />);
     expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("Sign in to Acme_Labs to accept it.");
   });
