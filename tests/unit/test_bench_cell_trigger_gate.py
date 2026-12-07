@@ -1063,7 +1063,7 @@ async def test_restore_preserves_primary_failure_and_survives_second_cancellatio
         (True, "pass", "INVALID"),
     ],
 )
-def test_final_verdict_follows_native_cleanup_and_artifact_close(
+def test_final_verdict_follows_the_latency_verdict_native_cleanup_and_artifact_close(
     monkeypatch, tmp_path, capsys, cleanup_failure, latency, verdict
 ):
     import sys
