@@ -1422,6 +1422,14 @@ textarea[aria-invalid="true"]:focus-visible {
     height: var(--list-row-height);
     pointer-events: none;
   }
+  /* ui/LoadingSkeleton's shapes. Click UI's Skeleton draws its shimmer as a fixed layer two
+     viewports wide and one tall, clipped to each bar; inside a transformed scroll box (Click
+     UI's Dialog) that layer is laid out in the box and widens its scroll area. Paint
+     containment lays it out in this box instead, on every page, so the sweep runs per
+     skeleton and reaches one viewport height below its top. */
+  .loading-shapes {
+    contain: paint;
+  }
   @media (max-width: 639px) {
     .list-row {
       --list-row-height: 99px;
@@ -1838,15 +1846,6 @@ textarea[aria-invalid="true"]:focus-visible {
   .drop-zone[data-over] {
     border-color: var(--color-accent);
     background-color: var(--click-fileUpload-color-background-active);
-  }
-}
-
-/* ui/LoadingSkeleton's shapes. Click UI's Skeleton draws its shimmer as a fixed layer two
-   viewports wide, clipped to each bar; inside a transformed scroll box (Click UI's Dialog) that
-   layer is laid out in the box and widens its scroll area. Paint containment holds it here. */
-@layer components {
-  .loading-shapes {
-    contain: paint;
   }
 }
 
