@@ -206,6 +206,24 @@ def test_a_changed_title_alone_rewrites(
 
 
 @pytest.mark.parametrize(
+    "content", ["first  text\n", "ﬁrst text"], ids=["whitespace", "compatibility-character"]
+)
+def test_a_change_the_content_hash_folds_rewrites(
+    monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    """Fails when a reload skips an entry whose text differs only in whitespace or in a
+    compatibility character, which the content hash folds: the document and its chunks
+    would keep the old text."""
+    store = _Store(monkeypatch)
+    _load(_entry())
+    out = _load(_entry(content=content))
+    assert [w.source_uri for w in out.written] == ["doc-a"] and out.unchanged == []
+    stored = store.documents["doc-a"]
+    assert stored.content == content
+    assert store.live("doc-a") == {stored.version}
+
+
+@pytest.mark.parametrize(
     "change",
     [
         {"source_link": "https://pages.example.com/page-2"},

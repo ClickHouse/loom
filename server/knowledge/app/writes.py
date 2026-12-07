@@ -1013,7 +1013,8 @@ async def _unchanged(
         for e in input.entries
         if (prior := priors.get(e.source_uri)) is not None
         and prior.superseded_at is None
-        and prior.content_sha256 == _content_sha256(f"{e.title}\n{e.content}")
+        # The text itself: the content hash folds whitespace and compatibility characters.
+        and prior.content == e.content
         and (prior.title, prior.description, list(prior.tags)) == (e.title, e.description, e.tags)
         and json_object(prior.metadata) == e.metadata
     ]
