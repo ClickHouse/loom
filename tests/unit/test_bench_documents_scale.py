@@ -23,18 +23,31 @@ class _Result:
 
 
 class _Store:
-    """A ClickHouse client whose every count is `counts[table]`, recording its writes."""
+    """A ClickHouse client whose every count is `counts[table]` and whose loom.chunks
+    partitions hold `parts` active parts each, recording its writes."""
 
-    def __init__(self, counts: dict[str, int]) -> None:
+    def __init__(self, counts: dict[str, int], parts: tuple[int, ...] = (1,)) -> None:
         self.counts = counts
+        self.parts = parts
         self.commands: list[str] = []
 
     def query(self, sql: str, parameters: dict[str, Any] | None = None) -> _Result:
+        if "FROM system.parts" in sql:
+            return _Result([(f"2026{i:02}", 1000, n) for i, n in enumerate(self.parts, 1)])
         table = sql.split("FROM loom.")[1].split()[0]
         return _Result([(self.counts.get(table, 0),)])
 
     def command(self, sql: str, **_kw: Any) -> None:
         self.commands.append(sql)
+
+
+def _loaded(shape: ds.Shape, parts: tuple[int, ...] = (1,)) -> _Store:
+    """A store that holds the whole merged load of `shape`."""
+    counts = {
+        "chunks": shape.chunk_rows,
+        "chunk_supersessions": shape.b_supersessions + shape.c_supersessions,
+    }
+    return _Store(counts, parts)
 
 
 def _run() -> ds.Run:
@@ -67,11 +80,19 @@ def test_the_loader_refuses_a_clickhouse_that_holds_other_rows(table: str) -> No
 
 def test_a_partial_load_is_refused_and_a_whole_one_is_not_loaded_again() -> None:
     shape = ds.SIZES["fifth"]
-    whole = _Store({"chunks": shape.chunk_rows})
+    whole = _loaded(shape)
     assert ds.ensure_loaded(whole, shape) is None
     assert whole.commands == []
     with pytest.raises(SystemExit, match="start from an empty store"):
         ds.ensure_loaded(_Store({"chunks": 5}), shape)
+    # A load stopped after its last chunk insert holds every chunk row, but not c's
+    # supersession rows or the merged parts the legs measure on.
+    stopped = _loaded(shape)
+    stopped.counts["chunk_supersessions"] = shape.b_supersessions
+    for partial in (stopped, _loaded(shape, parts=(1, 10))):
+        with pytest.raises(SystemExit, match="start from an empty store"):
+            ds.ensure_loaded(partial, shape)
+        assert partial.commands == []
 
 
 def test_generated_rows_have_the_columns_the_row_builder_writes() -> None:
@@ -137,11 +158,12 @@ def test_a_missed_bar_exits_non_zero(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     results = iter(
         [{"rates": [], "misses": ["at 1 a second: p95 over"]}, {"rates": [], "misses": []}]
     )
-    monkeypatch.setattr(ds, "ch_client", lambda env: _Store({"chunks": shape.chunk_rows}))
+    monkeypatch.setattr(ds, "ch_client", lambda env: _loaded(shape))
     monkeypatch.setattr(ds, "own_document_stores", lambda ch: None)  # the corpus is loaded
     monkeypatch.setattr(ds, "free_server", lambda base_url: {"build": "b"})
+    monkeypatch.setattr(ds, "serves_loaded_store", lambda base_url: None)
     monkeypatch.setattr(ds, "allow_rate", lambda base_url, rate: None)
-    monkeypatch.setattr(ds, "registered_workers", lambda: set())
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url: set())
     monkeypatch.setattr(ds, "run_case", lambda run, case, workers, keep: next(results))
     argv = ["--size", "full", "--base-url", "http://x", "--env", str(tmp_path / "none")]
     out = ["--out", str(tmp_path / "r.json")]
@@ -168,6 +190,71 @@ def test_a_server_on_a_paid_embedder_is_refused(monkeypatch: pytest.MonkeyPatch)
         ds.free_server("http://x")
     health["embedding_model"] = "fake-ngram-3072"
     assert ds.free_server("http://x") == {"build": "b", "embedding_model": "fake-ngram-3072"}
+
+
+def test_a_server_that_does_not_read_the_loaded_store_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    # The run sets rate limits and, in `backfill`, writes documents through the server: one
+    # on another ClickHouse would take them into a store the run never verified.
+    sent: list[dict[str, Any]] = []
+    answer: dict[str, Any] = {"results": []}
+
+    def post(url: str, json: dict[str, Any], timeout: float) -> httpx.Response:
+        sent.append({"url": url, **json})
+        return httpx.Response(200, json=answer)
+
+    monkeypatch.setattr(ds.httpx, "post", post)
+    with pytest.raises(SystemExit, match="does not read the store this run loaded"):
+        ds.serves_loaded_store("http://x")
+    assert sent[0]["url"] == "http://x/v1/knowledge.search"
+    assert (sent[0]["org"], sent[0]["namespace"], sent[0]["top_k"]) == ("scale-docs", "a", 1)
+    assert (sent[0]["search_mode"], sent[0]["rerank"]) == ("semantic", "none")
+
+    # the run stops there: no rate limit is set through that server
+    shape = ds.SIZES["fifth"]
+    limits: list[float] = []
+    monkeypatch.setattr(ds, "ch_client", lambda env: _loaded(shape))
+    monkeypatch.setattr(ds, "own_document_stores", lambda ch: None)  # the corpus is loaded
+    monkeypatch.setattr(ds, "free_server", lambda base_url: {"build": "b"})
+    monkeypatch.setattr(ds, "allow_rate", lambda base_url, rate: limits.append(rate))
+    argv = ["--size", "fifth", "--base-url", "http://x", "--env", str(tmp_path / "none")]
+    with pytest.raises(SystemExit, match="does not read the store this run loaded"):
+        ds.main([*argv, "--out", str(tmp_path / "r.json")])
+    assert limits == []
+
+    answer["results"] = [{"source_uri": "src00/doc0"}]
+    ds.serves_loaded_store("http://x")
+
+
+def test_a_search_names_no_reranker() -> None:
+    # An omitted `rerank` is the deployment default, which may be a provider's model: the
+    # run is free and its bars are on the reads of an unreranked search.
+    run = _run()
+    for cases in ds.CASES.values():
+        for case in cases:
+            assert case.body(run)["rerank"] == "none", case.name
+
+
+def test_a_literal_needle_is_half_absent_and_an_absent_one_is_fresh() -> None:
+    run = _run()
+    shape = run.shape
+    over_a, in_largest, _match_all = ds.CASES["literal"]
+
+    def planted_below(chunks: int) -> set[str]:
+        return {lit for n in range(0, chunks, ds.PLANT_EVERY) for lit in ds.literals(n)}
+
+    every = planted_below(shape.a_chunks)
+    for case, chunks in ((over_a, shape.a_chunks), (in_largest, shape.largest_chunks)):
+        drawn = [case.body(run)["contains"] for _ in range(2000)]
+        planted = {d for d in drawn if d in every}
+        absent = [d for d in drawn if d not in every]
+        # a planted needle is in a chunk the case's filter keeps
+        assert planted <= planted_below(chunks), case.name
+        assert 900 < len(absent) < 1100, case.name
+        # an absent needle is sent once, and no planted literal holds it
+        assert len(set(absent)) == len(absent), case.name
+        assert not any(a in lit for a in absent for lit in every), case.name
 
 
 def test_ten_a_second_allows_three_times_the_bar_and_no_failure() -> None:
@@ -202,10 +289,21 @@ def test_a_leg_whose_field_is_ignored_reports_not_built(
     purge = ds.CASES["purge"][0]
     assert "not registered" in ds.not_built(purge, {"results": []}, {"knowledge_ingest"})
     assert ds.not_built(purge, {"results": []}, {ds.PURGE_WORKER}) == ""
+    # the workers are the server's own, not those of the checkout the harness runs from
+    status = {"workers": {"knowledge_ingest": {"enabled": True}}, "store": {}}
+    asked: list[str] = []
+
+    def get(url: str, timeout: float) -> httpx.Response:
+        asked.append(url)
+        return httpx.Response(200, json=status, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(ds.httpx, "get", get)
+    assert ds.registered_workers("http://x") == {"knowledge_ingest"}
+    assert asked == ["http://x/v1/admin/workers.status"]
 
     # the whole leg, against a server that answers the probe with the field ignored
     _serve(monkeypatch, {"results": [], "ignored_args": ["order"]})
-    monkeypatch.setattr(ds, "registered_workers", lambda: set())
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url: set())
     result: dict[str, Any] = {"legs": {}}
     assert ds.run_legs(_run(), ["recent"], str(tmp_path / "r.json"), result) == 0
     assert "recent: not built (the build ignores order)" in capsys.readouterr().out
@@ -222,7 +320,7 @@ def test_a_run_cut_short_keeps_the_rates_it_measured(
         return _measured(rate=rate)
 
     _serve(monkeypatch, {"results": []})
-    monkeypatch.setattr(ds, "registered_workers", lambda: set())
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url: set())
     monkeypatch.setattr(ds, "measure_case", measure)
     out = tmp_path / "r.json"
     with pytest.raises(RuntimeError):

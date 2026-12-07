@@ -43,7 +43,8 @@ of two sizes and holds each `knowledge.search` leg to a bar fixed before any run
 | `--size fifth` | 60,000 documents, 300,000 live chunks    | every count divided by five                                                                                              | a smaller host; the result names the size |
 
 A time bar of the `fifth` size is one fifth of the full bar plus 150 ms, and a bar on
-rows or bytes follows the size's own counts.
+rows or bytes follows the size's own counts. The `hit-read` leg's 15 ms holds at both
+sizes: reading the hits' documents does not grow with the corpus.
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)

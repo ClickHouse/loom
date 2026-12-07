@@ -1458,8 +1458,8 @@ Compare rows of one setup, not absolute times. Every figure below is in
 
 **Load.** The `fifth` size is 540,000 chunk rows, 84,000 documents and 224,000
 supersession rows. It loaded in 177 s into one monthly partition of `loom.chunks` (10
-parts as inserted, 45 MiB of text index) and merged in 128 s to one part of 3.87 GiB,
-7.7 KB a chunk row, with no text index: a merge leaves the two text indexes out.
+parts as inserted, 45 MiB of text index) and merged in 128 s to one part with no text
+index: a merge leaves the two text indexes out.
 
 **One search a second**, 300 searches a leg. A time bar of the `fifth` size is one fifth
 of the full bar plus 150 ms; a bar on rows or bytes follows the size's counts (1.1 rows

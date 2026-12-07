@@ -25,8 +25,9 @@ Each leg sends one search a second for `--seconds` (five minutes), `top_k` 10, o
 merged parts, then ten a second for as long. A bar is judged at one a second; at ten a
 second the p95 may be three times the bar, and at either rate no request may fail. A time
 bar of the `fifth` size is one fifth plus 150 ms, and a bar on rows or bytes follows the
-size's own counts. A leg whose request field the build names in `ignored_args`, whose hit
-lacks the field it reads, or whose worker is not registered prints "not built" and does
+size's own counts; the hit read does not grow with the corpus, so its 15 ms holds at both
+sizes. A leg whose request field the build names in `ignored_args`, whose hit lacks the
+field it reads, or whose worker the server does not register prints "not built" and does
 not fail the run. A missed bar exits 1.
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size fifth \\
@@ -309,6 +310,10 @@ def partitions(ch: Any) -> list[dict[str, Any]]:
     return [{"partition": r[0], "chunks": int(r[1]), "parts": int(r[2])} for r in rows]
 
 
+def _most_parts(ch: Any) -> int:
+    return max((p["parts"] for p in partitions(ch)), default=0)
+
+
 def text_index_bytes(ch: Any) -> int:
     """The bytes loom.chunks' two text indexes hold on disk."""
     return int(
@@ -322,16 +327,30 @@ def text_index_bytes(ch: Any) -> int:
 
 def ensure_loaded(ch: Any, shape: Shape) -> dict[str, Any] | None:
     """Load the corpus of `shape` and merge it, unless this ClickHouse already holds it
-    (None then). A partial load, or one of another size, is refused."""
-    held = int(
-        ch.query(
-            "SELECT count() FROM loom.chunks WHERE org = {org:String} "
-            "AND namespace IN {nss:Array(String)}",
-            parameters={"org": ORG, "nss": [NS_A, NS_B, NS_B0]},
-        ).result_rows[0][0]
-    )
+    (None then). A partial load, or one of another size, is refused: so is one that holds
+    every chunk row but not its supersession rows or its merged parts."""
+
+    def count(table: str, namespaces: list[str]) -> int:
+        return int(
+            ch.query(
+                f"SELECT count() FROM loom.{table} WHERE org = {{org:String}} "
+                "AND namespace IN {nss:Array(String)}",
+                parameters={"org": ORG, "nss": namespaces},
+            ).result_rows[0][0]
+        )
+
+    held = count("chunks", [NS_A, NS_B, NS_B0])
     if held == shape.chunk_rows:
-        return None
+        retired = count("chunk_supersessions", [NS_B, NS_C])
+        most = _most_parts(ch)
+        if retired == shape.b_supersessions + shape.c_supersessions and most <= 1:
+            return None
+        raise SystemExit(
+            f"this ClickHouse holds the chunks of --size {shape.name} with {retired:,} of "
+            f"their {shape.b_supersessions + shape.c_supersessions:,} supersession rows and "
+            f"{most} active parts in one loom.chunks partition, so the load did not finish or "
+            "rows were written after it: start from an empty store"
+        )
     if held:
         raise SystemExit(
             f"this ClickHouse holds {held:,} chunks of {ORG}, not the {shape.chunk_rows:,} of "
@@ -405,14 +424,18 @@ class Case:
             "top_k": TOP_K,
             "search_mode": self.mode,
             "namespace_scope": "this",
+            # Not the deployment's default reranker: it may be a provider's model, and it
+            # widens the fetch the bars are on.
+            "rerank": "none",
             **extra,
         }
 
 
-def registered_workers() -> set[str]:
-    from server.workers.registry import worker_meta
-
-    return set(worker_meta())
+def registered_workers(base_url: str) -> set[str]:
+    """The names of the workers the server under test registers."""
+    r = httpx.get(f"{base_url}/v1/admin/workers.status", timeout=30)
+    r.raise_for_status()
+    return set(r.json()["workers"])
 
 
 def not_built(case: Case, answer: dict[str, Any], workers: set[str]) -> str:
@@ -571,6 +594,27 @@ def free_server(base_url: str) -> dict[str, Any]:
     return {"build": health.get("build_commit"), "embedding_model": EMBED_MODEL}
 
 
+def serves_loaded_store(base_url: str) -> None:
+    """Refuse a server that does not read the ClickHouse this run loaded: a semantic
+    search in `a` returns a hit there. The run sets rate limits and, in `backfill`, writes
+    documents through the server, into whatever store it is on."""
+    body = {
+        "org": ORG,
+        "namespace": NS_A,
+        "query": word(0),
+        "top_k": 1,
+        "search_mode": "semantic",
+        "namespace_scope": "this",
+        "rerank": "none",
+    }
+    r = httpx.post(f"{base_url}/v1/{SEARCH}", json=body, timeout=120)
+    if r.status_code != 200 or not r.json().get("results"):
+        raise SystemExit(
+            f"a search in {ORG}/{NS_A} through {base_url} answered {r.status_code} without a "
+            "hit: the server does not read the store this run loaded"
+        )
+
+
 def allow_rate(base_url: str, rate: float) -> None:
     """Raise the search rate limit of the harness's namespaces and org to carry `rate`
     searches a second: the default sustains three a second in one namespace."""
@@ -599,6 +643,7 @@ def _source_reads(shape: Shape, r: Reads) -> list[str]:
 
 
 def _hit_reads(shape: Shape, r: Reads) -> list[str]:
+    # 15 ms at both sizes: reading the hits' documents does not grow with the corpus.
     return _at_most("read_rows", r["max_read_rows"], 64 * TOP_K) + (
         [f"the read's p95 {r['p95_ms']} ms is over 15 ms"] if r["p95_ms"] > 15 else []
     )
@@ -622,11 +667,23 @@ def _literal_reads(shape: Shape, r: Reads) -> list[str]:
     return ["the statement ran with use_query_condition_cache on"] if on else []
 
 
-def _needle(run: Run) -> str:
-    """A fresh literal each search: half planted (a chunk of `a` holds it), half absent."""
-    planted = run.rng.randrange(run.shape.a_chunks // PLANT_EVERY) * PLANT_EVERY
-    n = planted if run.rng.random() < 0.5 else planted + 1
-    return run.rng.choice(literals(n))
+def _needle(chunks: Callable[[Shape], int]) -> Callable[[Run], str]:
+    """A literal for a `contains` search over the first `chunks(shape)` chunks of `a`:
+    half planted, half absent. A planted needle repeats over a leg's searches: there are
+    four per planted chunk. An absent one is fresh each search: the UUID or the quoted
+    line of a chunk number that carries no literal, which no planted literal contains."""
+
+    def draw(run: Run) -> str:
+        rng = run.rng
+        if rng.random() < 0.5:
+            planted = PLANT_EVERY * rng.randrange(chunks(run.shape) // PLANT_EVERY)
+            return rng.choice(literals(planted))
+        uuid, _setting, _code, line = literals(
+            PLANT_EVERY * rng.randrange(10**9) + 1 + rng.randrange(PLANT_EVERY - 1)
+        )
+        return rng.choice((uuid, line))
+
+    return draw
 
 
 def _dated_since(run: Run) -> str:
@@ -724,7 +781,7 @@ CASES: dict[str, tuple[Case, ...]] = {
             "literal, contains over a",
             NS_A,
             "lexical",
-            extra=(("contains", _needle),),
+            extra=(("contains", _needle(lambda shape: shape.a_chunks)),),
             p95_ms=1500,
             statement="position(content_lc",
             reads=_literal_reads,
@@ -734,7 +791,7 @@ CASES: dict[str, tuple[Case, ...]] = {
             "literal, contains in the largest source",
             NS_A,
             "lexical",
-            extra=(("contains", _needle), *_LARGEST),
+            extra=(("contains", _needle(lambda shape: shape.largest_chunks)), *_LARGEST),
             p95_ms=500,
             statement="position(content_lc",
             reads=_literal_reads,
@@ -760,7 +817,7 @@ CASES: dict[str, tuple[Case, ...]] = {
 # --- the legs that are not a search at a rate ------------------------------------------
 
 
-def upload(run: Run, workers: set[str]) -> dict[str, Any]:
+def upload(run: Run) -> dict[str, Any]:
     """A source worker's uploads over `run.seconds`, read from system.query_log: the most
     rows one of their statements read, against the copies the sync holds plus 1,000. The
     worker is the operator's: with no upload in the window the leg is not built."""
@@ -790,11 +847,7 @@ def upload(run: Run, workers: set[str]) -> dict[str, Any]:
     }
 
 
-def _most_parts(ch: Any) -> int:
-    return max((p["parts"] for p in partitions(ch)), default=0)
-
-
-def backfill(run: Run, workers: set[str]) -> dict[str, Any]:
+def backfill(run: Run) -> dict[str, Any]:
     """Ten minutes of `knowledge.bulk_add` with `replace` at the op's rate class beside
     one semantic search a second: the search's p95 against twice its bar, the most active
     parts one loom.chunks partition reached (bar 300), and the parts thirty minutes
@@ -875,7 +928,7 @@ def backfill(run: Run, workers: set[str]) -> dict[str, Any]:
     }
 
 
-SPECIAL: dict[str, Callable[[Run, set[str]], dict[str, Any]]] = {
+SPECIAL: dict[str, Callable[[Run], dict[str, Any]]] = {
     "upload": upload,
     "backfill": backfill,
 }
@@ -898,7 +951,7 @@ LEGS = (
 def run_legs(run: Run, legs: list[str], out: str, result: dict[str, Any]) -> int:
     """Run `legs` in order, saving each row as it is measured; the number of rows that
     missed a bar."""
-    workers = registered_workers()
+    workers = registered_workers(run.base_url)
     missed = 0
 
     def keep(name: str) -> Callable[[dict[str, Any]], None]:
@@ -910,7 +963,7 @@ def run_legs(run: Run, legs: list[str], out: str, result: dict[str, Any]) -> int
 
     for leg in legs:
         rows = (
-            {leg: SPECIAL[leg](run, workers)}
+            {leg: SPECIAL[leg](run)}
             if leg in SPECIAL
             else {c.name: run_case(run, c, workers, keep(c.name)) for c in CASES[leg]}
         )
@@ -964,6 +1017,7 @@ def main(argv: list[str] | None = None) -> int:
         "memory_gb": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30),
     }
     _save(out, result)
+    serves_loaded_store(base_url)
     allow_rate(base_url, max(RATES))
     run = Run(
         base_url, env, ch, shape, args.seconds, random.Random(), result.setdefault("load", {})
