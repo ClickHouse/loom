@@ -430,11 +430,11 @@ operation with its `name` and (`server/operations/capabilities.py`,
 | `mcp_tier`, `toolsets`                    | `core`, `code`, `extended` or `hidden` on the MCP surface, and the `?toolset=` listings that include the op                                                                                         |
 
 Set a client timeout with headroom above `held_budget_ms`: a call may run past it. Send
-`ops.capabilities` the same `consumer` as your other calls, so it resolves the consumer
-they do. The held budgets follow the deployment's runtime overrides, which an administrator
-may change at any time: read them again after a run of timeouts. A held budget of `0` or
-less (an override of `0`), or none (an older build; the Rust SDK reads it as `0`), is not
-usable: read `budget_p99_ms`.
+`ops.capabilities` the same `consumer` as your other calls, so it resolves the consumer they
+do. The held budgets follow the deployment's runtime overrides, which an administrator may
+change at any time: read them again after a run of timeouts. A held budget of `0` or less
+(an override of `0`, or a `LOOM_LATENCY_BUDGET_MULTIPLIER` of `0` or below), or none (an
+older build; the Rust SDK reads it as `0`), is not usable: read `budget_p99_ms`.
 
 Both SDKs wrap this: `probe(...)` compares your needs with the catalogue and
 names what is missing, and `capabilities()` pairs it with what the token may

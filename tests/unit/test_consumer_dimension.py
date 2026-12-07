@@ -322,6 +322,8 @@ async def test_capabilities_publish_the_budget_the_callers_requests_are_held_to(
     from server.insights.api.models_ops import OpsCapabilitiesInput
     from server.insights.app.ops import handle_ops_capabilities
     from server.observability import budgets
+    from server.observability.budget_shape import budget_shape_var
+    from server.observability.budgets import effective_budget_ms
     from server.operations.registry import OPERATIONS_BY_NAME
 
     b = BudgetOverrides()
@@ -349,6 +351,13 @@ async def test_capabilities_publish_the_budget_the_callers_requests_are_held_to(
     assert plain.held_budget_ms == 20 * base and bench.held_budget_ms == 40 * base
     assert plain.held_shape_budgets_ms == {k: 20 * v for k, v in shapes.items()}
     assert bench.held_shape_budgets_ms == {k: 40 * v for k, v in shapes.items()}
+    # what is published is what a request of that shape is held to
+    for shape, held in bench.held_shape_budgets_ms.items():
+        token = budget_shape_var.set(shape)
+        try:
+            assert effective_budget_ms("code.edit_context", base, consumer="bench") == held
+        finally:
+            budget_shape_var.reset(token)
 
 
 @pytest.mark.asyncio

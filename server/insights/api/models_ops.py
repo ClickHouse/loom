@@ -140,9 +140,9 @@ class OpCapability(BaseModel):
     # shape listed here is priced at `budget_p99_ms`.
     shape_budgets_p99_ms: dict[str, int] = Field(default_factory=dict)
     # Additive: this deployment's p99 target for requests of the consumer this one resolves
-    # to, the declared budget after its overrides and `latency_budget_multiplier`. 0 or
-    # less (an override of 0) or absent (an older build): none usable, read
-    # `budget_p99_ms`.
+    # to, the declared budget after its overrides and `latency_budget_multiplier`. 0 or less
+    # (an override of 0, or a multiplier of 0 or below) or absent (an older build): none
+    # usable, read `budget_p99_ms`.
     held_budget_ms: int = 0
     # Additive: `held_budget_ms` for each of `shape_budgets_p99_ms`.
     held_shape_budgets_ms: dict[str, int] = Field(default_factory=dict)
