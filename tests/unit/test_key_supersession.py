@@ -1131,7 +1131,8 @@ async def test_a_fallback_marker_closed_in_the_same_second_gets_a_marker_of_its_
         restated.append((restore_id, adapter_name))
 
     async def all_held_by_one_row(org, namespace, triples, *, ch, rows=None):
-        return {t: {graph_holders.Holder("m1", "sha", closed)} for t in triples}
+        held = {t: {graph_holders.Holder("m1", "sha", closed)} for t in triples}
+        return graph_holders.LiveHolders(held, [])
 
     monkeypatch.setattr(graph_undo, "reopen_held_facts", reopen)
     monkeypatch.setattr(graph_holders, "live_holders", all_held_by_one_row)
@@ -1175,7 +1176,7 @@ async def test_a_fallback_asks_each_value_its_own_newest_holders(monkeypatch) ->
         paris = {graph_holders.Holder(f"p{i}", "sha", datetime(2026, 8, 2, i)) for i in range(9)}
         acme = {graph_holders.Holder("a0", "sha", datetime(2026, 8, 1))}
         found = {("user", "live_in", "paris"): paris, ("user", "work_at", "acme"): acme}
-        return {t: found[t] for t in triples}
+        return graph_holders.LiveHolders({t: found[t] for t in triples}, [])
 
     monkeypatch.setattr(graph_undo, "reopen_held_facts", reopen)
     monkeypatch.setattr(graph_holders, "live_holders", holders)

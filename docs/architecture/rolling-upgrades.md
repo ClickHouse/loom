@@ -1996,7 +1996,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      check this rule: `tests/integration/test_embedding_worker.py` checks that N's scan
      embeds a head older than the grace and leaves a younger one alone.
 
-116. **A report about a memory is resolved only by a revision served as accepted**
+116. **Row links at a row's current value** (`loom.entity_triple_rows`; no migration):
+     N links a triple a revision carries and a triple a follow keeps for its winner to
+     the row that holds it, at the row's current value. N-1 writes neither: a row it
+     revises, or a winner it follows to, holds such a triple only through the link at
+     the value it was revised from or through its text, which is how both builds judge
+     it, so both leave the same triples open. A link to a facet edge follows rule 3:
+     N's reads that decide a close leave out a triple stored only as a facet, and N
+     writes no such link, because N-1 reads one as the link of a stated triple and
+     would close the edge at the row's next revision. Only N+1 links a facet edge to
+     the rows that name it. After a rollback the links N wrote stay, and N-1 reads
+     them as it reads its own. `tests/integration/test_graph_links_at_current_value.py`
+     checks the links N writes and that N closes no facet edge a row is linked to; the
+     mixed-version gate does not check this rule.
+
+117. **A report about a memory is resolved only by a revision served as accepted**
      (`knowledge.reports.update` with `action: "resolve"`; no migration): N refuses the
      resolve while the head of the reported row awaits review or is not served, or while
      the shared copy promoted from it under the same key holds other text, and each
