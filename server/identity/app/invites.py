@@ -258,7 +258,7 @@ async def tell_admins(
     seen: set[str] = set()
     # One email per mailbox, as the limits spell it, and one address at a time, so the room
     # left under a limit goes to the first addresses: attempts made side by side near a limit
-    # are all refused at its recount, and still count.
+    # can all be refused at its recount, and still count.
     for to in emails:
         if len(seen) == _MAILBOXES_ASKED:
             break

@@ -1,8 +1,8 @@
 """The emails Loom sends over SMTP when `smtp_url`, `mail_from` and `public_base_url` are
 set: `grants.invite`'s invitation link and its notice to a person granted at once, and
-`namespace.join`'s word to a namespace's admins of a request. A failed send is logged and
-reported as not sent: the invitation stands, and whoever made it copies the link instead,
-the grant stands untold, or the request waits in the dashboard."""
+`namespace.join`'s email telling a namespace's admins of a new request. A failed send is
+logged and reported as not sent: the invitation stands, and whoever made it copies the
+link instead, the grant stands untold, or the request waits in the dashboard."""
 
 from __future__ import annotations
 

@@ -61,8 +61,8 @@ async def handle_namespace_join(
 
 
 async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOutput, str | None]:
-    """The join, under the grant's claim, and the namespace's kind when it made a request
-    its admins are emailed of."""
+    """The join, under the grant's claim, and the namespace's kind when it filed a new
+    request, whose admins are emailed; else None."""
 
     ch = get_client()
     row = await ch.query_one(

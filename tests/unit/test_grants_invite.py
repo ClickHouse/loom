@@ -1353,7 +1353,7 @@ async def test_the_mail_limits_are_asked_one_address_at_a_time(
 ) -> None:
     """Each limit counts one address's attempt before the next is asked, so the room left
     under a limit goes to the first addresses: attempts made side by side near a limit are
-    all refused at its recount, and still count."""
+    can all be refused at its recount, and still count."""
     asking: list[str] = []
     most = 0
 
