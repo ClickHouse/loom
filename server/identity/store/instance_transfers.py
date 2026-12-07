@@ -14,6 +14,7 @@ from typing import Any
 
 from server.core.ch import own_write_reads
 from server.core.ch_params import chunks
+from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 
@@ -99,9 +100,11 @@ def next_row(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
 
 
 async def write(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
-    """One version of a transfer, every column given (`COLUMNS`)."""
+    """One version of a transfer, every column given (`COLUMNS`). A refusal it records may
+    quote a request's or a bundle's text, a lone surrogate among it (a tar member's name, a
+    manifest's field), which no insert encodes: `?` stands for one."""
     ch = ch or _default_client()
-    await ch.insert(LEDGER, [{c: row[c] for c in COLUMNS}], settings=_SYNC)
+    await ch.insert(LEDGER, [encodable_row({c: row[c] for c in COLUMNS})], settings=_SYNC)
 
 
 async def get(transfer_id: str, *, ch: _CHClient | None = None) -> dict[str, Any] | None:

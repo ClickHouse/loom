@@ -591,22 +591,36 @@ async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_a_bundle_holding_a_lone_surrogate_is_refused(tmp_path: Path) -> None:
-    """A JSON escape gives a lone surrogate, which no row, plan line or response holds: a
-    record or a manifest holding one refuses the bundle, and an escaped pair is its
-    character."""
+    """No row, plan line or response holds a lone surrogate, which a JSON escape gives, or
+    bytes no UTF-8 holds: a record or a manifest holding either refuses the bundle, and an
+    escaped pair is its character."""
     bundle = Bundle(tmp_path, {"sections": {"memories": {"file": "memories.jsonl.gz"}}}, "")
     for lone in ("\\ud800", "\\uDC00"):
         with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
             fh.write('{"k": "ok"}\n{"user_id": "' + lone + '"}\n')
         with pytest.raises(BundleError, match="^section 'memories' holds a record with a lone"):
             list(bundle.records("memories"))
+    # Raw bytes no UTF-8 holds, a lone surrogate's among them, which `json.loads` of bytes
+    # would pass.
+    with gzip.open(tmp_path / "memories.jsonl.gz", "wb") as fb:
+        fb.write(b'{"k": "ok"}\n{"user_id": "\xed\xa0\x80"}\n')
+    with pytest.raises(BundleError, match="^section 'memories' holds a record that is not UTF-8$"):
+        list(bundle.records("memories"))
     with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
         fh.write('{"k": "\\ud83d\\ude00"}\n{"k": "\\uD83D\\uDE00"}\n')
     assert list(bundle.records("memories")) == [{"k": "\U0001f600"}] * 2
-    (tmp_path / "manifest.json").write_text(
-        json.dumps({"format": "loom-instance-bundle", "version": 1, "source": {"x": "\ud800"}})
-    )
-    with pytest.raises(BundleError, match="^the bundle's manifest.json holds a lone surrogate$"):
+    # A manifest's, before any refusal quotes its version; and one that is not UTF-8.
+    for manifest in (
+        {"format": "loom-instance-bundle", "version": 1, "source": {"x": "\ud800"}},
+        {"format": "loom-instance-bundle", "version": "\ud800"},
+    ):
+        (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+        with pytest.raises(
+            BundleError, match="^the bundle's manifest.json holds a lone surrogate$"
+        ):
+            Bundle.open(tmp_path)
+    (tmp_path / "manifest.json").write_bytes(json.dumps({"format": "x"}).encode("utf-16"))
+    with pytest.raises(BundleError, match="^the bundle's manifest.json is not JSON: "):
         Bundle.open(tmp_path)
 
 

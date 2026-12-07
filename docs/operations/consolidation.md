@@ -133,9 +133,10 @@ await admin.instance.download(t["id"], "acme.tar")
 The tar holds the bundle directory's files: `tar -cf acme.tar -C ./acme-bundle .` makes
 one from a bundle the CLI wrote (the AppleDouble `._*` members macOS `tar` adds are
 skipped), and `mkdir acme-bundle && tar -xf acme.tar -C acme-bundle` gives the CLI a
-bundle downloaded from a server. A section record past 256 MiB, or one that is not a
-JSON object, refuses the bundle, in the CLI as on a server: an export writes none, and
-an import reads none. A part may be sent again after a server error or a cut
+bundle downloaded from a server. A section record past 256 MiB, one that is not UTF-8 or
+not a JSON object, or a record or manifest holding a lone surrogate (a `\ud800` to
+`\udfff` escape) refuses the bundle, in the CLI as on a server: an export writes none,
+and an import reads none. A part may be sent again after a server error or a cut
 connection: it replaces its copy, and the last part of an upload that already ended
 answers with the upload. A first part sent again starts another upload: the one it left
 stops taking parts and is dropped an hour later, or, when that part was its last (a tar

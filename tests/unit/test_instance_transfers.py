@@ -861,8 +861,17 @@ def test_a_map_reads_a_yaml_alias_as_its_one_value() -> None:
         with pytest.raises(MapError, match="^subjects.'acme/(x|u0)': expected a target subject"):
             load_map(text)
     shared = "\n".join(f"  acme/u{i}: *s" for i in range(1, 1000))
-    rules = load_map(f"subjects:\n  acme/u0: &s {'x' * 10_000}\n{shared}")
+    checked: list[str] = []
+
+    def valid_unicode(text: str) -> bool:
+        checked.append(text)
+        return True
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("server.identity.domain.instance_map.valid_unicode", valid_unicode)
+        rules = load_map(f"subjects:\n  acme/u0: &s {'x' * 10_000}\n{shared}")
     assert {r.target for r in rules.subjects.values()} == {"x" * 10_000}
+    assert len(checked) == 1001  # the 1000 keys, and the one string their targets name
 
 
 @pytest.mark.parametrize(
@@ -1032,6 +1041,21 @@ def test_a_map_whose_orgs_is_not_a_mapping_is_refused(orgs: str) -> None:
     assert load_map("orgs:").orgs == load_map("orgs: {}").orgs == {}
 
 
+async def test_a_ledger_row_holding_a_lone_surrogate_is_written_with_a_mark_for_it() -> None:
+    """A refusal may quote a request's or a bundle's text, a lone surrogate among it, which
+    no insert encodes: the row keeps a `?` for it, so the transfer still ends with its
+    cause rather than failing its write."""
+    written: list[dict[str, Any]] = []
+
+    class _CH:
+        async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+            written.extend(rows)
+
+    row = store.new_row("upload", "failed", "admin", 72, error="the bundle's \ud800 is twice")
+    await store.write(row, ch=_CH())  # type: ignore[arg-type]
+    assert written[0]["error"] == "the bundle's ? is twice"
+
+
 async def test_an_export_of_an_org_no_cell_may_hold_is_refused(ledger: _Store) -> None:
     """Outside cell mode every name is held: one no cell may hold is refused, by its size
     or its kind, before it is a query's parameter; one of 2048 bytes is exported."""
@@ -1044,6 +1068,8 @@ async def test_an_export_of_an_org_no_cell_may_hold_is_refused(ledger: _Store) -
         with pytest.raises(ValidationError, match=says) as refused:
             await h.handle_export(InstanceExportInput(orgs=["acme", org]))
         assert str(refused.value).startswith(quoted(org) + ": ")
+    with pytest.raises(ValidationError, match="a namespace name holds a lone surrogate"):
+        await h.handle_export(InstanceExportInput(orgs=["acme"], namespaces=["n\ud800"]))
     assert ledger.rows == {}
     queued = await h.handle_export(InstanceExportInput(orgs=["\U0001f600" * 512]))
     assert queued.status == "queued"

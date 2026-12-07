@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from server.core.cell import ORG_FREE, ORG_MAX_BYTES, named_org, org_name_refusal
 from server.core.errors import ValidationError
+from server.core.hashing import valid_unicode
 
 NsAction = Literal["create", "merge", "skip"]
 SubjectAction = Literal["claim", "map", "keep", "drop"]
@@ -116,9 +117,7 @@ def _surrogate_at(rules: MapFile) -> str:
                 if text in seen:
                     continue
                 seen.add(text)
-                try:
-                    text.encode()
-                except UnicodeEncodeError:
+                if not valid_unicode(text):
                     return f"{section}.{quoted(key)}"
     return ""
 

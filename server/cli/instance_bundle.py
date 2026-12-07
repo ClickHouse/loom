@@ -35,6 +35,7 @@ from uuid import UUID
 import anyio
 
 from server.cli._paths import write_private
+from server.core.hashing import valid_unicode
 from server.identity.domain.instance_map import org_refusal, quoted
 
 FORMAT = "loom-instance-bundle"
@@ -281,11 +282,7 @@ def unpack(stream: BinaryIO, dest: Path) -> None:
 def _text(value: Any) -> bool:
     """Whether every string a JSON value holds is UTF-8 text: a `\\u` escape may give a
     lone surrogate, which no row, plan line or response holds."""
-    try:
-        json.dumps(value, ensure_ascii=False).encode()
-    except UnicodeEncodeError:
-        return False
-    return True
+    return valid_unicode(json.dumps(value, ensure_ascii=False))
 
 
 def _names(v: Any) -> bool:
@@ -348,21 +345,21 @@ class Bundle:
     def open(cls, path: Path) -> Bundle:
         try:
             raw = (path / MANIFEST).read_bytes()
-            manifest = json.loads(raw)
+            manifest = json.loads(raw.decode())  # UTF-8: `json.loads` of bytes takes UTF-16 too
         except FileNotFoundError:
             raise BundleError(
                 f"the bundle has no {MANIFEST}: the export did not finish, or this is not a bundle"
             ) from None
         except (ValueError, RecursionError) as e:  # not UTF-8, or past the parser's limits
             raise BundleError(f"the bundle's {MANIFEST} is not JSON: {e}") from None
+        if not _text(manifest):  # first: a refusal below quotes its version
+            raise BundleError(f"the bundle's {MANIFEST} holds a lone surrogate")
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
             raise BundleError(f"the bundle is not a {FORMAT}")
         if manifest.get("version") != VERSION:
             raise BundleError(
                 f"the bundle is version {manifest.get('version')}; this build reads {VERSION}"
             )
-        if not _text(manifest):
-            raise BundleError(f"the bundle's {MANIFEST} holds a lone surrogate")
         # Its version's shape: a reader would otherwise fail on a field part way.
         if not _shaped(manifest):
             raise BundleError(
@@ -392,19 +389,24 @@ class Bundle:
 
     def records(self, name: str) -> Iterator[dict[str, Any]]:
         """The section's records in written order; one past `_RECORD_MAX`, which reading
-        would hold whole in memory, one that is not a JSON object, or one holding a lone
-        surrogate refuses the bundle."""
+        would hold whole in memory, one that is not UTF-8 or not a JSON object, or one
+        holding a lone surrogate refuses the bundle."""
         with gzip.open(self.path / self.manifest["sections"][name]["file"], "rb") as fh:
             while line := fh.readline(_RECORD_MAX + 1):
                 if len(line) > _RECORD_MAX:
                     raise BundleError(f"section {name!r} holds a record past {_RECORD_MAX} bytes")
                 try:
-                    record = json.loads(line)
+                    record = json.loads(line.decode())
+                except UnicodeDecodeError:  # `json.loads` of bytes would pass a lone surrogate
+                    raise BundleError(
+                        f"section {name!r} holds a record that is not UTF-8"
+                    ) from None
                 except (ValueError, RecursionError):
                     record = None
                 if not isinstance(record, dict):
                     raise BundleError(f"section {name!r} holds a record that is not a JSON object")
-                # An export writes none: only an escape gives one, so only its lines are read again.
+                # Decoded as UTF-8, only a `\\u` escape gives a lone surrogate: an export writes
+                # none, so only a line holding one is read again.
                 if (b"\\ud" in line or b"\\uD" in line) and not _text(record):
                     raise BundleError(f"section {name!r} holds a record with a lone surrogate")
                 yield record
