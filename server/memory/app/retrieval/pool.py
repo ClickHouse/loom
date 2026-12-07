@@ -15,6 +15,7 @@ from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
 from server.memory.app.retrieval.side_legs import exclude_pooled
 from server.memory.app.set_chunks import set_chunk_identities
+from server.memory.domain.context_block import hit_date_key
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import (
@@ -382,24 +383,13 @@ def effective_chunk_floor(min_share: float, max_share: float) -> float:
     return max(0.0, min(float(min_share), float(max_share)))
 
 
-def _hit_date_key(h: Any) -> str:
-    """A sortable date for one hit: `valid_at`, else the event anchor, else
-    `created_at`, normalised to `YYYY-MM-DD HH:MM:SS`; '' when undated (the
-    epoch sentinel the chunk leg emits for an undated row counts as undated)."""
-    for attr in ("valid_at", "temporal_anchor", "created_at"):
-        raw = str(getattr(h, attr, "") or "").strip().replace("T", " ")
-        if raw and not raw.startswith("1970-01-01"):
-            return raw[:19]
-    return ""
-
-
 def recency_pool_scores(hits: Sequence[Any], *, weight: float) -> list[float]:
     """Rank-relative recency over one pool, one boost per
     input position. The newest dated hit gains `weight`, each older date
     half of the one before it; hits sharing a date share a rank; an undated
     hit gains nothing. A pool with fewer than two dated hits has no order
     to express and gains nothing. Pure."""
-    dated = [(i, _hit_date_key(h)) for i, h in enumerate(hits)]
+    dated = [(i, hit_date_key(h)) for i, h in enumerate(hits)]
     dated = [(i, d) for i, d in dated if d]
     distinct = sorted({d for _i, d in dated}, reverse=True)
     if weight <= 0.0 or len(distinct) < 2:

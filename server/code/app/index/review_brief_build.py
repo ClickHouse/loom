@@ -314,6 +314,12 @@ def _denylist(inp: BriefInputs) -> Any:
         return Denylist()
 
 
+def impact_failure(cause: str) -> str:
+    """The symbols section's `failed` entry for a `code.impact` cause a later build may not
+    meet (`review_brief._rebuild` reads `placement_pending`'s)."""
+    return f"code.impact:{cause}"
+
+
 def _paths_section(
     impact: dict[str, Any] | None,
     paths: list[str],
@@ -443,7 +449,7 @@ async def _symbols_section(
     for cause in (CAUSE_NEW_SIDE_FAILED, CAUSE_PLACEMENT_PENDING):
         if cause in causes:
             causes.remove(cause)
-            failed.append(f"code.impact:{cause}")
+            failed.append(impact_failure(cause))
     drifted = sum(1 for p in inp.drifted if kinds.get(p))
     if drifted:
         causes.append(f"{DRIFTED}:{drifted}")
@@ -1618,7 +1624,8 @@ async def build_for_open(
         failed = failed_reads(payload.get("sections") or {})
         diff_unread = bool(changed_paths) and not diff
         # an overlay that was off, left a changed file unreached or parsed another head; a
-        # parse that failed or ran past its limits does so again, so its brief is stored
+        # file over the size cap, or a parse that failed or ran past its limits, comes out
+        # the same way again, so its brief is stored
         overlay_partial = note_may_change(str(payload.get("overlay_note") or ""))
         fell_back = not degradations.keepable()
         if store and (failed or diff_unread or overlay_partial or fell_back):

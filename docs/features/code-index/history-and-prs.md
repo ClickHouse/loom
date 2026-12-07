@@ -250,8 +250,9 @@ values are tried in this order:
     definition that the brief does not exempt (below), and `symbols:new_side_unread` for
     a changed source file whose new side impact did not read to place the lines the diff
     adds (below), with `symbols:code.impact:new_side_failed` when that read failed and a
-    later read may succeed, and `symbols:code.impact:placement_pending` when impact
-    placed no line because the namespace's rows may not be the running parser's (below);
+    later read may succeed, and `symbols:code.impact:placement_pending` when impact did not
+    place a line because rows of a file the request reads may not be the running parser's
+    (below);
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
     side and the commit the index rows are at;
   - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
@@ -261,11 +262,12 @@ values are tried in this order:
     parse), whose symbol rows are an older commit's or none;
   - `symbols:not_read:<n>` for touched definitions past the first 30;
   - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
-    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and
-    `overlay:partial` for one that did not read every changed file (its parse time was
-    spent, or a parse could not run here), whose parse of a file raised or ran past its
-    limits, or that parsed another head than the one the brief's diff is read at (a push
-    between the two reads, `head moved` in `overlay_note`);
+    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and `overlay:partial`
+    for one that did not read every changed file (its parse time was spent, or a parse could
+    not run here), whose parse of a file raised or ran past its limits, that left unparsed a
+    changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines the brief
+    would place, or that parsed another head than the one the brief's diff is read at (a
+    push between the two reads, `head moved` in `overlay_note`);
   - `brief:v<n>` for a brief stored at an older payload version, built by rules that
     have changed since, when the read cannot rebuild it (see below).
 - `no_source_change`: every changed path is a test, a document, configuration, a file
@@ -313,8 +315,14 @@ its diff), left a changed file unreached when its parse time was spent or its pa
 not run here, or parsed another head. A parse of a file that raised or ran past its limits
 does the same on every build of that file, at an open PR's head and at a merged PR's parent
 alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for the
-file, and an open PR's `overlay_note` counts it. A build that replaces a brief of an older
-version is tried once (below).
+file, and an open PR's `overlay_note` counts it. A changed source file over
+`LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines a brief would place is left unparsed and
+counted in `overlay_note`, and the brief stays `unsettled` with `new_side_unread`. Another
+file over that cap, one whose added lines no brief would place (a file in a language the
+call graph is not built for, a test, or one the PR only deletes lines from), adds no note,
+and its functions and the call sites it adds are not in the overlay. `pr_files` takes a file
+over the cap within the request body's `LOOM_MAX_REQUEST_BYTES`. A build that replaces a
+brief of an older version is tried once (below).
 
 A change to what a brief stores or how its verdict reads it raises the payload version
 (`v` in the payload). A stored brief of the current version is served as it was built.
@@ -327,9 +335,13 @@ names `code.review_brief: stale_brief_served` with the reason. That happens when
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository, its mirror does not hold the merge commit
   or git cannot read it; a later read builds the brief once a mirror holds the merge;
-- `code.impact` places no line in the namespace (`placement pending`: its rows may not be
-  the running parser's, below); the read builds nothing and marks nothing, and a later
-  read builds the brief once placement runs;
+- placement is pending (`placement pending`): `code.impact` may not place a line of the
+  files the stored brief lists, as their rows may not be the running parser's (below), or
+  the namespace has not converged and the brief lists none or may list only part of its
+  paths; the read builds nothing and marks nothing, and a later read builds the brief once
+  placement runs on them. A listed file the PR deletes waits for the heal too. A build that
+  finds another file held back is not stored and marks nothing either, and the replica
+  serves that brief without building it for five minutes;
 - an open PR's brief is found by its number on a merged read;
 - the build raised, found nothing (a merge commit whose subject names another PR
   included) or was not stored.
@@ -539,20 +551,34 @@ uncovered one answers `gaps`.
   gives no row (one defined in a class body's `for`, `while` or `match` block) sits in
   the class body by the rows, so a line of its body shaped as an attribute is placed on
   the class. The rules are as good as the rows of the running parser: while the ingest
-  re-extracts after a parser change, `code.impact` places no line (the namespace's
-  recorded `symbol` stage stamp is not the running one, or the state cannot be read, or
-  the state records a re-extraction of the symbol stage under way; the state is read at
-  most five minutes late). It then names `placement_pending` beside `unmapped_changes`,
-  and a review brief built then is served and not stored, so a read after the
-  re-extraction builds it again; a brief of an older payload version is not rebuilt then
-  (`placement pending`, above). An older build serving beside this one during an upgrade
-  is a known gap: the rows it writes before it records a re-extraction, and those of the
-  commits it ingests, are its parser's under this build's stamp, so in those files a line
-  of a nested type's body may be placed on the class around it until the file is extracted
-  again. With `code_extractor_rechunk_enabled` off no re-extraction runs: a namespace
-  places lines only while its recorded symbol stage stamp is the running one (a bootstrap
-  or a full `loom code backfill` writes the stage stamps when the namespace records no
-  extractor stamp), and names no `placement_pending`.
+  re-extracts after a parser change, `code.impact` places no line of a file the
+  re-extraction has not healed yet (the namespace's recorded `symbol` stage stamp is not the
+  running one, or the state cannot be read, or the state records a re-extraction of the
+  symbol stage under way; the state is read at most five minutes late). The re-extraction
+  heals, in sorted path order, the files of the language families whose extractor moved, and
+  records the last path it healed, so a file up to that path, or of a family it does not
+  heal, is placed as soon as the state says so, while the rest of the namespace is still
+  re-extracted. While any file the request reads is held, whether the diff changes it,
+  deletes it (the file is at the index's head until the deletion merges) or the request only
+  reads it, no prototype is placed: a held file may lack a row the running parser writes (a
+  nested type's method of the prototype's name) or hold one that makes the name ambiguous. A
+  member line that declares no function is still placed on its class. A file a commit
+  changed during the heal is extracted by the running parser too, and is still held until
+  the heal passes it. With a file the request reads held, a line placed on nothing names
+  `placement_pending` beside `unmapped_changes`, and a review brief built then is served and
+  not stored, so a read after the heal builds it again; a brief of an older payload version
+  is not rebuilt then (`placement pending`, above). A file whose heal failed keeps its rows,
+  as it does once the namespace converges. An older build serving beside this one during an
+  upgrade is a known gap: the rows it writes before it records a re-extraction, those of the
+  commits it ingests, and those of a heal it starts again onto its own stamp over files this
+  build's progress already records as healed, are its parser's under this build's stamp, so
+  in those files a line of a nested type's body may be placed on the class around it until
+  the file is extracted again. With `code_extractor_rechunk_enabled` off no re-extraction
+  runs: a namespace places the lines of a file only while its recorded symbol stage stamp is
+  the running one, or a re-extraction onto the running stamps recorded before the switch
+  healed the file or leaves its family alone (a bootstrap or a full `loom code backfill`
+  writes the stage stamps when the namespace records no extractor stamp), and names no
+  `placement_pending`.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.

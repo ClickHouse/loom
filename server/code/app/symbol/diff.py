@@ -8,7 +8,7 @@ from __future__ import annotations
 import posixpath
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any, Literal, NamedTuple
 
 from server.code.domain.extract.registration import is_registration_caller
@@ -255,6 +255,18 @@ def _parse_unified_diff_full(
                 inserted = [Insertion(old_start)]
         changes[path].append(Hunk(nm, tuple(removed), tuple(inserted), blocks, (start, count)))
     return ranges, names, changes
+
+
+def new_side_paths(changes: dict[str, list[Hunk]]) -> list[str]:
+    """The changed files whose new side a brief places, of `_parse_unified_diff_full`'s
+    changes: a source file in a graphed language, no test, that the diff adds lines to."""
+    return [
+        p
+        for p, hunks in changes.items()
+        if is_graphed_path(p)
+        and not is_test_path(p)
+        and any(b.added for h in hunks for b in h.blocks)
+    ]
 
 
 def _file_header_at(lines: list[str], i: int, *, body_seen: bool) -> bool:
@@ -734,6 +746,7 @@ def touched_by_diff(
     new_side: NewSide | None = None,
     added: list[dict[str, Any]] | None = None,
     placing: bool = True,
+    held: Collection[str] = (),
     signatures: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     """(the definitions a diff touches, which seed code.impact's walk and are the subjects
@@ -744,7 +757,8 @@ def touched_by_diff(
     prototype placed on it (`place_lines`); a class that holds only lines that stay
     changes in no definition is the test gate's alone. A `struct` row is read by
     `place_lines` alone, and so are the functions an open PR adds (`added`). With
-    `placing` off (the rows of the diff's files were not all read) no line is placed.
+    `placing` off (the rows of the diff's files were not all read) no line is placed; no
+    line of a file in `held` is placed, and no line is placed on a held file's rows.
     `signatures` are `place_lines`'."""
     rows = [r for r in definitions if str(r.get("kind")) != "struct"]
     gate, _, _ = _touched_rows_for_diff(rows, changes, new_side=new_side)
@@ -754,6 +768,7 @@ def touched_by_diff(
         new_side=new_side,
         added_functions=added,
         placing=placing,
+        held=held,
         signatures=signatures,
     )
     placed = {(str(r["path"]), str(r["symbol_id"])) for r in placement.rows}
@@ -762,11 +777,11 @@ def touched_by_diff(
         for r in gate
         if str(r.get("kind")) != "class" or (str(r["path"]), str(r["symbol_id"])) in placed
     ]
-    held = {(str(r["path"]), str(r["symbol_id"])) for r in gate}
+    in_gate = {(str(r["path"]), str(r["symbol_id"])) for r in gate}
     seeds += [
         {**r, "via": r.get("via", "hunk"), "tier_ids": list(r.get("tier_ids") or [r["symbol_id"]])}
         for r in placement.rows
-        if (str(r["path"]), str(r["symbol_id"])) not in held
+        if (str(r["path"]), str(r["symbol_id"])) not in in_gate
     ]
     return sorted(seeds, key=_touched_rank), gate, bool(placement.unmapped)
 
@@ -813,6 +828,7 @@ def place_lines(
     new_side: NewSide | None = None,
     added_functions: list[dict[str, Any]] | None = None,
     placing: bool = True,
+    held: Collection[str] = (),
     signatures: dict[str, str] | None = None,
 ) -> Placement:
     """Per source file, the changed lines that are not inert (`inert_lines`) and sit in no
@@ -849,16 +865,23 @@ def place_lines(
     PR adds with them declares: one is placed on them as on a definition the index holds.
     A prototype is placed by its parameter types, read off a row's `signature`, or off
     the parser tier's of the same definition (`signatures`, by the parser row's id in the
-    row's `tier_ids`): a compiler-tier row's signature names no parameter."""
+    row's `tier_ids`): a compiler-tier row's signature names no parameter. With `placing`
+    off no member line or prototype is placed; no line of a file in `held` is placed, and
+    while any file is held no prototype is placed: a held file may lack a row the running
+    parser writes, which would keep the prototype unplaced."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
         into = structs if str(r.get("kind")) == "struct" else by_path
         into.setdefault(str(r["path"]), []).append(r)
-    functions = _Functions(
-        [*(r for rs in by_path.values() for r in rs), *(added_functions or [])],
-        [r for rs in structs.values() for r in rs],
-        signatures or {},
+    functions = (
+        None
+        if held
+        else _Functions(
+            [*(r for rs in by_path.values() for r in rs), *(added_functions or [])],
+            [r for rs in structs.values() for r in rs],
+            signatures or {},
+        )
     )
     out: dict[str, list[tuple[int, int, Side]]] = {}
     # by (path, symbol_id): an id names no file, so two files' rows of one name share it
@@ -931,7 +954,7 @@ def place_lines(
             first, last, side = item.lines
             rows = (
                 _place_member(first, item.holder, p, functions, context[side])
-                if placing and item.placeable and first == last
+                if placing and p not in held and item.placeable and first == last
                 else []
             )
             if rows:
@@ -975,7 +998,7 @@ def _place_member(
     n: int,
     holder: dict[str, Any] | None,
     path: str,
-    functions: _Functions,
+    functions: _Functions | None,
     side: _SideText,
 ) -> list[dict[str, Any]]:
     """The definition rows changed line `n` of one side outside every function is placed
@@ -1010,13 +1033,14 @@ def _place_member(
 
 
 def _place_in_class(
-    text: str, cls: dict[str, Any], functions: _Functions, replaced: dict[str, list[str]]
+    text: str, cls: dict[str, Any], functions: _Functions | None, replaced: dict[str, list[str]]
 ) -> list[dict[str, Any]]:
-    """A C++ member line of a class body (`cpp_members.member_line`) is placed on the
-    class, and a prototype there also on the function it declares
-    (`cpp_members.declared_name`): the definitions of the diff's files whose qualified
-    name is the class's and the prototype's, of its parameter types (`_signatures`). A
-    prototype of a function they do not hold stays a change."""
+    """A C++ member line of a class body (`cpp_members.member_line`) is placed on the class,
+    and a prototype there also on the function it declares (`cpp_members.declared_name`):
+    the definitions of the diff's files whose qualified name is the class's and the
+    prototype's, of its parameter types (`_signatures`). A prototype of a function they do
+    not hold stays a change, and so does every prototype while a file is held (`functions`
+    None)."""
     owner = _parts(str(cls["qualified_name"]))
     if not member_line(text, owner=owner[-1]):
         return []
@@ -1025,6 +1049,8 @@ def _place_in_class(
         # a line naming a function it is not read as the prototype of (a default written
         # with braces) may declare one: the class's claim alone does not decide it
         return [] if names_call(text) else [cls]
+    if functions is None:
+        return []
     # a prototype changes what calls of its function do (a default, a parameter): the
     # class's claim decides it only with the function's
     declared = [
@@ -1036,17 +1062,18 @@ def _place_in_class(
 
 
 def _place_at_file_scope(
-    text: str, path: str, functions: _Functions, replaced: dict[str, list[str]]
+    text: str, path: str, functions: _Functions | None, replaced: dict[str, list[str]]
 ) -> list[dict[str, Any]]:
     """A C++ prototype at file scope is placed on the free function of its name
     (`_Functions.free_rows`) in the diff's files that sits in the same file or one of the
     same stem (`widget.h` and `widget.cpp`), or that is a registration function
-    (`is_registration_caller`, often declared beside the call that runs it), when they
-    share one qualified name: a prototype outside a class declares no method. A test
-    file's definitions are never one: a test does not define what the code under test
-    declares. It is placed on the definitions of its parameter types (`_signatures`).
-    Any other file-scope line stays a change."""
-    if not member_line(text):
+    (`is_registration_caller`, often declared beside the call that runs it), when they share
+    one qualified name: a prototype outside a class declares no method. A test file's
+    definitions are never one: a test does not define what the code under test declares. It
+    is placed on the definitions of its parameter types (`_signatures`). Any other
+    file-scope line stays a change, as every one does while a file is held (`functions`
+    None)."""
+    if functions is None or not member_line(text):
         return []
     name = declared_name(text, in_class=False)
     if not name:
@@ -1190,11 +1217,12 @@ class _Functions:
     ) -> None:
         self.by_name: dict[str, list[dict[str, Any]]] = {}
         self.signatures = signatures
-        # the classes and structs a function may be a method of
+        # the classes and structs a function may be a method of, outside tests as the
+        # functions are: a test's scopes say nothing of the code under test
         self.classes = {
             str(r["qualified_name"])
             for r in [*definitions, *scopes]
-            if str(r.get("kind")) in ("class", "struct")
+            if str(r.get("kind")) in ("class", "struct") and not is_test_path(str(r["path"]))
         }
         # the scopes the index shows to be namespaces: one that holds a class or a struct
         # and is none itself, nor sits in one. A scope nothing shows either way may be a

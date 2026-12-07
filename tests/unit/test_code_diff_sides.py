@@ -1087,6 +1087,80 @@ def test_a_compiler_row_is_matched_by_the_parser_signature_of_its_definition(
         assert sorted(r["qualified_name"] for r in got.rows) == placed
 
 
+def test_no_line_is_placed_on_the_rows_of_a_held_file(tmp_path: Path) -> None:
+    """A file in `held` (its rows may be an older parser's) places no line of its own and
+    lends its rows to no other file's line: a prototype of the header is placed only
+    while the source that defines it is not held, and stays a change otherwise."""
+    path = "src/ui/widget.h"
+    after = WIDGET_H.replace("int w);", "int w = 1);")
+    *_, diff = _commits(tmp_path, path, WIDGET_H, after)
+    _, _, changes = _parse_unified_diff_full(diff)
+    for held, placed in (
+        ((), ["ui::Widget", "ui::Widget::resize"]),
+        (("src/ui/widget.cpp",), []),
+        ((path,), []),
+    ):
+        got = place_lines(_widget_rows(), changes, new_side={path: []}, held=held)
+        assert sorted(r["qualified_name"] for r in got.rows) == placed, held
+        assert bool(got.unmapped) == bool(held), held
+
+
+def test_a_test_files_class_shows_no_namespace(tmp_path: Path) -> None:
+    """A file-scope prototype is placed on a free function only; a scope is known to be a
+    namespace from the classes outside tests, as a test's functions are never read: a
+    test's nested class `a::Outer::Inner` does not make `a::Outer::f` free."""
+    path = "src/x.h"
+    before = "#pragma once\n\nvoid f(int v);\n"
+    after = before.replace("int v);", "int v = 0);")
+    *_, diff = _commits(tmp_path, path, before, after)
+    _, _, changes = _parse_unified_diff_full(diff)
+    f = {
+        "symbol_id": "sf",
+        "path": "src/x.cpp",
+        "qualified_name": "a::Outer::f",
+        "name": "f",
+        "signature": "(int v)",
+        "start_line": 1,
+        "end_line": 3,
+        "kind": "method",
+        "tier": "treesitter",
+    }
+
+    def inner(at: str) -> dict[str, Any]:
+        q = "a::Outer::Inner"
+        return {**f, "symbol_id": "si", "path": at, "qualified_name": q, "kind": "class"}
+
+    placed = place_lines([f, inner("src/y.cpp")], changes, new_side={path: []})
+    assert [r["qualified_name"] for r in placed.rows] == ["a::Outer::f"]
+    got = place_lines([f, inner("tests/x_test.cpp")], changes, new_side={path: []})
+    assert got.rows == [] and got.unmapped
+
+
+def test_no_prototype_is_placed_while_a_file_is_held(tmp_path: Path) -> None:
+    """A held file may lack a row the running parser writes, or hold one that makes a
+    name ambiguous: a registration prototype names a function any file may define, so it
+    is placed on the one definition of its name only while no file is held, whether or
+    not the held file has rows."""
+    path = "src/reg.h"
+    before = "#pragma once\n\nvoid registerFoo(int x);\n"
+    after = before.replace("int x);", "int x = 0);")
+    *_, diff = _commits(tmp_path, path, before, after)
+    _, _, changes = _parse_unified_diff_full(diff)
+
+    def unit(ns: str) -> list[dict[str, Any]]:
+        src = f"namespace {ns}\n{{\nclass Reg\n{{\n}};\nvoid registerFoo(int x)\n{{\n}}\n}}\n"
+        return _rows(f"src/{ns}/foo.cpp", src)
+
+    one = place_lines(unit("a"), changes, new_side={path: []})
+    assert [r["qualified_name"] for r in one.rows] == ["a::registerFoo"]
+    for held in (("src/z/helper.h",), ("src/a/foo.cpp",)):
+        got = place_lines(unit("a"), changes, new_side={path: []}, held=held)
+        assert got.rows == [] and got.unmapped, held
+    for held in ((), ("src/b/foo.cpp",), ("src/a/foo.cpp",)):
+        got = place_lines([*unit("a"), *unit("b")], changes, new_side={path: []}, held=held)
+        assert got.rows == [] and got.unmapped, held
+
+
 def test_a_prototype_in_a_class_with_no_row_is_not_placed_on_a_free_function(
     tmp_path: Path,
 ) -> None:

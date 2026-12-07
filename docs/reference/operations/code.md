@@ -271,7 +271,7 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 | --- | --- | --- | --- |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
-| `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, 1,000,000 characters each). |
+| `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, within the request body cap; one over `code_ingest_max_file_bytes` is not parsed). |
 | `pr_diff` | `str` | `''` | The PR's unified diff against its merge-base (at most 1,500,000 characters): its hunks say which functions the PR modifies, its paths name the files it deletes, and its `index` lines name each file's old blob. |
 | `pr_head_sha` | `str` | `''` | The PR's head and base commits as the caller knows them; they label the answer (`overlay_head_sha`) and never reach git. '' = derived from the text. |
 | `pr_base_sha` | `str` | `''` |  |
@@ -299,7 +299,7 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 | `overlay` | `bool` | On the wire only when `pr_number` was given. |
 | `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files. |
-| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; when it is on, "" or how many changed files it did not fully read. |
+| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; when it is on, "" or how many changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when a brief would place its added lines). |
 | `resolved_by` | `str` | How a read-side name spelling bound — `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a namespace the definition does not carry dropped; one definition fit), or `registration` when a SQL-level name (`sumMap`… |
 | `ambiguous` | `bool` | A bare short name that resolves to many unrelated definitions (setColumns on 60 classes) is not walked: `ambiguous` is set, `candidates` lists the qualified names to pick from, and edges is empty. |
 | `candidates` | `list[str]` | With `ambiguous`: up to 20 qualified names to pick from. |
@@ -325,7 +325,7 @@ Find callers before editing shared code.
 | --- | --- | --- | --- |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
-| `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, 1,000,000 characters each). |
+| `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, within the request body cap; one over `code_ingest_max_file_bytes` is not parsed). |
 | `pr_diff` | `str` | `''` | The PR's unified diff against its merge-base (at most 1,500,000 characters): its hunks say which functions the PR modifies, its paths name the files it deletes, and its `index` lines name each file's old blob. |
 | `pr_head_sha` | `str` | `''` | The PR's head and base commits as the caller knows them; they label the answer (`overlay_head_sha`) and never reach git. '' = derived from the text. |
 | `pr_base_sha` | `str` | `''` |  |
@@ -353,7 +353,7 @@ Find callers before editing shared code.
 | `overlay` | `bool` | On the wire only when `pr_number` was given. |
 | `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files. |
-| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; when it is on, "" or how many changed files it did not fully read. |
+| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; when it is on, "" or how many changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when a brief would place its added lines). |
 | `resolved_by` | `str` | How a read-side name spelling bound — `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a namespace the definition does not carry dropped; one definition fit), or `registration` when a SQL-level name (`sumMap`… |
 | `ambiguous` | `bool` | A bare short name that resolves to many unrelated definitions (setColumns on 60 classes) is not walked: `ambiguous` is set, `candidates` lists the qualified names to pick from, and edges is empty. |
 | `candidates` | `list[str]` | With `ambiguous`: up to 20 qualified names to pick from. |
@@ -869,7 +869,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | --- | --- | --- | --- |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
-| `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, 1,000,000 characters each). |
+| `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, within the request body cap; one over `code_ingest_max_file_bytes` is not parsed). |
 | `pr_diff` | `str` | `''` | The PR's unified diff against its merge-base (at most 1,500,000 characters): its hunks say which functions the PR modifies, its paths name the files it deletes, and its `index` lines name each file's old blob. |
 | `pr_head_sha` | `str` | `''` | The PR's head and base commits as the caller knows them; they label the answer (`overlay_head_sha`) and never reach git. '' = derived from the text. |
 | `pr_base_sha` | `str` | `''` |  |
@@ -915,7 +915,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `overlay` | `bool` | On the wire only when `pr_number` was given — see CodeCallersOutput. |
 | `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files, each a `touched_symbols` seed. |
-| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; when it is on, "" or how many changed files it did not fully read. |
+| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; when it is on, "" or how many changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when a brief would place its added lines). |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.index_errors`
@@ -1437,7 +1437,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, 1,000,000 characters each). |
+| `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, within the request body cap; one over `code_ingest_max_file_bytes` is not parsed). |
 | `pr_diff` | `str` | `''` | The PR's unified diff against its merge-base (at most 1,500,000 characters): its hunks say which functions the PR modifies, its paths name the files it deletes, and its `index` lines name each file's old blob. |
 | `pr_head_sha` | `str` | `''` | The PR's head and base commits as the caller knows them; they label the answer (`overlay_head_sha`) and never reach git. '' = derived from the text. |
 | `pr_base_sha` | `str` | `''` |  |
@@ -1903,7 +1903,7 @@ Every citation a draft carries, resolved against the index before the draft is p
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, 1,000,000 characters each). |
+| `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, within the request body cap; one over `code_ingest_max_file_bytes` is not parsed). |
 | `pr_diff` | `str` | `''` | The PR's unified diff against its merge-base (at most 1,500,000 characters): its hunks say which functions the PR modifies, its paths name the files it deletes, and its `index` lines name each file's old blob. |
 | `pr_head_sha` | `str` | `''` | The PR's head and base commits as the caller knows them; they label the answer (`overlay_head_sha`) and never reach git. '' = derived from the text. |
 | `pr_base_sha` | `str` | `''` |  |

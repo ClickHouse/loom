@@ -311,6 +311,15 @@ update rewrites one key). The audit runs after the asks, on namespaces the run e
 it ends, so `pi_llm.py --audit-out` checks `OPENAI_API_KEY` and the ClickHouse connection
 before its first write and exits 2 without either.
 
+`pi_llm.py` runs `--concurrency` episodes at once (4 by default), and an episode sends
+one request at a time: its `namespace.register`, then its writes, then its asks. The run
+has no more requests in flight than that limit, registration included. An episode whose
+registration is not confirmed sends no write, because the server registers a namespace on
+its first write with its own defaults and not the settings the run registers. Each of its
+questions is a broken run: the question's line in `pi_llm.jsonl` carries
+`"error": {"_err": "namespace_not_registered"}`, the gate counts it under that reason, and
+the namespace is still erased when the run ends.
+
 `pi_llm.py` asks four kinds of question on one ingest: the project's module today
 (`current`); the module of "the project owned by team …" (`current_2hop`), which never
 names the project and so needs the ownership fact and the latest update; and both again
@@ -318,18 +327,36 @@ as of the day of a middle update (`asof`, `asof_2hop`, sent with `as_of`). An an
 scored by token match, and an item keeps the majority of its repeats' labels, so an
 abstention is wrong. The gate pairs each one-fact question with the two-fact question of
 the same episode, depth and time and resamples whole episodes
-([the verdict](./methodology.md#the-verdict)). A question whose requests failed is a
-broken run of its arm and leaves the pair. The gate reads `withheld`, with no accuracy or
-delta, when a planned question has no row or an arm's share of broken runs is above
-`--gate-failure-limit`. Otherwise it reads `pass` when the lower bound of two-fact minus
-one-fact accuracy is above -4 points, `fail` when the upper bound is below it, and
-`unresolved` when the interval straddles it; an unresolved run needs more episodes, not
-more repeats.
+([the verdict](./methodology.md#the-verdict)). A question whose requests failed, or whose
+episode's namespace was not registered, is a broken run of its arm and leaves the pair.
+The gate reads `withheld`, with no accuracy or delta, when a planned question has no row
+or an arm's share of broken runs is above `--gate-failure-limit`. Otherwise it reads
+`pass` when the lower bound of two-fact minus one-fact accuracy is above -4 points, `fail`
+when the upper bound is below it, and `unresolved` when the interval straddles it; an
+unresolved run needs more episodes, not more repeats.
 
 Each repeat keeps the reply's `entity_followed`, `superseded_dropped` and
 `stale_sentences_masked`, which show whether the second hop and the supersession filter
-ran. The audit pairs versions of one key: a value retired behind another key is not a
-pair, and both audit rates are null when no key was rewritten.
+ran.
+
+The audit pairs versions of one key, across sessions: a value retired behind another key
+is not a pair. A stored row is one session's row of a key, and a change of its status
+(flagged, retired, returned to active) writes a version with the same text. A version
+with the text of the previous version of its own stored row is a re-version: nothing
+replaced anything. A session that writes its own row again with the text it already
+holds, after another session wrote the key, is also a re-version (`superseded>active`
+when its row had been retired) and is not rated as a return to the earlier value. A
+re-version is found against its own row, not its neighbour, because a row retired by a
+later session's write gets its retired version after that write. The record counts
+re-versions under `reversions`, by status move (`active>conflicted`, or `none` when the
+status did not change); they are never sent to the judge, are neither side of a rated
+pair and are in neither rate. `rated_pairs` counts the pairs of the
+other versions, in order: those between two stored rows and a row's own versions when
+the text changed. `--sample` draws from the rated pairs, `sampled` counts the ones
+drawn, and `false_supersession_rate` and `omission_rate` are over the ones of them that
+got a label; every re-version is counted. A pair of two stored rows with the same text
+is labelled `restates` without a judge call. Both rates are null when no pair was
+labelled, as in a namespace whose keys were each written once.
 
 ### Code index
 
