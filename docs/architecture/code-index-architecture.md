@@ -976,10 +976,16 @@ one: a proto message, a Thrift struct, a GraphQL object type, a FlatBuffers tabl
 member function that has the name of its type takes no place either, in any language:
 the constructor of a C++ or Java class (`Quota::Quota`), and a Go method named after
 its struct (`func (l *Limiter) Limiter()`). This holds under every kind prior, `flat`
-included, and whether or not the prose is searched. A class spelled with an owner (its
-module, an outer class, a namespace) is placed, and so are a function another file
-defines under the same name, a constant, a macro, an interface, an enum and a type
-alias. A function that shares its file and its name with a struct, as C allows
+included, and whether or not the prose is searched. A class spelled with an owner is
+placed when the owner is what its qualified name holds before the class
+(`pkg.quota::QuotaCache`): the stem of the defining file in a language that names a
+definition by its file (`quota.QuotaCache` in Python), an outer class or a namespace. A
+Java class spelled with its package, and a Python class spelled with an import alias or
+the path of a re-export, place nothing. A function another file defines under the same
+name is placed, and so are a constant, a macro and a symbol of kind `interface`, `enum`
+or `type` (a type alias). The kind is the one the parser writes: a Python `enum.Enum`
+subclass and a `typing.Protocol` class are `class` symbols and take no place. A
+function that shares its file and its name with a struct, as C allows
 (`struct stat` and `stat()`), loses its place with the struct. A request written in
 prose alone keeps the class it names at any length, and so do a shorter request and a
 text sent as the query alone. The pasted block is all that tells a report from a task:

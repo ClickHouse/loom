@@ -1342,7 +1342,8 @@ def test_a_long_report_places_no_java_record_and_no_constructor_of_it() -> None:
 
 def test_a_long_report_places_no_struct_whose_chunk_is_a_function_chunk() -> None:
     class _Schema(_Defined):
-        # the rows of `message Quota`: a schema file's symbols are cut as function chunks
+        # the rows of `message Quota`: the symbols of a proto, Thrift or GraphQL file are
+        # cut as function chunks, those of a FlatBuffers or Prisma file as skeletons
         async def definition_chunks(self, org, ns, model, definitions, *, scope):
             rows = await super().definition_chunks(org, ns, model, definitions, scope=scope)
             return [{**row, "kind": "function"} for row in rows]

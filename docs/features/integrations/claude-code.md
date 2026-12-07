@@ -1221,8 +1221,10 @@ frames of a pasted traceback and the names a prompt spells as code from that tex
 that text pastes a block (a fenced block, `{{{ }}}`, `<details>` or an HTML comment) and
 the first 2,000 characters hold more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS`,
 a class, a struct or a Java record the prompt writes without an owner gets no place of
-its own, and neither does a member function that has its name: spell the class with
-its module (`quota.QuotaCache`) to have it placed
+its own, and neither does a member function that has its name. To have the class
+placed, spell it with the stem of the file that defines it (`quota.QuotaCache` for a
+Python `quota.py`), an outer class or a namespace: a Java package, an import alias and
+the path of a re-export name no definition
 ([the same block as the plugins](../../guides/issue-code-pointers.md#the-same-block-as-the-plugins)).
 A server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the
 prose of that text, without the code it pastes.
