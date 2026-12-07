@@ -6745,10 +6745,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "inbox.register": 800,
     "insights.catalog": 20,
     "insights.query": 2000,
-    # A ledger row or two; a part is one 4 MiB insert or read, and an import first reads
+    # A ledger row or two; a part is one 4 MiB insert or read. An import first parses its
+    # map (about 0.9 s for PyYAML at the 1,000,000-character cap, in a thread) and reads
     # its bundle's erasures.
     "instance.export": 200,
-    "instance.import": 200,
+    "instance.import": 2000,
     "instance.transfer.get": 50,
     "instance.transfer.list": 100,
     "instance.transfer.delete": 200,
