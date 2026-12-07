@@ -11,6 +11,7 @@ import stat
 import time
 import uuid
 from collections import Counter
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -141,6 +142,12 @@ def _in_use(monkeypatch: pytest.MonkeyPatch, *taken: tuple[str, str]) -> None:
         return (org, namespace) in taken
 
     monkeypatch.setattr(directory, "directory", lambda: SimpleNamespace(in_use=in_use))
+
+
+async def _aiter(rows: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+    """A bundle section as `Bundle.arecords` yields it."""
+    for row in rows:
+        yield row
 
 
 def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
@@ -2905,7 +2912,7 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     counted: Counter[str] = Counter()
     run: Any = SimpleNamespace(
         ch=ch,
-        bundle=SimpleNamespace(records=lambda section: iter(grants)),
+        bundle=SimpleNamespace(arecords=lambda section: _aiter(grants)),
         by_source={
             ("s", "n"): NsDecision("s", "n", "t", "team", "create"),
             ("s", "m"): NsDecision("s", "m", "t", "team", "merge"),
@@ -2988,7 +2995,7 @@ async def test_a_raising_grant_watermark_leaves_the_next_org_to_the_rerun(
     grants = [{"org": o, "namespace": "n", "subject": "bob", "role": "writer"} for o in "rs"]
     run: Any = SimpleNamespace(
         ch=SimpleNamespace(query_all=query_all),
-        bundle=SimpleNamespace(records=lambda section: iter(grants)),
+        bundle=SimpleNamespace(arecords=lambda section: _aiter(grants)),
         by_source={
             ("r", "n"): NsDecision("r", "n", "u", "team", "create"),
             ("s", "n"): NsDecision("s", "n", "t", "team", "create"),

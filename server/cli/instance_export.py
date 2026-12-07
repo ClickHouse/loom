@@ -13,7 +13,6 @@ the accounts table: it is written with owner-only permissions.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -21,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from server.auth.revocation import SCIM_PREFIX
-from server.cli.instance_bundle import BundleWriter, TransferRefused
+from server.cli.instance_bundle import BundleWriter, TransferRefused, in_thread
 from server.core.ch import sequential_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
@@ -676,7 +675,7 @@ async def _export(
         # the bundle holds.
         await refuse_new_erasures(ch, orgs, erasures)
         # It hashes every section the export wrote: off the event loop.
-        return await asyncio.to_thread(
+        return await in_thread(
             w.finish,
             {
                 "source": {

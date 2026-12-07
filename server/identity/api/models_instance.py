@@ -57,7 +57,10 @@ class Transfer(BaseModel):
         description="An export's or upload's manifest summary; an import's plan lines, digest "
         "and, once written, receipt. Empty in a list."
     )
-    error: str = Field(description="Why it failed, or why its last run stopped.")
+    error: str = Field(
+        description="Why it failed, or the error its last run stopped with; empty while a "
+        "run is under way and after a run that was cut off."
+    )
     attempts: int = Field(description="How many runs it took; the third that stops fails it.")
     created_at: datetime = Field(description="When it was asked for (UTC).")
     updated_at: datetime = Field(description="When it last changed (UTC).")

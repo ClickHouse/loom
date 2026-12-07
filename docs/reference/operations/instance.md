@@ -56,7 +56,7 @@ Store one part of an uploaded bundle's tar; the last queues its check (platform 
 | `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
 | `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
 | `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
-| `error` | `str` | Why it failed, or why its last run stopped. |
+| `error` | `str` | Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. |
 | `attempts` | `int` | How many runs it took; the third that stops fails it. |
 | `created_at` | `datetime` | When it was asked for (UTC). |
 | `updated_at` | `datetime` | When it last changed (UTC). |
@@ -89,7 +89,7 @@ Queue an export of whole orgs into a bundle the server stores (platform admin).
 | `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
 | `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
 | `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
-| `error` | `str` | Why it failed, or why its last run stopped. |
+| `error` | `str` | Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. |
 | `attempts` | `int` | How many runs it took; the third that stops fails it. |
 | `created_at` | `datetime` | When it was asked for (UTC). |
 | `updated_at` | `datetime` | When it last changed (UTC). |
@@ -124,7 +124,7 @@ Queue an import of a stored bundle: a plan, or the reviewed plan written (platfo
 | `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
 | `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
 | `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
-| `error` | `str` | Why it failed, or why its last run stopped. |
+| `error` | `str` | Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. |
 | `attempts` | `int` | How many runs it took; the third that stops fails it. |
 | `created_at` | `datetime` | When it was asked for (UTC). |
 | `updated_at` | `datetime` | When it last changed (UTC). |
@@ -156,7 +156,7 @@ Drop an instance transfer's stored bundle, map and result (platform admin).
 | `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
 | `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
 | `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
-| `error` | `str` | Why it failed, or why its last run stopped. |
+| `error` | `str` | Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. |
 | `attempts` | `int` | How many runs it took; the third that stops fails it. |
 | `created_at` | `datetime` | When it was asked for (UTC). |
 | `updated_at` | `datetime` | When it last changed (UTC). |
@@ -188,7 +188,7 @@ One instance transfer, with its map and result (platform admin).
 | `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
 | `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
 | `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
-| `error` | `str` | Why it failed, or why its last run stopped. |
+| `error` | `str` | Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. |
 | `attempts` | `int` | How many runs it took; the third that stops fails it. |
 | `created_at` | `datetime` | When it was asked for (UTC). |
 | `updated_at` | `datetime` | When it last changed (UTC). |

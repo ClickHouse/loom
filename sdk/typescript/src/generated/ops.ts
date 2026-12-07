@@ -3807,7 +3807,7 @@ export interface Transfer {
   sha256: string;
   /** An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. Empty in a list. */
   result: Record<string, unknown>;
-  /** Why it failed, or why its last run stopped. */
+  /** Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. */
   error: string;
   /** How many runs it took; the third that stops fails it. */
   attempts: number;

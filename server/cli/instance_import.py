@@ -21,7 +21,6 @@ call is made for the target org.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import contextlib
 import json
@@ -33,7 +32,7 @@ from datetime import datetime, timedelta
 from itertools import batched
 from typing import Any, NamedTuple
 
-from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
+from server.cli.instance_bundle import Bundle, BundleError, TransferRefused, in_thread
 from server.cli.instance_export import (
     PG_PAGE,
     REFUSAL_COLUMNS,
@@ -386,7 +385,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
         sha = doc.get("blob_path")
         if sha and not doc.get("blob_erased_at"):
             try:
-                bundle.original(str(sha))
+                await in_thread(bundle.original, str(sha))  # a read and a hash
             except BundleError as e:
                 p.problems.append(
                     f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: {e}: "
@@ -792,7 +791,7 @@ async def _grants(run: _Run) -> None:
             have[k] = str(r["role"])
     spelled: dict[tuple[str, str], tuple[str, set[str], set[str]]] = {}
     rows = []
-    for g in run.bundle.records("grants"):
+    async for g in run.bundle.arecords("grants"):
         d = run.by_source.get((g["org"], g["namespace"]))
         subject = run.subject(g["org"], g["subject"])
         if d is None or subject is None or (d.action == "merge" and not d.grants):
@@ -1395,7 +1394,8 @@ async def _documents(run: _Run) -> None:
         written[t].add(uri)
         original = None
         if doc.get("blob_path") and not doc.get("blob_erased_at"):
-            original = base64.b64encode(run.bundle.original(doc["blob_path"])).decode()
+            data = await in_thread(run.bundle.original, doc["blob_path"])  # a read and a hash
+            original = base64.b64encode(data).decode()
         # PublicationPending: committed, and the delivery worker publishes it.
         with _for(d), contextlib.suppress(PublicationPending):
             await handle_knowledge_upsert(
@@ -1503,7 +1503,7 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["namespaces"]})
     targets, signs_in = await load_target(ch, orgs)
     # A scan of the bundle's sections, which holds no await: off the event loop.
-    p = await asyncio.to_thread(build_plan, bundle, rules, targets, signs_in)
+    p = await in_thread(build_plan, bundle, rules, targets, signs_in)
     await check(ch, bundle, p, targets)
     return Planned(p, targets, orgs, plan_lines(bundle, p, targets))
 

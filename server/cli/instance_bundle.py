@@ -21,8 +21,8 @@ import re
 import shutil
 import tarfile
 import time
-from collections.abc import AsyncIterator, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -201,6 +201,20 @@ def pack(src: Path, out: BinaryIO) -> None:
 
 
 _ORIGINAL = re.compile(ORIGINALS + r"/[0-9a-f]{64}")
+
+
+async def in_thread[T](fn: Callable[..., T], *args: Any) -> T:
+    """`fn(*args)` off the event loop. A cancelled caller still waits for it to end, as a
+    thread cannot be stopped: no cleanup then removes files the thread is writing."""
+    task = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        with suppress(Exception):  # its outcome is moot: the caller was cancelled
+            await task
+        raise
+
+
 _SLICE_S = 0.05  # not a setting: the longest a scan keeps the event loop
 
 

@@ -135,8 +135,8 @@ needs room for the bundle twice, as files and as its tar, in
 `LOOM_INSTANCE_TRANSFER_WORK_DIR` (the system temp directory when unset; the Helm chart
 sets `/app/var/transfer-work` on the cache volume, sized by `cache.sizeLimit`). A refusal
 (an erasure not yet finished, a plan that changed) fails the transfer with what settles
-it; any other error runs it again, and a transfer stopped three times fails with the
-last error. A run cut off by `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as a stop;
+it; any other error runs it again, and a transfer stopped three times fails, naming the
+error its last run stopped with. A run cut off by `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as a stop;
 a run a rolling upgrade holds back does not.
 
 `instance.transfer.list` leaves out each transfer's map and result, which

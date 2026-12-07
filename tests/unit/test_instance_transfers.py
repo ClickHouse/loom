@@ -10,6 +10,8 @@ import io
 import json
 import os
 import tarfile
+import tempfile
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -155,8 +157,10 @@ class _Store:
 
 
 @pytest.fixture
-def ledger(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
+def ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Store]:
     fake = _Store()
+    # A run's scratch: no test sweeps or writes the system temp dir.
+    monkeypatch.setattr(settings, "instance_transfer_work_dir", str(tmp_path / "scratch"))
     for name in (
         "write",
         "get",
@@ -881,6 +885,33 @@ async def test_a_transfer_that_keeps_stopping_fails_after_three_runs(
     assert ledger.rows[t.id]["status"] == "failed" and ledger.rows[t.id]["attempts"] == 1
 
 
+async def test_a_transfer_stopped_three_times_names_only_an_error_its_last_run_recorded(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli import instance_export
+
+    runs = 0
+
+    async def export(ch: Any, **_: Any) -> dict[str, Any]:
+        nonlocal runs
+        runs += 1
+        if runs == 1:
+            raise ConnectionError("ClickHouse went away")
+        raise asyncio.CancelledError  # cut off: the pass's deadline
+
+    monkeypatch.setattr(instance_export, "export", export)
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    await _pass()
+    assert ledger.rows[t.id]["error"] == "ConnectionError"
+    for _ in range(2):
+        with pytest.raises(asyncio.CancelledError):
+            await _pass()
+        assert ledger.rows[t.id]["error"] == ""  # the outage was not this run's
+    await _pass()
+    row = ledger.rows[t.id]
+    assert (row["status"], row["error"]) == ("failed", "stopped 3 times before it ended")
+
+
 def _hold(seconds: float) -> None:
     """Work that holds the thread it runs on, as a scan or a hash of a large bundle does."""
     end = time.monotonic() + seconds
@@ -940,15 +971,43 @@ async def test_a_run_keeps_its_lease_through_a_step_longer_than_half_of_it(
     assert max(b - a for a, b in pairwise(during)) < 0.3
 
 
-async def test_a_run_writes_its_bundle_in_the_work_dir_and_clears_crashed_runs_there(
+async def test_a_run_cancelled_in_a_thread_step_removes_its_scratch_once_the_step_ends(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """A thread cannot be stopped: a cancelled run (its lease lost, its pass's deadline)
+    waits for the step before it removes the scratch the step writes."""
+    started, ended = threading.Event(), threading.Event()
+    real = instance_jobs.unpack
+
+    def unpack(stream: Any, dest: Path) -> None:
+        started.set()
+        _hold(0.3)
+        real(stream, dest)
+        ended.set()
+
+    monkeypatch.setattr(instance_jobs, "unpack", unpack)
+    await _upload(_tar(tmp_path, ["a"]), 4096)
+    run = asyncio.create_task(_pass())
+    await asyncio.to_thread(started.wait)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert ended.is_set()
+    assert not os.listdir(settings.instance_transfer_work_dir)
+
+
+@pytest.mark.parametrize("configured", [True, False])
+async def test_a_run_writes_its_bundle_in_the_work_dir_and_clears_crashed_runs_there(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, configured: bool
+) -> None:
+    """In LOOM_INSTANCE_TRANSFER_WORK_DIR, else in the system temp dir."""
     work = tmp_path / "work"
-    monkeypatch.setattr(settings, "instance_transfer_work_dir", str(work))
-    for name in ("transfer_crashed", "transfer_running", "other"):
+    monkeypatch.setattr(settings, "instance_transfer_work_dir", str(work) if configured else "")
+    monkeypatch.setattr(tempfile, "tempdir", None if configured else str(work))
+    for name in ("loom-transfer-crashed", "loom-transfer-running", "other"):
         (work / name).mkdir(parents=True)
     old = time.time() - settings.instance_transfer_max_pass_seconds - 7200
-    for name in ("transfer_crashed", "other"):
+    for name in ("loom-transfer-crashed", "other"):
         os.utime(work / name, (old, old))
     into: list[Path] = []
     real = instance_jobs.unpack
@@ -962,7 +1021,7 @@ async def test_a_run_writes_its_bundle_in_the_work_dir_and_clears_crashed_runs_t
     await _pass()
     assert ledger.rows[tid]["status"] == "ready" and into == [work]
     # A crashed run's scratch goes, a live run's stays, and the run's own goes after it.
-    assert sorted(p.name for p in work.iterdir()) == ["other", "transfer_running"]
+    assert sorted(p.name for p in work.iterdir()) == ["loom-transfer-running", "other"]
 
 
 async def test_a_delete_drops_the_bundle_but_waits_out_a_run(

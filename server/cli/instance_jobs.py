@@ -7,7 +7,6 @@ as a tar in `loom.instance_transfer_parts`."""
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -19,7 +18,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from server.cli.instance_bundle import Bundle, BundleError, TransferRefused, pack, unpack
+from server.cli.instance_bundle import (
+    Bundle,
+    BundleError,
+    TransferRefused,
+    in_thread,
+    pack,
+    unpack,
+)
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import LoomServerError, PreconditionFailedError, caller_text
 from server.identity.api.models_instance import BUNDLE_PART_BYTES
@@ -110,14 +116,15 @@ async def _run(transfer_id: str) -> bool:
                 error = f"{error}, the last time with {row['error']}"[:2000]
             await _end(row, {"status": "failed", "error": error})
             return True
-        row = store.next_row(row, status="running", attempts=row["attempts"] + 1)
+        # The error a run records is its own: a run cut off records none.
+        row = store.next_row(row, status="running", attempts=row["attempts"] + 1, error="")
         await store.write(row)
-        tmp = Path(tempfile.mkdtemp(prefix=_SCRATCH, dir=await asyncio.to_thread(_work_dir)))
+        tmp = Path(tempfile.mkdtemp(prefix=_SCRATCH, dir=await in_thread(_work_dir)))
         try:
             with pipeline_actor(row["requested_by"]):
                 changes = await _KINDS[row["kind"]](row, tmp)
         finally:  # a file per document original: off the event loop
-            await asyncio.to_thread(shutil.rmtree, tmp, ignore_errors=True)
+            await in_thread(shutil.rmtree, tmp, True)
     except _Held:
         log.info("instance transfer %s waits for every replica to run its tables", transfer_id)
         # A rollback since this run began undoes its attempt; one cut off before it, which
@@ -158,15 +165,13 @@ async def _end(row: dict[str, Any], changes: dict[str, Any]) -> None:
         await store.drop_parts(row["id"])
 
 
-_SCRATCH = "transfer_"
+_SCRATCH = "loom-transfer-"
 
 
-def _work_dir() -> str | None:
-    """`instance_transfer_work_dir`, made if missing, without the scratch of runs a crash
-    cut off (it outlives a container restart); None = the system temp dir."""
-    if not settings.instance_transfer_work_dir:
-        return None
-    path = Path(settings.instance_transfer_work_dir).absolute()
+def _work_dir() -> str:
+    """`instance_transfer_work_dir`, else the system temp dir, made if missing, without the
+    scratch of runs a crash cut off (either outlives a container restart)."""
+    path = Path(settings.instance_transfer_work_dir or tempfile.gettempdir()).absolute()
     path.mkdir(parents=True, exist_ok=True)
     # No run lasts past its pass's deadline: a directory older is no live run's.
     cutoff = time.time() - settings.instance_transfer_max_pass_seconds - 3600
@@ -203,7 +208,7 @@ async def _fetch(row: dict[str, Any], tmp: Path) -> tuple[Bundle, str]:
             f"the bundle of transfer {row['id']} is not the bytes its sha256 names: "
             "upload or export it again"
         )
-    return await asyncio.to_thread(_opened, tar, tmp / "bundle"), digest.hexdigest()
+    return await in_thread(_opened, tar, tmp / "bundle"), digest.hexdigest()
 
 
 def _opened(tar: Path, dest: Path) -> Bundle:
@@ -227,7 +232,7 @@ async def _export(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     # first: an erasure of one, from now on, drops whatever parts are stored.
     expires = naive_utc_now() + timedelta(hours=settings.instance_bundle_retention_hours)
     await store.index_orgs(row["id"], row["orgs"], expires)
-    await asyncio.to_thread(_pack, tmp / "bundle", tmp / "bundle.tar")
+    await in_thread(_pack, tmp / "bundle", tmp / "bundle.tar")
     digest, size, seq = hashlib.sha256(), 0, 0
     with (tmp / "bundle.tar").open("rb") as fh:
         while chunk := fh.read(BUNDLE_PART_BYTES):

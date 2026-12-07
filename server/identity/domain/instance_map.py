@@ -12,9 +12,9 @@ from server.core.errors import ValidationError
 
 NsAction = Literal["create", "merge", "skip"]
 SubjectAction = Literal["claim", "map", "keep", "drop"]
-# Not a setting: the org index rows one import writes, which a consolidation's handful
-# of orgs, each key's prefixes counted, stays far below.
-MAP_ORGS_MAX = 10_000
+# The org index rows one import writes, which a consolidation's handful of orgs, each
+# key's prefixes counted, stays far below.
+MAP_ORGS_MAX = 10_000  # not a setting: a bound on the orgs one map names
 
 
 class MapError(ValidationError):
