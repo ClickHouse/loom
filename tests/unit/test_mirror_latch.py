@@ -133,8 +133,8 @@ async def test_timeout_warning_records_phase_elapsed_and_actual_outer_expiry(
 
     class TimedWorld(KeeperWorld):
         @asynccontextmanager
-        async def coordination_session(self):
-            async with super().coordination_session():
+        async def coordination_session(self, *, stage=None):
+            async with super().coordination_session(stage=stage):
                 clock.advance(1)
                 yield
 
@@ -161,7 +161,12 @@ async def test_timeout_warning_records_phase_elapsed_and_actual_outer_expiry(
         1500,
         375,
         outer_expires,
-        {"enabled.coordination": 1000, "enabled.engines": 1125},
+        {
+            "enabled.gate": 0,
+            "enabled.channel": 0,
+            "enabled.ready": 1000,
+            "enabled.engines": 1125,
+        },
     )
     assert deadlines[0].expired() is outer_expires
     assert records[0].exc_info is None and records[0].stack_info is None
@@ -175,8 +180,8 @@ async def test_positive_latch_close_timeout_has_its_own_phase(caplog, monkeypatc
 
     class ClosingWorld(KeeperWorld):
         @asynccontextmanager
-        async def coordination_session(self):
-            async with super().coordination_session():
+        async def coordination_session(self, *, stage=None):
+            async with super().coordination_session(stage=stage):
                 clock.advance(0.25)
                 yield
                 clock.advance(1.5)
@@ -198,10 +203,210 @@ async def test_positive_latch_close_timeout_has_its_own_phase(caplog, monkeypatc
         2250,
         1500,
         False,
-        {"enabled.coordination": 250, "enabled.engines": 375, "enabled.latch": 750},
+        {
+            "enabled.gate": 0,
+            "enabled.channel": 0,
+            "enabled.ready": 250,
+            "enabled.engines": 375,
+            "enabled.latch": 750,
+        },
     )
     assert world.calls == ["engines", "latch"] and not world.leases
     assert "private close details" not in caplog.text
+
+
+@pytest.fixture
+def observed(monkeypatch):
+    """Every observation of the proof histogram: proof, outcome, stage, seconds."""
+    seen = []
+
+    class _Histogram:
+        def record(self, amount, attributes):
+            assert set(attributes) == {"proof", "outcome", "stage"}
+            seen.append((attributes["proof"], attributes["outcome"], attributes["stage"], amount))
+
+    monkeypatch.setattr(store, "_PROOF_SECONDS", _Histogram())
+    return seen
+
+
+async def test_a_successful_proof_records_its_three_stages(observed, monkeypatch):
+    """Fails when a proof that reaches a decision leaves no timing, when the wait for a
+    slot, the channel open with its ready check and the statements are not told apart,
+    or when `ensure` does not add up its two sessions."""
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(store, "monotonic", clock.monotonic)
+    entry = {"gate": 0.25, "channel": 0.5, "ready": 0.125}
+
+    class TimedWorld(KeeperWorld):
+        def entering(self, name):
+            clock.advance(entry[name])
+
+        async def query_one(self, sql, params=None):
+            clock.advance(0.0625)
+            return await super().query_one(sql, params)
+
+    assert not await store.enabled(ch=TimedWorld())
+    assert observed == [
+        ("enabled", "absent", "gate_wait", 0.25),
+        ("enabled", "absent", "channel_open", 0.625),
+        # Eight reads; the two writes of this world take no time.
+        ("enabled", "absent", "statements", 0.5),
+    ]
+
+    observed.clear()
+    assert await store.enabled(ch=TimedWorld(enabled=True, visible=True))
+    assert observed == [
+        ("enabled", "set", "gate_wait", 0.25),
+        ("enabled", "set", "channel_open", 0.625),
+        ("enabled", "set", "statements", 0.125),
+    ]
+
+    observed.clear()
+    await store.ensure(ch=TimedWorld())
+    assert observed == [
+        ("ensure", "set", "gate_wait", 0.5),
+        ("ensure", "set", "channel_open", 1.25),
+        ("ensure", "set", "statements", 0.1875),
+    ]
+
+
+@pytest.mark.parametrize(
+    "stage, reached",
+    [
+        ("gate", [("gate_wait", 0.25)]),
+        ("channel", [("gate_wait", 0.25), ("channel_open", 0.25)]),
+        ("ready", [("gate_wait", 0.25), ("channel_open", 0.5)]),
+    ],
+)
+async def test_a_refused_proof_records_its_outcome_and_names_its_stage(
+    stage, reached, observed, caplog, monkeypatch
+):
+    """Fails when a proof refused while its session is entered leaves no timing, has
+    that time counted as statements, records a stage it never reached, or logs a stage
+    that does not say which part of the entry the deadline passed in."""
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(store, "monotonic", clock.monotonic)
+
+    class BusyWorld(KeeperWorld):
+        def entering(self, name):
+            clock.advance(0.25)
+            if name == stage:
+                raise TimeoutError("private-body SELECT secret https://example.invalid/token")
+
+    world = BusyWorld()
+    with caplog.at_level("WARNING", logger=store.__name__), pytest.raises(store.LatchUnreadable):
+        await store.enabled(ch=world)
+
+    records = [record for record in caplog.records if record.name == store.__name__]
+    assert len(records) == 1
+    assert records[0].args[1:4] == (f"enabled.{stage}", "TimeoutError", None)
+    _timing_fields(records[0])
+    assert observed == [("enabled", "unreadable", part, seconds) for part, seconds in reached]
+    assert world.calls == [] and not world.leases
+    assert "private-body" not in caplog.text and "example.invalid" not in caplog.text
+
+
+async def test_a_proof_that_distrusts_what_it_read_is_timed_as_unavailable(observed):
+    """Fails when the two refusals share an outcome, when `ensure` is recorded as
+    `enabled`, or when a cancelled proof, which reached no decision, is recorded."""
+    for operation, proof in ((store.enabled, "enabled"), (store.ensure, "ensure")):
+        world = KeeperWorld()
+        world.fault = "wrong_engine"
+        with pytest.raises(store.LatchUnavailable):
+            await operation(ch=world)
+        assert [seen[:3] for seen in observed] == [
+            (proof, "unavailable", "gate_wait"),
+            (proof, "unavailable", "channel_open"),
+            (proof, "unavailable", "statements"),
+        ]
+        assert all(seen[3] >= 0 for seen in observed)
+        observed.clear()
+
+    world = KeeperWorld()
+    world.fault = "cancelled_write"
+    with pytest.raises(asyncio.CancelledError):
+        await store.enabled(ch=world)
+    assert observed == []
+
+
+async def test_the_proof_histogram_is_in_seconds_with_buckets_inside_the_deadline(monkeypatch):
+    """Fails when the instrument is created under another name or unit, when its
+    creation fails and is swallowed, or on the default boundaries, which put every
+    proof inside its deadline into one bucket."""
+    from opentelemetry import metrics
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    monkeypatch.setattr(metrics, "get_meter", provider.get_meter)
+    monkeypatch.setattr(store, "_PROOF_SECONDS", None)
+    try:
+        assert not await store.enabled(ch=KeeperWorld())
+        exported = [
+            metric
+            for resource in reader.get_metrics_data().resource_metrics
+            for scope in resource.scope_metrics
+            for metric in scope.metrics
+        ]
+    finally:
+        provider.shutdown()
+
+    assert [(metric.name, metric.unit) for metric in exported] == [
+        ("loom.knowledge.session_proof.duration", "s")
+    ]
+    points = exported[0].data.data_points
+    assert sorted(tuple(sorted(point.attributes.items())) for point in points) == [
+        (("outcome", "absent"), ("proof", "enabled"), ("stage", stage))
+        for stage in ("channel_open", "gate_wait", "statements")
+    ]
+    for point in points:
+        assert point.count == 1 and 0 <= point.sum < 5
+        assert tuple(point.explicit_bounds) == store._PROOF_SECONDS_BOUNDS
+    assert max(store._PROOF_SECONDS_BOUNDS) == 5 and min(store._PROOF_SECONDS_BOUNDS) > 0
+
+
+async def test_a_recorder_that_raises_changes_no_answer(caplog, monkeypatch):
+    """Fails when a histogram that raises, or a warning about it that raises, turns an
+    admission into a refusal or a refusal into another answer, or when the failure is
+    logged for every proof."""
+
+    class _Broken:
+        def record(self, amount, attributes):
+            raise RuntimeError("private recorder failure")
+
+    async def answers():
+        assert not await store.enabled(ch=KeeperWorld())
+        assert await store.enabled(ch=KeeperWorld(enabled=True, visible=True))
+        ensured = KeeperWorld()
+        await store.ensure(ch=ensured)
+        assert ensured.enabled
+        distrusted = KeeperWorld()
+        distrusted.fault = "wrong_engine"
+        with pytest.raises(
+            store.LatchUnavailable, match="^Session protection state could not be confirmed$"
+        ) as refused:
+            await store.enabled(ch=distrusted)
+        assert type(refused.value) is store.LatchUnavailable
+
+    monkeypatch.setattr(store, "_PROOF_SECONDS", _Broken())
+    monkeypatch.setattr(store, "_RECORD_FAILED", False)
+    with caplog.at_level("WARNING", logger=store.__name__):
+        await answers()
+    dropped = [
+        record
+        for record in caplog.records
+        if record.name == store.__name__ and "timing" in record.msg
+    ]
+    assert len(dropped) == 1 and dropped[0].args == ("RuntimeError",)
+    assert "private recorder failure" not in caplog.text
+
+    def broken_logger(*args, **kwargs):
+        raise RuntimeError("private logging failure")
+
+    monkeypatch.setattr(store, "_RECORD_FAILED", False)
+    monkeypatch.setattr(store.log, "warning", broken_logger)
+    await answers()
 
 
 async def test_diagnostic_logger_failure_cannot_replace_the_privacy_refusal(monkeypatch):

@@ -656,10 +656,13 @@ settings:
 
   # Seconds between orphan reconciliation's full memory × embedding anti-joins; other
   # passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 =
-  # full join every pass. [restart]
+  # full join every pass. The full join alone repairs when that window is at or below
+  # `orphan_vector_reconcile_grace_seconds`. [restart]
   # embedding_worker_orphan_full_scan_seconds: 1800
 
-  # Age window, seconds, of the memories a non-full orphan pass checks. [restart]
+  # Age window, seconds, of the memories a non-full orphan pass checks. A memory is an
+  # orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window
+  # wider, or these passes find nothing and the full scan does the repair. [restart]
   # embedding_worker_orphan_recent_seconds: 900
 
   # The table the LLM response cache reads and writes; an isolated server whose boot
@@ -3731,8 +3734,11 @@ settings:
   # Orphaned keys one pass re-emits tombstones for (at least 1). [restart]
   # orphan_vector_reconcile_max_keys_per_pass: 500
 
-  # Seconds before an unmatched embedding counts as orphaned, so a write whose two rows
-  # land apart is not taken for a deletion. [restart]
+  # Seconds a write's memory row and embedding row may land apart before a repair takes
+  # one without the other for broken. Two workers read it: the orphan vector reconcile
+  # leaves a younger unmatched embedding alone (not a deletion), and the embedding
+  # worker's orphan scan leaves a younger memory with no embedding row alone (not a
+  # failed write). [restart]
   # orphan_vector_reconcile_grace_seconds: 600
 
   # --- procedures ---

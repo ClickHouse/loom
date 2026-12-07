@@ -1740,28 +1740,31 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 103. **A review brief's payload version** (`PAYLOAD_VERSION` in
      `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
-     lower version on read and stores it under the same key; N-1 serves a brief of N's
-     higher version as it is, answering its verdict (where N-1 has one) by its own rules,
-     and never rewrites a row of its own version or higher, or one a newer build marked. So
-     a bump that adds a cause N-1 does not know ships N-1's reading of that cause first
-     (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief N-1's ingest writes
-     while both serve is of N-1's version, and N rebuilds it once. N rebuilds nothing, and
-     marks nothing, while `code.impact` may place no line of the files the brief lists, or
-     of any file when it lists none or may list only part (`placement_pending`: the recorded
-     symbol stage stamp is not N's, as while N-1 holds the ingest, or N re-extracts after a
-     parser change and has not healed those files), and a brief N builds then whose build
-     names `placement_pending` is not stored. On a rebuild, that replica then serves the old
-     brief for five minutes without building it; a later read once placement runs builds it.
-     Which files N holds during its re-extraction is rule 4's. A build that cannot store its
-     brief writes the old one again with `rebuilt_for` set to its version, with the replaced
-     row's `version` column plus one, so any build stored later replaces it, and neither
-     build tries that row again until a higher version serves, whatever made the build fail;
-     a row whose marker could not be written is built again by the next read. A rebuild's
-     `version` is its host's clock: on a host whose clock runs behind the stale row's writer
-     by more than the time since that write, the stored rebuild loses to the row, and reads
-     build again until the clock passes it. Both builds read the same rows, so a rollback
-     leaves rebuilt briefs as newer rows N-1 serves as they are
-     ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     lower version on read and stores it under the same key, and once, the same way, a
+     merged brief of its own version stored drifted without `drift_placed`, a key N-1 does
+     not read and every merged build of N writes (the change that raises the version deletes
+     it and this rebuild); N-1 serves a brief of N's higher version as it is, answering its
+     verdict (where N-1 has one) by its own rules, and never rewrites a row of its own
+     version or higher, or one a newer build marked. So a bump that adds a cause N-1 does
+     not know ships N-1's reading of that cause first (rule 3), or N-1 can settle a brief N
+     leaves `unsettled`. A brief N-1's ingest writes while both serve is of N-1's version,
+     and N rebuilds it once. N rebuilds nothing, and marks nothing, while `code.impact` may
+     place no line of the files the brief lists, or of any file when it lists none or may
+     list only part (`placement_pending`: the recorded symbol stage stamp is not N's, as
+     while N-1 holds the ingest, or N re-extracts after a parser change and has not healed
+     those files), and a brief N builds then whose build names `placement_pending` is not
+     stored. On a rebuild, that replica then serves the old brief for five minutes without
+     building it; a later read once placement runs builds it. Which files N holds during its
+     re-extraction is rule 4's. A build that cannot store its brief writes the old one again
+     with `rebuilt_for` set to its version, with the replaced row's `version` column plus
+     one, so any build stored later replaces it, and neither build tries that row again
+     until a higher version serves, whatever made the build fail; a row whose marker could
+     not be written is built again by the next read. A rebuild's `version` is its host's
+     clock: on a host whose clock runs behind the stale row's writer by more than the time
+     since that write, the stored rebuild loses to the row, and reads build again until the
+     clock passes it. Both builds read the same rows, so a rollback leaves rebuilt briefs as
+     newer rows N-1 serves as they are ([PR
+     history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
      `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
      gate does not check this rule.
 
@@ -1967,7 +1970,30 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_knowledge_list_filters.py` check N's side; the mixed-version gate
      does not check this rule.
 
-115. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
+115. **A memory stored without its vector through N-1** (no migration): N's
+     `memory.copy_to`, `memory.cross_promote` and `namespace.restore` queue an
+     `embedding_dim = 0` stub in the same call. On N-1 these ops store the `loom.memory`
+     row at a fresh version and no embedding row, so the orphan scan of
+     `embedding_worker` is that row's only way to a vector. N's scan takes a head only
+     once it is older than
+     `orphan_vector_reconcile_grace_seconds` (600), since a younger one may be a write
+     between its memory insert and its embedding insert. So while the worker runs on N,
+     a row `memory.copy_to` or `memory.cross_promote` stored through an N-1 replica
+     cannot be searched until it is older than the grace, where N-1's worker embeds it
+     within a pass (5 to 30 seconds). A restored row keeps its snapshot's `created_at`,
+     so one created more than `embedding_worker_orphan_recent_seconds` (900) ago is
+     found only by the full scan (every
+     `embedding_worker_orphan_full_scan_seconds`, 1800) on either build; N's full scan
+     takes it once it is older than the grace. This ends when no N-1 replica serves.
+     While N-1 runs the worker (rule 6) it embeds a copied row within a pass and also
+     stubs a write in flight, which can
+     replace that write's vector and conflict mark. A copy rule's run is served by N
+     alone (rule 92) and queues its stub. No stored shape differs, so a rollback leaves
+     nothing behind. No gate holds the rollout, and the mixed-version gate does not
+     check this rule: `tests/integration/test_embedding_worker.py` checks that N's scan
+     embeds a head older than the grace and leaves a younger one alone.
+
+116. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
      `instance_transfer_orgs`, migration `145_instance_transfers.sql`): N-1's erasure
      saga has no step for a stored bundle, nor for an import's map and plan, which name
      subjects. So while any live replica, in every deployment sharing the database, has

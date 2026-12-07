@@ -71,6 +71,7 @@ from server.code.domain.anchor import bare_name, mentions
 from server.code.domain.index.coverage_claim import COVERED_BY, PR_COOCCURRENCE
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
 from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
+from server.code.domain.lines_since import Hunk, HunkIndex
 from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
@@ -78,9 +79,10 @@ logger = logging.getLogger(__name__)
 # The version of the rules a brief is built and answered by. Bump it in the change that
 # alters what a build stores (a section, a row field, a cap, a cause) or what
 # `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
-# builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
-# a brief of this version by its own rules, so a new cause ships its reading there first
-# (rolling-upgrades rule 103).
+# builds it again (`server.code.app.review_brief._rebuild`). A change that only some stored
+# briefs need rebuilt marks the builds that have it and lets `_outdated` rebuild the rest,
+# as `DRIFT_PLACED` does. The previous release answers a brief of this version by its own
+# rules, so a new cause ships its reading there first (rolling-upgrades rule 103).
 PAYLOAD_VERSION = 6
 
 SECTION_ORDER: tuple[str, ...] = (
@@ -468,6 +470,91 @@ def reversed_diff(diff: str) -> str:
     return "\n".join(out + block["+"] + block["-"])
 
 
+@dataclass
+class _DiffHunk:
+    """A hunk header of the diff `placed_old_side` places: its line index in the output
+    (None when its file is not in `since`), its file, the header and the markers of its
+    first and last body lines."""
+
+    at: int | None
+    path: str
+    header: re.Match[str]
+    first: str = ""
+    last: str = ""
+
+
+def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[str]]:
+    """(`diff` with the old side of each hunk of a file in `since` moved to where its lines
+    are at a later commit, the files of `since` that cannot be placed so). `since` holds a
+    file's `-U0` hunks from the diff's old side to that later commit. A hunk is placed when
+    the later commit changed none of its old lines, context lines included, and inserted no
+    line between two of them, nor next to lines it adds before its first old line or after
+    its last (`HunkIndex.moved_start`); a file with a hunk that is not keeps its line
+    numbers, as does one of `since` the diff names by no header (a path git quotes). Other
+    files pass unchanged."""
+    out: list[str] = []
+    hunks: list[_DiffHunk] = []
+    seen: set[str] = set()
+    old = path = ""
+    cur = _Cursor()
+    for line in diff.split("\n"):
+        out.append(line)
+        if cur.in_hunk() and _hunk_line(cur, line):
+            if hunks and hunks[-1].at is not None and not line.startswith("\\"):
+                mark = line[:1] or " "
+                hunks[-1].first = hunks[-1].first or mark
+                hunks[-1].last = mark
+            continue
+        _between_hunks(cur, line)
+        m = _HUNK_HEADER.match(line)
+        if line.startswith("diff "):
+            old = path = ""
+        elif line.startswith("--- "):
+            old = line
+        elif line.startswith("+++ "):
+            path = _side_path(line, "b/") or _side_path(old, "a/")
+            seen.add(path)
+        elif m:
+            hunks.append(_DiffHunk(len(out) - 1 if path in since else None, path, m))
+    indexed = {p: HunkIndex(h) for p, h in since.items()}
+    unplaced = since.keys() - seen
+    moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
+    for h in hunks:
+        if h.at is None or h.path in unplaced:
+            continue
+        count = int(h.header.group(2) or 1)
+        start = indexed[h.path].moved_start(
+            int(h.header.group(1)), count, before=h.first == "+", after=h.last == "+"
+        )
+        if start is None:
+            unplaced.add(h.path)
+            continue
+        old_count, new_count = h.header.group(2), h.header.group(4)
+        old_len = f",{old_count}" if old_count is not None else ""
+        new_len = f",{new_count}" if new_count is not None else ""
+        header = f"@@ -{start}{old_len} +{h.header.group(3)}{new_len} @@{h.header.group(5)}"
+        moved.append((h.at, h.path, header))
+    # a file is placed whole or not at all
+    for i, p, header in moved:
+        if p not in unplaced:
+            out[i] = header
+    return "\n".join(out), unplaced
+
+
+def placed_runs(
+    runs: dict[str, list[tuple[int, int]]], since: dict[str, list[Hunk]]
+) -> dict[str, list[tuple[int, int]]]:
+    """`DiffFacts.added` with the runs of each file in `since` moved as `placed_old_side`
+    moves its hunks. `since` holds only the files `placed_old_side` placed: a run lies
+    inside a placed hunk, so both its ends move by the same lines."""
+    out = dict(runs)
+    for p, hunks in since.items():
+        if p in runs:
+            s = HunkIndex(hunks)
+            out[p] = [(s.line(a), s.line(b)) for a, b in runs[p]]
+    return out
+
+
 def _setting_names(body: str, *, marker: str, path: str) -> list[tuple[str, str]]:
     """The setting names one changed line names, with the class of the
     evidence: `declared` / `obsoleted` in a settings-defining file, `history`
@@ -690,11 +777,14 @@ BRIEF_VERDICTS: tuple[BriefVerdict, ...] = get_args(BriefVerdict)
 NOT_CLAIMED = "not_claimed"
 NOT_READ = "not_read"
 # Symbols causes for lines mapped onto no row at their commit: changed source files that
-# differ between the commit the diff's old side is and the one the index rows are at
-# (`drifted:<n>`), changed source files the index holds no row of (`ungraphed:<n>`), and
-# changed files whose row records an index error, whose symbol rows are an older
-# commit's or none (`index_error:<n>`)
+# differ between the commit the diff's old side is and the one the index rows are at, and
+# whose lines `placed_old_side` does not place there (`drifted:<n>`), changed source files
+# the index holds no row of (`ungraphed:<n>`), and changed files whose row records an index
+# error, whose symbol rows are an older commit's or none (`index_error:<n>`)
 DRIFTED = "drifted"
+# Set on every merged brief this build makes; a drifted brief of this version without it is
+# built again on read (`_outdated`). Raising PAYLOAD_VERSION deletes it and that clause.
+DRIFT_PLACED = "drift_placed"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
 # A history or settings row that did not decide (`unknown:<n>`)
@@ -1184,10 +1274,15 @@ class BriefInputs:
     open: bool = False
     head_sha: str = ""  # an open PR's head: the commit its diff is read at
     # The changed paths inside the indexed prefixes, tests aside, that differ between the
-    # commit the diff's old side is and the one the index rows are at, and the read of
-    # them that raised (`failure_cause`)
+    # commit the diff's old side is and the one the index rows are at, including those
+    # `build_brief` may place (`hunks_since_merge`), and the drift read that raised
+    # (`failure_cause`)
     drifted: tuple[str, ...] = ()
     drift_failed: str = ""
+    # The files of `drifted` whose `-U0` hunks between those two commits were read:
+    # `build_brief` places their diff lines at the rows' commit (`placed_old_side`) and
+    # takes the ones it places out of `drifted`
+    hunks_since_merge: dict[str, list[Hunk]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -1215,6 +1310,7 @@ __all__ = [
     "BRIEF_VERDICTS",
     "DEFAULT_TIER",
     "DRIFTED",
+    "DRIFT_PLACED",
     "EMPTY",
     "FAILED",
     "GATE_ROWS",
@@ -1251,6 +1347,8 @@ __all__ = [
     "has_check",
     "names_in",
     "parse_diff",
+    "placed_old_side",
+    "placed_runs",
     "rationale_section",
     "refused",
     "reversed_diff",
