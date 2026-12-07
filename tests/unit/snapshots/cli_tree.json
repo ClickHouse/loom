@@ -17610,12 +17610,154 @@
            "metavar": null
           }
          ]
+        },
+        "documents": {
+         "prog": "loom tracker-feed documents",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.tracker_feed:_command"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org",
+            "writer_user",
+            "writer_password_env",
+            "source",
+            "repo",
+            "rebuild"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-user"
+           ],
+           "dest": "writer_user",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "ClickHouse user that writes the record",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-password-env"
+           ],
+           "dest": "writer_password_env",
+           "action": "_StoreAction",
+           "default": "LOOM_TRACKER_FEED_WRITER_PASSWORD",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--source"
+           ],
+           "dest": "source",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Name of the tracker source",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--repo"
+           ],
+           "dest": "repo",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "One repository in the source's allowlist; without it, every configured repository of the source",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--rebuild"
+           ],
+           "dest": "rebuild",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Compose every document again from the stored rows, 500 issues at a time; a cut run resumes from its cursor",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
         "init": "loom tracker-feed init",
         "configure": "loom tracker-feed configure",
-        "sync": "loom tracker-feed sync"
+        "sync": "loom tracker-feed sync",
+        "documents": "loom tracker-feed documents"
        },
        "choices_help": [
         {
@@ -17632,6 +17774,11 @@
          "dest": "sync",
          "help": "Import issues, pull requests and comments from an allowlisted repository into the tracker record",
          "metavar": "sync"
+        },
+        {
+         "dest": "documents",
+         "help": "Show the issue documents of the feed; --rebuild composes them again from the stored rows.",
+         "metavar": "documents"
         }
        ]
       }

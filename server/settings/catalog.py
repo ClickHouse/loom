@@ -1561,9 +1561,9 @@ class CodeSettings(BaseModel):
     code_extractor_rechunk_enabled: bool = True
     # Live paths re-chunked per ingest pass while the stamp differs.
     code_extractor_rechunk_per_pass: int = 200
-    # Files a re-chunk re-derives at once. A re-derive waits mostly on its
-    # ClickHouse reads and writes, so raising this shortens a heal roughly in
-    # proportion, at that much more concurrent load on the cluster.
+    # Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one
+    # interpreter, so raising this barely shortens a heal (32 at once healed at
+    # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
     # --- dependents, closure repair and call guards ---------------------------
     # After a commit, re-extract edges only on untouched files whose call

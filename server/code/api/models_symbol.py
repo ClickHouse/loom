@@ -39,7 +39,13 @@ from server.operations.base import MCP_HIDDEN
 EDIT_TEST_CONTEXT_LINES = 10
 # not a setting: the request schema and exact clue batching share this maximum.
 EDIT_CONTEXT_MAX_NAMES = 8
-_EditName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
+EDIT_NAME_CHARS = 1024  # the longest name or `path:line` code.edit_context takes
+# not a setting: bounds a response field, 32 calls' worth of names, so no diff answers
+# with more than about 256 KB of them; `names_not_listed` counts the rest.
+DIFF_NAMES_LISTED = 32 * EDIT_CONTEXT_MAX_NAMES
+_EditName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=EDIT_NAME_CHARS)
+]
 
 
 class CodeEditContextInput(_CodeIdentity, _ResultLessons):
@@ -74,6 +80,14 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
         pattern=r"^([0-9a-fA-F]{4,40})?$",
         json_schema_extra=MCP_HIDDEN,
     )
+    # A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines
+    # is named `path:line` by the file's old path and line, on the revision the index holds
+    # or at `at_commit` (for a merged PR's diff, its merge base), and the first eight names
+    # are read as `names`; the rest are listed in `names_not_read`. A file it adds, copies
+    # or deletes names no line, nor does a file the index reads no definitions from (docs,
+    # plain config) or a path a `path:line` name cannot spell. Not with `name`, `names` or
+    # `clues`.
+    diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
 
 
 # ============================================================
@@ -280,6 +294,10 @@ class CodeSymbolOutput(BaseModel):
             data.pop("read_sources", None)
         if not data.get("at_commit"):
             data.pop("at_commit", None)
+        if not data.get("names_not_read"):
+            data.pop("names_not_read", None)
+        if not data.get("names_not_listed"):
+            data.pop("names_not_listed", None)
         return _lead_first(data)
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
@@ -384,6 +402,14 @@ class CodeSymbolOutput(BaseModel):
     # than git's rename limit pairs, a file renamed and edited reads so too. Off the wire
     # otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
+    # code.edit_context with a `diff`: the names of its changed lines past the eight it
+    # read, in the diff's order and at most 256, to send as `names`, eight per call, with
+    # the same `at_commit`. Off the wire otherwise.
+    names_not_read: list[str] = Field(default_factory=list)
+    # code.edit_context with a `diff`: how many names past `names_not_read` (one per run
+    # of changed lines) the answer does not list; send a smaller diff for them. Off the
+    # wire when 0.
+    names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
 
@@ -686,10 +712,10 @@ class CodeImpactOutput(_LessonsOut):
     # `callees` by `why`). A `coverage` or `static_call` row is about a seed definition; a
     # test-map row of a seed or impacted path is `why: "test_map"` ({src_path, confidence});
     # a `file_neighbor` row says nothing about a seed. At most four leads (`static_call`
-    # rows whose test uses no touched definition, itself or through a test helper,
-    # `test_map` and `file_neighbor` rows; the file named after an edited module is never
-    # one) are listed beside the other rows; code.test_gate's `tests_unnamed` says how many
-    # more there are.
+    # rows whose test uses a touched definition only through another definition, `test_map`
+    # and `file_neighbor` rows; the file named after an edited module is never one) are
+    # listed beside the other rows; code.test_gate's `tests_unnamed` says how many more
+    # there are.
     impacted_tests: list[dict[str, Any]]
     # Files changed in the same merged PRs as the seed paths, most often first
     # ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape.
@@ -744,10 +770,9 @@ class CodeImpactOutput(_LessonsOut):
     # adds with no new side read or in a function the index holds no row of),
     # new_side_unread (diff shape: the new side of a changed source file was asked for
     # and not read), new_side_failed (with new_side_sha: a read of it failed, and a later
-    # call may read it), placement_pending (with unmapped_changes: no line was placed
-    # because the namespace's rows may not be the running parser's, as its recorded
-    # symbol stamp is not the running one, a re-extraction is under way or its state was
-    # not read; a later call may place them)}.
+    # call may read it), placement_pending (with unmapped_changes: a file the request
+    # reads was held, as the re-extraction has not healed it or the namespace's state was
+    # not read; a later call may place the lines)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)

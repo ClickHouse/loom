@@ -1286,6 +1286,7 @@ type CodeEditContextInput struct {
 	Names                *[]string `json:"names,omitempty"`
 	IncludeRelatedSource *bool     `json:"include_related_source,omitempty"`
 	AtCommit             *string   `json:"at_commit,omitempty"`
+	Diff                 *string   `json:"diff,omitempty"`
 }
 
 // CodeEditContextOutput is the response from code.edit_context.
@@ -2531,6 +2532,8 @@ type CodeSymbolOutput struct {
 	Summary         *map[string][]string                     `json:"summary,omitempty"`
 	EditTargets     *[]CodeEditContextTarget                 `json:"edit_targets,omitempty"`
 	AtCommit        *map[string]json.RawMessage              `json:"at_commit,omitempty"`
+	NamesNotRead    *[]string                                `json:"names_not_read,omitempty"`
+	NamesNotListed  *int64                                   `json:"names_not_listed,omitempty"`
 	ReadSources     Optional[[]CodeEditReadSource]           `json:"read_sources,omitempty"`
 }
 
@@ -5323,6 +5326,7 @@ type KnowledgeBulkAddInput struct {
 	Agent       *string              `json:"agent,omitempty"`
 	SessionID   *string              `json:"session_id,omitempty"`
 	SourceClass Optional[string]     `json:"source_class,omitempty"`
+	Replace     *bool                `json:"replace,omitempty"`
 }
 
 // KnowledgeBulkAddOutput is the response from knowledge.bulk_add.
@@ -5332,6 +5336,7 @@ type KnowledgeBulkAddOutput struct {
 	Mirrored       *bool                      `json:"mirrored,omitempty"`
 	Degraded       *[]string                  `json:"degraded,omitempty"`
 	Written        []KnowledgeBulkEntryResult `json:"written"`
+	Unchanged      *[]string                  `json:"unchanged,omitempty"`
 	EmbeddingModel string                     `json:"embedding_model"`
 	EmbeddingDim   int64                      `json:"embedding_dim"`
 }
