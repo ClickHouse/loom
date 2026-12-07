@@ -795,12 +795,12 @@ suffix (unittest, JUnit 3, GoogleTest, testify, shunit2), `teardown_` and `metho
 `function`, `class`, `module`, `file` or `suite` (pytest, bats) or testify's `AfterTest`;
 and, in their own case, a JavaScript test runner's `after`, `afterEach` or `afterAll`. A
 teardown known by an annotation or a trait alone (JUnit's `@AfterEach`, Rust's `Drop`) has
-no name to match, and its test stays `must_run`. A teardown runs after every test of its
-class to clean up: its use of the change is cleanup no test checks (a setup's use builds
-what the tests check) and points at no one test to run first. The other `stem_partner` rows,
-and the `test_map` and `file_neighbor` rows, say `false` too. Those rows may not run the
-changed code, and a caller with a budget can leave them out. A coverage run or a changed
-test file makes a row `true` whatever the call chains say.
+no name to match, and its test stays `must_run`. A teardown runs after the tests of its
+class, file or suite to clean up: its use of the change is cleanup no test checks (a setup's
+use builds what the tests check) and points at no one test to run first. The other
+`stem_partner` rows, and the `test_map` and `file_neighbor` rows, say `false` too. Those
+rows may not run the changed code, and a caller with a budget can leave them out. A coverage
+run or a changed test file makes a row `true` whatever the call chains say.
 
 The compiler tier gives a C++ call to the nearest definition before its line, so a test
 macro that declares a class, its destructor and its test body on one line, as GoogleTest's
