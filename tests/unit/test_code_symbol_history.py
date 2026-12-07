@@ -138,7 +138,6 @@ def test_build_rows_marks_touch_from_tracker_and_summarises() -> None:
         tracker_edges=edges,
         frames=["loadDataParts"],
         qa_ok=True,
-        qualified_name="DB::MergeTreeData::loadDataParts",
     )
     by = {r.pr_number: r for r in rows}
     assert [r.pr_number for r in rows] == [900, 850, 800, 700]
@@ -160,7 +159,7 @@ def test_build_rows_marks_touch_from_tracker_and_summarises() -> None:
     assert summary["prs_total"] == 3 and summary["fix_prs"] == 1 and summary["reverts"] == 1
     assert (
         summary["named_prs"] == 2 and summary["named_fix_prs"] == 1
-    )  # 900 (QA + comment), 700 (QA + body)
+    )  # 900 (QA + comment), 700 (QA)
     assert summary["caused_issues"] == [100] and summary["authors"] == ["a", "b", "c"]
     assert summary["note"].startswith(
         "3 PRs touched this function in the 60-PR window (2026-06-01 → 2026-09-01); "
@@ -327,7 +326,6 @@ def test_build_rows_keep_the_files_a_pr_changed() -> None:
         tracker_edges=[],
         frames=[],
         qa_ok=False,
-        qualified_name="items.load",
     )
     assert rows[0].files == ["app/items.py", "tests/test_items.py"]
 
@@ -342,14 +340,12 @@ def test_without_tracker_rows_stay_file_level_and_the_note_says_so() -> None:
         tracker_edges=[],
         frames=["loadDataParts"],
         qa_ok=False,
-        qualified_name="DB::MergeTreeData::loadDataParts",
     )
     by = {r.pr_number: r for r in rows}
-    assert (
-        by[700].touches_symbol == "named" and by[900].touches_symbol == "unknown"
-    )  # body names it / nothing does
+    # 700's description names the function: text is no evidence the function changed
+    assert by[700].touches_symbol == "unknown" and by[900].touches_symbol == "unknown"
     summary = sh.summarize(rows, window_prs=60, open_issues=0, qa_ok=False)
-    assert summary["prs_total"] == 4 and summary["named_prs"] == 1
+    assert summary["prs_total"] == 4 and summary["named_prs"] == 0
     assert "its file" in summary["note"] and "tracker record unavailable" in summary["note"]
     assert sh.verdict_of([], resolved=False) == ("unknown", ["symbol_unresolved"])
     assert sh.verdict_of([], resolved=True) == ("no_history", [])
@@ -623,43 +619,28 @@ def test_a_template_that_does_not_format_counts_as_no_recipe() -> None:
         assert _evidence([row], run_templates=recipes)[0]["test_gate"]["files"] == ["spec/a.case"]
 
 
-def test_a_pr_names_the_function_only_as_a_whole_identifier_of_its_own_scope() -> None:
-    """With no tracker row, a PR's title names a definition when it holds the bare name as a
-    whole identifier, unqualified, reached through an instance or qualified by a scope of
-    the definition's own: a longer identifier or another scope's name is not it, and no
-    title names a constructor."""
-    owners = {"DB", "Exception"}
-    assert sh.names_in_text("Exception() keeps the stack trace", "Exception", owners)
-    assert sh.names_in_text("Fix DB::Exception message", "Exception", owners)
-    assert sh.names_in_text("Fix crash in Exception.", "Exception", owners)
-    assert not sh.names_in_text("Fix ParsingException::displayText()", "Exception", owners)
-    assert not sh.names_in_text('Fix "no space left" for Poco::Exception', "Exception", owners)
-    assert not sh.names_in_text("ExceptionHandler cleanup", "Exception", owners)
-    assert sh.names_in_text("fix self.flush_buffer", "flush_buffer", {"items"})
-    assert sh.names_in_text("fix part->loadDataParts()", "loadDataParts", {"DB"})
+def test_without_tracker_rows_only_a_review_comment_names_the_function() -> None:
+    """A fix whose title holds the function's name, as another class's member or a longer
+    identifier, is no named fix: without the tracker's diff only a review comment inside the
+    span says the PR touched the function, so file-level title matches make no
+    `regressions`."""
     prs = [
-        {"pr_number": 3, "title": "Fix ParsingException::displayText()"},
-        {"pr_number": 2, "title": "Fix crash in DB::Exception::displayText"},
-        {"pr_number": 1, "title": "Fix crash in tokenize"},
+        {"pr_number": 21433, "title": "Fix ParsingException::displayText()"},
+        {"pr_number": 14050, "title": "Fix extra info for Poco::Exception"},
+        {"pr_number": 900, "title": "Fix crash in loadDataParts"},
     ]
-
-    def touch(qualified_name: str, frame: str) -> list[str]:
-        rows = sh.build_rows(
-            prs,
-            issue_facts={},
-            comments=[],
-            span=(1, 2),
-            tracker_facts={},
-            tracker_edges=[],
-            frames=[frame],
-            qa_ok=False,
-            qualified_name=qualified_name,
-        )
-        return [r.touches_symbol for r in rows]
-
-    assert touch("DB::Exception::displayText", "displayText") == ["unknown", "named", "unknown"]
-    # a constructor's name is its class's, also for a class template's: no title names it
-    assert touch("DB::Exception::Exception", "Exception") == ["unknown"] * 3
-    assert touch("DB::Holder<std::vector<T>>::Holder", "Holder") == ["unknown"] * 3
-    # a Python function named after its module is no constructor
-    assert touch("pkg.tokenize::tokenize", "tokenize") == ["unknown", "unknown", "named"]
+    rows = sh.build_rows(
+        prs,
+        issue_facts={},
+        comments=[{"pr_number": 900, "line": 1250}],
+        span=(1200, 1400),
+        tracker_facts={},
+        tracker_edges=[],
+        frames=["Exception"],
+        qa_ok=False,
+    )
+    by = {r.pr_number: r.touches_symbol for r in rows}
+    assert by == {21433: "unknown", 14050: "unknown", 900: "named"}
+    summary = sh.summarize(rows, window_prs=10, open_issues=0, qa_ok=False)
+    assert summary["named_fix_prs"] == 1
+    assert [e["pr_number"] for e in _evidence(rows)] == [900]

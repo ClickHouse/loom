@@ -35,9 +35,6 @@ _FIX_RE = re.compile(
     r"deadlock|race|leak|hang|assert|ub|use-after-free|overflow)\b"
 )
 _BACKPORT_RE = re.compile(r"(?i)^\s*backport\b")
-# the scope right before a name (`Poco::`); `.` and `->` reach an instance's member
-_QUALIFIER_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)::$")
-_TEMPLATE_ARGS_RE = re.compile(r"<[^<>]*>")
 
 
 @dataclass
@@ -52,8 +49,8 @@ class PrRow:
     is_backport: bool = False
     linked_issues: list[dict[str, Any]] = field(default_factory=list)
     comments_on_symbol: int = 0
-    # true (QA diff names it) | named (loom: title or body names it) |
-    # false (QA diff does not) | unknown
+    # true (QA diff names it) | named (a review comment inside its span) | false (QA diff
+    # does not) | unknown
     touches_symbol: str = "unknown"
     tracker: dict[str, Any] = field(default_factory=dict)
     # the PR's changed files, as the ledger lists them
@@ -99,27 +96,6 @@ def in_span(line: int, start: int, end: int, *, slack: int = 3) -> bool:
     return start - slack <= line <= (end if end >= start else start) + slack
 
 
-def names_in_text(text: str, name: str, owners: set[str]) -> bool:
-    """Whether `text` names `name` as a whole identifier and, where a scope qualifies it
-    (`X::name`), with `X` one of the definition's own scopes (`owners`): `Exception` names
-    neither `ParsingException` nor `Poco::Exception` for `DB::Exception::Exception`. A
-    member reached through an instance (`self.name`, `obj->name`) is named."""
-    for m in re.finditer(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text):
-        qualifier = _QUALIFIER_RE.search(text, 0, m.start())
-        if qualifier is None or qualifier.group(1) in owners:
-            return True
-    return False
-
-
-def _scopes(qualified_name: str) -> list[str]:
-    """`qualified_name` split at `::`, its template arguments left out (`DB::Foo<T>::Foo` is
-    `DB`, `Foo`, `Foo`). A Python module path stays one part (`pkg.mod::name`)."""
-    name, previous = qualified_name, ""
-    while name != previous:
-        name, previous = _TEMPLATE_ARGS_RE.sub("", name), name
-    return name.split("::")
-
-
 def build_rows(
     prs: list[dict[str, Any]],
     *,
@@ -130,18 +106,11 @@ def build_rows(
     tracker_edges: list[dict[str, Any]],
     frames: list[str],
     qa_ok: bool,
-    qualified_name: str,
 ) -> list[PrRow]:
-    """The timeline rows, newest first, from the loom PR rows and whatever QA supplied. A PR
-    whose QA diff names none of `frames` is kept but marked `touches_symbol = false` — the
-    file changed, the function did not — so the caller can weigh it. With no QA row, a PR is
-    `named` when its title or description names a frame (`names_in_text`, within the scopes
-    of `qualified_name`) or a review comment falls inside the span. A constructor's name is
-    its class's, which any text about the class holds, so only a comment names it."""
-    scopes = _scopes(qualified_name)
-    owners = {part for scope in scopes[:-1] for part in scope.split(".")}
-    constructor = len(scopes) > 1 and scopes[-1] == scopes[-2]
-    named_frames = [] if constructor else frames
+    """The timeline rows, newest first, from the loom PR rows and whatever
+    QA supplied. A PR whose QA diff names none of `frames` is kept but
+    marked `touches_symbol = false` — the file changed, the function did
+    not — so the caller can weigh it."""
     by_pr_comments: dict[int, int] = {}
     for c in comments:
         if in_span(int(c.get("line") or 0), span[0], span[1]):
@@ -189,10 +158,10 @@ def build_rows(
             comments_on_symbol=by_pr_comments.get(n, 0),
             files=[str(f) for f in r.get("files") or []],
         )
-        # loom's own function-level hint: the PR's title or description
-        # names the function (a review comment inside the span counts too)
-        text = f"{title}\n{r.get('body_excerpt') or ''}"
-        if row.comments_on_symbol or any(names_in_text(text, f, owners) for f in named_frames):
+        # loom's own function-level hint: a review comment inside the span. A title or
+        # description that names the function is not one: any text about its class, a member
+        # of another class with its name or a quoted error message names it too.
+        if row.comments_on_symbol:
             row.touches_symbol = "named"
         fact = tracker_facts.get(n)
         if fact is not None:
@@ -379,7 +348,6 @@ __all__ = [
     "build_rows",
     "in_span",
     "is_fix_title",
-    "names_in_text",
     "regression_prs",
     "summarize",
     "verdict_of",
