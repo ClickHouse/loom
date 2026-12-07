@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Coverage, MemoryDetail, MemoryHistoryEntry, MyNamespaceEntry, WhoAmI } from "../api";
+import type { Coverage, Identity, MemoryDetail, MemoryHistoryEntry, MyNamespaceEntry, WhoAmI } from "../api";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -380,13 +380,13 @@ const THEN: MemoryDetail = {
 
 describe("MemoryInspector history at another time", () => {
   /** The drawer on key `k` with the History section open, at the address `search`. */
-  const openHistory = async (search: string, then: MemoryDetail) => {
+  const openHistory = async (search: string, then: MemoryDetail, filedUnder: Identity = identity) => {
     window.history.replaceState({}, "", `/memories?${search}`);
     vi.mocked(getMemory).mockImplementation(async (_id, _key, opts) =>
       opts?.known_as_of || opts?.as_of ? then : LIVE,
     );
-    useStore.setState({ identity, inspectedMemoryKey: "k" });
-    render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
+    useStore.setState({ identity: filedUnder, inspectedMemoryKey: "k" });
+    render(<MemoryInspector identity={filedUnder} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
     await screen.findAllByText("shared text");
     await userEvent.click(screen.getByRole("button", { name: /History/ }));
   };
@@ -406,6 +406,19 @@ describe("MemoryInspector history at another time", () => {
     );
     // Today's version list is not drawn under a chosen time.
     expect(screen.queryByText("tags +owner:new −owner:old")).toBeNull();
+  });
+
+  it("reads then under the user and session the row is filed under", async () => {
+    const filedUnder: Identity = { ...identity, agent: "a", user_id: "u-7", session_id: "s-3" };
+    await openHistory("known_as_of=2026-09-01T00%3A00%3A00Z", THEN, filedUnder);
+    expect(await screen.findByText("text of then")).toBeInTheDocument();
+    // The server reads under (agent, user_id, session_id): a read that left the last two
+    // out would ask for the caller's own `-` row and find nothing.
+    expect(getMemory).toHaveBeenCalledWith(
+      filedUnder,
+      "k",
+      expect.objectContaining({ known_as_of: "2026-09-01T00:00:00Z" }),
+    );
   });
 
   it("shows an error, never today's value, when the answer carries no coverage", async () => {

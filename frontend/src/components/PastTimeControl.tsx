@@ -150,7 +150,8 @@ const NOT_ANSWERED =
 /** Reads `memoryKey` at `time` while `enabled` and a time is chosen. */
 export function usePastRead(identity: Identity, memoryKey: string | null, time: PastTime, enabled: boolean): PastRead {
   const [read, setRead] = useState<PastRead>({ state: "idle" });
-  const { org, namespace, agent } = identity;
+  // The parts, not the object: a parent rebuilds the identity on each render.
+  const { org, namespace, agent, user_id, session_id } = identity;
   const { knownAsOf, asOf } = time;
   useEffect(() => {
     if (!enabled || !memoryKey || (knownAsOf === null && asOf === null)) {
@@ -159,7 +160,9 @@ export function usePastRead(identity: Identity, memoryKey: string | null, time: 
     }
     const abort = new AbortController();
     setRead({ state: "loading" });
-    getMemory({ org, namespace, agent }, memoryKey, {
+    // The whole identity, as the live read sends it: a row filed under a user or a
+    // session is read under them.
+    getMemory({ org, namespace, agent, user_id, session_id }, memoryKey, {
       known_as_of: knownAsOf ?? undefined,
       as_of: asOf ?? undefined,
       signal: abort.signal,
@@ -176,7 +179,7 @@ export function usePastRead(identity: Identity, memoryKey: string | null, time: 
         if (!abort.signal.aborted) setRead({ state: "failed", message: errorLine(err, { read: true }) });
       });
     return () => abort.abort();
-  }, [enabled, memoryKey, org, namespace, agent, knownAsOf, asOf]);
+  }, [enabled, memoryKey, org, namespace, agent, user_id, session_id, knownAsOf, asOf]);
   return read;
 }
 
