@@ -864,8 +864,8 @@ async def _step_verify_durable(
         from server.memory.app.drops import record_drop
 
         # The class alone: a non-durable verdict carries the model's own words after
-        # the colon, and a reason is a metric label. No item: the key of a fact that
-        # was never written would be held where a user's erasure does not reach.
+        # the colon, and a reason is a metric label. No item: a key would be held where
+        # a user's erasure does not reach.
         reasons = Counter(str(f.get("_verify", "")).split(":", 1)[0] for f in result.dropped)
         for reason, n in reasons.items():
             record_drop(state.org, state.namespace, "extract.verify", reason, n=n)

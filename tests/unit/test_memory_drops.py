@@ -261,8 +261,9 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
         ("o", "n", "extract.verify", "same_claim", "", 1),
         ("o", "n", "extract.verify", "already_stored", "", 1),
     ]
-    # Recording changes nothing else: one fact goes on to the write, and the id of the
-    # stored memory that `k3` restated is passed on for reinforcement.
+    # Beside the rows, the step's own results: `k2` alone goes on to the write, four facts
+    # are counted as skipped, and the id of the stored memory that `k3` restated is passed
+    # on for reinforcement.
     assert [f["key"] for f in state.extracted_facts] == ["k2"] and state.skipped_unverified == 4
     assert reinforced == ["m1"]
 
