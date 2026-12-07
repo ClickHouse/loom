@@ -1095,8 +1095,8 @@ they had already run; none had the flag on its first <program> run.` The
   `retrieval_risk` too, as it makes the pick, and the hook prints the
   sentence under that reply's pointer. With `LOOM_PROMPT_PACK_MIN_CONF`
   set, a reply under that confidence has waited for both calls and prints
-  nothing. A reply that abstains gets no call, and
-  the hook prints nothing for it under either gate.
+  no pointers and no sentence. A reply that abstains gets no call, and
+  the hook prints neither for it under either gate.
   When the call runs the prompt waits for it too, the time of one more
   model call that reads at most 6,000 characters of the request and 9,000
   of code and answers in at most 150 tokens, inside the same bound: the
