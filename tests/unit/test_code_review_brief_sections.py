@@ -2868,9 +2868,9 @@ def test_placed_old_side_moves_whole_files_only() -> None:
 
 
 def test_lines_a_hunk_adds_at_its_edges_are_held_by_the_line_beside_them() -> None:
-    """Lines a merged PR removed after a hunk's last old line (in its reversed diff, lines
-    it adds there) sit between that line and the next: a later insertion there leaves the
-    file unplaced, one further down places it."""
+    """Lines a merged PR removed after a hunk's last old line, or before its first (in its
+    reversed diff, lines it adds there), sit between that line and the one beside it: a
+    later insertion there leaves the file unplaced, one further away places it."""
     from server.code.domain.lines_since import Hunk
 
     diff = "--- a/e.py\n+++ b/e.py\n@@ -8,2 +8,4 @@\n x\n y\n+r1\n+r2\n"
@@ -2879,6 +2879,11 @@ def test_lines_a_hunk_adds_at_its_edges_are_held_by_the_line_beside_them() -> No
     out, unplaced = rb.placed_old_side(diff, {"e.py": [Hunk(20, 0, 21, 3)]})
     assert unplaced == set() and out == diff
     out, unplaced = rb.placed_old_side(diff, {"e.py": [Hunk(1, 0, 2, 3)]})
+    assert unplaced == set() and out.split("\n")[2] == "@@ -11,2 +8,4 @@"
+    head = "--- a/e.py\n+++ b/e.py\n@@ -8,2 +8,4 @@\n+r1\n+r2\n x\n y\n"
+    out, unplaced = rb.placed_old_side(head, {"e.py": [Hunk(7, 0, 8, 3)]})
+    assert unplaced == {"e.py"} and out == head
+    out, unplaced = rb.placed_old_side(head, {"e.py": [Hunk(5, 0, 6, 3)]})
     assert unplaced == set() and out.split("\n")[2] == "@@ -11,2 +8,4 @@"
 
 

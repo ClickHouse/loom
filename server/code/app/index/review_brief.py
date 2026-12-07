@@ -470,6 +470,19 @@ def reversed_diff(diff: str) -> str:
     return "\n".join(out + block["+"] + block["-"])
 
 
+@dataclass
+class _DiffHunk:
+    """A hunk header of the diff `placed_old_side` places: its line index in the output
+    (None when its file is not in `since`), its file, the header and the markers of its
+    first and last body lines."""
+
+    at: int | None
+    path: str
+    header: re.Match[str]
+    first: str = ""
+    last: str = ""
+
+
 def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[str]]:
     """(`diff` with the old side of each hunk of a file in `since` moved to where its lines
     are at a later commit, the files of `since` that cannot be placed so). `since` holds a
@@ -480,17 +493,17 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
     numbers, as does one of `since` the diff names by no header (a path git quotes). Other
     files pass unchanged."""
     out: list[str] = []
-    # (line index, path, header match, the hunk's first and last body markers)
-    hunks: list[list[Any]] = []
+    hunks: list[_DiffHunk] = []
     seen: set[str] = set()
     old = path = ""
     cur = _Cursor()
     for line in diff.split("\n"):
         out.append(line)
         if cur.in_hunk() and _hunk_line(cur, line):
-            if hunks and hunks[-1][0] is not None and not line.startswith("\\"):
-                hunks[-1][3] = hunks[-1][3] or line[:1]
-                hunks[-1][4] = line[:1]
+            if hunks and hunks[-1].at is not None and not line.startswith("\\"):
+                mark = line[:1] or " "
+                hunks[-1].first = hunks[-1].first or mark
+                hunks[-1].last = mark
             continue
         _between_hunks(cur, line)
         m = _HUNK_HEADER.match(line)
@@ -502,16 +515,17 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
             path = _side_path(line, "b/") or _side_path(old, "a/")
             seen.add(path)
         elif m:
-            hunks.append([len(out) - 1 if path in since else None, path, m, "", ""])
+            hunks.append(_DiffHunk(len(out) - 1 if path in since else None, path, m))
     indexed = {p: HunkIndex(h) for p, h in since.items()}
     unplaced = since.keys() - seen
     moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
-    for i, p, m, first, last in hunks:
+    for h in hunks:
+        i, p, m = h.at, h.path, h.header
         if i is None or p in unplaced:
             continue
         count = int(m.group(2) or 1)
         start = indexed[p].moved_start(
-            int(m.group(1)), count, before=first == "+", after=last == "+"
+            int(m.group(1)), count, before=h.first == "+", after=h.last == "+"
         )
         if start is None:
             unplaced.add(p)

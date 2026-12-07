@@ -752,7 +752,7 @@ async def test_a_failed_rebuild_of_an_unplaced_drifted_brief_is_marked_at_its_ve
     serves it stale without building. An open PR's brief read as merged, and a drifted brief
     of a newer payload version, are not rebuilt for their drift."""
     repo = demo["repo"]
-    row, payload, symbols, drifted = await _unplaced_drifted(demo)
+    row, payload, _, drifted = await _unplaced_drifted(demo)
     unplaced = {**payload, "sections": {**payload["sections"], "symbols": drifted}}
     repo.stored = {**row, "payload": json.dumps({**unplaced, "overlay": True})}
     out, notes = await _read()
