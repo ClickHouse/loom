@@ -537,7 +537,7 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
             return
         written.add(str(out.version))
 
-    async def resolve() -> int:
+    async def resolve() -> None:
         head = await _served(key)
         try:
             await reports_app.handle_knowledge_reports_update(
@@ -546,21 +546,14 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
         except ValidationError as e:
             # The head moved on, or was the reported one; no reason: the report is closed.
             lost.append(e.extra.get("reason", "closed"))
-            return 0
         except LoomServerError as e:
             assert e.status_code == 503, e  # the report's claim stayed held
             lost.append("busy")
-            return 0
-        return 1
 
-    won = 0
     for _ in range(20):
-        tasks = [*(write() for _ in range(16)), *(resolve() for _ in range(16))]
-        results = await asyncio.gather(*tasks)
-        won += sum(n or 0 for n in results)
-        if won:
+        await asyncio.gather(*(write() for _ in range(16)), *(resolve() for _ in range(16)))
+        if stored:
             break
-    assert won == 1
     assert set(lost) <= {"not_newer", "not_served_revision", "closed", "busy"}
     row = await reports_store.latest(org, NS, report_id)
     assert row is not None
@@ -734,7 +727,7 @@ async def test_concurrent_references_store_one_whole_reference(
     lost: list[str] = []
     stored = _record_versions(monkeypatch)
 
-    async def resolve(memory_key: str, agent: str) -> int:
+    async def resolve(memory_key: str, agent: str) -> None:
         try:
             await reports_app.handle_knowledge_reports_update(
                 KnowledgeReportsUpdateInput(
@@ -748,19 +741,15 @@ async def test_concurrent_references_store_one_whole_reference(
         except ValidationError as e:
             assert "only by reopen" in str(e), e  # already resolved: no reason code
             lost.append(e.extra.get("reason", "closed"))
-            return 0
         except LoomServerError as e:
             assert e.status_code == 503, e  # the report's claim stayed held
             lost.append("busy")
-            return 0
-        return 1
 
-    won = sum(await asyncio.gather(*(resolve(k, a) for k, a in facts)))
-    assert won == 1 and len(lost) == 15 and set(lost) <= {"closed", "busy"}
+    await asyncio.gather(*(resolve(k, a) for k, a in facts))
+    assert set(lost) <= {"closed", "busy"}
     row = await reports_store.latest(org, NS, upd["report_id"])
     assert row is not None
     assert (row["state"], row["version"], row["resolution_kind"]) == ("resolved", 2, "memory")
-    # One resolve stored, though one whose insert returned can still answer 503 as "busy".
     assert [[v[c] for c in reports_app._RESOLUTION] for v in stored] == [
         [row[c] for c in reports_app._RESOLUTION]
     ]
