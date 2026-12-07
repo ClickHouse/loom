@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import random
 import re
 from datetime import UTC, datetime
 from typing import Any, ClassVar
@@ -2710,9 +2711,32 @@ async def test_a_failed_read_of_the_lines_since_the_merge_keeps_the_brief_unstor
             changed_paths=[_SHIFT],
             call=_WiringCalls(covered=True, repo=repo),
         )
+        notes = degradations.current()
     verdict = rb.brief_verdict({**payload["sections"], "rationale": {"verdict": "none"}})
     assert "symbols:drifted:1" in verdict[1] and payload["stored"] is False
     assert "symbols:git_diff_since:GitError" in verdict[1]
+    bad = caller_text(gitrepo.GitError("git timed out"))
+    assert f"git_mirror: since_unread ({bad})" in notes
+
+
+def test_a_line_no_later_hunk_changed_moves_as_lines_since_places_it() -> None:
+    """The index `placed_old_side` places lines with moves each line no hunk changed by
+    the same lines as `lines_since.placed`, around insertions, removals and rewrites."""
+    from server.code.app.index.review_brief import _Since
+    from server.code.domain.lines_since import Hunk, placed
+
+    rng = random.Random(7)
+    for _ in range(200):
+        hunks, line = [], rng.randint(0, 3)
+        for _ in range(rng.randint(0, 8)):
+            old_len = rng.choice([0, 0, 1, 2, 3])
+            hunks.append(Hunk(line, old_len, line + rng.randint(-5, 5), rng.randint(0, 4)))
+            line += old_len + rng.randint(1, 4)
+        since = _Since(hunks)
+        for old in range(1, line + 3):
+            p = placed(hunks, old)
+            if not p.changed:
+                assert since.line(old) == p.line, (hunks, old)
 
 
 # "both": both commits hold it, and its change is cut at the hunk cap
@@ -2841,7 +2865,9 @@ def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:
     removal above moves it up."""
     from server.code.domain.lines_since import Hunk
 
-    moved = rb._moved
+    def moved(since: list[Hunk], start: int, count: int) -> int | None:
+        return rb._moved(rb._Since(since), start, count)
+
     assert moved([Hunk(9, 0, 10, 2)], 10, 3) == 12
     assert moved([Hunk(12, 0, 13, 2)], 10, 3) == 10
     assert moved([Hunk(11, 0, 12, 2)], 10, 3) is None
@@ -2850,6 +2876,9 @@ def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:
     assert moved([Hunk(11, 1, 11, 1)], 10, 0) is None
     assert moved([Hunk(10, 0, 11, 1)], 10, 0) is None
     assert moved([Hunk(12, 1, 12, 1)], 10, 0) == 10
+    # a hunk starting above the hunk reaches into it; ones above that only move it
+    assert moved([Hunk(2, 3, 2, 0), Hunk(9, 2, 6, 2)], 10, 3) is None
+    assert moved([Hunk(2, 3, 2, 0), Hunk(5, 0, 3, 4), Hunk(20, 1, 21, 1)], 10, 3) == 11
 
 
 def test_placed_old_side_moves_whole_files_only() -> None:

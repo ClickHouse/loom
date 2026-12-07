@@ -63,15 +63,17 @@ from __future__ import annotations
 import json
 import logging
 import re
+from bisect import bisect_left
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from itertools import accumulate, islice
 from typing import Any, Literal, get_args
 
 from server.code.domain.anchor import bare_name, mentions
 from server.code.domain.index.coverage_claim import COVERED_BY, PR_COOCCURRENCE
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
 from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
-from server.code.domain.lines_since import Hunk, placed
+from server.code.domain.lines_since import Hunk
 from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
@@ -478,6 +480,7 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
     line numbers. Other files pass unchanged."""
     out: list[str] = []
     moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
+    indexed = {p: _Since(h) for p, h in since.items()}
     unplaced: set[str] = set()
     old = path = ""
     cur = _Cursor()
@@ -493,8 +496,8 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
             old = line
         elif line.startswith("+++ "):
             path = _side_path(line, "b/") or _side_path(old, "a/")
-        elif m and path in since:
-            start = _moved(since[path], int(m.group(1)), int(m.group(2) or 1))
+        elif m and path in since and path not in unplaced:
+            start = _moved(indexed[path], int(m.group(1)), int(m.group(2) or 1))
             if start is None:
                 unplaced.add(path)
                 continue
@@ -509,13 +512,31 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
     return "\n".join(out), unplaced
 
 
-def _moved(since: list[Hunk], start: int, count: int) -> int | None:
+class _Since:
+    """A file's `-U0` hunks since the diff's old side, indexed so each line placed costs
+    a binary search, not a walk of every hunk."""
+
+    def __init__(self, hunks: list[Hunk]) -> None:
+        self.hunks = hunks  # git lists them in order, none overlapping
+        self.starts = [h.old_start for h in hunks]
+        # the lines the first i hunks add, less the lines they remove
+        self.shifts = list(accumulate((h.new_len - h.old_len for h in hunks), initial=0))
+
+    def line(self, old: int) -> int:
+        """Where old line `old`, which no hunk changed, is at the later commit: moved by
+        the hunks above it, as `lines_since.placed` moves it."""
+        return old + self.shifts[bisect_left(self.starts, old)]
+
+
+def _moved(since: _Since, start: int, count: int) -> int | None:
     """Where old line `start` of a hunk of `count` old lines is at the later commit; None
     when a hunk of `since` changed one of those lines or inserted lines between two of
     them. A hunk of no old lines inserts between line `start` and the next one, so both
     of those are its lines: the definition holding them is where it lands."""
     end = start + count - 1 if count else start + 1
-    for h in since:  # git lists them in order
+    # only the last hunk starting above `start` can reach into it
+    first = max(bisect_left(since.starts, start) - 1, 0)
+    for h in islice(since.hunks, first, None):
         if h.old_start > end:
             break
         if h.old_len == 0:
@@ -523,7 +544,7 @@ def _moved(since: list[Hunk], start: int, count: int) -> int | None:
                 return None
         elif h.old_start <= end and start < h.old_start + h.old_len:
             return None
-    return placed(since, start).line
+    return since.line(start)
 
 
 def placed_runs(
@@ -532,10 +553,12 @@ def placed_runs(
     """`DiffFacts.added` with the runs of each file in `since` moved as
     `placed_old_side` moves its hunks: a run lies inside a placed hunk, so both its ends
     move by the same lines."""
-    return {
-        p: [(placed(since[p], a).line, placed(since[p], b).line) for a, b in r] if p in since else r
-        for p, r in runs.items()
-    }
+    out = dict(runs)
+    for p, hunks in since.items():
+        if p in runs:
+            s = _Since(hunks)
+            out[p] = [(s.line(a), s.line(b)) for a, b in runs[p]]
+    return out
 
 
 def _setting_names(body: str, *, marker: str, path: str) -> list[tuple[str, str]]:
