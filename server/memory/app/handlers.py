@@ -71,7 +71,7 @@ from server.memory.store import key_write_lock
 from server.memory.store.delete_checks import checked_state_sha256
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
-from server.memory.store.rows import Identity, MemoryRow, next_version, version_over
+from server.memory.store.rows import Identity, next_version, version_over
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -452,7 +452,8 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         "memory.get",
         known_as_of=input.known_as_of,
         as_of=input.as_of,
-        version=input.version,
+        # the validator took a decimal string to an int
+        version=None if input.version is None else int(input.version),
         stated_dates_only=input.stated_dates_only,
         todays={
             "follow": input.follow,
@@ -490,28 +491,6 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
 PAST_TIME_ALWAYS: frozenset[str] = frozenset({"verdict", "coverage"})
 
 
-async def _audit_high_reads(
-    org: str, namespace: str, agent: str, served: list[tuple[str, MemoryRow]]
-) -> None:
-    """One `memory.sensitive_read` audit row per served value of a key that is `high`
-    in any version. Never raises."""
-    if not served:
-        return
-    from server.observability import audit as _audit
-
-    note_budget_shape("audited")
-    await _audit.emit_many(
-        "memory.sensitive_read",
-        org=org,
-        namespace=namespace,
-        actor=writer_actor(agent),
-        subjects=[
-            {"memory_key": key, "memory_id": str(row.memory_id), "version": row.version}
-            for key, row in served
-        ],
-    )
-
-
 async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGetOutput:
     """memory.get for another time: the answer comes from the key's version history. It
     leaves the receipt, the sensitive-read audit row and the exposure-ledger row a read
@@ -536,7 +515,7 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
         from server.memory.app.read_receipts import note_row
 
         if answer.high:
-            await _audit_high_reads(
+            await past_time.audit_high_reads(
                 input.org, input.namespace, input.agent, [(input.memory_key, row)]
             )
         note_row(row)
@@ -1736,7 +1715,7 @@ async def _memory_get_by_id_at(
 
     note_row(row)
     if answer.high and not omit_value:
-        await _audit_high_reads(input.org, namespace, "-", [(row.memory_key, row)])
+        await past_time.audit_high_reads(input.org, namespace, "-", [(row.memory_key, row)])
     out = _by_id_output(
         row,
         sha=served_content_sha256(row.value),

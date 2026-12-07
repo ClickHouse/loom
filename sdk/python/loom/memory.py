@@ -893,9 +893,11 @@ class MemoryClient:
         detection; [] clears them. Linking runs asynchronously after the write.
 
         `valid_at`: real-world time when this fact became true. Distinct
-        from `created_at` (when Loom records the row). Read paths accept
-        an `as_of` kwarg that filters by
-        `coalesce(valid_at, created_at) <= as_of` for replay queries.
+        from `created_at` (when Loom records the row). `list` and `search`
+        accept an `as_of` kwarg that filters today's rows by
+        `coalesce(valid_at, created_at) <= as_of`; `get`, `get_by_id` and
+        `bulk_get` answer about a time from the version history (see the time
+        arguments of `get`).
         Most callers leave this NULL; `set_from_messages` auto-fills it on
         past-tense state changes ("user moved to NYC in 2023").
 
@@ -1523,7 +1525,9 @@ class MemoryClient:
             DESC. The "hot memory" view. Optional `quotas: dict[memory_type, int]`
             caps per-type slot counts.
 
-        `as_of` replays valid time — see `get(as_of=...)`.
+        `as_of` keeps the rows whose `coalesce(valid_at, created_at)` is at or
+        before it, among the rows held now; it does not read the version history
+        as `get(as_of=...)` does.
         `include_duplicates=True` also lists `status='duplicate'` rows, which
         are skipped by default (their canonical is listed).
 

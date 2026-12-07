@@ -167,16 +167,18 @@ def _passed(at: datetime | None, days: int, now: datetime) -> bool:
 
 def window_due(head: Head, window: Window | None, now: datetime) -> bool:
     """Whether the retention window in force removes the key: its head is due by the
-    head's own retention expression (`coalesce(expires_at, created_at)` plus the window),
-    or the versions of its current life are (`created_at` plus the window, which every
-    version of that life carries). The earlier of the two decides, so the answer does
-    not depend on whether a merge has removed the rows yet. Every read of memory at
+    retention TTL of the head (`coalesce(expires_at, created_at + N days)`: the head's
+    own expiry when it has one, else the window), or the versions of its current life
+    are (`created_at` plus the window, which every version of that life carries). The
+    earlier of the two decides, so a key that is due answers `not_retained` until a
+    merge removes its head, and as a key with no head after it. Every read of memory at
     another time applies this one test."""
     if window is None:
         return False
-    return _passed(head.expires_at or head.created_at, window.days, now) or _passed(
-        head.created_at, window.days, now
-    )
+    life_over = _passed(head.created_at, window.days, now)
+    if head.expires_at is not None:
+        return life_over or _passed(head.expires_at, 0, now)
+    return life_over
 
 
 def head_verdict(
@@ -300,7 +302,9 @@ async def _window(org: str, namespace: str, now: datetime) -> Window | None:
     days = int((row or {}).get("retention_days") or 0) or int(settings.retention_memory_days)
     if days <= 0:
         return None
-    return Window(days, _passed((row or {}).get("created_at"), days, now))
+    # A namespace with no directory row has no registration time: it is taken as older
+    # than the window, so the answer says keys may have left.
+    return Window(days, row is None or _passed(row.get("created_at"), days, now))
 
 
 async def _fence(org: str, namespace: str, started_s: int) -> Fence:
@@ -359,7 +363,7 @@ def _coverage(
     namespace: str,
     answers: Sequence[KeyAnswer],
     *,
-    retained_from: int,
+    history: HistoryStart,
     window: Window | None,
 ) -> Coverage:
     tally = _Tally()
@@ -375,7 +379,7 @@ def _coverage(
             tally.undated += 1
     kind: Kind = "memory"
     gaps: list[Gap] = []
-    if retained_from and instants.record_ns < retained_from:
+    if history.after_asked:
         gaps.append(Gap(kind=kind, reason="before_retained_history"))
     if "retention_window" in tally.gaps or (window is not None and window.may_have_removed):
         gaps.append(Gap(kind=kind, reason="retention_window"))
@@ -392,7 +396,7 @@ def _coverage(
             KindCoverage(
                 kind=kind,
                 level="exact",
-                retained_from=bound_time(retained_from) if retained_from else None,
+                retained_from=bound_time(history.oldest) if history.oldest else None,
             )
         ],
         gaps=gaps,
@@ -402,14 +406,71 @@ def _coverage(
     )
 
 
+async def audit_high_reads(
+    org: str, namespace: str, agent: str, served: Sequence[tuple[str, MemoryRow]]
+) -> None:
+    """One `memory.sensitive_read` audit row per served value of a key that is `high`
+    in any version: `served` holds each such key with the version served. Never raises."""
+    if not served:
+        return
+    from server.memory.app.provenance import writer_actor
+    from server.observability import audit
+    from server.observability.budget_shape import note_budget_shape
+
+    note_budget_shape("audited")
+    await audit.emit_many(
+        "memory.sensitive_read",
+        org=org,
+        namespace=namespace,
+        actor=writer_actor(agent),
+        subjects=[
+            {"memory_key": key, "memory_id": str(row.memory_id), "version": row.version}
+            for key, row in served
+        ],
+    )
+
+
 def unresolved(instants: Instants) -> PastRead:
     """The answer for an id that resolves to no namespace the caller reaches: a coverage
     that names no namespace and no retained history, the same for a foreign id and one
     that never existed."""
-    return PastRead({}, _coverage(instants, "", [], retained_from=0, window=None))
+    return PastRead({}, _coverage(instants, "", [], history=HistoryStart(), window=None))
 
 
-async def _located(
+@dataclass(frozen=True, slots=True)
+class HistoryStart:
+    """Where the namespace's retained history starts, against the time asked."""
+
+    # The time asked is before every version the history holds.
+    after_asked: bool = False
+    # The oldest version stamp held; 0 when it was not read (`past_time_retained_from`
+    # off) or the history holds none.
+    oldest: int = 0
+
+
+async def _history_start(org: str, namespace: str, record_ns: int) -> HistoryStart:
+    """Whether the time asked is before retained history. With
+    `past_time_retained_from` on, the oldest version too, from an aggregate over the
+    namespace's whole version range; off, one statement that stops at the first version
+    at or below the time asked."""
+    scope = request_scope()
+    if not settings.past_time_retained_from:
+        before = await store.before_retained_history(org, namespace, record_ns, scope=scope)
+        return HistoryStart(after_asked=before)
+    oldest = await history_store.earliest_version_in_namespace(org, namespace, scope=scope)
+    return HistoryStart(after_asked=bool(oldest) and record_ns < oldest, oldest=oldest)
+
+
+@dataclass(frozen=True, slots=True)
+class _Content:
+    # The identity each asked key is read under.
+    ids: dict[str, KeyId]
+    versions: dict[KeyId, list[MemoryRow]]
+    bounds: dict[KeyId, KeyBounds]
+    heads: dict[KeyId, Head]
+
+
+async def _content(
     org: str,
     namespace: str,
     identity: tuple[str, str, str],
@@ -417,35 +478,48 @@ async def _located(
     instants: Instants,
     *,
     widen: bool,
-) -> tuple[dict[str, KeyId], dict[KeyId, list[MemoryRow]]]:
-    """The identity each asked key is read under, and the versions read for it. The
-    exact identity answers when it holds a version of the key at or below the record
-    bound; otherwise, with `widen`, the identity of the same user that holds the key's
-    newest version then, as a read with no time field widens. The `*` agent takes the
-    newest holder in the caller's scope at once."""
+) -> _Content:
+    """The identity each asked key is read under, with its versions, its bounds and its
+    head. The exact identity answers when it holds a version of the key at or below the
+    record bound; otherwise, with `widen`, the identity of the same user that holds the
+    key's newest version then, as a read with no time field widens. The `*` agent takes
+    the newest holder in the caller's scope at once. The statements run one after
+    another: a read holds one ClickHouse connection at a time, as a read with no time
+    field does."""
     scope = request_scope()
     agent, user_id, session_id = identity
     ids = {k: (agent, user_id, session_id, k) for k in memory_keys}
     record_ns = instants.record_ns
+
+    async def read(held: list[KeyId]) -> _Content:
+        versions = await store.versions_at(org, namespace, held, record_ns, scope=scope)
+        bounds = await store.key_bounds(org, namespace, held, record_ns, scope=scope)
+        heads = await store.heads(org, namespace, held, scope=scope)
+        return _Content(ids, versions, bounds, heads)
+
     if agent == "*":
         user = None if user_id in ("-", "*") else user_id
         ids |= await store.holders_at(
             org, namespace, list(ids), record_ns, user_id=user, scope=scope
         )
-        return ids, await store.versions_at(
-            org, namespace, list(ids.values()), record_ns, scope=scope
-        )
-    versions = await store.versions_at(org, namespace, list(ids.values()), record_ns, scope=scope)
-    missing = [k for k, key_id in ids.items() if key_id not in versions] if widen else []
-    if missing:
-        wider = await store.holders_at(
-            org, namespace, missing, record_ns, user_id=user_id, scope=scope
-        )
-        ids |= wider
-        versions |= await store.versions_at(
-            org, namespace, list(wider.values()), record_ns, scope=scope
-        )
-    return ids, versions
+        return await read(list(ids.values()))
+    content = await read(list(ids.values()))
+    missing = [k for k, key_id in ids.items() if key_id not in content.versions] if widen else []
+    wider = (
+        await store.holders_at(org, namespace, missing, record_ns, user_id=user_id, scope=scope)
+        if missing
+        else {}
+    )
+    if not wider:
+        return content
+    ids |= wider
+    more = await read(list(wider.values()))
+    return _Content(
+        ids,
+        content.versions | more.versions,
+        content.bounds | more.bounds,
+        content.heads | more.heads,
+    )
 
 
 async def read_keys(
@@ -469,37 +543,32 @@ async def read_keys(
 
     started_s = int(time.time())
     now = utc_now()
-    scope = request_scope()
     memory_keys = list(dict.fromkeys(memory_keys))
     await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW)
     with sequential_reads():
-        ids, versions = await _located(org, namespace, identity, memory_keys, instants, widen=widen)
-        held = list(ids.values())
-        bounds = await store.key_bounds(org, namespace, held, instants.record_ns, scope=scope)
-        retained_from = await history_store.earliest_version_in_namespace(
-            org, namespace, scope=scope
-        )
+        content = await _content(org, namespace, identity, memory_keys, instants, widen=widen)
+        history = await _history_start(org, namespace, instants.record_ns)
         window = await _window(org, namespace, now)
-        heads = await store.heads(org, namespace, held, scope=scope)
+    # After the content statements, so an erasure that started during them is seen.
     fence = await _fence(org, namespace, started_s)
     answers = {
         key: judge(
             key_id,
-            versions.get(key_id, []),
-            bounds.get(key_id),
-            heads.get(key_id),
+            content.versions.get(key_id, []),
+            content.bounds.get(key_id),
+            content.heads.get(key_id),
             instants,
             window=window,
             fence=fence,
             stated_dates_only=stated_dates_only,
             now=now,
         )
-        for key, key_id in ids.items()
+        for key, key_id in content.ids.items()
     }
     for key in await _refused(org, namespace, answers):
         answers[key] = replace(answers[key], refused=True)
     coverage = _coverage(
-        instants, namespace, list(answers.values()), retained_from=retained_from, window=window
+        instants, namespace, list(answers.values()), history=history, window=window
     )
     return PastRead(answers, coverage)
 

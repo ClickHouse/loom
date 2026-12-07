@@ -138,6 +138,12 @@ def test_an_answer_without_coverage_exits_1(
     code, out, err = _run(capsys, "deploy_window", "--namespace", "team", "--as-of", "2029-06-01")
     assert (code, out) == (1, "")
     assert "carries no coverage" in err and "today's text" not in err
+    # With --fail-incomplete an answer without coverage is not a complete one: exit 3.
+    code, out, err = _run(
+        capsys, "deploy_window", "--namespace", "team", "--as-of", "2029-06-01", "--fail-incomplete"
+    )
+    assert (code, out) == (3, "")
+    assert "carries no coverage" in err and "today's text" not in err
 
 
 def test_a_refusal_exits_1(

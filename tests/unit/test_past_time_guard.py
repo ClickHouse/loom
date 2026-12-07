@@ -91,3 +91,26 @@ def _at() -> Any:
     from datetime import UTC, datetime, timedelta
 
     return datetime.now(UTC) - timedelta(hours=1)
+
+
+def test_memory_get_takes_the_version_as_a_decimal_string() -> None:
+    """A version stamp is epoch nanoseconds, above 2^53, which a JavaScript number
+    rounds: the field takes the decimal string `version_text` carries, and its schema
+    says so, so a generated client types it as a number or a string."""
+    from pydantic import ValidationError
+
+    from server.memory.api.models_crud import MemoryGetInput
+
+    identity = {"org": "o", "namespace": "ns", "agent": "a", "memory_key": "k"}
+    stamp = 1_796_545_707_000_000_001
+    assert MemoryGetInput(**identity, version=str(stamp)).version == stamp
+    assert MemoryGetInput(**identity, version=stamp).version == stamp
+    assert MemoryGetInput(**identity).version is None
+    kinds = {
+        option.get("type")
+        for option in MemoryGetInput.model_json_schema()["properties"]["version"]["anyOf"]
+    }
+    assert kinds == {"integer", "string", "null"}
+    for bad in ("-1", "1e3", "12 ", "", str(2**64), -1):
+        with pytest.raises(ValidationError):
+            MemoryGetInput(**identity, version=bad)

@@ -161,9 +161,10 @@ class PastTimeItem(BaseModel):
     verdict: Verdict | None = None
     # When the version served was committed.
     recorded_at: datetime | None = None
-    # When the version's content starts to hold, and where that time came from: `stated`
-    # by the writer, the time its text is `anchor`ed to, or the key's `first_write`.
+    # When the version's content starts to hold.
     valid_from: datetime | None = None
+    # Where `valid_from` came from: `stated` by the writer, the time the text is
+    # `anchor`ed to, or the key's `first_write`.
     valid_basis: StartBasis | None = None
     # What happened to the key after the version served: `current` (its content and
     # status are still the key's), `changed`, or `deleted`.
@@ -172,8 +173,9 @@ class PastTimeItem(BaseModel):
     superseded_at: datetime | None = None
     # False when the time the version's status took effect is not recorded.
     status_dated: bool | None = None
-    # When the version's content was removed and why; set with `verdict: "redacted"`.
+    # When the version's content was removed; set with `verdict: "redacted"`.
     redacted_at: datetime | None = None
+    # Why the version's content was removed; set with `verdict: "redacted"`.
     redaction_reason: str | None = None
     # `refused` when the version's text matches a deletion and is not served.
     withheld: Literal["refused"] | None = None

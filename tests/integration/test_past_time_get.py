@@ -176,13 +176,31 @@ async def test_get_at_record_time_returns_text_of_then(client, me, ch_client) ->
         {
             "kind": "memory",
             "level": "exact",
-            "retained_from": cov["kinds"][0]["retained_from"],
+            "retained_from": None,  # reported only with LOOM_PAST_TIME_RETAINED_FROM
             "reason": None,
         }
     ]
     assert cov["todays"] == ["access"] and cov["namespace"] == me["namespace"]
     today = await _get(client, me, "plan")
     assert today["value"] == "ship on Friday"
+
+
+async def test_a_record_time_before_the_namespaces_history_lists_the_gap(
+    client, me, ch_client
+) -> None:
+    """A record time older than every version the namespace holds is before retained
+    history: the answer says so. A namespace that holds nothing lists no such gap."""
+    now = _now()
+    before = {"kind": "memory", "reason": "before_retained_history", "count": None}
+    empty = await _never_existed(client, me, known_as_of=now - timedelta(hours=10))
+    assert before not in empty["coverage"]["gaps"] and empty["coverage"]["complete"] is True
+    _put(ch_client, me, "plan", "ship on Tuesday", now - timedelta(hours=3))
+    early = await _get(client, me, "plan", known_as_of=now - timedelta(hours=10))
+    assert (early["found"], early["verdict"]) == (False, "no_recorded_assertion")
+    assert early["coverage"]["gaps"] == [before] and early["coverage"]["complete"] is False
+    assert early["coverage"]["kinds"][0]["retained_from"] is None
+    later = await _get(client, me, "plan", known_as_of=now - timedelta(hours=2))
+    assert later["value"] == "ship on Tuesday" and later["coverage"]["gaps"] == []
 
 
 async def test_as_of_reads_history_not_head(client, me, ch_client) -> None:
@@ -579,6 +597,28 @@ async def test_head_kept_by_its_expiry_answers_not_retained_not_pending(
     assert "retention_window" in reasons and "pending" not in reasons
 
 
+async def test_head_past_its_own_expiry_under_a_window_answers_not_retained(
+    client, me, ch_client
+) -> None:
+    """Under a window the head leaves at its own expiry when it has one. A key written
+    inside the window whose expiry has passed answers `not_retained` for a record time
+    before the expiry, as it will once a merge removes the head."""
+    now = _now()
+    _register(ch_client, me, retention_days=30, age_days=400)
+    _put(
+        ch_client,
+        me,
+        "lapsed",
+        "expired inside the window",
+        now - timedelta(days=2),
+        expires_at=now - timedelta(days=1),
+    )
+    out = await _get(client, me, "lapsed", known_as_of=now - timedelta(hours=36))
+    assert (out["found"], out["verdict"]) == (False, "not_retained"), out
+    assert "expired inside the window" not in str(out)
+    assert "retention_window" in [g["reason"] for g in out["coverage"]["gaps"]]
+
+
 async def test_history_op_obeys_window(client, me, ch_client) -> None:
     now = _now()
     _register(ch_client, me, retention_days=30, age_days=400)
@@ -713,7 +753,7 @@ async def test_past_read_writes_nothing(client, me, ch_client) -> None:
     assert r.status_code == 200 and r.json()["value"] == "read only", r.text
     request_id = r.headers["X-Request-Id"]
     await asyncio.sleep(1.5)  # a deferred write of the request would have been sent by now
-    ch_client.command("SYSTEM FLUSH LOGS")
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
     logged = ch_client.query(
         "SELECT query_kind, query FROM system.query_log WHERE type = 'QueryFinish'"
         " AND position(log_comment, {rid:String}) > 0",

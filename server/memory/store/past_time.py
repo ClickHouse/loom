@@ -25,8 +25,11 @@ from server.memory.store.sql import _MEMORY_FINAL_PROJECTION
 # as cut when the walk runs off them
 VERSIONS_PER_KEY = 256
 
-# not a setting: a read of one id serves one namespace, so two answer the question
-_NAMESPACES_PER_ID = 16
+# not a setting: the most namespaces one id's history is looked up in. The caller's reach
+# is checked on each after the statement, so an id held by this many or more answers as
+# one held by none: a cut list could leave out the namespace the caller reaches, or a
+# second one it reaches
+NAMESPACES_PER_ID = 16
 
 # (agent, user_id, session_id, memory_key): one key of a namespace.
 KeyId = tuple[str, str, str, str]
@@ -39,10 +42,12 @@ _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
 )
 
 # The versions at or below the record bound, newest first: a primary-key range per key.
+# Every predicate is on the sort key, so PREWHERE reads the value columns of the
+# matching rows only.
 _VERSIONS_SQL = (
     _VERSION_PROJECTION
     + """
-        WHERE org = {org:String} AND namespace = {ns:String}
+        PREWHERE org = {org:String} AND namespace = {ns:String}
           AND (agent, user_id, session_id, memory_key)
               IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
           AND version <= {k:UInt64}
@@ -56,7 +61,6 @@ _VERSIONS_SQL = (
 # carries a later `created_at` on its later versions.
 _BOUNDS_SQL = """
         SELECT agent, user_id, session_id, memory_key,
-               min(version) AS oldest,
                max(version) AS newest,
                maxIf(version, tombstoned_at IS NOT NULL) AS last_delete,
                minIf(version, version > {k:UInt64}) AS next_above,
@@ -87,7 +91,6 @@ _HEADS_SQL = """
 class KeyBounds:
     """What the history holds for one key over its whole range."""
 
-    oldest: int
     newest: int
     # The newest delete of the key, the newest version an expiry anonymized, and the
     # first version above the record bound; None when there is none.
@@ -166,7 +169,6 @@ async def key_bounds(
     for r in await query_all_sliced(ch, sql, params, "ids"):
         sha, status = r["newest_state"]
         out[_key_id(r)] = KeyBounds(
-            oldest=int(r["oldest"]),
             newest=int(r["newest"]),
             # maxIf and minIf answer 0 when no row matched
             last_delete=int(r["last_delete"]) or None,
@@ -264,6 +266,33 @@ async def holders_at(
     return out
 
 
+async def before_retained_history(
+    org: str,
+    namespace: str,
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether `record_ns` is before every version the namespace's history holds inside
+    `scope`; False for a history that holds none. The first statement stops at the first
+    version at or below the bound, so its cost does not grow with the namespace wherever
+    the history reaches the time asked; only a bound before every version reads the
+    namespace's whole version range. One thread and one granule per block, so the
+    statement stops after the block that holds the first match."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "k": int(record_ns)}
+    held = f"""
+        SELECT 1 AS held
+        FROM loom.memory_versions
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}{scope_and(scope, params)}"""
+    first = " LIMIT 1 SETTINGS max_threads = 1, max_block_size = 8192"
+    if await ch.query_one(held + " AND version <= {k:UInt64}" + first, params=params):
+        return False
+    del params["k"]
+    return await ch.query_one(held + first, params=params) is not None
+
+
 async def key_of_id(
     org: str,
     namespace: str,
@@ -293,7 +322,9 @@ async def key_of_id(
 
 async def namespaces_of_id(org: str, memory_id: str, *, ch: _CHClient | None = None) -> list[str]:
     """The namespaces of `org` whose history holds a version under `memory_id`: where a
-    read of the past looks for an id that has no live head."""
+    read of the past looks for an id that has no live head. Empty when the id is held
+    by `NAMESPACES_PER_ID` namespaces or more: the list would be cut, and the read
+    answers as for an id held by none."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
@@ -303,6 +334,8 @@ async def namespaces_of_id(org: str, memory_id: str, *, ch: _CHClient | None = N
         ORDER BY namespace
         LIMIT {cap:UInt32}
         """,
-        params={"org": org, "mid": memory_id, "cap": _NAMESPACES_PER_ID},
+        params={"org": org, "mid": memory_id, "cap": NAMESPACES_PER_ID},
     )
+    if len(rows) >= NAMESPACES_PER_ID:
+        return []
     return [str(r["namespace"]) for r in rows]

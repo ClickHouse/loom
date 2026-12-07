@@ -848,18 +848,11 @@ async def _bulk_get_at(
         results[key] = out
         if answer.serves_value and answer.row is not None:
             served.append((key, answer.row))
-    high = [(key, row) for key, row in served if read.answers[key].high]
-    if high:
-        note_budget_shape("audited")
-    await _audit.emit_many(
-        "memory.sensitive_read",
-        org=input.org,
-        namespace=input.namespace,
-        actor=writer_actor(input.agent),
-        subjects=[
-            {"memory_key": key, "memory_id": str(row.memory_id), "version": row.version}
-            for key, row in high
-        ],
+    await past_time.audit_high_reads(
+        input.org,
+        input.namespace,
+        input.agent,
+        [(key, row) for key, row in served if read.answers[key].high],
     )
     if served:
         _record_read_exposure("memory.bulk_get", input, [key for key, _ in served])
@@ -896,10 +889,11 @@ async def handle_memory_bulk_get(
         if instants is None
         else read_projection.GET_ALWAYS | {"verdict"},
     )
+    if instants is not None:
+        # Before the empty-keys answer: an answer for another time always carries coverage.
+        return await _bulk_get_at(input, instants, keep)
     if not input.memory_keys:
         return MemoryBulkGetOutput(results={}, missing=[])
-    if instants is not None:
-        return await _bulk_get_at(input, instants, keep)
 
     identity = memory_repo.Identity(
         org=input.org,

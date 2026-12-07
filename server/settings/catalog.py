@@ -2978,6 +2978,11 @@ class MemorySettings(BaseModel):
     # memory.list rows per call for a token below writer on the namespace; it
     # pages with `offset` (wire cap stays 1000). 0 = no viewer cap.
     memory_list_viewer_limit: int = 100
+    # Whether an answer for another time reports where the namespace's retained history
+    # starts (`coverage.kinds[].retained_from`). On, each such read computes the oldest
+    # version of the namespace, which reads the namespace's whole version range; off, the
+    # read only checks that the history reaches the time asked.
+    past_time_retained_from: bool = False
     # Characters of complete source facts included in an extractive session digest;
     # 0 = the built-in 3000. Facts are never clipped to fit.
     memory_session_digest_max_input_chars: int = 3000

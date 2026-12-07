@@ -1916,8 +1916,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      answer one key differently until every replica runs N. After a rollback N-1
      answers as before; no row needs repair.
      `tests/integration/test_past_time_get.py::test_two_servers_same_answer` checks
-     that two replicas of N answer alike; the mixed-version gate does not check this
-     rule.
+     that two replicas of N answer alike; `past_time_get_across` in the mixed-version
+     gate checks what each build answers to a request with `known_as_of`.
 
 ## What checks them
 

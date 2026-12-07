@@ -3514,6 +3514,12 @@ settings:
   # `offset` (wire cap stays 1000). 0 = no viewer cap. [restart]
   # memory_list_viewer_limit: 100
 
+  # Whether an answer for another time reports where the namespace's retained history
+  # starts (`coverage.kinds[].retained_from`). On, each such read computes the oldest
+  # version of the namespace, which reads the namespace's whole version range; off, the
+  # read only checks that the history reaches the time asked. [restart]
+  # past_time_retained_from: false
+
   # Characters of complete source facts included in an extractive session digest; 0 =
   # the built-in 3000. Facts are never clipped to fit. [restart]
   # memory_session_digest_max_input_chars: 3000

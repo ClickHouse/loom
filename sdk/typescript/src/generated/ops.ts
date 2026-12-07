@@ -7451,7 +7451,7 @@ export interface MemoryGetInput {
   known_as_of?: string | null;
   /** World time: answer what held on that date. */
   as_of?: string | null;
-  version?: number | null;
+  version?: number | string | null;
   stated_dates_only?: boolean;
   fields?: string[];
   follow?: boolean;

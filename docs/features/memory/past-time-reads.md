@@ -41,15 +41,15 @@ curl -s -X POST "$LOOM_BASE_URL/v1/memory.get" \
 Every answer for another time carries `verdict`. Only `value` and `redacted` set
 `found: true`.
 
-| Verdict                 | Meaning                                                                                   |
-| ----------------------- | ----------------------------------------------------------------------------------------- |
-| `value`                 | A version answers. Its text, writer, source class and version are those of that version.  |
-| `no_recorded_assertion` | No version of the key answers at the instants asked.                                      |
-| `not_retained`          | The retention window removed what would answer.                                           |
-| `withdrawn`             | The version that held on the date is no longer served; `status` names why.                |
-| `ended`                 | The version's stated validity ended before the date.                                      |
-| `redacted`              | The version is redacted. The answer is its marker (`redacted_at`, `redaction_reason`).    |
-| `pending`               | The answer can still change: a write at or below the record time may not have landed yet. |
+| Verdict                 | Meaning                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `value`                 | A version answers. Its text, writer, source class and version are those of that version.   |
+| `no_recorded_assertion` | No version of the key answers at the instants asked.                                       |
+| `not_retained`          | The retention window removed what would answer.                                            |
+| `withdrawn`             | The version that held on the date is no longer served; `status` names why.                 |
+| `ended`                 | The version's stated validity ended before the date, or it had expired by the record time. |
+| `redacted`              | The version is redacted. The answer is its marker (`redacted_at`, `redaction_reason`).     |
+| `pending`               | The answer can still change: a write at or below the record time may not have landed yet.  |
 
 A `value` answer also carries:
 
@@ -67,19 +67,19 @@ A `value` answer also carries:
 `coverage` says what the answer rests on. `memory.bulk_get` returns one block for the whole
 call and a `verdict` for each key; `missing` lists the keys with `found: false`.
 
-| Field            | Meaning                                                                                 |
-| ---------------- | --------------------------------------------------------------------------------------- |
-| `clock`          | `record` or `world`.                                                                    |
-| `known_as_of`    | The record time read. `record_defaulted: true` when the request named none.             |
-| `as_of`          | The world time asked about, or null.                                                    |
-| `complete`       | True when `gaps` is empty.                                                              |
-| `gaps`           | What the answer leaves out, each with a `reason`.                                       |
-| `kinds`          | For memory: `level: exact` and `retained_from`, the oldest version the namespace holds. |
-| `todays`         | What is read as of now whatever the instant asked: `access`, the caller's permissions.  |
-| `precision`      | The resolution of the record clock and whether the instants are `settled`.              |
-| `retention_days` | The retention window in force on the namespace's memory, or null.                       |
-| `valid_basis`    | On an `as_of` read, how many answers rest on each basis.                                |
-| `summary`        | One sentence that states the above. The MCP result's text starts with it.               |
+| Field            | Meaning                                                                                |
+| ---------------- | -------------------------------------------------------------------------------------- |
+| `clock`          | `record`, `world`, or `both` when the request named both times.                        |
+| `known_as_of`    | The record time read. `record_defaulted: true` when the request named none.            |
+| `as_of`          | The world time asked about, or null.                                                   |
+| `complete`       | True when `gaps` is empty.                                                             |
+| `gaps`           | What the answer leaves out, each with a `reason`.                                      |
+| `kinds`          | For memory: `level: exact`, and `retained_from` when the server reports it (below).    |
+| `todays`         | What is read as of now whatever the instant asked: `access`, the caller's permissions. |
+| `precision`      | The resolution of the record clock and whether the instants are `settled`.             |
+| `retention_days` | The retention window in force on the namespace's memory, or null.                      |
+| `valid_basis`    | On an `as_of` read, how many answers rest on each basis.                               |
+| `summary`        | One sentence that states the above. The MCP result's text starts with it.              |
 
 | Gap reason                | When it is listed                                                                                          |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -88,6 +88,12 @@ call and a `verdict` for each key; `missing` lists the keys with `found: false`.
 | `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                         |
 | `cut`                     | A key has more versions at or below the record time than one read counts.                                  |
 | `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                               |
+
+`retained_from` is the time of the oldest version the namespace holds. Computing it reads
+the namespace's whole version range, so a server reports it only with
+`LOOM_PAST_TIME_RETAINED_FROM=true`; by default it is null and the read only checks
+whether the history reaches the record time, which decides `before_retained_history`
+either way.
 
 The settle window is the read timeout plus the write timeout plus 60 seconds. A record
 time nearer than that answers with the `pending` gap, and a key with no version yet
@@ -102,8 +108,9 @@ A read of the past serves nothing its writer removed since.
 - **A key an erasure may reach.** While an erasure of the namespace, of a namespace list
   that names it or of the key's user is unfinished, the key answers as one that never
   existed. So does a key an erasure stamped deleted in place.
-- **A key past the retention window.** It answers `not_retained`, whether or not a merge
-  has removed the rows yet.
+- **A key past the retention window.** It answers `not_retained` until a merge removes
+  its row, after which it answers as a key with no row today. Under a window a key
+  leaves at its own expiry when it has one, else one window after its first write.
 - **A redacted version.** It answers with its marker, never with the text of the version
   before or after it. An expiry that anonymized a key redacts every earlier version.
 - **A deleted text.** A version whose text matches a deletion the same user asked for

@@ -4173,6 +4173,27 @@ pub struct MemoryGetOutput {
     pub sensitivity: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MemoryGetInputVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for MemoryGetInputVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for MemoryGetInputVersion",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryGetInput {
@@ -4242,7 +4263,7 @@ pub struct MemoryGetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub version: Option<Option<Integer>>,
+    pub version: Option<Option<MemoryGetInputVersion>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -4334,8 +4355,8 @@ impl MemoryGetInput {
         self.as_of = Some(None);
         self
     }
-    pub fn version(mut self, version: impl Into<Integer>) -> Self {
-        self.version = Some(Some(version.into()));
+    pub fn version(mut self, version: MemoryGetInputVersion) -> Self {
+        self.version = Some(Some(version));
         self
     }
     pub fn version_null(mut self) -> Self {

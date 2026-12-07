@@ -24,7 +24,7 @@ Exit 0 when the server answered for the time asked, whatever the verdict. Exit 1
 the server refuses the call or its answer carries no coverage, which means it did not
 answer for the time asked. Exit 2 when no time is named: `loom call memory.get` reads
 today's state. Exit 3 with `--fail-incomplete` when the answer's coverage is not
-complete.
+complete, or the answer carries none.
 """
 
 from __future__ import annotations
@@ -87,7 +87,7 @@ def add_parser(sub: Any) -> None:
     get.add_argument(
         "--fail-incomplete",
         action="store_true",
-        help="exit 3 when the answer's coverage is not complete",
+        help="exit 3 when the answer's coverage is not complete, or it carries none",
     )
     _session_options(get)
 
@@ -181,7 +181,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
             "time answers today's state)",
             file=sys.stderr,
         )
-        return 1
+        return 3 if args.fail_incomplete else 1
     print(json.dumps(answer, indent=2, default=str) if args.json else render(answer))
     if args.fail_incomplete and not coverage.get("complete"):
         return 3

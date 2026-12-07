@@ -8295,7 +8295,7 @@ type MemoryGetInput struct {
 	IncludeRecallBreakdown *bool            `json:"include_recall_breakdown,omitempty"`
 	KnownAsOf              Optional[string] `json:"known_as_of,omitempty"`
 	AsOf                   Optional[string] `json:"as_of,omitempty"`
-	Version                Optional[int64]  `json:"version,omitempty"`
+	Version                json.RawMessage  `json:"version,omitempty"`
 	StatedDatesOnly        *bool            `json:"stated_dates_only,omitempty"`
 	Fields                 *[]string        `json:"fields,omitempty"`
 	Follow                 *bool            `json:"follow,omitempty"`

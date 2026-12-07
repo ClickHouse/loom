@@ -345,6 +345,7 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await past_time.key_of_id(ORG, NS, "00000000-0000-0000-0000-000000000001", scope=scope, ch=ch)
     await past_time.namespaces_of_id(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
+    await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
     await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
 
 

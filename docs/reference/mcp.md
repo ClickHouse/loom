@@ -477,7 +477,9 @@ when and how to list one.
 `structuredContent` (and the JSON in `content[0].text`) is the op's output,
 trimmed to the answer (`server/transport/lean_results.py`): hits with their
 key, content, namespace, dates, similarity, source and status, plus counts,
-paging and abstain fields. Score components, explanations, retrieval plans and
+paging and abstain fields. The text of an answer that carries a `coverage` block (a read at
+another time) starts with the block's `summary` sentence, on its own line before
+the JSON. Score components, explanations, retrieval plans and
 costs, hashes and empty fields are dropped. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.

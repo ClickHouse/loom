@@ -12,6 +12,7 @@ import pytest
 from server.core.past_time import Instants
 from server.memory.app import past_time
 from server.memory.store.past_time import Head, KeyBounds
+from server.memory.store.rows import MemoryRow
 
 NOW = datetime(2030, 5, 1, 12, 0, tzinfo=UTC)
 KEY = ("a", "-", "-", "k")
@@ -32,7 +33,6 @@ def _head(version: int, *, created: datetime = NOW - timedelta(days=1), **kw: An
 
 def _bounds(newest: int, **kw: Any) -> KeyBounds:
     fields: dict[str, Any] = {
-        "oldest": kw.pop("oldest", newest),
         "newest": newest,
         "last_delete": None,
         "next_above": None,
@@ -85,7 +85,8 @@ def test_the_window_is_tested_before_a_history_that_lags() -> None:
     [
         (60, None, True),  # created before the window
         (2, None, False),
-        (2, -40, True),  # the head's own expression: expiry plus the window has passed
+        (2, -40, True),  # the head's own expression: its expiry has passed
+        (2, -1, True),  # an expiry one day past, inside the window, removes the head
         (2, 30, False),
         (60, 90, True),  # the versions of this life have left, whatever the head's expiry
     ],
@@ -115,10 +116,31 @@ def test_since_ignores_touch_and_reemit() -> None:
     assert past_time._since(row, _bounds(9, last_delete=3)) == "current"  # type: ignore[arg-type]
 
 
+def _row(version: int, **cols: Any) -> MemoryRow:
+    base: dict[str, Any] = {
+        "memory_id": "00000000-0000-0000-0000-00000000000a",
+        "org": "o",
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "value": "v",
+        "content_sha256": "abc",
+        "version": version,
+        "confidence": 1.0,
+        "pinned": False,
+        "expires_at": None,
+        "created_at": (NOW - timedelta(days=1)).replace(tzinfo=None),
+    }
+    return MemoryRow(**{**base, **cols})
+
+
 def _judge(bounds: KeyBounds | None, head: Head | None, **kw: Any) -> past_time.KeyAnswer:
     return past_time.judge(
         KEY,
-        [],
+        kw.pop("rows", []),
         bounds,
         head,
         kw.pop("instants", INSTANTS),
@@ -139,11 +161,28 @@ def test_coverage_is_the_same_for_an_absent_and_a_dropped_key() -> None:
     for answer in (no_head, fenced, stamped):
         assert answer == absent
     coverages = [
-        past_time._coverage(INSTANTS, "ns", [a], retained_from=1, window=None)
+        past_time._coverage(INSTANTS, "ns", [a], history=past_time.HistoryStart(), window=None)
         for a in (absent, no_head, fenced, stamped)
     ]
     assert all(c == coverages[0] for c in coverages)
     assert coverages[0].complete is True and absent.verdict == "no_recorded_assertion"
+
+
+def test_a_high_key_past_its_expiry_answers_as_a_key_that_never_existed() -> None:
+    """A `high` row's expiry is its retention: a read at a record time before the expiry
+    serves nothing of it, where a key with another label is judged by the rule."""
+    version = INSTANTS.record_ns - 1
+    expired = NOW - timedelta(hours=1)  # after the record time asked, before now
+    rows = [_row(version, expires_at=expired.replace(tzinfo=None))]
+    head = _head(version, expires_at=expired)
+    vault = _judge(_bounds(version, high=True), head, rows=rows)
+    assert vault == _judge(None, None)
+    assert vault.found is False and vault.row is None and vault.high is False
+    plain = _judge(_bounds(version), head, rows=rows)
+    assert plain.verdict == "value" and plain.row is rows[0] and plain.since == "current"
+    # A `high` key whose expiry has not passed is served.
+    kept = _head(version, expires_at=NOW + timedelta(hours=1))
+    assert _judge(_bounds(version, high=True), kept, rows=rows[:1]).verdict == "value"
 
 
 def test_an_unsettled_instant_answers_pending_for_an_absent_and_a_dropped_key() -> None:
@@ -151,7 +190,9 @@ def test_an_unsettled_instant_answers_pending_for_an_absent_and_a_dropped_key() 
     absent = _judge(None, None, instants=unsettled)
     no_head = _judge(_bounds(5), None, instants=unsettled)
     assert absent == no_head and absent.verdict == "pending"
-    coverage = past_time._coverage(unsettled, "ns", [absent], retained_from=0, window=None)
+    coverage = past_time._coverage(
+        unsettled, "ns", [absent], history=past_time.HistoryStart(), window=None
+    )
     assert [g.reason for g in coverage.gaps] == ["pending"] and coverage.complete is False
 
 
@@ -168,11 +209,45 @@ def test_a_namespace_older_than_its_window_lists_the_window() -> None:
     answer = _judge(None, None)
     old = past_time.Window(days=30, may_have_removed=True)
     young = past_time.Window(days=30, may_have_removed=False)
-    listed = past_time._coverage(INSTANTS, "ns", [answer], retained_from=0, window=old)
+    listed = past_time._coverage(
+        INSTANTS, "ns", [answer], history=past_time.HistoryStart(), window=old
+    )
     assert [g.reason for g in listed.gaps] == ["retention_window"]
     assert listed.retention_days == 30
-    clean = past_time._coverage(INSTANTS, "ns", [answer], retained_from=0, window=young)
+    clean = past_time._coverage(
+        INSTANTS, "ns", [answer], history=past_time.HistoryStart(), window=young
+    )
     assert clean.gaps == [] and clean.retention_days == 30
+
+
+@pytest.mark.parametrize(
+    ("row", "may_have_removed"),
+    [
+        (None, True),  # never registered: no registration time to compare
+        ({"retention_days": 0, "created_at": NOW - timedelta(days=400)}, True),
+        ({"retention_days": 0, "created_at": NOW - timedelta(days=3)}, False),
+    ],
+)
+async def test_a_namespace_with_no_directory_row_is_taken_as_older_than_the_window(
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None, may_have_removed: bool
+) -> None:
+    """Under a global window a namespace that was never registered has no registration
+    time, so the answer lists the window: the TTL may have removed keys of it."""
+    from server.identity.app import registration
+
+    async def _namespace_row(_org: str, _namespace: str) -> dict[str, Any] | None:
+        return row
+
+    monkeypatch.setattr(registration, "namespace_row", _namespace_row)
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: False)
+    monkeypatch.setattr(past_time.settings, "retention_memory_days", 30)
+    window = await past_time._window("o", "ns", NOW)
+    assert window == past_time.Window(days=30, may_have_removed=may_have_removed)
+    coverage = past_time._coverage(
+        INSTANTS, "ns", [], history=past_time.HistoryStart(), window=window
+    )
+    assert ("retention_window" in [g.reason for g in coverage.gaps]) is may_have_removed
+    assert coverage.complete is not may_have_removed
 
 
 # ------------------------------------------------------------------ failing stores
@@ -182,7 +257,9 @@ class _Down(RuntimeError):
     pass
 
 
-def _stub(monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
+def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False) -> None:
+    """Every statement of the read answers, except `failing`, which raises. With
+    `served` the history holds one version of the key, so the read serves a value."""
     from server.erasure.app import ledger_reads
     from server.memory.app.search import pg_validation
 
@@ -195,12 +272,21 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
 
         return _answer
 
+    version = INSTANTS.record_ns - 1
+    held: dict[str, Any] = {"versions_at": {}, "key_bounds": {}, "heads": {}}
+    if served:
+        held = {
+            "versions_at": {KEY: [_row(version)]},
+            "key_bounds": {KEY: _bounds(version)},
+            "heads": {KEY: _head(version)},
+        }
     stubs: dict[str, tuple[Any, str, Any]] = {
         "admit": (pg_validation, "admit", False),
-        "versions_at": (past_time.store, "versions_at", {}),
-        "key_bounds": (past_time.store, "key_bounds", {}),
-        "heads": (past_time.store, "heads", {}),
+        "versions_at": (past_time.store, "versions_at", held["versions_at"]),
+        "key_bounds": (past_time.store, "key_bounds", held["key_bounds"]),
+        "heads": (past_time.store, "heads", held["heads"]),
         "holders_at": (past_time.store, "holders_at", {}),
+        "history_start": (past_time.store, "before_retained_history", False),
         "earliest": (past_time.history_store, "earliest_version_in_namespace", 0),
         "window": (past_time, "_window", None),
         "ledger": (ledger_reads, "unfinished_reaching", []),
@@ -211,16 +297,77 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "failing", ["admit", "versions_at", "key_bounds", "heads", "earliest", "window", "ledger"]
+    ("failing", "served"),
+    [
+        ("admit", False),
+        ("versions_at", False),
+        ("key_bounds", False),
+        ("heads", False),
+        ("holders_at", False),  # the wider lookup runs when the exact identity holds none
+        ("history_start", False),
+        ("window", False),
+        ("ledger", False),
+        ("ledger", True),
+        ("refusals", True),  # the probe runs on a served value
+    ],
 )
 async def test_a_failing_statement_fails_the_request(
-    monkeypatch: pytest.MonkeyPatch, failing: str
+    monkeypatch: pytest.MonkeyPatch, failing: str, served: bool
 ) -> None:
-    """Each statement of the read, the barrier and the erasure ledger included, fails
-    the request when it fails: no answer is built from the ones that succeeded."""
-    _stub(monkeypatch, failing)
+    """Each statement of the read, the barrier, the erasure ledger and the refusal probe
+    included, fails the request when it fails: no answer is built from the ones that
+    succeeded."""
+    _stub(monkeypatch, failing, served=served)
     with pytest.raises(_Down, match=failing):
         await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+
+
+async def test_the_oldest_version_of_the_namespace_is_read_only_when_the_setting_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The aggregate over the namespace's version range grows with the namespace, so a
+    read runs it only with `past_time_retained_from` on. Off, the read asks whether the
+    history reaches the time asked and reports no `retained_from`."""
+    _stub(monkeypatch, "earliest")
+    assert past_time.settings.past_time_retained_from is False
+    read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+    assert read.coverage.kinds[0].retained_from is None and read.coverage.complete is True
+
+    async def _before(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(past_time.store, "before_retained_history", _before)
+    early = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+    assert [g.reason for g in early.coverage.gaps] == ["before_retained_history"]
+    assert early.coverage.kinds[0].retained_from is None
+
+    monkeypatch.setattr(past_time.settings, "past_time_retained_from", True)
+    with pytest.raises(_Down, match="earliest"):
+        await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+
+    async def _oldest(*_a: Any, **_k: Any) -> int:
+        return INSTANTS.record_ns + 5
+
+    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    dated = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+    assert [g.reason for g in dated.coverage.gaps] == ["before_retained_history"]
+    assert dated.coverage.kinds[0].retained_from is not None
+
+
+async def test_a_served_value_passes_the_probe_and_a_refused_one_is_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub(monkeypatch, "none", served=True)
+    read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+    assert read.answers["k"].serves_value is True
+
+    async def _refused(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(past_time.refusal_store, "refused_values", _refused)
+    read = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+    answer = read.answers["k"]
+    assert answer.refused is True and answer.serves_value is False and answer.found is True
 
 
 async def test_the_read_answers_when_every_statement_does(
@@ -231,3 +378,109 @@ async def test_the_read_answers_when_every_statement_does(
     assert list(read.answers) == ["k"]
     assert read.answers["k"].verdict == "no_recorded_assertion"
     assert read.coverage.namespace == "ns" and read.coverage.todays == ["access"]
+
+
+# ------------------------------------------------------------------ an id's namespaces
+
+
+@pytest.mark.parametrize(("held", "served"), [(3, 3), (15, 15), (16, 0), (40, 0)])
+async def test_an_id_held_by_the_cap_of_namespaces_answers_as_held_by_none(
+    held: int, served: int
+) -> None:
+    """The caller's reach is checked after the statement, so a list cut at the cap could
+    leave out the one namespace the caller reaches: the read then finds no namespace."""
+    from server.memory.store import past_time as store
+
+    class _CH:
+        async def query_all(self, _sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
+            assert params["cap"] == store.NAMESPACES_PER_ID == 16
+            return [{"namespace": f"ns-{i:02d}"} for i in range(min(held, params["cap"]))]
+
+    found = await store.namespaces_of_id(
+        "o",
+        "00000000-0000-0000-0000-00000000000a",
+        ch=_CH(),  # type: ignore[arg-type]
+    )
+    assert len(found) == served
+
+
+# ------------------------------------------------------------------ a bulk read of no keys
+
+
+async def test_a_bulk_read_of_no_keys_at_another_time_carries_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every answer to a request with a time field carries the coverage block. The wire
+    model refuses an empty key list, so the case is an in-process caller's: its answer
+    carries the block too, since a client reads a missing block as not answered."""
+    from pydantic import ValidationError
+
+    from server.memory.api.models_bulk import MemoryBulkGetInput
+    from server.memory.app.query import handle_memory_bulk_get
+
+    _stub(monkeypatch, "none")
+    asked = datetime(2024, 3, 1, tzinfo=UTC)
+    identity = {"org": "o", "namespace": "ns", "agent": "a"}
+    with pytest.raises(ValidationError):
+        MemoryBulkGetInput(**identity, memory_keys=[], known_as_of=asked)
+    blank = MemoryBulkGetInput(**identity, memory_keys=["k"], known_as_of=asked)
+    out = await handle_memory_bulk_get(blank.model_copy(update={"memory_keys": []}))
+    assert out.results == {} and out.missing == []
+    assert out.coverage is not None and out.coverage.namespace == "ns"
+    assert out.coverage.clock == "record" and out.coverage.known_as_of == asked
+
+
+# ------------------------------------------------------------------ the authority's heads
+
+
+@pytest.mark.parametrize(
+    ("scope_kind", "kept"),
+    [(None, ["mine", "theirs", "other-session"]), ("own_user", ["mine", "other-session"]),
+     ("own_session", ["mine"])],
+)  # fmt: skip
+async def test_under_the_postgres_authority_the_heads_are_cut_to_the_callers_scope(
+    monkeypatch: pytest.MonkeyPatch, scope_kind: str | None, kept: list[str]
+) -> None:
+    """The authority's read is by exact key and applies no read scope, so `heads` drops
+    a head outside it: a token narrowed to one user or one session gets no head, and so
+    no history, of another's key. A deleted head is asked for too."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.memory.store import past_time as store
+
+    owners = {"mine": ("u-1", "s-1"), "theirs": ("u-2", "s-1"), "other-session": ("u-1", "s-2")}
+    asked: list[Any] = []
+
+    async def _heads_by_keys(keys: list[Any], **kw: Any) -> dict[Any, dict[str, Any]]:
+        asked.append((list(keys), kw))
+        return {
+            key: {
+                "memory_id": "00000000-0000-0000-0000-00000000000a",
+                "org": key[0],
+                "namespace": key[1],
+                "agent": key[2],
+                "user_id": key[3],
+                "session_id": key[4],
+                "memory_key": key[5],
+                "memory_type": "semantic",
+                "value": "v",
+                "confidence": 1.0,
+                "version": 7,
+                "pinned": False,
+                "created_at": NOW - timedelta(days=1),
+                "tombstoned_at": NOW if key[5] == "mine" else None,
+            }
+            for key in keys
+        }
+
+    monkeypatch.setattr(store.pg, "enabled", lambda: True)
+    monkeypatch.setattr(store.pg_memory, "heads_by_keys", _heads_by_keys)
+    scope = (
+        WHOLE_NAMESPACE
+        if scope_kind is None
+        else ReadFilters(scope=scope_kind, user_id="u-1", session_id="s-1")  # type: ignore[arg-type]
+    )
+    ids = [("a", user, session, key) for key, (user, session) in owners.items()]
+    heads = await store.heads("o", "ns", ids, scope=scope)
+    assert sorted(key[3] for key in heads) == sorted(kept)
+    assert asked == [([("o", "ns", *i) for i in ids], {"include_tombstoned": True})]
+    assert heads[("a", "u-1", "s-1", "mine")] == Head(7, NOW, None, NOW - timedelta(days=1))

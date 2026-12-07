@@ -70,3 +70,46 @@ def test_an_isolated_container_name_is_removed_only_after_a_successful_start(
             assert port == 18123
         assert calls[-1] == ["docker", "rm", "-f", "test-mixed-isolated"]
     assert calls[0][calls[0].index("--name") + 1] == "test-mixed-isolated"
+
+
+class _Build:
+    """A replica that answers every call with one body and keeps what it was sent."""
+
+    def __init__(self, reply: dict) -> None:
+        self.reply = reply
+        self.calls: list[tuple[str, dict]] = []
+
+    def call(self, _token: str, op: str, body: dict) -> dict:
+        self.calls.append((op, body))
+        return self.reply
+
+
+@pytest.mark.parametrize(
+    ("old_reply", "failures"),
+    [
+        # A base build with no `known_as_of`: today's row, the field named, no coverage.
+        ({"found": True, "value": "by N", "ignored_args": ["known_as_of"]}, 0),
+        # A base build that reads the history answers as N does.
+        ({"found": True, "verdict": "value", "coverage": {"complete": True}}, 0),
+        # Today's row with nothing that says the time was not applied.
+        ({"found": True, "value": "by N"}, 1),
+        # A verdict without the coverage block.
+        ({"found": True, "value": "by N", "verdict": "value", "ignored_args": ["known_as_of"]}, 1),
+    ],
+)
+def test_past_time_get_across_checks_what_each_build_answers(
+    monkeypatch: pytest.MonkeyPatch, old_reply: dict, failures: int
+) -> None:
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    old = _Build(old_reply)
+    new = _Build({"found": True, "verdict": "value", "coverage": {"complete": True}})
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.past_time_get_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    for build in (old, new):
+        ((op, body),) = build.calls
+        assert op == "memory.get" and body["memory_key"] == "facts/N" and body["known_as_of"]
+    blind = _Build({"found": True, "value": "by N"})
+    scenario = mixed_version.Scenario(old, blind, blind, 0)  # type: ignore[arg-type]
+    scenario.past_time_get_across()
+    assert scenario.failures[0].startswith("N answers a read at another time")

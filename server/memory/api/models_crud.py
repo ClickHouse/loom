@@ -68,8 +68,16 @@ class MemoryGetInput(_Identity):
     # `known_as_of` (now when it is not sent). None = no world-time question.
     as_of: datetime | None = Field(default=None, description=AS_OF_HELP)
     # That exact revision of the key, by its version stamp, whatever was written after
-    # it; not with `known_as_of` or `as_of` (422 AS_OF_AMBIGUOUS).
-    version: int | None = Field(default=None, ge=0, json_schema_extra=MCP_HIDDEN)
+    # it; not with `known_as_of` or `as_of` (422 AS_OF_AMBIGUOUS). Send the answer's
+    # `version_text`: a decimal string is accepted, since a nanosecond version is above
+    # 2^53, which a JavaScript number rounds.
+    version: int | str | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+
+    @field_validator("version")
+    @classmethod
+    def _decimal_version(cls, v: int | str | None) -> int | None:
+        return None if v is None else _version_number(v)
+
     # With a time field: withhold a version whose world start was not stated by its
     # writer (the answer is `no_recorded_assertion` and the coverage counts it). Refused
     # without a time field.
@@ -862,7 +870,10 @@ class MemoryListInput(_Identity):
     # `status='proposed'` rows (facts on trial) are skipped
     # unless asked for; `memory.proposals` lists them with their graded counts.
     include_proposed: bool = False
-    as_of: datetime | None = None  # see MemoryGetInput.as_of
+    # Only rows whose content had started by this time (`coalesce(valid_at, created_at)
+    # <= as_of`), among the rows held now: a filter on today's rows, which does not read
+    # the version history as memory.get's `as_of` does. None = no filter.
+    as_of: datetime | None = None
     # Only rows carrying any one of these tags, in any case; empty = no tag filter.
     tags: list[str] = Field(default_factory=list, max_length=64)
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:

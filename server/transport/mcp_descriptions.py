@@ -49,11 +49,6 @@ REPOSITORY_MEMORY_TAGS = (
 )
 
 
-# What a time field does on memory.get, in each listing that describes the op.
-_PAST_TIME = (
-    " `known_as_of` / `as_of` answer from the key's history, with `verdict` and `coverage`."
-)
-
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.set": (
         "Save a fact to Loom — shared across every AI tool the user runs; "
@@ -116,7 +111,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`fields: [value, tags, status, …]` returns only those output "
         "fields (plus `found`) when the whole row is not needed. "
         "`follow: true` serves the live canonical of a duplicate row "
-        "(`resolved_from` = the key asked for, `canonical_key` = the key served)." + _PAST_TIME
+        "(`resolved_from` = the key asked for, `canonical_key` = the key served)."
     ),
     "memory.search": (
         "Search Loom for personal facts about the user — preferences, "
@@ -2285,7 +2280,7 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "current value; pass if_version with the version you hold to get "
         "`unchanged` instead of the body. `follow: true` serves the live "
         "canonical of a `status='duplicate'` row (`resolved_from` names the key "
-        "asked for)." + _PAST_TIME + "\n"
+        "asked for).\n"
         "WHEN NOT: Natural-language recall — that is loom_search / memory.ask."
     ),
     "memory.delete": (
@@ -2465,7 +2460,7 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Fetch one memory by exact `memory_key`: its value, version, content_sha256, "
         "identity (agent, user_id, session_id), provenance and verification. Use it to "
         "read the row a finding or a search hit names before citing it. On `found: false` "
-        "the key may be spelled differently: memory.list with a `prefix` finds it." + _PAST_TIME
+        "the key may be spelled differently: memory.list with a `prefix` finds it."
     ),
     "memory.list": (
         "Enumerate memory keys and types in the namespace, newest first (no content). "

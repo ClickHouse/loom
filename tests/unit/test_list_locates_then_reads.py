@@ -204,8 +204,8 @@ def _empty_history(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _none(*_a: Any, **_k: Any) -> dict[Any, Any]:
         return {}
 
-    async def _zero(*_a: Any, **_k: Any) -> int:
-        return 0
+    async def _not_before(*_a: Any, **_k: Any) -> bool:
+        return False
 
     async def _no_window(*_a: Any, **_k: Any) -> None:
         return None
@@ -215,7 +215,7 @@ def _empty_history(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for name in ("versions_at", "key_bounds", "heads", "holders_at"):
         monkeypatch.setattr(past_time.store, name, _none)
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _zero)
+    monkeypatch.setattr(past_time.store, "before_retained_history", _not_before)
     monkeypatch.setattr(past_time, "_window", _no_window)
     monkeypatch.setattr(past_time, "_fence", _no_fence)
 
