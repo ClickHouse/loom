@@ -1432,6 +1432,96 @@ async def test_delivery_retains_only_the_document_admission_withheld(monkeypatch
     assert released == [4] and [r["version"] for r in indexed] == [30]
 
 
+@pytest.mark.parametrize("queue_fails", [False, True])
+async def test_delivery_queues_the_rows_it_publishes_without_a_vector(
+    monkeypatch: pytest.MonkeyPatch, queue_fails: bool
+) -> None:
+    """A restore batch whose publication is pending is committed with no search document
+    owed, and its request queues nothing. The delivery worker queues each live, embedded
+    row it publishes that way for the embedding worker, once the memory rows are in:
+    without it a restored key that holds a vector keeps the vector of its older text.
+    A row whose document the delivery builds, a delete, a `high` row and a claim whose
+    memory row was already in are not queued, and a queue that fails leaves the
+    publish as it is.
+
+    A key whose newest revision in the publish gets its document from a claim of the
+    same publish is not queued either: its stub would land at the version of that
+    document, just before it. That is a pin of a `memory.set` beside it, and a restored
+    row under a `memory.set`. A restore over a `memory.set` of other content is queued:
+    the older claim's document is not built."""
+    from dataclasses import replace
+
+    from server.memory.app import pg_delivery
+    from server.memory.store import pg_publish
+
+    plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
+
+    def claim(seq: int, targets: int, **row: Any) -> pg_memory.Claimed:
+        identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+        head = {"memory_type": "semantic", "sensitivity": "low", "tombstoned_at": None}
+        return replace(
+            _claim(seq, targets),
+            deadline=time.monotonic() + 60,
+            row={**identity, **head, "memory_key": f"k{seq}", "version": seq, **row},
+        )
+
+    claims = [
+        claim(1, plain),  # a restored row
+        claim(2, plain | pg_memory.SEARCH_DOC),  # memory.set: its document is built here
+        claim(3, plain, tombstoned_at=datetime.now(UTC)),
+        claim(4, plain | pg_memory.OLD_VECTORS, sensitivity="high"),
+        claim(5, pg_memory.AUDIT_ROW),  # its memory row is in: its request queued it
+        claim(6, plain),
+        claim(7, plain | pg_memory.SEARCH_DOC, memory_key="pinned", content_sha256="a" * 64),
+        claim(8, plain, memory_key="pinned", content_sha256="a" * 64),  # a pin of 7
+        claim(9, plain, memory_key="set-over", content_sha256="a" * 64),  # a restored row
+        claim(10, plain | pg_memory.SEARCH_DOC, memory_key="set-over", content_sha256="b" * 64),
+        claim(11, plain | pg_memory.SEARCH_DOC, memory_key="restored", content_sha256="a" * 64),
+        claim(12, plain, memory_key="restored", content_sha256="b" * 64),  # a restore over 11
+    ]
+    events: list[Any] = []
+
+    async def publish_rows(rows: Any, *a: Any, **kw: Any) -> None:
+        events.append(("published", [r["memory_key"] for r in rows]))
+
+    async def queue(keys: Any, *, embedding_model: str, ch: Any) -> list[Any]:
+        events.append(("queued", list(keys), embedding_model))
+        if queue_fails:
+            raise RuntimeError("the embeddings insert is down")
+        return []
+
+    async def none(*a: Any, **kw: Any) -> None:
+        return None
+
+    async def no_documents(*a: Any, **kw: Any) -> list[Any]:
+        return []
+
+    async def nothing_held(*a: Any, **kw: Any) -> set[Any]:
+        return set()
+
+    class _Embedder:
+        model_name = "served-model"
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: _Embedder())
+    monkeypatch.setattr("server.memory.store.queue_for_embedding", queue)
+    monkeypatch.setattr(pg_publish, "publish_rows", publish_rows)
+    monkeypatch.setattr(pg_publish, "held_documents", nothing_held)
+    monkeypatch.setattr(pg_publish, "retire_decision_records", none)
+    monkeypatch.setattr(pg_delivery, "_still_heads", no_documents)
+    monkeypatch.setattr(pg_delivery, "_search_documents", no_documents)
+    monkeypatch.setattr(pg_delivery, "_retire_old_vectors", none)
+    monkeypatch.setattr(pg_memory, "complete", none)
+
+    assert await pg_delivery._publish(claims) == len(claims)
+    key = ("o", "n", "a", "-", "-")
+    pairs = ["pinned", "pinned", "set-over", "set-over", "restored", "restored"]
+    assert events == [
+        ("published", ["k1", "k2", "k3", "k4", "k6", *pairs]),
+        ("queued", [(*key, "k1"), (*key, "k6"), (*key, "restored")], "served-model"),
+    ]
+
+
 async def test_a_delivery_withheld_by_admission_counts_no_success_or_failure(monkeypatch) -> None:
     from server.memory.app import pg_delivery
 
