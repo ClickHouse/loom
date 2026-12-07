@@ -897,32 +897,20 @@ async def test_websocket_lifetime_and_shutdown_refusal_share_the_same_counter():
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def _request_clock(monkeypatch):
+async def _request_clock():
     import asyncio
 
-    from tests.unit.clock_fake import ManualClock
+    from tests.unit.clock_fake import ManualClock, idle_time
 
     before = set(asyncio.all_tasks())
     loop = asyncio.get_running_loop()
-    clock = ManualClock(t=loop.time())
-    selector = loop._selector
-    real_select = selector.select
-
-    def select(timeout=None):
-        if timeout is not None:
-            clock.advance(max(0.0, timeout))
-            timeout = 0
-        return real_select(timeout)
-
-    # Retirement watchdogs wait on idle timers, not machine scheduling.
-    monkeypatch.setattr(loop, "time", clock.monotonic)
-    monkeypatch.setattr(selector, "select", select)
-    yield clock
-    leaked = asyncio.all_tasks() - before - {asyncio.current_task()}
-    for task in leaked:
-        task.cancel()
-    await asyncio.gather(*leaked, return_exceptions=True)
-    assert not leaked, "retirement request leaves no task on its private loop"
+    with idle_time(loop, ManualClock(t=loop.time())) as clock:
+        yield clock
+        leaked = asyncio.all_tasks() - before - {asyncio.current_task()}
+        for task in leaked:
+            task.cancel()
+        await asyncio.gather(*leaked, return_exceptions=True)
+        assert not leaked, "retirement request leaves no task on its private loop"
 
 
 @pytest.mark.asyncio(loop_scope="function")
