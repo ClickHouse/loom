@@ -559,6 +559,13 @@ impl Client {
                         }
                     }
                     if status.is_success() {
+                        if let Some(error) = past_time_not_answered(op, &body, &bytes) {
+                            log::error!(target: "clickhouse_loom", "{op} past_time_not_answered attempts={sent} rid={request_id}");
+                            return Err(CallFailure {
+                                error,
+                                metadata: Some(Box::new(metadata)),
+                            });
+                        }
                         let result =
                             serde_json::from_slice(&bytes).map_err(|source| Error::Protocol {
                                 status: status.as_u16(),
@@ -1126,4 +1133,30 @@ mod tests {
             );
         }
     }
+}
+
+/// The error for a request that asked `op` for another time and got an answer with no
+/// coverage block: a server that did not read the time field served today's state.
+/// `None` for an operation whose answer never carries the block, a request with no
+/// time field, and an answer that carries the block.
+fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Error> {
+    let (_, fields, block) = crate::wire_models::PAST_TIME_OPS
+        .iter()
+        .find(|(name, _, _)| *name == op)?;
+    let sent: Vec<&str> = fields
+        .iter()
+        .copied()
+        .filter(|field| request.get(field).is_some_and(|value| !value.is_null()))
+        .collect();
+    if sent.is_empty() {
+        return None;
+    }
+    let answer: Value = serde_json::from_slice(answer).ok()?;
+    if answer.get(block).is_some_and(|value| !value.is_null()) {
+        return None;
+    }
+    Some(Error::PastTimeNotAnswered {
+        op: op.into(),
+        fields: sent.join(", "),
+    })
 }

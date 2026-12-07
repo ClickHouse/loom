@@ -445,6 +445,14 @@ module ClickHouse
         "working_memory.set" => OpSpec.new("working_memory.set", "working_memory", "set", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id block_key content char_limit].freeze, %w[org namespace agent].freeze),
       }.freeze
 
+      # Each op whose answer carries the coverage block: the request fields that ask it
+      # for another time, and the answer field that holds the block.
+      PAST_TIME_OPS = {
+        "memory.bulk_get" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
+        "memory.get" => [%w[known_as_of as_of version].freeze, "coverage"].freeze,
+        "memory.get_by_id" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
+      }.freeze
+
       # The `admin.*` operations.
       class AdminOps < OpGroup
         # `admin.users` (org_admin, writes, Idempotency-Key, experimental).

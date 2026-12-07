@@ -352,6 +352,16 @@ pub enum Error {
     },
     #[display("{_0}")]
     Api(Box<ApiError>),
+    /// The request asked the operation for another time (`known_as_of`, `as_of` or
+    /// `version`) and the answer carries no coverage block: the server that answered
+    /// did not read the time field, as an older build during a rolling upgrade does
+    /// not, and served today's state. The answer is not one for the time asked; send
+    /// the request again. `fields` names the time fields the request sent.
+    #[display(
+        "{op} was sent {fields} and its answer carries no coverage block: the server that answered did not read the time field and served today's state"
+    )]
+    #[non_exhaustive]
+    PastTimeNotAnswered { op: String, fields: String },
 }
 
 impl Error {
@@ -379,7 +389,10 @@ impl Error {
             }
             Self::Api(error) => error.category(),
             Self::Ingest { source, .. } => source.category(),
-            Self::Transport(_) | Self::Timeout | Self::FileIo(_) => ErrorCategory::Dependency,
+            Self::Transport(_)
+            | Self::Timeout
+            | Self::FileIo(_)
+            | Self::PastTimeNotAnswered { .. } => ErrorCategory::Dependency,
             Self::Protocol { .. } | Self::FileTask(_) => ErrorCategory::Internal,
             _ => ErrorCategory::Input,
         }
@@ -398,6 +411,7 @@ impl Error {
             Self::Api(error) => error.retryable(),
             Self::Ingest { source, .. } => source.retryable(),
             Self::Transport(source) => source.is_connect(),
+            Self::PastTimeNotAnswered { .. } => true,
             _ => false,
         }
     }

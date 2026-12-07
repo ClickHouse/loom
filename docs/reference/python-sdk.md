@@ -190,7 +190,11 @@ process.
   `known_as_of=` (record time), `as_of=` (world time) and `stated_dates_only=`;
   `memory.get` also takes `version=`. With a time field `get` and `get_by_id`
   return the whole answer, never `None`: read `verdict` and `coverage`
-  ([past-time reads](../features/memory/past-time-reads.md)).
+  ([past-time reads](../features/memory/past-time-reads.md)). An answer to such a
+  request that carries no `coverage` raises `PastTimeNotAnswered` (`.fields` names
+  the time fields sent): the server that answered did not read the time field and
+  served today's state, as an older build does during a rolling upgrade. The error
+  is retryable; `Agent.call` and `Transport.post` raise it too.
 
 ### Typed shapes
 

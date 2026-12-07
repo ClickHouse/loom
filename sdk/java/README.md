@@ -33,6 +33,17 @@ For a team server, pass `.token(...)` and your org and namespace, or build with
 
 A key that holds nothing is not an error: `get` returns a result whose `found()` is false.
 
+`get(key, knownAsOf, asOf)` reads what the key held at another time: `knownAsOf` is the
+record time, `asOf` the date in the world, and either may be null. The answer's `raw()`
+carries the `verdict` and the `coverage` block
+([past-time reads](../../docs/features/memory/past-time-reads.md)). An answer without the
+block throws `LoomException` with code `PAST_TIME_NOT_ANSWERED`: the server that answered
+did not read the time field and served today's state, as an older build does during a
+rolling upgrade.
+
+`call(op, input)` reaches any op by name, for the ops this client has no typed method
+for: `input` is a `Map` of the op's input fields and the answer is its JSON object.
+
 Each method has an overload taking a `Map` of the op's other input fields (`tags`,
 `memory_type`, `user_id`, `session_id`, …), named as the operations reference
 ([memory](../../docs/reference/operations/memory.md),

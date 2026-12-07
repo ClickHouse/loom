@@ -72,6 +72,40 @@ public class LoomClientTests
     }
 
     [Fact]
+    public async Task ClientRaisesWhenCoverageMissing()
+    {
+        // An older build serves today's row and names the field in ignored_args.
+        _stub.Answer(200, """{"found":true,"value":"today's text","ignored_args":["known_as_of"]}""");
+        var at = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var e = await Assert.ThrowsAsync<LoomException>(() => Client().GetAsync("seat_pref", at, null));
+        Assert.Equal(LoomClient.PastTimeNotAnswered, e.Code);
+        Assert.Equal("dependency", e.Category);
+        Assert.True(e.Retryable);
+        Assert.Contains("known_as_of", e.Message);
+        Assert.Equal("2030-01-01T00:00:00.000000Z", _stub.Seen[0].Body.GetProperty("known_as_of").GetString());
+        Assert.False(_stub.Seen[0].Body.TryGetProperty("as_of", out _));
+
+        _stub.Answer(200, """{"found":false,"verdict":"no_recorded_assertion","coverage":{"complete":true}}""");
+        var r = await Client().GetAsync("seat_pref", null, at);
+        Assert.False(r.Found);
+        Assert.Equal("no_recorded_assertion", r.Raw.GetProperty("verdict").GetString());
+    }
+
+    [Fact]
+    public async Task OpWithoutCoverageDoesNotRaise()
+    {
+        _stub.Answer(200, """{"found":true}""");
+        Assert.True((await Client().GetAsync("seat_pref")).Found);
+        // An op whose answer has no coverage block keeps its as_of, through the generic call.
+        _stub.Answer(200, """{"results":[]}""");
+        var listed = await Client().CallAsync(
+            "memory.list", new Dictionary<string, object?> { ["as_of"] = "2030-01-01T00:00:00Z" });
+        Assert.Equal(0, listed.GetProperty("results").GetArrayLength());
+        Assert.Equal("/v1/memory.list", new Uri(_stub.Seen[1].Url).AbsolutePath);
+        Assert.Equal("dev", _stub.Seen[1].Body.GetProperty("org").GetString());
+    }
+
+    [Fact]
     public async Task SearchSendsQueryAndTopKAndReadsHitsInOrder()
     {
         _stub.Answer(200, """

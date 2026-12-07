@@ -16,6 +16,7 @@ from typing import Any, Literal, NotRequired, Optional, Required, TypedDict, Uni
 __all__ = [
     "OPS",
     "OP_NAMES",
+    "PAST_TIME_OPS",
     "OpName",
     "OpSpec",
     "spec",
@@ -6078,6 +6079,35 @@ OPS: dict[str, OpSpec] = {
         40,
         False,
         False,
+    ),
+}
+
+
+# Each op whose answer carries the coverage block: the request fields that ask it
+# for another time, and the answer field that holds the block. A request that
+# sent one of the fields and got no block was not answered for that time.
+PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
+    "memory.bulk_get": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
+    "memory.get": (
+        (
+            "known_as_of",
+            "as_of",
+            "version",
+        ),
+        "coverage",
+    ),
+    "memory.get_by_id": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
     ),
 }
 

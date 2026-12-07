@@ -38,6 +38,7 @@ from typing import Any
 
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_skill import _text
+from loom.errors import PastTimeNotAnswered
 
 GET_OP = "memory.get"
 GET_BY_ID_OP = "memory.get_by_id"
@@ -172,9 +173,9 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if not args.id and not args.namespace:
         print("loom history get: --namespace is needed to read a key", file=sys.stderr)
         return 2
-    answer = asyncio.run(_read(args, base_url))
-    coverage = answer.get("coverage")
-    if not isinstance(coverage, Mapping):
+    try:
+        answer = asyncio.run(_read(args, base_url))
+    except PastTimeNotAnswered:
         print(
             "loom history get: the server's answer carries no coverage, so it is not an "
             "answer for the time asked (a server that does not read memory at another "
@@ -183,6 +184,6 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         )
         return 3 if args.fail_incomplete else 1
     print(json.dumps(answer, indent=2, default=str) if args.json else render(answer))
-    if args.fail_incomplete and not coverage.get("complete"):
+    if args.fail_incomplete and not answer["coverage"].get("complete"):
         return 3
     return 0

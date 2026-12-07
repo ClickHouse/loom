@@ -157,7 +157,63 @@ func (c *clientTransport) call(ctx context.Context, op string, in, out any) erro
 	if err := c.pace(ctx, op); err != nil {
 		return fmt.Errorf("%s: %w", op, err)
 	}
-	return c.callWithRetry(ctx, op, body, out, policy, retry, requestID, key)
+	if err := c.callWithRetry(ctx, op, body, out, policy, retry, requestID, key); err != nil {
+		return err
+	}
+	return requireCoverage(op, body, out, requestID)
+}
+
+// pastTimeOperation names the request fields that ask an operation for another time
+// and the answer field that holds its coverage block.
+type pastTimeOperation struct {
+	fields []string
+	block  string
+}
+
+// CodePastTimeNotAnswered is the Code of the Error a call returns when its request
+// asked for another time and the answer carries no coverage block.
+const CodePastTimeNotAnswered = "PAST_TIME_NOT_ANSWERED"
+
+// requireCoverage returns an Error when the request asked op for another time and the
+// answer has no coverage block: a server that did not read the time field served
+// today's state. An operation whose answer never carries the block is not checked.
+func requireCoverage(op string, body []byte, out any, requestID string) error {
+	asked, ok := pastTimeOperations[op]
+	if !ok {
+		return nil
+	}
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(body, &request); err != nil {
+		return nil
+	}
+	var sent []string
+	for _, field := range asked.fields {
+		if present(request[field]) {
+			sent = append(sent, field)
+		}
+	}
+	if len(sent) == 0 {
+		return nil
+	}
+	var answer map[string]json.RawMessage
+	if raw, err := json.Marshal(out); err == nil {
+		_ = json.Unmarshal(raw, &answer)
+	}
+	if present(answer[asked.block]) {
+		return nil
+	}
+	return &Error{
+		Op: op, Status: http.StatusOK, Code: CodePastTimeNotAnswered,
+		Message: fmt.Sprintf("was sent %s and its answer carries no %s: the server that answered did not read "+
+			"the time field and served today's state. Send the request again; during a rolling upgrade "+
+			"an older build answers this way.", strings.Join(sent, ", "), asked.block),
+		Category: CategoryDependency, Retryable: true, RequestID: requestID,
+	}
+}
+
+// present reports whether a JSON member was sent with a value other than null.
+func present(raw json.RawMessage) bool {
+	return len(raw) > 0 && string(bytes.TrimSpace(raw)) != "null"
 }
 
 func newRequestID() (string, error) {

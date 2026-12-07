@@ -57,6 +57,37 @@ class ClientTest < LoomTest
     assert_empty out.tags
   end
 
+  def test_client_raises_when_coverage_missing
+    # An older build serves today's row and names the field in ignored_args.
+    respond_json(200, { found: true, value: "today's text", ignored_args: %w[known_as_of] })
+
+    error = assert_raises(Loom::PastTimeNotAnswered) do
+      client.call("memory.get", { memory_key: "deploy_window", known_as_of: "2030-01-01T00:00:00Z" })
+    end
+
+    assert_equal %w[known_as_of], error.fields
+    assert_equal "PAST_TIME_NOT_ANSWERED", error.code
+    assert error.retryable?
+    assert_includes error.message, "coverage"
+  end
+
+  def test_an_answer_with_coverage_is_returned
+    respond_json(200, { found: false, verdict: "no_recorded_assertion", coverage: { complete: true } })
+
+    out = client.call("memory.get", { memory_key: "deploy_window", version: 7 })
+
+    assert_equal "no_recorded_assertion", out["verdict"]
+  end
+
+  def test_op_without_coverage_does_not_raise
+    respond_json(200, { found: true })
+    assert client.call("memory.get", { memory_key: "deploy_window", known_as_of: nil })["found"]
+
+    # an op whose answer has no coverage block keeps its as_of
+    respond_json(200, { results: [] })
+    assert_empty client.call("memory.search", { query: "q", as_of: "2030-01-01T00:00:00Z" })["results"]
+  end
+
   def test_search_posts_the_query_and_maps_the_hits_in_order
     respond_json(200, { results: [
                     { memory_key: "a", memory_type: "semantic", content_excerpt: "first", similarity: 0.91, version: 1 },

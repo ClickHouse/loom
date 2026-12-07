@@ -2243,6 +2243,18 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
 ];
 
+/// Each operation whose answer carries the coverage block: the request fields
+/// that ask it for another time, and the answer field that holds the block.
+pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
+    ("memory.bulk_get", &["known_as_of", "as_of"], "coverage"),
+    (
+        "memory.get",
+        &["known_as_of", "as_of", "version"],
+        "coverage",
+    ),
+    ("memory.get_by_id", &["known_as_of", "as_of"], "coverage"),
+];
+
 pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
     "code.repos",
     "extraction_policy.clear",

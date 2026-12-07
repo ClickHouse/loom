@@ -174,6 +174,12 @@ if (then.verdict === "value") console.log(then.value, then.since);
 if (!then.coverage?.complete) console.log(then.coverage?.summary);
 ```
 
+An answer to a request with a time field that carries no `coverage` throws
+`PastTimeNotAnswered` (`fields` names the time fields sent, `code` is
+`PAST_TIME_NOT_ANSWERED`): the server that answered did not read the time field and
+served today's state, as an older build does during a rolling upgrade. The error is
+retryable.
+
 ### Files
 
 `loom.knowledge` also sends a file for the server's extractor to parse

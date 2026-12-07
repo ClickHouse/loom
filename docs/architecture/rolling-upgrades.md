@@ -1923,8 +1923,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      It applies `as_of` on `memory.get` and `memory.get_by_id` as a date filter on
      today's row and ignores it on `memory.bulk_get`. So while N-1 replicas serve, an
      answer to a request with a time field may be today's: an answer for another time
-     always carries `coverage`, and a caller treats one without it as not answered for
-     the time asked and sends the request again. N refuses a time field on an op that
+     always carries `coverage`, and every SDK raises on one without it
+     (`PastTimeNotAnswered`, retryable), so a caller sends the request again and never
+     reads today's row as the answer for the time asked. N refuses a time field on an op that
      has none (`PAST_TIME_UNSUPPORTED`), where N-1 serves the call and names the field
      in `ignored_args`. N's `memory.history` lists no revision of a key whose row is
      gone, that an unfinished erasure may reach or that is past the retention window,

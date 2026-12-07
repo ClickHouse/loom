@@ -4190,6 +4190,7 @@
     "NETWORK_ERROR_CODE",
     "NotFound",
     "OpsClient",
+    "PastTimeNotAnswered",
     "PreconditionFailed",
     "ROLE_RANK",
     "RateLimit",

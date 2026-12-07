@@ -10512,3 +10512,11 @@ var operationPolicies = map[string]operationPolicy{
 	"working_memory.replace":             {idempotent: true, readOnly: false},
 	"working_memory.set":                 {idempotent: true, readOnly: false},
 }
+
+// Operations whose answer carries the coverage block: the request fields that ask
+// for another time, and the answer field that holds the block.
+var pastTimeOperations = map[string]pastTimeOperation{
+	"memory.bulk_get":  {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.get":       {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
+	"memory.get_by_id": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+}
