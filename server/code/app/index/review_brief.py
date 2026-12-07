@@ -786,11 +786,9 @@ DRIFTED = "drifted"
 # Set on every merged brief this build makes; a drifted brief of this version without it is
 # built again on read (`_outdated`). Raising PAYLOAD_VERSION deletes it and that clause.
 DRIFT_PLACED = "drift_placed"
-# Set on every merged brief this build makes, whose history names a function only by the
-# tracker record's diff or a review comment in its span; a brief of this version whose
-# history verdict is `regressions` without it is built again on read (`_outdated`), since
-# a title or description alone may have made it. Raising PAYLOAD_VERSION deletes it and
-# that clause.
+# Set on every merged brief this build makes; a brief of this version whose history verdict
+# is `regressions` without it is built again on read (`_outdated`). Raising PAYLOAD_VERSION
+# deletes it and that clause.
 HISTORY_NAMED = "history_named"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
