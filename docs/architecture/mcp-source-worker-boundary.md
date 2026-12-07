@@ -440,6 +440,34 @@ does not approve the profile or the worker has no enrollment key, this list answ
 last entry shown, and a next page is returned exactly when another listed profile sorts
 after it.
 
+## A person's own authorization
+
+The bundled source worker can run an authorization-code grant with PKCE for a person,
+through a profile whose operator reviewed every address and value the grant uses
+([the worker's contract](mcp-source-worker.md#enrollment)). The flow keeps the
+credential on the worker's side of the boundary:
+
+- **What the worker does.** On a signed start grant it answers the address the person's
+  browser opens, built from the profile's reviewed authorization endpoint, client,
+  redirect address, scopes and audience, the issuer's `state` and a challenge. On a
+  signed finish grant that carries the code the browser brought back, it creates the
+  connection's binding record in its secret mount, redeems the code at the profile's
+  reviewed token endpoint and stores the token beside the binding.
+- **What the worker holds.** The state key, the profile's client secret and, in its
+  mount, the binding record and the token record. It holds no pending state between the
+  two calls: the code verifier is derived from the grant's nonce under the state key, so
+  a code without the worker's key cannot be redeemed.
+- **What Loom sees.** The address and the code, which pass through it, and the worker's
+  answers: an address with a key id, then a status with the connection's generation.
+  It never sees the token, the code verifier or the client secret, and it stores none
+  of them. The binding names the organization and the owner the issuer signed into the
+  grant; the worker takes neither from the authorization server.
+
+A connection the worker wrote is linked to a Loom account by an
+[enrollment](#account-enrollment), like one an operator provisioned, and a read of it
+needs a grant like any other. The worker serves the two routes only to a holder of the
+issuer's grant key; no Loom operation calls them.
+
 ## Source registration
 
 Two experimental operations let a collection writer register a live source on their own

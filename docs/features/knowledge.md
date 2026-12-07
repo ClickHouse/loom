@@ -2868,6 +2868,14 @@ Deleting a report's target deletes no report: the target then reads as gone, the
 still reads their own words, and a maintainer's reason is shown to nobody while the target
 cannot be read.
 
+In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
+report with the acts its state allows. An admin takes or releases it, asks its reporter
+for evidence, dismisses or reopens it, each of the three with a reason, and links a
+related report by its id; a link is added to the report's links and merges nothing. The
+person who filed a report that waits for evidence adds a run's id as evidence, which
+sends the report back to the admin who took it, or to the queue. Resolving a report with
+the revision that fixed its target is done through the API, the SDKs or `loom call`.
+
 ```bash
 curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \
   -H 'content-type: application/json' \
