@@ -140,6 +140,7 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
     import server.memory.store as memory_repo
     from server.core.ch import get_client
     from server.memory.app import after_write
+    from server.memory.app.embed_queue import queue_written
 
     ch = get_client()
     deadline = min(c.deadline for c in claims)
@@ -161,6 +162,9 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
         retried=True,
         ch=ch,
     )
+    # A row committed with no search document owed (a restore's) was stored without its
+    # vector, and a request queues only a batch it published itself. Never raises.
+    await queue_written([c.row for c in claims if _stored_without_vector(c)], ch=ch)
     owed = [c for c in claims if c.targets & pg_memory.SEARCH_DOC]
     held = await pg_publish.held_documents(
         claims[0].org, claims[0].namespace, [pg_publish.document_id(c.row) for c in owed], ch=ch
@@ -204,6 +208,16 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
     if withheld:
         await pg_memory.release([c for c in owed if _key(c) in withheld])
     return len(claims) - len(withheld)
+
+
+def _stored_without_vector(c: Claimed) -> bool:
+    """Whether this publish stores `c`'s memory row, live and embedded, with no search
+    document owed: the embedding worker's to embed, once queued."""
+    return (
+        c.targets & pg_memory.SEARCHED == pg_memory.MEMORY_ROW
+        and c.row.get("tombstoned_at") is None
+        and pg_memory.embedded(c.row)
+    )
 
 
 async def _still_heads(claims: list[Claimed], deadline: float) -> list[Claimed]:

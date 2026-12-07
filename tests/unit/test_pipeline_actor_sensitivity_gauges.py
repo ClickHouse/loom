@@ -1266,7 +1266,9 @@ async def test_the_missing_embedding_reconcile_skips_high_rows() -> None:
             }
         ]
     )
-    await memory_repo.find_memories_without_embedding_rows(batch_size=5, since_seconds=600, ch=ch)
+    await memory_repo.find_memories_without_embedding_rows(
+        batch_size=5, embedding_model="m", since_seconds=600, ch=ch
+    )
     assert len(ch.calls) == 2
     for sql, _ in ch.calls:
         assert "m.sensitivity != 'high'" in sql and "m.tombstoned_at IS NULL" in sql

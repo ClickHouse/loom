@@ -643,8 +643,9 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     # The missing-embedding reconcile excludes `high` rows; both windows.
     from server.memory import store as memory_repo
 
-    await memory_repo.find_memories_without_embedding_rows(batch_size=5, since_seconds=600, ch=ch)  # type: ignore[arg-type]
-    await memory_repo.find_memories_without_embedding_rows(batch_size=5, org_filter="o", ch=ch)  # type: ignore[arg-type]
+    scan = memory_repo.find_memories_without_embedding_rows
+    await scan(batch_size=5, embedding_model="m", since_seconds=600, ch=ch)  # type: ignore[arg-type]
+    await scan(batch_size=5, embedding_model="m", org_filter="o", ch=ch)  # type: ignore[arg-type]
     assert len(ch.calls) == 12
     assert all("sensitivity != 'high'" in sql for sql, _ in ch.calls[-2:])
     for i, (sql, params) in enumerate(ch.calls):
