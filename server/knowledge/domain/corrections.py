@@ -17,7 +17,7 @@ from typing import Any
 
 # The migration that adds loom.corrections; an older replica's erasure saga has no step
 # for it, so no correction is written while one serves in any deployment kind.
-CORRECTIONS_MIGRATION = 147  # tests/unit/test_corrections.py ties it to the file
+CORRECTIONS_MIGRATION = 150  # tests/unit/test_corrections.py ties it to the file
 
 KINDS: tuple[str, ...] = ("report", "memory", "document", "gap", "run", "reflection")
 MAX_INPUTS = 10  # not a setting: the bound of one record read whole
