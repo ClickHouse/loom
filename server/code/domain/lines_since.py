@@ -72,23 +72,28 @@ class HunkIndex:
         answer for it, moved by the hunks above it."""
         return old + self.shifts[bisect_left(self.starts, old)]
 
-    def moved_start(self, start: int, count: int) -> int | None:
+    def moved_start(
+        self, start: int, count: int, *, before: bool = False, after: bool = False
+    ) -> int | None:
         """Where old line `start` of a diff hunk of `count` old lines is in the later file;
         None when a hunk of the index changed one of those lines or inserted lines between
         two of them. A hunk of no old lines inserts between line `start` and the next one,
-        so both of those are its lines; a hunk with old lines starting at line 1 may insert
-        above it, so an insertion at the top of the file is between its lines too."""
-        end = start + count - 1 if count else start + 1
-        low = 0 if start == 1 and count else start
-        # only the last hunk starting above `start` can reach into it
-        first = max(bisect_left(self.starts, start) - 1, 0)
+        so both of those are its lines. A hunk that adds lines `before` its first old line
+        or `after` its last holds the line on that side too, so a change to it or an
+        insertion next to the added lines is between its lines."""
+        # the hunk's lines, `low` to `high`
+        low = start - 1 if before and count else start
+        high = start + count - 1 if count else start + 1
+        high += 1 if after and count else 0
+        # only the last hunk starting above `low` can reach into them
+        first = max(bisect_left(self.starts, low) - 1, 0)
         for i in range(first, len(self.hunks)):
             h = self.hunks[i]
-            if h.old_start > end:
+            if h.old_start > high:
                 break
             if h.old_len == 0:
-                if low <= h.old_start < end:
+                if low <= h.old_start < high:
                     return None
-            elif h.old_start <= end and start < h.old_start + h.old_len:
+            elif h.old_start <= high and low < h.old_start + h.old_len:
                 return None
         return self.line(start)

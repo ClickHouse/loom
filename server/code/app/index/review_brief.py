@@ -475,19 +475,22 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
     are at a later commit, the files of `since` that cannot be placed so). `since` holds a
     file's `-U0` hunks from the diff's old side to that later commit. A hunk is placed when
     the later commit changed none of its old lines, context lines included, and inserted no
-    line between two of them (nor, for a hunk at line 1, above it); a file with a hunk that
-    is not keeps its line numbers, as does one of `since` the diff names by no header (a
-    path git quotes). Other files pass unchanged."""
+    line between two of them, nor next to lines it adds before its first old line or after
+    its last (`HunkIndex.moved_start`); a file with a hunk that is not keeps its line
+    numbers, as does one of `since` the diff names by no header (a path git quotes). Other
+    files pass unchanged."""
     out: list[str] = []
-    moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
-    indexed = {p: HunkIndex(h) for p, h in since.items()}
-    unplaced: set[str] = set()
+    # (line index, path, header match, the hunk's first and last body markers)
+    hunks: list[list[Any]] = []
     seen: set[str] = set()
     old = path = ""
     cur = _Cursor()
     for line in diff.split("\n"):
         out.append(line)
         if cur.in_hunk() and _hunk_line(cur, line):
+            if hunks and hunks[-1][0] is not None and not line.startswith("\\"):
+                hunks[-1][3] = hunks[-1][3] or line[:1]
+                hunks[-1][4] = line[:1]
             continue
         _between_hunks(cur, line)
         m = _HUNK_HEADER.match(line)
@@ -498,16 +501,24 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
         elif line.startswith("+++ "):
             path = _side_path(line, "b/") or _side_path(old, "a/")
             seen.add(path)
-        elif m and path in since and path not in unplaced:
-            start = indexed[path].moved_start(int(m.group(1)), int(m.group(2) or 1))
-            if start is None:
-                unplaced.add(path)
-                continue
-            old_len = f",{m.group(2)}" if m.group(2) is not None else ""
-            new_len = f",{m.group(4)}" if m.group(4) is not None else ""
-            header = f"@@ -{start}{old_len} +{m.group(3)}{new_len} @@{m.group(5)}"
-            moved.append((len(out) - 1, path, header))
-    unplaced |= since.keys() - seen
+        elif m:
+            hunks.append([len(out) - 1 if path in since else None, path, m, "", ""])
+    indexed = {p: HunkIndex(h) for p, h in since.items()}
+    unplaced = since.keys() - seen
+    moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
+    for i, p, m, first, last in hunks:
+        if i is None or p in unplaced:
+            continue
+        count = int(m.group(2) or 1)
+        start = indexed[p].moved_start(
+            int(m.group(1)), count, before=first == "+", after=last == "+"
+        )
+        if start is None:
+            unplaced.add(p)
+            continue
+        old_len = f",{m.group(2)}" if m.group(2) is not None else ""
+        new_len = f",{m.group(4)}" if m.group(4) is not None else ""
+        moved.append((i, p, f"@@ -{start}{old_len} +{m.group(3)}{new_len} @@{m.group(5)}"))
     # a file is placed whole or not at all
     for i, p, header in moved:
         if p not in unplaced:
