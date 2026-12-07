@@ -193,8 +193,8 @@ def test_the_journal_files() -> None:
         "141_namespace_invites.sql",
         "142_document_source_columns.sql",
         "144_memory_code_link_covered.sql",
-        "146_knowledge_report_resolution.sql",
         "148_read_receipts_consumer.sql",
+        "149_knowledge_report_resolution.sql",
     ]
 
 

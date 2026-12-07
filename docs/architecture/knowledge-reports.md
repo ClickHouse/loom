@@ -452,7 +452,7 @@ gate either. A replica one release behind resolves a memory report with any newe
 revision and sends no `reason` with a refusal; a client reads a 422 without `reason` as
 not a refusal of the resolution.
 
-A reference is three columns that migration `146_knowledge_report_resolution.sql` adds.
+A reference is three columns that migration `149_knowledge_report_resolution.sql` adds.
 A report's row is replaced whole and each build names the columns it writes, so a replica
 below that migration would write a report's next version without them. While any live
 replica of any deployment kind sharing the database is below it, or no heartbeat can be

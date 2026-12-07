@@ -2086,12 +2086,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 121. **A report with no target is resolved by a reference** (`resolution_kind`,
      `resolution_key` and `resolution_agent` on `knowledge.reports.update` and
-     `knowledge.reports.get`; migration `146_knowledge_report_resolution.sql` adds the
+     `knowledge.reports.get`; migration `149_knowledge_report_resolution.sql` adds the
      three columns to `loom.knowledge_reports`): a report's row is replaced whole and
      each build names the columns it writes, so an N-1 write of a report that holds a
      reference (a link, a reopen, added evidence) would store it without the three. So
      while any live replica, in every deployment sharing the database, has a schema
-     version below 146, or no heartbeat has been read, N answers a resolve of a report
+     version below 149, or no heartbeat has been read, N answers a resolve of a report
      with no target with 503 and `retry_after_s` 30; a resolve of a report about a target
      and every other action are not held
      ([knowledge reports](knowledge-reports.md#rolling-upgrades)). N-1 has no field for

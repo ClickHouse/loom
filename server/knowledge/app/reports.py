@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 REPORTS_MIGRATION = 137  # tests/unit/test_knowledge_reports.py ties it to the file
 # The migration that adds a reference's columns. An older replica writes a report's next
 # version without them, so no reference is written while one serves.
-REFERENCE_MIGRATION = 146  # tests/unit/test_knowledge_reports.py ties it to the file
+REFERENCE_MIGRATION = 149  # tests/unit/test_knowledge_reports.py ties it to the file
 
 # A report's changes are read-modify-write under this claim, one writer at a time.
 _CLAIM_TTL_S = 30.0  # not a setting: one change's bound, not a capacity
