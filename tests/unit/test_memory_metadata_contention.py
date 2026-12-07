@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,6 +16,12 @@ from server.memory.store import rows
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.test_memory_verify import _row
+
+
+@pytest.fixture(autouse=True)
+def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests stub `leases.take`; a wave of keys goes to it, not to a lock table."""
+    monkeypatch.setattr(lease_writes.leases, "take_free", AsyncMock(return_value=None))
 
 
 class Replica:

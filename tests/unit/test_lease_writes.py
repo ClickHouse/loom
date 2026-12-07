@@ -11,6 +11,14 @@ import pytest
 
 from server.core import lease_writes as writes
 
+_take_free = writes.leases.take_free
+
+
+@pytest.fixture(autouse=True)
+def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests stub `leases.take`; a wave goes to it, not to a lock table."""
+    monkeypatch.setattr(writes.leases, "take_free", AsyncMock(return_value=None))
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [None, TimeoutError, asyncio.CancelledError])
@@ -574,3 +582,67 @@ async def test_backend_failure_cleanup_finishes_before_caller_cancellation(
         finish_release.set()
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+class _WaveStore:
+    """The lock table as the batched path sees it: which names are held, and every
+    statement sent, by its first words."""
+
+    def __init__(self, held: set[str] = frozenset(), insert_error: str = "") -> None:
+        self.held = set(held)
+        self.insert_error = insert_error
+        self.sent: list[str] = []
+
+    async def query_one(self, sql: str, params: dict) -> dict | None:
+        self.sent.append("holders")
+        return {"name": n} if (n := next(iter(self.held & set(params["names"])), None)) else None
+
+    async def execute(self, sql: str, params: dict) -> None:
+        if sql.startswith("INSERT"):
+            self.sent.append("insert")
+            if self.insert_error:
+                raise RuntimeError(self.insert_error)
+            self.held |= set(params["names"])
+        else:
+            self.sent.append("release")
+            self.held -= set(params["names"])
+
+
+@pytest.mark.asyncio
+async def test_a_wave_of_free_keys_is_taken_and_released_in_three_statements(monkeypatch):
+    store = _WaveStore()
+    monkeypatch.setattr(writes.leases, "take_free", _take_free)
+    take = AsyncMock()
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
+    names = [f"memory_insert/{n}" for n in range(16)]
+    async with writes.fenced_many(names, ch=store):
+        assert store.held == set(names)
+    # one read and one insert take the wave, one delete releases it; no per-key take
+    assert store.sent == ["holders", "insert", "release"] and store.held == set()
+    take.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "store",
+    [_WaveStore(held={"memory_insert/3"}), _WaveStore(insert_error="Node exists")],
+    ids=["a key is held", "a key was taken since the read"],
+)
+async def test_a_wave_with_a_held_key_is_taken_key_by_key(monkeypatch, store):
+    monkeypatch.setattr(writes.leases, "take_free", _take_free)
+    taken: list[str] = []
+
+    async def take(name: str, **kw):
+        taken.append(name)
+        return SimpleNamespace(name=name, holder=name, let_expire=lambda: None)
+
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes.leases, "release_shielded", AsyncMock())
+    monkeypatch.setattr(writes.leases, "work_left", lambda *args: 24.0)
+    monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
+    names = [f"memory_insert/{n}" for n in range(4)]
+    async with writes.fenced_many(names, ch=store):
+        pass
+    # the batched insert landed no key, so nothing of it is released
+    assert sorted(taken) == names and "release" not in store.sent

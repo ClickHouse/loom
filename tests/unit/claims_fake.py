@@ -82,7 +82,11 @@ def held_leases(monkeypatch: Any) -> list[HeldLease]:
         taken.append(HeldLease(name))
         return taken[-1]
 
+    async def take_free(names: list[str], **_: Any) -> None:
+        return None  # each name through `take`
+
     monkeypatch.setattr(leases, "take", take)
+    monkeypatch.setattr(leases, "take_free", take_free)
     return taken
 
 
@@ -135,6 +139,8 @@ class FakeLockTable:
         if "FROM system.tables" in sql:
             return [{"engine": "KeeperMap"}] if p.get("table") == "_migration_lock" else []
         self._fail(sql)
+        if "FROM loom._migration_lock WHERE name IN" in sql:  # a wave's holder read
+            return [{"name": n} for n in p["names"] if n in self.keys][:1]
         if "FROM loom._migration_lock" in sql:
             key = self.keys.get(p["name"])
             if key is None:
@@ -146,7 +152,18 @@ class FakeLockTable:
         self._fail(sql)
         p = params or {}
         key = self.keys.get(p.get("name", ""))
-        if sql.startswith("INSERT INTO loom._migration_lock"):
+        if sql.startswith("INSERT INTO loom._migration_lock") and "arrayJoin" in sql:
+            if any(n in self.keys for n in p["names"]):  # strict: every key or none
+                raise RuntimeError(
+                    "Code: 999. Transaction failed (Node exists). (KEEPER_EXCEPTION)"
+                )
+            for n in p["names"]:
+                self.keys[n] = {"holder": p["me"], "renewed": self.now(), "ttl": p["ttl"]}
+        elif "DELETE WHERE name IN" in sql:  # a wave's release
+            for n in p["names"]:
+                if self.holder(n) == p["me"]:
+                    del self.keys[n]
+        elif sql.startswith("INSERT INTO loom._migration_lock"):
             if key is not None:
                 raise RuntimeError(
                     "Code: 999. Transaction failed (Node exists). (KEEPER_EXCEPTION)"

@@ -19,6 +19,14 @@ from server.memory.store.write_fence import lease_name
 from tests.unit.test_memory_verify import _row
 
 
+@pytest.fixture(autouse=True)
+def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests stub `leases.take`; a wave of keys goes to it, not to a lock table."""
+    from server.core import leases
+
+    monkeypatch.setattr(leases, "take_free", AsyncMock(return_value=None))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "operation",

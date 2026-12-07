@@ -78,7 +78,8 @@ settings:
   # ch_pool_maxsize: 64
 
   # Keeper holders a fenced writer acquires or releases at once (1–256), capped by a
-  # bounded HTTP connection pool. [restart]
+  # bounded HTTP connection pool; a wave none of whose keys is held is one insert.
+  # [restart]
   # ch_write_fence_concurrency: 16
 
   # Memory rows per ClickHouse namespace-restore insert (1–1000). Smaller batches leave
