@@ -619,9 +619,9 @@ One report, with the problem, the suggested correction and the evidence, when yo
 
 ## `knowledge.reports.list`
 
-The namespace's report queue for maintainers, newest change first.
+The namespace's report queue, newest change first: every report for an admin, the reports you filed for anyone else.
 
-`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `admin` · write · not listed under the MCP `all` toolset
+`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `viewer` · write · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -633,11 +633,14 @@ The namespace's report queue for maintainers, newest change first.
 | `target_key` | `str` | `''` |  |
 | `assignee` | `str` | `''` |  |
 | `reporter` | `str` | `''` |  |
+| `assigned_to_me` | `bool` | `False` | Only reports whose assignee is the person behind your token; not accepted beside `assignee`. |
+| `filed_by_me` | `bool` | `False` | Only reports the person behind your token filed; not accepted beside `reporter`. |
 | `limit` | `int` | `50` |  |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `reports` | `list[KnowledgeReport]` |  |
+| `truncated` | `bool` | True when more reports match than `limit`; narrow the filters to see the rest. |
 
 ## `knowledge.reports.submit`
 
@@ -745,6 +748,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `formats` | `list[str]` | *(computed)* | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or '' for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
 | `block_types` | `list[str]` | *(computed)* | Only chunks of these block types (`sql_statement`, `toml_table`, `toml_key`, `heading`, `paragraph`, `code`, `mixed`, ...). |
 | `rerank` | `str` | `''` | Reranker for the fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]", "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL). |
+| `live_sources` | `list[LiveSourceRef]` | *(computed)* | Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -753,6 +757,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `embedding_model` | `str` | Embedding model the query was embedded with; only chunks of this model are searched. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search did not read because it stops at `memory_search_fanout_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Under the Postgres authority: the candidates left out because their document's current version does not serve them (an older version still being retired, a deleted document, a write not committed); 0 otherwise. |
+| `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
 
 ## `knowledge.source.add`
 

@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
@@ -1031,6 +1031,18 @@ function readsWhole() {
   });
 }
 
+/** Two hashes a full read answers, each unlike every listed hash. */
+const READ_ONE = "d1".repeat(32);
+const READ_TWO = "e2".repeat(32);
+
+/** Each id is read whole as its own text under the hash `hashes` names for it. */
+function readsHashes(hashes: Record<string, string>) {
+  vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) => {
+    const p = listed.find((row) => row.memory_id === id) ?? P;
+    return whole(p, { content_sha256: hashes[id], value: `The complete text of ${p.memory_key}` });
+  });
+}
+
 /** The codes a decision can answer, from the server's table; the set this build words in a
  *  checkout without the server. */
 async function serverCodes(): Promise<string[]> {
@@ -1566,17 +1578,185 @@ describe("a batch of proposals", () => {
     expect(within(bar).getByRole("button", { name: "Oldest first" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("the plan shows the hash each decision will send", async () => {
+    // Fails when a row of a plan does not show its decision, its key and its hash, when the
+    // whole hash is out of a keyboard's reach, or when the copy control copies the cut hash.
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    readsHashes({ m1: READ_ONE, m2: READ_TWO });
+    await show([P, SECOND]);
+    await pick("deploy_window", "standup_time");
+    const shown = [
+      { decision: "Reject", hashes: { deploy_window: P.content_sha256, standup_time: SECOND.content_sha256 } },
+      { decision: "Accept", hashes: { deploy_window: READ_ONE, standup_time: READ_TWO } },
+    ] as const;
+    for (const { decision, hashes } of shown) {
+      const dialog = await plan(decision);
+      for (const [key, hash] of Object.entries(hashes)) {
+        const cut = await within(dialog).findByText(hash.slice(0, 12));
+        const row = item(dialog, key);
+        expect(row).toContainElement(cut);
+        expect(within(row).getByText(decision)).toBeInTheDocument();
+        expect(row).toHaveTextContent(`Hash ${hash.slice(0, 12)}`);
+        expect(row).not.toHaveTextContent(hash);
+        // The whole hash is the tip of the cut one, on focus.
+        const target = cut.closest<HTMLElement>("[role='note']");
+        act(() => target?.focus());
+        expect(await screen.findByRole("tooltip")).toHaveTextContent(hash);
+        act(() => target?.blur());
+        await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+        const copy = within(row).getByRole("button", { name: `Copy the hash of ${key}` });
+        await act(async () => {
+          fireEvent.click(copy);
+        });
+        expect(writeText).toHaveBeenLastCalledWith(hash);
+        // The control answers in place: a toast would open under the dialog.
+        expect(copy).toHaveTextContent("Copied");
+        expect(toast).not.toHaveBeenCalled();
+      }
+      await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+  });
+
+  it("an accept row shows the hash of the full read and a reject row the listed hash", async () => {
+    // Fails when the accept plan shows the listed hash, or the reject plan makes a read.
+    readsHashes({ m1: READ_ONE });
+    await show([P]);
+    await pick("deploy_window");
+    const reject = await plan("Reject");
+    expect(item(reject, "deploy_window")).toHaveTextContent(`Hash ${P.content_sha256.slice(0, 12)}`);
+    expect(api.getMemoryById).not.toHaveBeenCalled();
+    await userEvent.click(within(reject).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const accept = await plan("Accept");
+    await within(accept).findByText("The complete text of deploy_window");
+    expect(item(accept, "deploy_window")).toHaveTextContent(`Hash ${READ_ONE.slice(0, 12)}`);
+    expect(item(accept, "deploy_window")).not.toHaveTextContent(P.content_sha256.slice(0, 12));
+    expect(api.getMemoryById).toHaveBeenCalledTimes(1);
+  });
+
+  it("a row whose read is out shows no hash", async () => {
+    // Fails when an accept row shows the listed hash, or any hash, before its read answers.
+    let answer: (row: MemoryById) => void = () => {};
+    await show([P]);
+    vi.mocked(api.getMemoryById).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await pick("deploy_window");
+    const dialog = await plan("Accept");
+    const row = item(dialog, "deploy_window");
+    expect(row).toHaveTextContent("Loading full proposal…");
+    expect(row).not.toHaveTextContent("Hash");
+    expect(within(row).queryByRole("button", { name: /^Copy the hash of/ })).toBeNull();
+    await act(async () => answer(whole(P, { content_sha256: READ_ONE })));
+    expect(await within(row).findByText(READ_ONE.slice(0, 12))).toBeInTheDocument();
+  });
+
+  it("a row whose read failed shows no hash and is left out of the apply", async () => {
+    // Fails when a row the plan could not read shows a hash or a copy control, is counted
+    // on the button, or is named in the call.
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) => {
+      if (id === "m2") throw new Error("unreachable");
+      return whole(id === "m3" ? THIRD : P, { content_sha256: id === "m3" ? READ_TWO : READ_ONE });
+    });
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window", "standup_time", "rollback_rule");
+    const dialog = await plan("Accept");
+    await within(dialog).findAllByText("The complete proposal text");
+    const failed = item(dialog, "standup_time");
+    expect(failed).toHaveTextContent("Left out. Could not read the full proposal.");
+    expect(failed).not.toHaveTextContent("Hash");
+    expect(within(failed).queryByRole("button")).toBeNull();
+    expect(within(dialog).getAllByRole("button", { name: /^Copy the hash of/ })).toHaveLength(2);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept 2 proposals" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window", "rollback_rule"],
+        "accept",
+        { deploy_window: READ_ONE, rollback_rule: READ_TWO },
+        "",
+      ),
+    );
+  });
+
+  it("a reject row with no listed hash is left out and says why", async () => {
+    // Fails when a rejection names a key under no hash, or drops the row without a word.
+    const unhashed = { ...P, content_sha256: "" };
+    const why = "Left out. The list served no hash for this proposal. Decide it from its review.";
+    await show([unhashed, SECOND]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Reject");
+    const row = item(dialog, "deploy_window");
+    expect(row).toHaveTextContent(why);
+    expect(row).not.toHaveTextContent("Hash");
+    expect(within(row).queryByRole("button")).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 1 proposal" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["standup_time"],
+        "reject",
+        { standup_time: SECOND.content_sha256 },
+        "",
+      ),
+    );
+  });
+
+  it("a plan whose every row is left out sends nothing, and each row says so", async () => {
+    // Fails when a plan with no hash to send can be applied.
+    await show([{ ...P, content_sha256: "" }, SECOND]);
+    await pick("deploy_window");
+    const dialog = await plan("Reject");
+    expect(item(dialog, "deploy_window")).toHaveTextContent("Left out. The list served no hash for this proposal.");
+    const send = within(dialog).getByRole("button", { name: "Reject 0 proposals" });
+    expect(send).toBeDisabled();
+    await userEvent.click(send);
+    expect(api.decideProposals).not.toHaveBeenCalled();
+  });
+
+  it("apply sends the hashes the plan showed", async () => {
+    // Fails when applying reads a text again, or sends a hash other than the one drawn in
+    // its row: every read after a row's first answers another hash.
+    const reads = new Map<string, number>();
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) => {
+      const nth = reads.get(id) ?? 0;
+      reads.set(id, nth + 1);
+      const p = listed.find((row) => row.memory_id === id) ?? P;
+      return whole(p, { content_sha256: nth === 0 ? { m1: READ_ONE, m2: READ_TWO }[id] : "f".repeat(64) });
+    });
+    await show([P, SECOND]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Accept");
+    await within(dialog).findAllByText("The complete proposal text");
+    const drawn = Object.fromEntries(
+      ["deploy_window", "standup_time"].map((key) => [
+        key,
+        within(item(dialog, key)).getByText(/^[0-9a-f]{12}$/).textContent ?? "",
+      ]),
+    );
+    expect(drawn).toEqual({ deploy_window: READ_ONE.slice(0, 12), standup_time: READ_TWO.slice(0, 12) });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept 2 proposals" }));
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
+    const [, keys, , sent = {}] = vi.mocked(api.decideProposals).mock.calls[0];
+    expect(keys).toEqual(Object.keys(drawn));
+    for (const key of keys) expect(sent[key]?.slice(0, 12)).toBe(drawn[key]);
+    expect(sent).toEqual({ deploy_window: READ_ONE, standup_time: READ_TWO });
+    expect(api.getMemoryById).toHaveBeenCalledTimes(2);
+  });
+
   it("the open plan has no accessibility violation", async () => {
     // Fails on an unnamed control or list, or a field whose hint is not tied to it.
     readsWhole();
     await show([P, { ...SECOND, conflict_with: ["m9"] }]);
     await pick("deploy_window", "standup_time");
     const reject = await plan("Reject");
+    expect(within(reject).getAllByRole("button", { name: /^Copy the hash of/ })).toHaveLength(2);
     expect(await axeViolations(reject)).toEqual([]);
     await userEvent.click(within(reject).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const accept = await plan("Accept");
     await within(accept).findByText("The complete text of standup_time");
+    expect(within(accept).getAllByRole("button", { name: /^Copy the hash of/ })).toHaveLength(2);
     expect(await axeViolations(accept)).toEqual([]);
     // The result, too.
     vi.mocked(api.decideProposals).mockResolvedValueOnce({

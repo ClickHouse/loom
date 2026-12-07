@@ -150,7 +150,7 @@ the operations reference.
 | `knowledge.gaps.list`        | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                |
 | `knowledge.reports.submit`   | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)). |
 | `knowledge.reports.get`      | viewer | One report, for its reporter or an admin.                                                                      |
-| `knowledge.reports.list`     | admin  | The namespace's report queue, without anyone's words.                                                          |
+| `knowledge.reports.list`     | viewer | The report queue without anyone's words: every report for an admin, the caller's own for anyone else.          |
 | `knowledge.reports.update`   | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                       |
 | `knowledge.reports.evidence` | writer | The reporter adds evidence references to their own report.                                                     |
 
@@ -1477,6 +1477,29 @@ read: `revision` is the document revision the chunk was written as and `format` 
 document's format. A chunk of an [ingested file](#ingesting-files) also carries its
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
+
+### Searching named live sources
+
+`live_sources` on `knowledge.search` names up to three connected sources, each as
+`{namespace, name}`, to search now beside the stored documents, in the order given:
+
+```bash
+loom call knowledge.search query="deploy window" \
+  live_sources:='[{"namespace":"team-docs","name":"drive"},{"namespace":"team-docs","name":"wiki"}]'
+```
+
+The answer gains a `live` section. Its `results` are the sources' hits (`id`, `title`,
+`url`, `provider`, an excerpt in `content` and the `source` the request named), and
+Loom stores none of them. Its `sources` hold one outcome per named source, in the
+request's order: `searched` with its count of `hits`, `skipped`, `cut_off`,
+`unavailable` or `not_found`, with a `reason` where one applies. A source that had
+nothing reads `searched` with `hits: 0`, and one that was never reached reads
+`cut_off`. A source's namespace must be one the request reads, so name it in
+`namespaces` when it is not the addressed one. The filters on stored chunks (`tags`,
+the date and time fields, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
+`block_types`) are refused beside `live_sources` (422). Without `live_sources` the
+answer has no `live` key. The statuses, their reasons and what a caller may learn about
+a source are in [live-source search](../architecture/live-source-search.md#named-sources-on-knowledgesearch).
 
 ### Filtering by date
 
@@ -2829,8 +2852,13 @@ An agent or client that finds a memory claim or a document wrong or outdated, or
 knowledge missing, files a report with `knowledge.reports.submit`. A report never edits
 its target. The namespace's admins read the queue with `knowledge.reports.list`, open a
 report with `knowledge.reports.get`, and take, resolve with the revision that fixed the
-target, or dismiss it with `knowledge.reports.update`. A reporter adds evidence to their
-own report with `knowledge.reports.evidence`.
+target, or dismiss it with `knowledge.reports.update`. A reporter lists the reports they
+filed with the same `knowledge.reports.list`, which serves anyone below admin their own
+reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
+
+Deleting a report's target deletes no report: the target then reads as gone, the reporter
+still reads their own words, and a maintainer's reason is shown to nobody while the target
+cannot be read.
 
 ```bash
 curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \

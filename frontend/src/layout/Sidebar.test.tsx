@@ -16,14 +16,17 @@ import { Sidebar } from "./Sidebar";
 import { MobileNav } from "./MobileNav";
 import { invalidateShared } from "../lib/sharedReads";
 
-// The Admin drawer — and the conflicts.list / cost.budget_status / agents.connected polls
-// that badge it — exist only for an admin of the current namespace, so a viewer-only
-// token sees no admin entry and draws no AUTH_INSUFFICIENT 403s.
+// The Admin drawer — and the cost.budget_status / agents.connected polls that badge it —
+// exist only for an admin of the current namespace, so a viewer-only token sees no admin
+// entry and draws no AUTH_INSUFFICIENT 403s. The Review queue is a rail entry for every
+// role, with the conflicts.list count for a role that is known.
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
     ...actual,
+    // The membership read the rail falls back to when the store holds none: it fails.
+    listMine: vi.fn(async () => Promise.reject(new Error("offline"))),
     countReview: vi.fn(async () => ({ total: 0, proposals: 0 })),
     getBudgetStatus: vi.fn(async () => ({ over_cap: false })),
     countNewAgents: vi.fn(async () => 0), // The badge asks for a number
@@ -39,7 +42,7 @@ vi.mock("../api/skillDrafts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/skillDrafts")>()),
   countSkillDrafts: vi.fn(async () => 0),
 }));
-import { getBudgetStatus, countNewAgents, countReview } from "../api";
+import { getBudgetStatus, countNewAgents, countReview, listMine } from "../api";
 import { hasAutoResolved } from "../api/audit";
 import { countSkillDrafts } from "../api/skillDrafts";
 
@@ -83,17 +86,119 @@ describe("Sidebar admin drawer", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
   });
 
-  it("is hidden for a viewer, and none of the admin polls fire", async () => {
+  // Fails if a viewer gets the drawer, or makes a read that badges only the drawer's entries.
+  it("is hidden for a viewer, and only the review count is read", async () => {
     seed(viewer, [row("team-a", "viewer")]);
     render(<Sidebar />);
     expect(screen.getByText("Memories")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Admin/ })).not.toBeInTheDocument();
     // Let any effect that would have polled run.
     await painted();
-    expect(countReview).not.toHaveBeenCalled();
+    expect(countReview).toHaveBeenCalledTimes(1);
     expect(getBudgetStatus).not.toHaveBeenCalled();
     expect(countNewAgents).not.toHaveBeenCalled();
     expect(hasAutoResolved).not.toHaveBeenCalled();
+    expect(countSkillDrafts).not.toHaveBeenCalled();
+  });
+
+  // Fails if a viewer has no rail entry, if its count is not read or not drawn, or if the
+  // entry opens a tab instead of the page.
+  it("a viewer's entry shows its count", async () => {
+    sessionStorage.clear();
+    vi.mocked(countReview).mockResolvedValueOnce({ total: 2, proposals: 1 });
+    seed(viewer, [row("team-a", "viewer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(countReview).toHaveBeenCalledTimes(1);
+    expect(countReview).toHaveBeenCalledWith({ org: "dev", namespace: "team-a" }, { fresh: false });
+    const entry = screen.getByRole("link", { name: /Review queue/ });
+    expect(entry).toHaveTextContent("3");
+    expect(entry).toHaveAttribute("href", viewHref("admin:review_queue"));
+    expect(entry).toHaveAccessibleDescription(/picked above/);
+    await userEvent.setup().click(entry);
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect(entry).toHaveAttribute("aria-current", "page");
+    // Opening the page opens no drawer: a viewer has none.
+    expect(screen.queryByRole("button", { name: /Admin/ })).not.toBeInTheDocument();
+  });
+
+  // Fails if a writer keeps a second entry, if the one entry sits outside Context, or if
+  // it carries no count.
+  it("a writer has one entry, in Context, with its count", async () => {
+    sessionStorage.clear();
+    vi.mocked(countReview).mockResolvedValueOnce({ total: 0, proposals: 4 });
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    const entries = screen.getAllByRole("link", { name: /Review queue/ });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toHaveTextContent("4");
+    // The entry follows Memories in the rail's first group.
+    const links = within(screen.getByRole("navigation", { name: "Sections" })).getAllByRole("link");
+    expect(links.slice(0, 2).map((a) => a.getAttribute("href"))).toEqual([
+      viewHref("memories"),
+      viewHref("admin:review_queue"),
+    ]);
+    expect(screen.queryByText("Review")).not.toBeInTheDocument();
+    expect(countSkillDrafts).not.toHaveBeenCalled();
+    expect(getBudgetStatus).not.toHaveBeenCalled();
+  });
+
+  // Fails if a role that could not be read loses the way to the page, or if the rail reads
+  // a count for it: a token-only principal would draw a 403 every minute.
+  it.each([
+    ["a failed membership read", null],
+    ["no grant on the namespace", []],
+  ] as const)("a role that could not be read shows the entry, no badge, and polls no count: %s", async (_why, mine) => {
+    sessionStorage.setItem(
+      "loom_badge_v1:badges:dev/team-a",
+      JSON.stringify({ at: Date.now(), v: { conflicts: 3, autoResolved: false, overCap: false, newAgents: 0 } }),
+    );
+    seed(viewer, mine === null ? null : [...mine]);
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: "Review queue" })).not.toHaveTextContent(/\d/);
+    expect(countReview).not.toHaveBeenCalled();
+    expect(countSkillDrafts).not.toHaveBeenCalled();
+    expect(getBudgetStatus).not.toHaveBeenCalled();
+  });
+
+  // Fails if the rail draws the entry before the role is read: on a code namespace it
+  // would then take the entry away.
+  it("a role still loading shows no entry", async () => {
+    let answer: (rows: MyNamespaceEntry[]) => void = () => {};
+    vi.mocked(listMine).mockReturnValueOnce(new Promise<MyNamespaceEntry[]>((r) => (answer = r)));
+    seed(viewer, null);
+    render(<Sidebar />);
+    await painted();
+    expect(screen.queryByRole("link", { name: /Review queue/ })).not.toBeInTheDocument();
+    expect(countReview).not.toHaveBeenCalled();
+    await act(async () => answer([{ ...row("team-a", "viewer"), kind: "code" }]));
+    await painted();
+    expect(screen.queryByRole("link", { name: /Review queue/ })).not.toBeInTheDocument();
+    expect(countReview).not.toHaveBeenCalled();
+  });
+
+  // Fails if a count that could not be read hides the entry or draws a number.
+  it("a failed count shows no badge and keeps the entry", async () => {
+    sessionStorage.clear();
+    vi.mocked(countReview).mockRejectedValueOnce(new Error("offline"));
+    seed(viewer, [row("team-a", "viewer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(countReview).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("link", { name: "Review queue" })).not.toHaveTextContent(/\d/);
+  });
+
+  // The collapsed rail shows icons only: the count is part of the link's name.
+  it("names the count in the collapsed rail's entry", async () => {
+    sessionStorage.clear();
+    vi.mocked(countReview).mockResolvedValueOnce({ total: 0, proposals: 3 });
+    seed(viewer, [row("team-a", "viewer")]);
+    useStore.setState({ sidebarCollapsed: true });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: "Review queue, 3" })).toBeInTheDocument();
   });
 
   it("is shown for an admin grant on the current namespace, and the polls run", async () => {
@@ -284,7 +389,7 @@ describe("Sidebar admin drawer", () => {
       alone.unmount();
     }
 
-    // A writer's poll counts no draft: the entry of its own carries no number.
+    // A writer's poll counts no draft: with no conflict or proposal its entry has no number.
     sessionStorage.clear();
     invalidateShared();
     vi.mocked(countSkillDrafts).mockClear();
@@ -430,14 +535,22 @@ describe("Sidebar admin drawer", () => {
     ]);
   });
 
-  // Closed, the Admin button carries the queue's count and says what it counts.
-  it("names the review count on the closed Admin button", async () => {
+  // The count is on the rail's entry. Fails if the Admin button repeats it, in its name or
+  // as a badge, or if opening the page opens the drawer.
+  it("the Admin button shows no count while its drawer is closed", async () => {
     sessionStorage.clear();
     vi.mocked(countReview).mockResolvedValueOnce({ total: 0, proposals: 2 });
     seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
     render(<Sidebar />);
     await painted();
-    expect(screen.getByRole("button", { name: "Admin, 2 to review" })).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Admin" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).not.toHaveTextContent(/\d/);
+    const entry = screen.getByRole("link", { name: /Review queue/ });
+    expect(entry).toHaveTextContent("2");
+    await userEvent.setup().click(entry);
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect(button).toHaveAttribute("aria-expanded", "false");
   });
 
   it("is shown for a platform admin regardless of grants, with the Users entry", async () => {
@@ -467,7 +580,7 @@ describe("the admin list on every width", () => {
     expect(screen.queryByRole("link", { name: "Activity" })).toBeNull();
   });
 
-  it("is the same on the phone's More sheet: the drawer's entries in its order, Review queue and its count included", async () => {
+  it("is the same on the phone's More sheet: the drawer's entries in its order, and the rail's Review queue with its count", async () => {
     vi.mocked(countReview).mockResolvedValueOnce({ total: 3, proposals: 0 });
     seed({ ...viewer, roles: ["PLATFORM_ADMIN"] }, [row("team-a", "admin")]);
     useStore.setState({ view: "admin:health" });
@@ -479,14 +592,17 @@ describe("the admin list on every width", () => {
         .getAllByRole("link")
         .map((a) => a.getAttribute("href"));
     const sidebar = hrefs(drawer);
-    expect(sidebar[0]).toBe(viewHref("admin:review_queue"));
+    expect(sidebar[0]).toBe(viewHref("admin:guardrails"));
+    expect(sidebar).not.toContain(viewHref("admin:review_queue"));
     expect(sidebar).toContain(viewHref("admin:settings"));
+    expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
     render(<MobileNav />);
     await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
     const sheet = await screen.findByRole("dialog", { name: "More" });
     const admin = within(sheet).getAllByRole("navigation", { name: /^(Review|Observe|Access|Deployment)$/ });
     expect(admin.flatMap(hrefs)).toEqual(sidebar);
-    expect(within(sheet).getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
+    const context = within(sheet).getByRole("navigation", { name: "Context" });
+    expect(within(context).getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
   });
 
   it("keeps the sheet's Review queue past the badge cache's minute: the sheet reads the store", async () => {
@@ -499,8 +615,8 @@ describe("the admin list on every width", () => {
     render(<MobileNav />);
     await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
     const sheet = await screen.findByRole("dialog", { name: "More" });
-    const admin = within(sheet).getByRole("navigation", { name: "Review" });
-    expect(within(admin).getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
+    const context = within(sheet).getByRole("navigation", { name: "Context" });
+    expect(within(context).getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
   });
 
   it("redraws the open sheet when a new badge answer lands", async () => {
@@ -538,12 +654,12 @@ describe("the admin list on every width", () => {
     render(<MobileNav />);
     await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
     const sheet = await screen.findByRole("dialog", { name: "More" });
-    const admin = () => within(sheet).getByRole("navigation", { name: "Review" });
-    expect(within(admin()).getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
+    const context = () => within(sheet).getByRole("navigation", { name: "Context" });
+    expect(within(context()).getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
     act(() => useStore.setState({ identity: { org: "dev", namespace: "team-b", agent: "loom-ui" } }));
-    expect(within(admin()).getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
+    expect(within(context()).getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
     await painted();
-    expect(within(admin()).getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
+    expect(within(context()).getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
   });
 
   it("shows no badge from the other org after an org switch", async () => {

@@ -3226,6 +3226,104 @@ pub struct KnowledgeSearchHit {
     pub synced_from: Option<SyncedFrom>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeLiveHitProvider {
+    #[serde(rename = "gdrive")]
+    Gdrive,
+    #[serde(rename = "notion")]
+    Notion,
+    #[serde(rename = "linear")]
+    Linear,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceRef {
+    pub namespace: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeLiveHit {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub provider: KnowledgeLiveHitProvider,
+    #[serde(default = "default_knowledge_live_hit_content")]
+    pub content: String,
+    pub source: LiveSourceRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceOutcomeStatus {
+    #[serde(rename = "searched")]
+    Searched,
+    #[serde(rename = "skipped")]
+    Skipped,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "cut_off")]
+    CutOff,
+    #[serde(rename = "not_found")]
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceOutcomeReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "kind")]
+    Kind,
+    #[serde(rename = "owner")]
+    Owner,
+    #[serde(rename = "inactive")]
+    Inactive,
+    #[serde(rename = "limit")]
+    Limit,
+    #[serde(rename = "hits")]
+    Hits,
+    #[serde(rename = "time")]
+    Time,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceOutcome {
+    pub namespace: String,
+    pub name: String,
+    pub status: LiveSourceOutcomeStatus,
+    #[serde(default = "default_live_source_outcome_hits")]
+    pub hits: Integer,
+    #[serde(default = "default_live_source_outcome_reason")]
+    pub reason: LiveSourceOutcomeReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeLiveResultsReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "not_declared")]
+    NotDeclared,
+    #[serde(rename = "not_served")]
+    NotServed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeLiveResults {
+    #[serde(default = "default_knowledge_live_results_results")]
+    pub results: Vec<KnowledgeLiveHit>,
+    #[serde(default = "default_knowledge_live_results_sources")]
+    pub sources: Vec<LiveSourceOutcome>,
+    #[serde(default = "default_knowledge_live_results_reason")]
+    pub reason: KnowledgeLiveResultsReason,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchOutput {
@@ -3237,6 +3335,8 @@ pub struct KnowledgeSearchOutput {
     pub namespaces_skipped: Vec<String>,
     #[serde(default = "default_knowledge_search_output_stale_dropped")]
     pub stale_dropped: Integer,
+    #[serde(default = "default_knowledge_search_output_live")]
+    pub live: Option<KnowledgeLiveResults>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3266,6 +3366,21 @@ pub enum KnowledgeSearchInputOrder {
     Relevance,
     #[serde(rename = "recent")]
     Recent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSearchInputLiveSourceRef {
+    pub namespace: String,
+    pub name: String,
+}
+impl KnowledgeSearchInputLiveSourceRef {
+    pub fn new(namespace: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            namespace: namespace.into(),
+            name: name.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3398,6 +3513,12 @@ pub struct KnowledgeSearchInput {
         deserialize_with = "present_value"
     )]
     pub rerank: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub live_sources: Option<Vec<KnowledgeSearchInputLiveSourceRef>>,
 }
 impl KnowledgeSearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -3424,6 +3545,7 @@ impl KnowledgeSearchInput {
             formats: None,
             block_types: None,
             rerank: None,
+            live_sources: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -3523,6 +3645,10 @@ impl KnowledgeSearchInput {
     }
     pub fn rerank(mut self, rerank: impl Into<String>) -> Self {
         self.rerank = Some(rerank.into());
+        self
+    }
+    pub fn live_sources(mut self, live_sources: Vec<KnowledgeSearchInputLiveSourceRef>) -> Self {
+        self.live_sources = Some(live_sources);
         self
     }
     pub async fn send(
@@ -28691,6 +28817,14 @@ pub struct KnowledgeReportDetail {
     pub resolution_revision: String,
     #[serde(default = "default_knowledge_report_detail_target_readable")]
     pub target_readable: bool,
+    #[serde(default = "default_knowledge_report_detail_filed_by_me")]
+    pub filed_by_me: bool,
+    #[serde(default = "default_knowledge_report_detail_target_agent")]
+    pub target_agent: String,
+    #[serde(default = "default_knowledge_report_detail_target_user_id")]
+    pub target_user_id: String,
+    #[serde(default = "default_knowledge_report_detail_target_session_id")]
+    pub target_session_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28807,6 +28941,8 @@ pub struct KnowledgeReport {
 pub struct KnowledgeReportsListOutput {
     #[serde(default = "default_knowledge_reports_list_output_reports")]
     pub reports: Vec<KnowledgeReport>,
+    #[serde(default = "default_knowledge_reports_list_output_truncated")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28902,6 +29038,18 @@ pub struct KnowledgeReportsListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub assigned_to_me: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub filed_by_me: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub limit: Option<Integer>,
 }
 impl Default for KnowledgeReportsListInput {
@@ -28920,6 +29068,8 @@ impl KnowledgeReportsListInput {
             target_key: None,
             assignee: None,
             reporter: None,
+            assigned_to_me: None,
+            filed_by_me: None,
             limit: None,
         }
     }
@@ -28953,6 +29103,14 @@ impl KnowledgeReportsListInput {
     }
     pub fn reporter(mut self, reporter: impl Into<String>) -> Self {
         self.reporter = Some(reporter.into());
+        self
+    }
+    pub fn assigned_to_me(mut self, assigned_to_me: bool) -> Self {
+        self.assigned_to_me = Some(assigned_to_me);
+        self
+    }
+    pub fn filed_by_me(mut self, filed_by_me: bool) -> Self {
+        self.filed_by_me = Some(filed_by_me);
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
@@ -69198,6 +69356,27 @@ fn default_knowledge_search_output_namespaces_skipped() -> Vec<String> {
 fn default_knowledge_search_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_live_hit_content() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_live_results_results() -> Vec<KnowledgeLiveHit> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_source_outcome_hits() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_live_source_outcome_reason() -> LiveSourceOutcomeReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_live_results_sources() -> Vec<LiveSourceOutcome> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_live_results_reason() -> KnowledgeLiveResultsReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_search_output_live() -> Option<KnowledgeLiveResults> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_delete_output_found() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -72919,6 +73098,18 @@ fn default_knowledge_report_detail_resolution_revision() -> String {
 fn default_knowledge_report_detail_target_readable() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
+fn default_knowledge_report_detail_filed_by_me() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_report_detail_target_agent() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_target_user_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_target_session_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_reports_get_output_report() -> Option<KnowledgeReportDetail> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -72939,6 +73130,9 @@ fn default_knowledge_report_assignee() -> String {
 }
 fn default_knowledge_reports_list_output_reports() -> Vec<KnowledgeReport> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_reports_list_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_restore_output_reason() -> KnowledgeRestoreOutputReason {
     serde_json::from_str("\"\"").expect("schema default")

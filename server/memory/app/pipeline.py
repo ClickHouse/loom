@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import Counter
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
@@ -812,11 +813,13 @@ async def _step_verify_durable(
     state: WorkflowState,
     config: dict[str, Any],
 ) -> WorkflowState:
-    """The durability verifier over a coding capture's
-    remaining facts but a session capture's fix record. Drops a fact every verifier
-    model calls non-durable, folds same-claim paraphrases into the most complete
-    member, and drops a fact a stored memory already states, reinforcing that memory.
-    `state.skipped_unverified` counts the drops. Fails open."""
+    """The durability verifier over a coding capture's remaining facts but a session
+    capture's fix record. Drops a fact every verifier model calls non-durable, folds a
+    fact into the fact of the capture that says the same more completely or that
+    replaces it, and drops a fact a stored memory already states, reinforcing that
+    memory. `state.skipped_unverified` counts the drops, and `loom.memory_drops` counts
+    them under stage `extract.verify` by reason: `non_durable`, `same_claim` (either
+    fold) or `already_stored`. Fails open."""
     del config
     from server.memory.domain import fix_record
 
@@ -858,6 +861,14 @@ async def _step_verify_durable(
     state.tokens_out = int(getattr(state, "tokens_out", 0) or 0) + result.tokens_out
     if result.dropped:
         state.skipped_unverified = len(result.dropped)
+        from server.memory.app.drops import record_drop
+
+        # The class alone: a non-durable verdict carries the model's own words after
+        # the colon, and a reason is a metric label. No item: a key would be held where
+        # a user's erasure does not reach.
+        reasons = Counter(str(f.get("_verify", "")).split(":", 1)[0] for f in result.dropped)
+        for reason, n in reasons.items():
+            record_drop(state.org, state.namespace, "extract.verify", reason, n=n)
         log.info(
             "set_from_messages: verifier dropped %d fact(s) %s",
             len(result.dropped),

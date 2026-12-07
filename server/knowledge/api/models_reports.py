@@ -135,6 +135,20 @@ class KnowledgeReportDetail(KnowledgeReport):
     # False when the caller cannot read the target now, or it is gone: a maintainer then
     # sees the report without its words, as for a mirrored copy that changed since.
     target_readable: bool = True
+    filed_by_me: bool = Field(
+        default=False, description="True when the person behind your token filed this report."
+    )
+    target_agent: str = Field(
+        default="",
+        description="The agent of the memory row the report is about; empty for a document,"
+        " no target, or a row you cannot read now.",
+    )
+    target_user_id: str = Field(
+        default="", description="The user_id of that memory row; empty as target_agent is."
+    )
+    target_session_id: str = Field(
+        default="", description="The session_id of that memory row; empty as target_agent is."
+    )
 
 
 class KnowledgeReportsGetOutput(BaseModel):
@@ -143,8 +157,9 @@ class KnowledgeReportsGetOutput(BaseModel):
 
 
 class KnowledgeReportsListInput(BaseModel):
-    """The namespace's report queue for maintainers, newest change first. Rows carry no
-    problem text, correction or target state: open one with knowledge.reports.get."""
+    """The namespace's report queue, newest change first: every report for an admin, the
+    reports you filed for anyone else. Rows carry no problem text, correction or target
+    state: open one with knowledge.reports.get."""
 
     org: str
     namespace: str
@@ -154,11 +169,36 @@ class KnowledgeReportsListInput(BaseModel):
     target_key: str = Field(default="", max_length=512)
     assignee: str = Field(default="", max_length=256)
     reporter: str = Field(default="", max_length=256)
+    assigned_to_me: bool = Field(
+        default=False,
+        description="Only reports whose assignee is the person behind your token; not"
+        " accepted beside `assignee`.",
+    )
+    filed_by_me: bool = Field(
+        default=False,
+        description="Only reports the person behind your token filed; not accepted beside"
+        " `reporter`.",
+    )
     limit: int = Field(default=50, ge=1, le=200)
+
+    @model_validator(mode="after")
+    def _one_person_filter_each(self) -> KnowledgeReportsListInput:
+        # The server folds the token onto the stored person; a name beside it would be a
+        # second, possibly different, person for the same column.
+        if self.assigned_to_me and self.assignee:
+            raise ValueError("send `assigned_to_me` or `assignee`, not both")
+        if self.filed_by_me and self.reporter:
+            raise ValueError("send `filed_by_me` or `reporter`, not both")
+        return self
 
 
 class KnowledgeReportsListOutput(BaseModel):
     reports: list[KnowledgeReport] = Field(default_factory=list)
+    truncated: bool = Field(
+        default=False,
+        description="True when more reports match than `limit`; narrow the filters to see"
+        " the rest.",
+    )
 
 
 class KnowledgeReportsUpdateInput(BaseModel):

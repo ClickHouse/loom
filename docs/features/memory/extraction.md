@@ -34,18 +34,18 @@ flowchart LR
    (`memory.recall`).
 2. The default pipeline runs these steps in order:
 
-   | Step                              | What it does                                                                                       |
-   | --------------------------------- | -------------------------------------------------------------------------------------------------- |
-   | `loom.fetch_namespace_categories` | Loads the namespace's categories, so extracted tags use that taxonomy.                             |
-   | `loom.fetch_existing_memories`    | Shows the extractor the nearest existing memories, so it does not repeat them.                     |
-   | `loom.llm_extract`                | The extraction call; long transcripts are split into segments, one call each.                      |
-   | `loom.drop_recall_echoes`         | Drops facts that restate a memory the session was served (`recalled_keys`) or named.               |
-   | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`). |
-   | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                  |
-   | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.  |
-   | `loom.verify_durable`             | Coding captures only: a model pass drops non-durable facts and facts already stored. Fails open.   |
-   | `loom.hash_dedup`                 | Drops facts whose canonical content hash is already stored.                                        |
-   | `loom.bulk_write`                 | Writes through `memory.bulk_set`, with verdicts and one hash-only audit row per write.             |
+   | Step                              | What it does                                                                                                                                                                    |
+   | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `loom.fetch_namespace_categories` | Loads the namespace's categories, so extracted tags use that taxonomy.                                                                                                          |
+   | `loom.fetch_existing_memories`    | Shows the extractor the nearest existing memories, so it does not repeat them.                                                                                                  |
+   | `loom.llm_extract`                | The extraction call; long transcripts are split into segments, one call each.                                                                                                   |
+   | `loom.drop_recall_echoes`         | Drops facts that restate a memory the session was served (`recalled_keys`) or named.                                                                                            |
+   | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`).                                                                              |
+   | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                                                                                               |
+   | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.                                                                               |
+   | `loom.verify_durable`             | Coding captures only: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open. |
+   | `loom.hash_dedup`                 | Drops facts whose canonical content hash is already stored.                                                                                                                     |
+   | `loom.bulk_write`                 | Writes through `memory.bulk_set`, with verdicts and one hash-only audit row per write.                                                                                          |
 
 3. The handler then links each memory to its evidence, drafts a session digest and
    projects entities.
@@ -980,8 +980,12 @@ Cadences and switches: [workers reference](../../reference/workers.md).
 - **Extraction failure is fail-closed.** An error from `loom.llm_extract` answers 502
   `EXTRACTION_FAILED` and writes nothing. Every other step fails open and is named in
   `pipeline_errors`.
-- **Drops are counted, not returned.** Parse, judge, truncation and chunk-cap losses go to
-  `loom.memory_drops` (kept 30 days); `loom drops --namespace NS [--hours 24]` sums them.
+- **Drops are counted, not returned.** Parse, judge, truncation, verifier and chunk-cap
+  losses go to `loom.memory_drops` (kept 30 days); `loom drops --namespace NS [--hours 24]`
+  sums them. A verifier loss has the stage `extract.verify` and one of three reasons:
+  `non_durable` (every verifier model calls the fact non-durable), `same_claim` (the fact
+  is folded into another fact of the capture, which says the same or replaces it) and
+  `already_stored` (a stored memory already states it).
 - **At most 400 messages and 20 `last_messages` per call.** Split longer imports.
 - **Custom pipelines are global and sequential.** No per-namespace pipeline, branching or
   step retry.
