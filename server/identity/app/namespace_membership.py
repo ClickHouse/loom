@@ -46,7 +46,8 @@ async def handle_namespace_join(
     does, as a restricted one does unless it is a repository that takes requests. A
     collection and a repository `writer` join are refused. A new request emails the
     namespace's admins (`invites.tell_admins`).
-    Idempotent: re-joining at or below the current role is a no-op.
+    Idempotent where the namespace takes the join: asking for a role at or below one held,
+    or for the role already asked for, changes nothing.
     """
     from server.core.errors import ValidationError
 
@@ -125,8 +126,10 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
     if existing is not None:
         current_role = existing.role
         existing_pending = existing.pending_role
-        # Active equal-or-higher → no-op.
-        if grant_rank(current_role) >= grant_rank(input.role):
+        # A pending row holds no role: it asks for its own.
+        held = existing.status != "pending"
+        # A role held at or above the one asked for → no-op.
+        if held and grant_rank(current_role) >= grant_rank(input.role):
             return NamespaceJoinOutput(
                 joined=False,
                 namespace=input.namespace,
@@ -141,7 +144,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
                 joined_at=now,
             ), None
         # Same pending request already on file → no-op, return pending state.
-        if gated and existing_pending == input.role:
+        if gated and (existing_pending if held else current_role) == input.role:
             return NamespaceJoinOutput(
                 joined=False,
                 namespace=input.namespace,

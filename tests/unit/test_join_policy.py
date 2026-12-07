@@ -267,14 +267,37 @@ async def test_a_second_request_stays_a_request(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.asyncio
+async def test_a_waiting_request_does_not_hold_back_an_open_viewer_join(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pending row grants nothing, so a viewer join on an open namespace still
+    grants viewer at once."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.domain.grants import GrantState
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(monkeypatch, _row(kind="memory", join_policy="open"))
+
+    async def _pending_writer(*_: Any, **__: Any) -> GrantState:
+        return GrantState.from_row({"role": "writer", "status": "pending", "granted_by": "alice"})
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _pending_writer)
+    out = await ns.handle_namespace_join(_join("viewer"))
+    assert (out.joined, out.status, out.role) == (True, "active", "viewer")
+    (row,) = ch.inserted
+    assert (row["status"], row["role"], row["pending_role"]) == ("active", "viewer", None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("policy", "held", "role", "told"),
     [
         ("approval", None, "writer", True),  # a new request
         ("approval", {"role": "viewer", "status": "active"}, "writer", True),  # asking for more
         ("approval", {"role": "writer", "status": "pending"}, "writer", False),  # the same again
-        # A pending request replaced by one for another role.
+        # A pending request replaced by one for another role, higher or lower.
         ("approval", {"role": "viewer", "status": "pending"}, "writer", True),
+        ("approval", {"role": "writer", "status": "pending"}, "viewer", True),
         # A member's same elevation again.
         (
             "approval",

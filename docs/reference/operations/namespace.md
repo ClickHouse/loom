@@ -224,7 +224,7 @@ What one namespace holds and who appears in it, with what was not counted.
 
 ## `namespace.join`
 
-Self-add as a viewer on a public namespace.
+Self-join a namespace, or ask its admins for a role. viewer on an open namespace is granted at once; any other join waits for an admin's grants.approve.
 
 `POST /v1/namespace.join` · MCP `loom_namespace_join` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -232,18 +232,18 @@ Self-add as a viewer on a public namespace.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant. viewer auto-activates; writer/admin ALWAYS land pending (regardless of requires_approval) — an existing admin approves via grants.approve. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for. viewer on an open namespace is active at once; any other join waits for an admin's grants.approve. |
 | `subject` | `str \| None` | `None` | Dev-mode override; ignored when a JWT is present. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `joined` | `bool` | True when this call granted access or recorded an elevation on an existing grant; false for a no-op or a request that left the caller with no access yet. |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | The role that actually took effect now. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role after the call; while the request of a caller holding no grant waits, the role it asks for, which gives no access until an admin approves it. |
 | `status` | `str` | `active` when the role took effect, `pending` while a request waits for an admin. |
-| `requested_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role queued for, when a writer/admin request was gated. |
+| `requested_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role a waiting request asks for; None when no request waits. |
 | `pending_admins` | `list[str]` | Active admins who can approve the pending request; empty when nothing is pending. |
-| `joined_at` | `datetime` | When the grant row was written; for a no-op, the existing grant's time. |
+| `joined_at` | `datetime` | When the call ran, which is the written row's `granted_at` when it wrote one. |
 
 ## `namespace.leave`
 

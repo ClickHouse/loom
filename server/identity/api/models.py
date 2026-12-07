@@ -419,9 +419,9 @@ class NamespaceBrowseOutput(BaseModel):
 class NamespaceJoinInput(BaseModel):
     org: str
     namespace: str
-    # Role to self-grant. viewer auto-activates; writer/admin ALWAYS land
-    # pending (regardless of requires_approval) — an existing admin approves
-    # via grants.approve. The creator is auto-granted admin at register time.
+    # Role to self-grant or ask for. viewer on an open namespace is active at once; any
+    # other join waits for an admin's grants.approve. The creator is auto-granted admin at
+    # register time.
     role: GrantRoleStr = "writer"
     # Dev-mode override; ignored when a JWT is present.
     subject: str | None = None
@@ -432,16 +432,16 @@ class NamespaceJoinOutput(BaseModel):
     # false for a no-op or a request that left the caller with no access yet.
     joined: bool
     namespace: str
-    # The role that actually took effect now. A gated writer/admin request
-    # auto-grants viewer so the user is functional while waiting.
+    # The caller's role after the call; while the request of a caller holding no grant
+    # waits, the role it asks for, which gives no access until an admin approves it.
     role: GrantRoleStr
     # `active` when the role took effect, `pending` while a request waits for an admin.
     status: str = "active"
-    # The role queued for, when a writer/admin request was gated.
+    # The role a waiting request asks for; None when no request waits.
     requested_role: GrantRoleStr | None = None
     # Active admins who can approve the pending request; empty when nothing is pending.
     pending_admins: list[str] = Field(default_factory=list)
-    # When the grant row was written; for a no-op, the existing grant's time.
+    # When the call ran, which is the written row's `granted_at` when it wrote one.
     joined_at: datetime
 
 

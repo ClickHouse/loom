@@ -359,9 +359,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "are excluded; access to those requires grants.create."
     ),
     "namespace.join": (
-        "Self-add as a viewer on a public namespace. Returns the grant "
-        "row. Refuses on private namespaces — for those, the user has "
-        "to be granted explicitly by an admin via grants.create."
+        "Self-join a namespace, or ask its admins for a role. viewer on "
+        "an open namespace is granted at once; any other join waits for "
+        "an admin's grants.approve. Refuses a closed namespace — there, "
+        "an admin adds the user via grants.create."
     ),
     "namespace.leave": (
         "Drop the caller's grant on a namespace. Call when the user "
