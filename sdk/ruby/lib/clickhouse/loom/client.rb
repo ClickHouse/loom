@@ -266,7 +266,6 @@ module ClickHouse
         true
       end
 
-      # The decoded answer of a 2xx, and its summary line.
       # Raises when +sent+ asked +op+ for another time and +answer+ has no coverage block.
       # An op whose answer never carries the block is not checked.
       def require_coverage(op, sent, answer, request_id)
@@ -279,6 +278,7 @@ module ClickHouse
         raise PastTimeNotAnswered.new(op, asked, block, status: 200, request_id: request_id)
       end
 
+      # The decoded answer of a 2xx, and its summary line.
       def succeeded(op, response, state)
         out = decode(op, response)
         rid = response["X-Request-Id"] || state[:request_id]

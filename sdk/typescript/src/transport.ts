@@ -152,7 +152,6 @@ export interface RateState {
   resetAtMs: number;
 }
 
-/** One successful call with the metadata the server sent. */
 /**
  * Throw `PastTimeNotAnswered` when the request asked the op for another time and the
  * answer has no coverage block: a server that did not read the time field served
@@ -179,6 +178,7 @@ function requireCoverage(op: string, body: unknown, result: CallResult<unknown>)
   );
 }
 
+/** One successful call with the metadata the server sent. */
 export interface CallResult<T> {
   data: T;
   /** HTTP status of the successful response. */
