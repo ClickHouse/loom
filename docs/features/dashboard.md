@@ -1034,12 +1034,19 @@ decided from their own review. While rows are selected the toolbar holds **Rejec
 **Accept…**, and each opens a plan before anything is sent:
 
 - **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
-  kept on each rejected fact, and rejects the rows as listed. A rejection cannot be undone: a
-  rejected fact has to be proposed again.
+  kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its
+  rejection sends, the one the list served, cut to 12 digits: the whole hash is its tooltip on
+  hover and on keyboard focus, and **Copy** beside it copies the whole hash. A row the list
+  served no hash for shows none and is left out, with the reason. A rejection cannot be
+  undone: a rejected fact has to be proposed again.
 - **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
   and bidirectional control characters drawn as code points (`U+202E`), marks a proposal that
-  lands in Conflicts when accepted, and leaves out, by name, a text it could not read. It
-  accepts each text under the hash of the read the plan shows.
+  lands in Conflicts when accepted, and leaves out, by name, a text it could not read. Each
+  row shows the hash of its read, cut and copied the same way, and a row left out shows none.
+  It accepts each text under the hash its row shows.
+
+The button of a plan counts the rows it sends, and sends each key with the hash its row
+shows. It is unavailable while a text is being read and when every row is left out.
 
 The plan then shows how many proposals were decided ("Rejected 37 of 40") and one line for
 each one left pending, with the reason: its text changed, someone decided it first, the
