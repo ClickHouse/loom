@@ -450,8 +450,10 @@ first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots
 
 A request to an op that reads session content, sent without the session-protection
 declaration, runs one proof against ClickHouse before it is admitted
-([the session rule](../../architecture/document-sources.md#the-session-rule)). A declared
-request runs no proof and records nothing.
+([the session rule](../../architecture/document-sources.md#the-session-rule)). With
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request runs no proof and
+records nothing. A process with it on runs `ensure` at startup, on its heartbeat and for
+every request to such an op, declared or not.
 
 | Metric                                  | Type      | Meaning                                                                                                   |
 | --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
@@ -470,7 +472,9 @@ request runs no proof and records nothing.
 
 The 5-second deadline bounds the sum of a proof's stages, the cleanup aside. A high
 `gate_wait` under `unreadable` is a process with more proofs and streamed reads than
-slots; a high `channel_open` or `statements` is a busy ClickHouse.
+slots; a high `channel_open` or `statements` is a busy ClickHouse or a process whose
+connection pool is full, since each statement of a proof first waits for a pooled
+connection.
 
 ### Retrieval quality
 
