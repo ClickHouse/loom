@@ -103,7 +103,7 @@ sealed token.
   line on standard error.
 - A repository with no sealed token needs a record of schema version 3 or later. Run
   the same `init` command again to upgrade an older record, after every scheduled feed
-  job runs a build that reads the current version, 4: an older job refuses the upgraded
+  job runs a build that reads the current version, 5: an older job refuses the upgraded
   record.
 - The three values apply to GitHub repositories. A [Linear team](linear-feed.md) given
   them is refused.
@@ -179,7 +179,7 @@ issue, and the `documents` view serves it:
 | `changed_at`                  | when the row was last written in the record; a reader lists by it                                                   |
 | `content_sha256`              | the SHA-256 of `body`; it changes when the text does and not otherwise                                              |
 | `is_private`                  | 1 when the repository, the issue or one of its comments was observed private                                        |
-| `deleted`                     | 1 for an issue retracted upstream, whose `body` is empty                                                            |
+| `deleted`                     | 1 for an issue retracted upstream or [ignored](#ignored-labels-and-logins), whose `body` is empty                   |
 | `fresh_until`                 | the repository's visibility expiry; after it, the rows are stale                                                    |
 
 `sync` composes the documents of the issues it changed in the same run: the issues it
@@ -212,22 +212,71 @@ composes every document again from the stored rows, 500 issues at a time, and ke
 the last issue number it wrote as a cursor in the repository's row. A rebuild that is
 cut resumes after that number on the next `--rebuild`. It repeats at most the last
 batch, and a repeated document replaces itself. A finished rebuild removes the cursor.
+A `sync` of a repository whose row holds a rebuild cursor also goes on with that
+rebuild after its streams: it starts no batch after its 120-second limit and leaves
+the rest to the next turn.
 
 A rebuild and `sync` share the record's one writer lease, which a job takes without
 waiting. A `sync` that fetched before a rebuild batch publishes after it. A `sync`
 that publishes while a batch holds the lease is refused with `FenceUnavailableError`,
 for any repository of the record: it writes nothing, keeps its cursor and repeats the
 scan at its next turn. A rebuild that meets a publication is refused the same way and
-resumes from its cursor on the next `--rebuild`. A refused `sync` does not renew the
-repository's visibility, so a repository whose every turn is refused for 15 minutes is
-hidden until its next turn succeeds. A rebuild holds the lease for most of its run. On
-a large record, rebuild one repository at a time with `--repo`, and check between
-rebuilds that `sync` succeeds.
+resumes from its cursor on the next `--rebuild` or the repository's next `sync`. A
+`sync` refused at a publication does not renew the repository's visibility, so a
+repository whose every turn is refused for 15 minutes is hidden until its next turn
+succeeds. A `sync` refused while it goes on with a rebuild has already published its
+streams and renewed the visibility; the turn fails and the next one resumes. A rebuild
+holds the lease for most of its run. On a large record, rebuild one repository at a
+time with `--repo`, and check between rebuilds that `sync` succeeds.
 
-The documents need a record of schema version 4. Run the same `init` command again to
-upgrade an older record, after every scheduled feed job runs a build that reads
-version 4, and grant the reader the `documents` view. Until then `sync` keeps writing
-the tracker rows and composes no document.
+The documents need a record of schema version 4 or later. Run the same `init` command
+again to upgrade an older record, after every scheduled feed job runs a build that
+reads the current version, and grant the reader the `documents` view. Until then
+`sync` keeps writing the tracker rows and composes no document.
+
+### Ignored labels and logins
+
+Issues opened by automation, and issues under labels such as spam or duplicates, are
+noise in a document search. `ignore` keeps two lists in the record, one of labels and
+one of logins, and the documents leave out what they name:
+
+```bash
+loom tracker-feed ignore --org acme --source widgets --writer-user feed_writer \
+  --label spam --label duplicate --login release-bot
+loom tracker-feed ignore --org acme --source widgets --writer-user feed_writer \
+  --remove-label duplicate
+loom tracker-feed ignore --org acme --source widgets --writer-user feed_writer
+```
+
+- An issue that carries an ignored label, or whose author is an ignored login, is
+  written with `deleted = 1`, an empty `title` and `body` and no label. A reader takes
+  it for a document that is gone.
+- A comment by an ignored login is left out of the text of every other issue, so the
+  document's `content_sha256` changes. The line that counts comments left out for size
+  does not count it.
+- `--label` and `--login` put a value on its list, and `--remove-label` and
+  `--remove-login` take one off. Each flag repeats. A value matches a stored label or
+  login whole and in the same case, and holds 1 to 256 characters. The two lists hold
+  at most 1,000 values together.
+- The lists belong to the record. They apply to every repository in it, of either
+  provider. For a Linear team a login is the display name the record stores as the
+  author of an issue or a comment.
+
+Every run prints both lists as JSON, with the record's schema version. Beside each
+value, `documents_hidden` is the number of stored issues that carry the label or that
+the login wrote. A run with no list flag changes nothing and prints the same report.
+
+A change of either list writes no document. It sets the rebuild cursor of every
+repository of the record to its first issue. The next `sync` of a repository, or
+`documents --rebuild`, then composes that repository's documents again under the
+changed lists. `documents` shows a `rebuild_cursor` until the repository is done. A
+value taken off a list brings its documents back the same way. A run that names only
+values already on their list, or already off it, changes nothing.
+
+The lists reach the documents only. The tracker's own rows and views keep every issue
+and comment, so tracker reads and their vectors are unchanged. The lists need a record
+of schema version 5: run the same `init` command again, after every scheduled feed job
+runs a build that reads version 5. Until then the documents hold every issue.
 
 The feed needs a registered tracker source. A deployment that wants the documents and
 not the tracker's own vectors sets `LOOM_TRACKER_EMBED_ENABLED=false`, which stops the
@@ -237,7 +286,8 @@ Incremental lists do not report deletions. To erase copied content, stop every s
 writer, erase the affected raw rows, comments, issue documents (`feed_documents`) and
 repository configuration, cursors and provider marker (`feed_providers`), and exclude
 the repository before restarting. `feed_documents` is the team's to erase: Loom's erasure
-does not reach the record.
+does not reach the record. The ignore lists (`feed_filters`) hold labels and logins,
+which name accounts, and are the team's to erase with the rest.
 Dropping a Loom namespace removes Loom's derived data; it does not erase the team's
 database or backups. Initialization binds a record to one deployment and organization.
 Use a separate record for another deployment.

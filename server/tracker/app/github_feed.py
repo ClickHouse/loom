@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -26,10 +27,14 @@ TURN_TIMEOUT_S = 120  # not a setting: execution ceiling for one operator CLI tu
 # Version 2 adds feed_providers; a version-1 record holds only GitHub repositories.
 # Version 3 allows a repository with no sealed token, which an application key syncs.
 # Version 4 adds feed_documents and the documents view.
-SCHEMA_VERSION = 4
+# Version 5 adds feed_filters, the ignore lists the composer applies.
+SCHEMA_VERSION = 5
 _DOCUMENTS_VERSION = 4
+_FILTERS_VERSION = 5
 # not a setting: the issues one read and one insert compose; the rebuild cursor moves by it.
 DOCUMENT_BATCH = 500
+# not a setting: the repository rows one read of a list change takes.
+REPOSITORY_BATCH = 500
 _GITHUB_ACTOR = "process:tracker-github-feed"
 
 
@@ -352,6 +357,18 @@ _PROVIDERS = {
 }
 
 
+async def _ignored(ch: _CHClient, org: str, version: int) -> domain.Filters:
+    """The ignore lists as they are now, read under the record writer's lease; a record
+    that predates them has none."""
+    if version < _FILTERS_VERSION:
+        return domain.Filters()
+    listed = await store.filters(ch, org)
+    return domain.Filters(
+        labels=frozenset(row["value"] for row in listed if row["kind"] == "label"),
+        logins=frozenset(row["value"] for row in listed if row["kind"] == "login"),
+    )
+
+
 async def _compose(
     ch: _CHClient,
     spec: _Provider,
@@ -360,6 +377,7 @@ async def _compose(
     *,
     private: bool,
     observed: datetime,
+    ignored: domain.Filters,
 ) -> None:
     """Write the documents of the issues among `numbers` again from the stored rows, under
     the record writer's lease. A number that names a pull request writes nothing."""
@@ -373,7 +391,11 @@ async def _compose(
             by_issue.setdefault(comment["item_number"], []).append(comment)
         rows = [
             domain.document_row(
-                issue, by_issue.get(issue["number"], []), private=private, observed=observed
+                issue,
+                by_issue.get(issue["number"], []),
+                private=private,
+                observed=observed,
+                ignored=ignored,
             )
             for issue in issues
         ]
@@ -443,7 +465,15 @@ async def _publish(
                 for item in tables.get("feed_comments", [])
                 if not item["review"]
             ]
-            await _compose(ch, spec, row, changed, private=proof.private, observed=proof.observed)
+            await _compose(
+                ch,
+                spec,
+                row,
+                changed,
+                private=proof.private,
+                observed=proof.observed,
+                ignored=await _ignored(ch, row["org"], version),
+            )
         cursors = json.loads(current["cursors"])
         if cursor is not None:
             cursors[stream] = cursor
@@ -524,6 +554,7 @@ async def sync(
     repo = spec.validate(repo)
     target = await store.database_uuid(ch)
     counts: dict[str, int] = {}
+    deadline = time.monotonic() + TURN_TIMEOUT_S
     async with asyncio.timeout(TURN_TIMEOUT_S):
         access = _Access("")
         if mint:
@@ -560,31 +591,52 @@ async def sync(
             if not published:
                 raise domain.FeedInputError("feed changed while fetching; retry the turn")
             counts[stream] = scan.rows_read
+    # A rebuild that a list change asked for, or that a cut `documents --rebuild` left,
+    # goes on in the rest of the turn's time; the next turn takes what is left.
+    row = await store.repository(ch, org, repo)
+    if row and "documents" in json.loads(row["cursors"]):
+        await _rebuild(ch, spec, org, row["repository"], owner_uuid, target, resume_until=deadline)
     return counts
 
 
 async def _rebuild(
-    ch: _CHClient, spec: _Provider, org: str, repo: str, owner_uuid: str, target: str
+    ch: _CHClient,
+    spec: _Provider,
+    org: str,
+    repo: str,
+    owner_uuid: str,
+    target: str,
+    *,
+    resume_until: float | None = None,
 ) -> None:
     """Compose every document of the repository again from its stored rows, one batch
     under each lease. The cursor follows each batch, so a cut run resumes after the last
     batch it wrote; it leaves the row with the last batch. The row keeps its revision:
     a rebuild changes no credential, visibility or stream cursor, so a turn that fetched
     before a batch still publishes after it, and that publication keeps the cursor
-    because it writes the row it reads under the lease."""
+    because it writes the row it reads under the lease. Each batch reads the cursor and
+    the ignore lists under its lease, and a list change sets the cursor to the first
+    issue under that lease, so the run goes back over every row it composed before the
+    change. With `resume_until`, a time of the monotonic clock, only a rebuild that has a
+    cursor goes on, and no batch starts at or after that time."""
     last = False
     while not last:
+        if resume_until is not None and time.monotonic() >= resume_until:
+            return
         async with fenced(_key(target)) as uncertain:
-            await require_owner(ch, org, owner_uuid)
+            version = await require_owner(ch, org, owner_uuid)
             current = await store.repository(ch, org, repo)
             if not current:
                 raise domain.FeedInputError("repository feed is not configured")
             cursors = json.loads(current["cursors"])
+            if resume_until is not None and "documents" not in cursors:
+                return
             numbers = await store.issue_numbers(
                 ch, org, repo, int(cursors.get("documents") or 0), DOCUMENT_BATCH
             )
             if not numbers and "documents" not in cursors:
                 return
+            ignored = await _ignored(ch, org, version)
             # No request is made: the privacy and its time are the stored observation's.
             observed = max(
                 domain.EPOCH,
@@ -592,7 +644,13 @@ async def _rebuild(
             )
             uncertain(True)
             await _compose(
-                ch, spec, current, numbers, private=bool(current["is_private"]), observed=observed
+                ch,
+                spec,
+                current,
+                numbers,
+                private=bool(current["is_private"]),
+                observed=observed,
+                ignored=ignored,
             )
             last = len(numbers) < DOCUMENT_BATCH
             if last:
@@ -642,3 +700,69 @@ async def documents(
     if repo is not None and not report:
         raise domain.FeedInputError("repository feed is not configured")
     return {"repositories": report, "schema_version": version}
+
+
+async def _restart_rebuilds(ch: _CHClient, org: str) -> None:
+    """Set the rebuild cursor of every repository of the record to the first issue, under
+    the record writer's lease. Each row keeps its revision, as a rebuild batch keeps it."""
+    after = ""
+    while True:
+        rows = await store.repositories(ch, org, after, REPOSITORY_BATCH)
+        for current in rows:
+            cursors = json.loads(current["cursors"]) | {"documents": 0}
+            await store.put_repository(
+                ch, current | {"cursors": json.dumps(cursors, sort_keys=True)}
+            )
+        if len(rows) < REPOSITORY_BATCH:
+            return
+        after = rows[-1]["repository"]
+
+
+async def ignore(
+    ch: _CHClient,
+    *,
+    org: str,
+    owner_uuid: str,
+    add: dict[str, list[str]],
+    remove: dict[str, list[str]],
+) -> dict[str, Any]:
+    """Put labels and logins on the record's ignore lists or take them off, then report
+    both lists: each value with the number of stored issues it hides from the documents.
+    A change sets every repository's rebuild cursor to the first issue, so the next
+    `sync` of a repository, or `documents --rebuild`, composes its documents again."""
+    changes = domain.filter_changes(add, remove)
+    version = await require_owner(ch, org, owner_uuid)
+    if version < _FILTERS_VERSION:
+        raise domain.FeedInputError("record predates ignore lists; rerun init")
+    if changes:
+        async with fenced(_key(await store.database_uuid(ch))) as uncertain:
+            await require_owner(ch, org, owner_uuid)
+            listed = {(row["kind"], row["value"]) for row in await store.filters(ch, org)}
+            # A value already on its list, or already off it, is no change.
+            added = [key for key, deleted in changes.items() if not deleted and key not in listed]
+            removed = [key for key, deleted in changes.items() if deleted and key in listed]
+            if len(listed) + len(added) - len(removed) > store.MAX_FILTERS:
+                raise domain.FeedInputError(
+                    f"the ignore lists hold at most {store.MAX_FILTERS} values"
+                )
+            rows = [
+                identity(org) | dict(kind=kind, value=value, deleted=deleted)
+                for deleted, keys in ((0, added), (1, removed))
+                for kind, value in keys
+            ]
+            if rows:
+                uncertain(True)
+                # The cursors first: a run cut between the two writes leaves the lists
+                # as they were, so its repeat is a change again and sets every cursor.
+                await _restart_rebuilds(ch, org)
+                await store.put_filters(ch, rows)
+                uncertain(False)
+    ignored = await _ignored(ch, org, version)
+    labels, logins = await store.hidden_counts(
+        ch, org, sorted(ignored.labels), sorted(ignored.logins)
+    )
+    return {
+        "labels": {v: {"documents_hidden": labels.get(v, 0)} for v in sorted(ignored.labels)},
+        "logins": {v: {"documents_hidden": logins.get(v, 0)} for v in sorted(ignored.logins)},
+        "schema_version": version,
+    }

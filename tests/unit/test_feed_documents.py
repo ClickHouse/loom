@@ -49,7 +49,9 @@ def _comment(ident, at, body, *, number=1, author="octo", edited=None):
 
 
 def _document(issue, comments=(), *, private=False, observed=NOW):
-    return domain.document_row(issue, list(comments), private=private, observed=observed)
+    return domain.document_row(
+        issue, list(comments), private=private, observed=observed, ignored=domain.Filters()
+    )
 
 
 def test_a_document_holds_the_whole_body_and_every_comment():
@@ -185,7 +187,7 @@ async def _fence(name, **kwargs):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2, 3])
+@pytest.mark.parametrize("version", [1, 2, 3, 4])
 async def test_initialize_creates_the_table_before_the_marker(monkeypatch, version):
     events = []
     stored = {"version": version}
@@ -213,8 +215,8 @@ async def test_initialize_creates_the_table_before_the_marker(monkeypatch, versi
     table = events.index("CREATE TABLE IF NOT EXISTS feed_documents")
     view = next(i for i, e in enumerate(events) if str(e).startswith("CREATE VIEW IF NOT EXISTS d"))
     # A cut upgrade leaves the older marker, so the next init repeats it.
-    assert table < view < events.index(4) == len(events) - 1
-    assert app.SCHEMA_VERSION == 4 and stored["version"] == 4
+    assert table < view < events.index(5) == len(events) - 1
+    assert app.SCHEMA_VERSION == 5 and stored["version"] == 5
 
 
 @pytest.mark.asyncio
@@ -555,7 +557,7 @@ VIEW = (
 
 @pytest.fixture
 async def local(tmp_path):
-    """A version-4 record on clickhouse-local with one public repository."""
+    """A record on clickhouse-local with one public repository."""
     ch = _Record(tmp_path, *store.statements())
     await ch.insert("feed_owner", [app._owner_row("team", OWNER)])
     await ch.insert(
@@ -578,7 +580,9 @@ async def local(tmp_path):
 
 async def _compose(ch, numbers, *, private=False, observed=NOW):
     spec = app._PROVIDERS["github"]
-    await app._compose(ch, spec, IDENTITY, numbers, private=private, observed=observed)
+    await app._compose(
+        ch, spec, IDENTITY, numbers, private=private, observed=observed, ignored=domain.Filters()
+    )
 
 
 @needs_clickhouse

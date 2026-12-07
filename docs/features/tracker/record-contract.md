@@ -291,7 +291,7 @@ source without it is complete. Its shape is that of a table of documents:
 | `changed_at`               | `DateTime64(3, 'UTC')` | when the row was last written; rows are listed by it             |
 | `content_sha256`           | `String`               | the hash of `body`                                               |
 | `is_private`               | `UInt8`                | 1 for a row that only a restricted audience may read             |
-| `deleted`                  | `UInt8`                | 1 for a row that is gone upstream                                |
+| `deleted`                  | `UInt8`                | 1 for a row that is gone upstream or that the feed ignores       |
 | `fresh_until`              | `DateTime64(3, 'UTC')` | after this time the rows are stale                               |
 
 Grant a reader `SELECT` on the view alone, never on `feed_documents`.

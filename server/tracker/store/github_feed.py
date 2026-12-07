@@ -67,6 +67,8 @@ DOCUMENT_COLUMNS = {
     "visibility_checked_at": "DateTime('UTC')",
     "deleted": "UInt8",
 }
+# The two ignore lists of the record: one row per label or login, retired by `deleted`.
+FILTER_COLUMNS = {**IDENTITY, "kind": "String", "value": "String", "deleted": "UInt8"}
 TABLES = (
     "feed_owner",
     "feed_repositories",
@@ -75,6 +77,7 @@ TABLES = (
     "feed_comments",
     "feed_providers",
     "feed_documents",
+    "feed_filters",
 )
 VIEWS = ("github_issues", "github_prs", "edges", "documents")
 
@@ -185,6 +188,7 @@ def statements() -> list[str]:
         create_table("feed_comments", COMMENT_COLUMNS, "org, repository, review, comment_id"),
         create_table("feed_providers", PROVIDER_COLUMNS, "org, repository"),
         create_table("feed_documents", DOCUMENT_COLUMNS, "org, repository, number"),
+        create_table("feed_filters", FILTER_COLUMNS, "org, kind, value"),
         item_view("github_issues"),
         item_view("github_prs"),
         """CREATE VIEW IF NOT EXISTS edges DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -256,6 +260,16 @@ async def repository(ch: _CHClient, org: str, repo: str) -> dict[str, Any] | Non
         "WHERE org = {org:String} AND lower(repository) = lower({repo:String}) LIMIT 1 "
         "SETTINGS select_sequential_consistency = 1",
         {"org": org, "repo": repo},
+    )
+
+
+async def repositories(ch: _CHClient, org: str, after: str, limit: int) -> list[dict[str, Any]]:
+    """Up to `limit` repository rows of the organization above `after`, by name."""
+    return await ch.query_all(
+        "SELECT * FROM feed_repositories FINAL "
+        "PREWHERE org = {org:String} AND repository > {after:String} "
+        "ORDER BY repository LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+        {"org": org, "after": after, "limit": limit},
     )
 
 
@@ -483,3 +497,65 @@ async def document_count(ch: _CHClient, org: str, repo: str) -> int:
         {"org": org, "repo": repo},
     )
     return int(row["documents"]) if row else 0
+
+
+# not a setting: the values the two ignore lists hold together; one read takes them all.
+MAX_FILTERS = 1000
+
+
+async def filters(ch: _CHClient, org: str) -> list[dict[str, Any]]:
+    """The `kind` and `value` of every label and login on the ignore lists."""
+    # PREWHERE names a sort key column only, which every version of a row shares, so it
+    # is exact before the merge; `deleted` is read from the merged row.
+    return await ch.query_all(
+        "SELECT kind, value FROM feed_filters FINAL PREWHERE org = {org:String} "
+        "WHERE deleted = 0 ORDER BY kind, value LIMIT {limit:UInt64} "
+        "SETTINGS select_sequential_consistency = 1",
+        {"org": org, "limit": MAX_FILTERS},
+    )
+
+
+async def put_filters(ch: _CHClient, rows: list[dict[str, Any]]) -> None:
+    """Write list rows under the record writer's lease, each above its key's stored
+    version, so a value taken off a list and put back reads as the last write."""
+    clock_row = await ch.query_one(
+        """SELECT toUnixTimestamp64Milli(now64(3)) AS now_ms,
+       toUnixTimestamp64Milli(max(version)) AS prior_ms
+FROM feed_filters WHERE org = {org:String}
+LIMIT 1 SETTINGS select_sequential_consistency = 1""",
+        {"org": rows[0]["org"]},
+    )
+    if not clock_row:
+        raise ValueError("filter publication clock is unavailable")
+    published_ms = max(int(clock_row["now_ms"]), int(clock_row["prior_ms"]) + 1)
+    version = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=published_ms)
+    await ch.insert(
+        "feed_filters",
+        [{key: row[key] for key in FILTER_COLUMNS} | {"version": version} for row in rows],
+    )
+
+
+async def hidden_counts(
+    ch: _CHClient, org: str, labels: Sequence[str], logins: Sequence[str]
+) -> tuple[dict[str, int], dict[str, int]]:
+    """For each of `labels`, how many stored issues carry it, and for each of `logins`,
+    how many it wrote: the documents each value hides. Neither read names a body."""
+    by_label: dict[str, int] = {}
+    by_login: dict[str, int] = {}
+    if labels:
+        rows = await ch.query_all(
+            "SELECT arrayJoin(arrayIntersect(labels, {values:Array(String)})) AS value, "
+            "count() AS issues FROM feed_issues FINAL PREWHERE org = {org:String} "
+            "GROUP BY value LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+            {"org": org, "values": list(labels), "limit": len(labels)},
+        )
+        by_label = {str(row["value"]): int(row["issues"]) for row in rows}
+    if logins:
+        rows = await ch.query_all(
+            "SELECT author AS value, count() AS issues FROM feed_issues FINAL "
+            "PREWHERE org = {org:String} WHERE author IN {values:Array(String)} "
+            "GROUP BY value LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+            {"org": org, "values": list(logins), "limit": len(logins)},
+        )
+        by_login = {str(row["value"]): int(row["issues"]) for row in rows}
+    return by_label, by_login
