@@ -330,8 +330,7 @@ async def test_capabilities_publish_the_budget_the_callers_requests_are_held_to(
     b.set_for_consumer("bench", "*", "2x")
 
     async def op(consumer: str) -> Any:
-        # the transport binds the request's consumer (token claim, then the field); the
-        # field alone names none here
+        # the handler reads the consumer the transport bound, not the body field
         cons.set_current_consumer(consumer)
         try:
             out = await handle_ops_capabilities(OpsCapabilitiesInput(consumer="bench"))

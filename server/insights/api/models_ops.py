@@ -139,11 +139,8 @@ class OpCapability(BaseModel):
     # Additive: the p99 target of each request shape the op prices apart; a request of no
     # shape listed here is priced at `budget_p99_ms`
     shape_budgets_p99_ms: dict[str, int] = Field(default_factory=dict)
-    # Additive: the p99 target this deployment holds the caller's requests to, after its
-    # per-consumer and per-op overrides and its `latency_budget_multiplier`; a deadline the
-    # op reads spends it. A call may run past it (it is a target, not a cut-off), so a
-    # client's timeout leaves headroom above it. 0: no held budget (an override of 0, or
-    # a build that does not send it); read `budget_p99_ms`
+    # Additive: this deployment's p99 target for the caller's requests, the declared budget
+    # after its overrides and `latency_budget_multiplier`; 0: none, read `budget_p99_ms`
     held_budget_ms: int = 0
     # Additive: `held_budget_ms` for each of `shape_budgets_p99_ms`
     held_shape_budgets_ms: dict[str, int] = Field(default_factory=dict)

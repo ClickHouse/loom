@@ -270,7 +270,7 @@ def held_budget_ms(op_name: str, priced_ms: int, *, consumer: str) -> int:
     `latency_budget_multiplier`. `ops.capabilities` publishes it per shape."""
     from server.settings import settings
 
-    base = get_overrides().effective(op_name, int(priced_ms), consumer=consumer)
+    base = get_overrides().effective(op_name, priced_ms, consumer=consumer)
     return int(base * settings.latency_budget_multiplier)
 
 

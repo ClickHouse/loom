@@ -405,7 +405,8 @@ error's kind only; the full text is in the server log.
 ## Discovering what a deployment serves
 
 Read the catalogue once at start-up rather than probing routes and reading
-404s or 422s.
+404s or 422s. The held budgets follow the deployment's runtime overrides, which an
+administrator may change at any time: read them again after a run of timeouts.
 
 | Source                                        | Carries                                                                                                |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
