@@ -25,7 +25,7 @@ async def test_custom_exit_is_used_only_outside_a_local_phase(pg_clock):
 
     before = pg_clock()
     assert await owner.run(opening, AsyncMock(return_value=17), opening_s=0.3) == 17
-    assert owner.close_end == pytest.approx(before + 0.09)
+    assert owner.close_end - before == pytest.approx(0.09)
     assert conn.executed == ["CLOSE"]
 
 
@@ -121,7 +121,7 @@ async def test_failed_phase_keeps_its_end_instead_of_custom_exit(pg_clock):
     before = pg_clock()
     with pytest.raises(TimeoutError):
         await owner.run(opening, body, opening_s=0.1)
-    assert owner.close_end == pytest.approx(before + 0.04)
+    assert owner.close_end - before == pytest.approx(0.04)
     assert owner.close_end == owner.phase_end
     assert conn.executed == ["CLOSE"]
 
@@ -299,7 +299,7 @@ async def test_repeated_signals_cannot_extend_an_expired_public_close(monkeypatc
             await task
         assert waits == pytest.approx([0.04, 0.03])
         assert pg_clock() - started == pytest.approx(0.04)
-        assert owner.close_end == pytest.approx(started + 0.04)
+        assert owner.close_end - started == pytest.approx(0.04)
         assert "TERMINATE" in conn.executed
     finally:
         task.cancel()
