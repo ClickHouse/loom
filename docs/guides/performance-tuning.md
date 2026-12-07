@@ -104,7 +104,8 @@ shows in one of two ways:
 
 - `tracker_unavailable` from `code.symbol_history` or a `tracker.*` op, the history cause
   `tracker_unavailable:<n>` in a review brief, or a duplicate check leg whose `cause` is
-  `timeout`: the server log names the read at INFO, as `<read> exceeded <n> ms`;
+  `timeout`: the server log names the read at INFO, as `<read> exceeded <n> ms`, or, for a
+  read stopped at its remote limit, at WARNING, as `tracker <read> failed`;
 - the cause `tracker:TrackerUnavailable` of a review brief's tracker section: no line names
   the read, which reads under the same two budgets; when the reads above log `exceeded`
   lines, raise both.
@@ -125,9 +126,10 @@ memories, lessons) because `LOOM_CODE_ENRICH_TIMEOUT_S` cut it, its `degraded` n
 `code_index: enrichment_skipped (TimeoutError)`, or `code_lessons: file_lessons_dropped
 (TimeoutError)` for lessons. Another reason in the parentheses is a failed read, which a
 larger bound does not fix. A lesson read cut by what is left of the call's own budget is not
-named; `LOOM_LATENCY_BUDGET_MULTIPLIER` gives it more time. Across a WAN, raise the bound to
-a few seconds once the multiplier is raised: a `code.grep` holds the bound back from its
-`lead` budget, 1 s times the multiplier.
+named: a `code.grep` lead gets more time from `LOOM_LATENCY_BUDGET_MULTIPLIER`, a call with
+`deadline_ms` from a larger `deadline_ms`. Across a WAN, raise the bound to a few seconds
+once the multiplier is raised: a `code.grep` holds the bound back from its `lead` budget, 1
+s times the multiplier.
 
 ## Providers
 

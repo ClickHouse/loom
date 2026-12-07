@@ -2478,8 +2478,9 @@ settings:
   # code_egress_connect_timeout_s: 15.0
 
   # Seconds one enrichment of a code result may take before it is left empty. A
-  # code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value
-  # near that serves such a call no `lead` block. [live]
+  # code.grep that reads lessons holds it back from its `lead` budget (1 s, scaled by
+  # LOOM_LATENCY_BUDGET_MULTIPLIER and overrides), so a value near that serves such a
+  # call no `lead` block. [live]
   # code_enrich_timeout_s: 0.5
 
   # Incoming call sites read before ranking usage examples. The coverage lookup accepts
@@ -6006,8 +6007,8 @@ settings:
   # triage step, not an interactive one. [restart]
   # tracker_live_bisect_budget_ms: 6000
 
-  # Budget of a tracker scan that has no budget of its own (the bisect and checks
-  # budgets), ms; above the 300 ms point budget. [restart]
+  # Budget of a tracker scan without a budget of its own (the bisect, checks and daily
+  # roll-up reads carry theirs), ms; above the 300 ms point budget. [restart]
   # tracker_live_text_budget_ms: 900
 
   # Consecutive failures of a tracker source's credential that open its breaker.

@@ -2067,8 +2067,9 @@ class CodeSettings(BaseModel):
     # Seconds a repository job's egress tunnel waits to connect to its upstream host.
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
     # Seconds one enrichment of a code result may take before it is left empty. A code.grep
-    # that reads lessons holds it back from its `lead` budget (1 s), so a value near that
-    # serves such a call no `lead` block.
+    # that reads lessons holds it back from its `lead` budget (1 s, scaled by
+    # LOOM_LATENCY_BUDGET_MULTIPLIER and overrides), so a value near that serves such a call
+    # no `lead` block.
     code_enrich_timeout_s: Annotated[float, LIVE] = Field(default=0.5, gt=0)
     # Incoming call sites read before ranking usage examples. The coverage lookup
     # accepts up to 50 paths.
@@ -6195,8 +6196,8 @@ class TrackerSettings(BaseModel):
     # Budget of the bisect candidate read, which scans a release range's diffs, ms: a
     # triage step, not an interactive one.
     tracker_live_bisect_budget_ms: int = 6000
-    # Budget of a tracker scan that has no budget of its own (the bisect and checks
-    # budgets), ms; above the 300 ms point budget.
+    # Budget of a tracker scan without a budget of its own (the bisect, checks and daily
+    # roll-up reads carry theirs), ms; above the 300 ms point budget.
     tracker_live_text_budget_ms: int = 900
     # Consecutive failures of a tracker source's credential that open its breaker.
     tracker_circuit_failure_threshold: int = 3

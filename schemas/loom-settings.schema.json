@@ -1162,7 +1162,7 @@
           "default": 0.5,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one enrichment of a code result may take before it is left empty. A code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value near that serves such a call no `lead` block."
+          "description": "Seconds one enrichment of a code result may take before it is left empty. A code.grep that reads lessons holds it back from its `lead` budget (1 s, scaled by LOOM_LATENCY_BUDGET_MULTIPLIER and overrides), so a value near that serves such a call no `lead` block."
         },
         "code_entry_lock_wait_s": {
           "default": 14400.0,
@@ -7546,7 +7546,7 @@
         "tracker_live_text_budget_ms": {
           "default": 900,
           "type": "integer",
-          "description": "Budget of a tracker scan that has no budget of its own (the bisect and checks budgets), ms; above the 300 ms point budget."
+          "description": "Budget of a tracker scan without a budget of its own (the bisect, checks and daily roll-up reads carry theirs), ms; above the 300 ms point budget."
         },
         "tracker_live_timeout_s": {
           "default": 1.5,
