@@ -712,12 +712,12 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
 - **Instance transfers** remove a transfer's stored bundle with a lightweight
   `DELETE FROM loom.instance_transfer_parts` by transfer id, and its row's older versions
   with one on `loom.instance_transfers` below a version
-  (`server/identity/store/instance_transfers.py`). `instance.transfer.delete` issues both;
-  a part stored after its upload was deleted, a stored bundle an erasure of its orgs
-  reached (on `instance.bundle.get_part`, an import, or the end of an export or upload)
-  and a failed run drop the parts; the worker's pass drops what a run cut off left, and
-  the erasure step `instance_transfers.drop` issues both for every transfer that names
-  the org, at any scope. A part is up to 4 MiB, so the bundle is never rewritten in place.
+  (`server/identity/store/instance_transfers.py`). `instance.transfer.delete` issues both,
+  and so does the erasure step `instance_transfers.drop` for every transfer that names
+  the org, at any scope. Otherwise whatever ends a transfer, or finds it ended, drops what
+  the transfer no longer keeps: a run, a part request, a read of a stored bundle an
+  erasure reached, and the worker's pass over what a run cut off left. A part is up to
+  4 MiB, so the bundle is never rewritten in place.
 
 - **Counter folds** on `loom.memory` (the usage fold's `evidence_count` /
   `recall_count`) use batched lightweight `UPDATE`: one statement per chunk of

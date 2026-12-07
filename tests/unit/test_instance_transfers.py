@@ -45,8 +45,15 @@ from server.identity.api.models_instance import (
     TransferGetInput,
 )
 from server.identity.app import instance_transfers as h
-from server.identity.domain.instance_map import MAP_ORGS_MAX, load_map, named_orgs, parse_map
+from server.identity.domain.instance_map import (
+    MAP_ORGS_MAX,
+    MapError,
+    load_map,
+    named_orgs,
+    parse_map,
+)
 from server.identity.store import instance_transfers as store
+from server.observability.event_args import bounded_error
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
@@ -808,13 +815,44 @@ async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_coul
     assert t.id not in ledger.mapped and ledger.pruned[t.id] == ledger.rows[t.id]["version"]
 
 
+@pytest.mark.parametrize(
+    ("text", "shown", "kept_out"),
+    [
+        (
+            "subjects:\n  acme/alice@example.com: {claim: ''}",
+            "subjects.'acme/alice@example.com'.claim: expected a name",
+            "alice@example.com",
+        ),
+        ("subjects:\n  bob@example.com: drop", "subjects.'bob@example.com': keys are", "bob@"),
+        (
+            'namespaces:\n  "acme/it\'s": {rename: a, merge: b}',
+            "namespaces.'acme/it\"s': give one of",
+            "acme/it",
+        ),
+        # A number among the keys: named as a refusal, not a 500 from sorting them.
+        ("carol@example.com: 1\n2: x", "unknown map keys: '2', 'carol@example.com'", "carol@"),
+    ],
+)
+def test_a_map_refusal_names_its_key_to_the_admin_and_not_to_the_request_log(
+    text: str, shown: str, kept_out: str
+) -> None:
+    """The 422 names the entry's key, often an email, for the admin to fix it; the failed
+    request's log row, filed under the admin's org where no erasure of the key's org or
+    subject reaches, keeps every quoted span out, so it never holds the key."""
+    with pytest.raises(MapError) as refused:
+        load_map(text)
+    assert shown in str(refused.value)
+    _, logged = bounded_error(refused.value)
+    assert kept_out not in logged and logged
+
+
 async def test_an_import_refuses_a_map_that_does_not_parse_and_names_every_org_one_may(
     ledger: _Store, tmp_path: Path
 ) -> None:
     bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
     await _pass()
     bad = "namespaces: {a/n: {rename: x, merge: y}}"
-    with pytest.raises(ValidationError, match="namespaces.a/n: give one of rename or merge"):
+    with pytest.raises(ValidationError, match="namespaces.'a/n': give one of rename or merge"):
         await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=bad))
     # Where the parser stopped, and where the bracket left open starts.
     unclosed = "orgs: [a\n"

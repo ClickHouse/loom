@@ -36,7 +36,7 @@ from server.identity.api.models_instance import (
     TransferListInput,
     TransferListOutput,
 )
-from server.identity.domain.instance_map import load_map, named_orgs
+from server.identity.domain.instance_map import load_map, named_orgs, quoted
 from server.identity.store import instance_transfers as store
 from server.memory.app.provenance import writer_actor
 from server.settings import settings
@@ -130,7 +130,7 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
     await require_rollout()
     orgs = sorted(set(inp.orgs))
     if missing := [o for o in orgs if not await tenancy.is_held(o)]:
-        raise ValidationError(f"this cell does not hold {', '.join(missing)}")
+        raise ValidationError(f"this cell does not hold {', '.join(map(quoted, missing))}")
     # A bundle stored now must hold none of what a recent erasure deleted, and the export
     # fails at its end for one requested within the clock margin before it; one not
     # completed may yet find the export by the org index and blank it: wait them out.

@@ -137,7 +137,8 @@ class BundlePutPartInput(BaseModel):
     seq: int = Field(
         ge=0,
         le=1_000_000,
-        description=_SEQ.removesuffix(".") + ", sent in order; resend one freely.",
+        description="The part's number: parts 0 to `parts` - 1 make the bundle's tar, sent in "
+        "order; resend one freely.",
     )
     data_b64: str = Field(
         min_length=1,

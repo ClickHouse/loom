@@ -1081,7 +1081,7 @@ def test_names_and_flags_the_map_refuses() -> None:
     )
     assert any("no memory namespace 't'" in s for s in p.problems)
     assert any("'col-notes' is a reserved name" in s for s in p.problems)
-    with pytest.raises(MapError, match="namespaces.acme/team"):
+    with pytest.raises(MapError, match="namespaces.'acme/team'"):
         parse_map({"namespaces": {"acme/team": {"rename": "a", "merge": "b"}}})
     with pytest.raises(MapError, match="unknown map keys"):
         parse_map({"namespace": {}})
@@ -1091,9 +1091,9 @@ def test_names_and_flags_the_map_refuses() -> None:
         parse_map({"namespaces": {"acme/team": {"merge": "t", "grants": "no"}}})
     # A name the map gives is a name: empty or null names nothing.
     for entry, where in (
-        ({"namespaces": {"acme/team": {"merge": ""}}}, "namespaces.acme/team.merge"),
-        ({"namespaces": {"acme/team": {"rename": None}}}, "namespaces.acme/team.rename"),
-        ({"subjects": {"acme/x": {"claim": None}}}, "subjects.acme/x.claim"),
+        ({"namespaces": {"acme/team": {"merge": ""}}}, "namespaces.'acme/team'.merge"),
+        ({"namespaces": {"acme/team": {"rename": None}}}, "namespaces.'acme/team'.rename"),
+        ({"subjects": {"acme/x": {"claim": None}}}, "subjects.'acme/x'.claim"),
     ):
         with pytest.raises(MapError, match=f"{re.escape(where)}: expected a name"):
             parse_map(entry)

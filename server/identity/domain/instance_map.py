@@ -43,6 +43,14 @@ class MapFile:
     sso_same_issuer: bool = False
 
 
+def quoted(value: object) -> str:
+    """A value the caller sent, as a refusal names it: in single quotes, with none inside
+    and no line break, so a failed request's log row, which keeps a message's quoted spans
+    out (`bounded_error`), never holds it. A map's keys name subjects, often by email."""
+    text = str(value).replace("'", '"').replace("\r", " ").replace("\n", " ")
+    return f"'{text}'"
+
+
 def _flag(where: str, v: Any) -> bool:
     if not isinstance(v, bool):
         raise MapError(f"{where}: expected true or false")
@@ -56,28 +64,30 @@ def _name(where: str, v: Any) -> str:
 
 
 def _ns_rule(key: str, raw: Any) -> NsRule:
+    at = f"namespaces.{quoted(key)}"
     if raw in ("create", "skip"):
         return NsRule(raw)
     if isinstance(raw, dict):
         if set(raw) - {"rename", "merge", "grants"} or ("rename" in raw) == ("merge" in raw):
-            raise MapError(f"namespaces.{key}: give one of rename or merge (and grants)")
+            raise MapError(f"{at}: give one of rename or merge (and grants)")
         if "rename" in raw:
             if "grants" in raw:
-                raise MapError(f"namespaces.{key}: grants applies to merge only")
-            return NsRule("create", _name(f"namespaces.{key}.rename", raw["rename"]))
-        grants = _flag(f"namespaces.{key}.grants", raw.get("grants", False))
-        return NsRule("merge", _name(f"namespaces.{key}.merge", raw["merge"]), grants)
-    raise MapError(f"namespaces.{key}: expected create, skip, {{rename: …}} or {{merge: …}}")
+                raise MapError(f"{at}: grants applies to merge only")
+            return NsRule("create", _name(f"{at}.rename", raw["rename"]))
+        grants = _flag(f"{at}.grants", raw.get("grants", False))
+        return NsRule("merge", _name(f"{at}.merge", raw["merge"]), grants)
+    raise MapError(f"{at}: expected create, skip, {{rename: …}} or {{merge: …}}")
 
 
 def _subject_rule(key: str, raw: Any) -> SubjectRule:
+    at = f"subjects.{quoted(key)}"
     if raw in ("claim", "drop", "keep"):
         return SubjectRule(raw)
     if isinstance(raw, dict) and set(raw) == {"claim"}:
-        return SubjectRule("claim", _name(f"subjects.{key}.claim", raw["claim"]))
+        return SubjectRule("claim", _name(f"{at}.claim", raw["claim"]))
     if isinstance(raw, str) and raw:
         return SubjectRule("map", raw)
-    raise MapError(f"subjects.{key}: expected a target subject, claim, {{claim: …}}, keep or drop")
+    raise MapError(f"{at}: expected a target subject, claim, {{claim: …}}, keep or drop")
 
 
 def _keyed(section: str, raw: Any) -> dict[str, Any]:
@@ -87,7 +97,7 @@ def _keyed(section: str, raw: Any) -> dict[str, Any]:
         raise MapError(f"{section}: expected a mapping")
     for k in raw:
         if not isinstance(k, str) or k.count("/") < 1 or not k.split("/", 1)[1]:
-            raise MapError(f"{section}.{k}: keys are <source org>/<name>")
+            raise MapError(f"{section}.{quoted(k)}: keys are <source org>/<name>")
     return raw
 
 
@@ -99,7 +109,8 @@ def parse_map(raw: Any) -> MapFile:
         raise MapError("the map file is a mapping with orgs, namespaces and subjects")
     unknown = set(raw) - {"orgs", "namespaces", "subjects", "sso_same_issuer"}
     if unknown:
-        raise MapError(f"unknown map keys: {', '.join(sorted(unknown))}")
+        # Quoted first: YAML keys may be numbers too, which do not sort with names.
+        raise MapError(f"unknown map keys: {', '.join(sorted(map(quoted, unknown)))}")
     orgs = raw.get("orgs") or {}
     if not isinstance(orgs, dict) or not all(
         isinstance(k, str) and isinstance(v, str) and v for k, v in orgs.items()
