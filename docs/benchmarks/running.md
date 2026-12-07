@@ -328,8 +328,20 @@ more repeats.
 
 Each repeat keeps the reply's `entity_followed`, `superseded_dropped` and
 `stale_sentences_masked`, which show whether the second hop and the supersession filter
-ran. The audit pairs versions of one key: a value retired behind another key is not a
-pair, and both audit rates are null when no key was rewritten.
+ran.
+
+The audit pairs consecutive versions of one key, across sessions: a value retired behind
+another key is not a pair. A stored row is one session's row of a key, and a change of
+its status (flagged, retired, returned to active) writes a version with the same text.
+Two versions of one stored row with one text are a re-version: nothing replaced
+anything. The record counts them under `reversions`, by status move
+(`active>conflicted`, or `none` when the status did not change); they are never sent to
+the judge and are in neither rate. `rated_pairs` counts the other pairs, those between
+two stored rows and a row's own versions when the text changed, and
+`false_supersession_rate` and `omission_rate` are over the ones of them that got a label.
+A pair of two stored rows with the same text is labelled `restates` without a judge
+call. Both rates are null when no pair was labelled, as in a namespace whose keys were
+each written once.
 
 ### Code index
 

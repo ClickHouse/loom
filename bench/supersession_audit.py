@@ -27,6 +27,14 @@ keys were never rewritten has no rate, not a rate of zero.
 The audit pairs versions of one key. A value retired behind another key
 (`superseded_by`) is not a pair and is not audited.
 
+A stored row is one session's row of a key, and a change of its status (flagged,
+retired, returned to active) writes a version with the same text. Such a pair,
+two versions of one stored row with one text, is a *re-version*: nothing replaced
+anything. It is counted apart by its status move (`active>conflicted`, or `none`
+when the status did not change), is never sent to the judge and is in neither
+rate. The rates are over the other pairs: those between two stored rows, and a
+row's own versions when the text changed.
+
     OPENAI_API_KEY=... python bench/supersession_audit.py --org <org> \\
         --namespace <namespace> --days 7 --sample 200 --out /tmp/audit.json
 
@@ -83,12 +91,30 @@ class VersionPair:
     older_at: str = ""
     newer_at: str = ""
     label: str = ""
+    # Both versions belong to one stored row: the same session beside the key.
+    same_row: bool = False
+    older_status: str = ""
+    newer_status: str = ""
+
+    @property
+    def reversion(self) -> bool:
+        """Two versions of one stored row with one text: a status change or another
+        re-version, not one value replacing another."""
+        return self.same_row and _identical(self)
+
+    @property
+    def move(self) -> str:
+        if self.older_status == self.newer_status:
+            return "none"
+        return f"{self.older_status}>{self.newer_status}"
 
 
 @dataclass
 class Summary:
-    pairs: int
+    pairs: int  # the labelled pairs: what both rates divide by
     labels: Counter = field(default_factory=Counter)
+    rated: int = 0  # every pair that is not a re-version, labelled or not
+    reversions: Counter = field(default_factory=Counter)  # re-versions by status move
 
     # Both rates are None when no pair was labelled: there is nothing to rate.
     @property
@@ -110,10 +136,11 @@ def pair_versions(rows: list[dict[str, Any]]) -> list[VersionPair]:
     in loom is a later session writing the same key,
     and the versions table keeps one row per (session, version), so the same
     key's history spans sessions. Ordered by `version` (the write clock).
-    `rows` carry namespace, agent, user_id, memory_key, version, value,
-    created_at; order and duplicates do not matter. A key with one version
-    yields nothing; identical adjacent values are kept (they are the
-    `restates` the audit exists to count)."""
+    `rows` carry namespace, agent, user_id, session_id, memory_key, version,
+    value, status, created_at; order and duplicates do not matter. A key with
+    one version yields nothing. Identical adjacent values are kept: between two
+    sessions' rows they are the `restates` the audit exists to count, inside
+    one session's row they are a re-version (`VersionPair.reversion`)."""
     by_key: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for r in rows:
         ident = (
@@ -140,6 +167,10 @@ def pair_versions(rows: list[dict[str, Any]]) -> list[VersionPair]:
                     newer_value=str(newer.get("value") or ""),
                     older_at=str(older.get("created_at") or ""),
                     newer_at=str(newer.get("created_at") or ""),
+                    same_row=str(older.get("session_id") or "")
+                    == str(newer.get("session_id") or ""),
+                    older_status=str(older.get("status") or ""),
+                    newer_status=str(newer.get("status") or ""),
                 )
             )
     return out
@@ -151,10 +182,14 @@ def parse_label(text: str) -> str:
 
 
 def summarize(pairs: list[VersionPair]) -> Summary:
-    labelled = [p for p in pairs if p.label]
-    s = Summary(pairs=len(labelled))
+    rated = [p for p in pairs if not p.reversion]
+    labelled = [p for p in rated if p.label]
+    s = Summary(pairs=len(labelled), rated=len(rated))
     for p in labelled:
         s.labels[p.label] += 1
+    for p in pairs:
+        if p.reversion:
+            s.reversions[p.move] += 1
     return s
 
 
@@ -203,7 +238,7 @@ async def _fetch(org: str, namespaces: list[str], days: int, ch: Any) -> list[di
     return await ch.query_all(
         """
         SELECT namespace, agent, user_id, session_id, memory_key, version, value,
-               toString(created_at) AS created_at
+               toString(status) AS status, toString(created_at) AS created_at
         FROM loom.memory_versions
         WHERE org = {org:String} AND namespace IN {nss:Array(String)}
           AND (org, namespace, agent, user_id, memory_key) IN (
@@ -251,10 +286,13 @@ async def audit(
     rng = random.Random(seed)
     if sample and len(pairs) > sample:
         pairs = rng.sample(pairs, sample)
-    identical = sum(1 for p in pairs if _identical(p))
+    # A re-version replaced nothing: it gets no label and no judge call.
+    rated = [p for p in pairs if not p.reversion]
+    identical = sum(1 for p in rated if _identical(p))
     print(
         f"supersession audit: {org} namespaces={len(namespaces)} days={days} "
-        f"version rows={len(rows)} pairs={len(pairs)} byte-identical={identical}"
+        f"version rows={len(rows)} pairs={len(pairs)} "
+        f"re-versions={len(pairs) - len(rated)} rated={len(rated)} byte-identical={identical}"
     )
     api_key = os.environ.get("OPENAI_API_KEY", "")
     usage = {"tin": 0, "tout": 0, "calls": 0}
@@ -273,18 +311,22 @@ async def audit(
                 except Exception as e:  # noqa: BLE001 — one failed judge is an unlabelled pair
                     print(f"  judge failed for {p.memory_key}: {e}", file=sys.stderr)
 
-        await asyncio.gather(*[one(p) for p in pairs])
+        await asyncio.gather(*[one(p) for p in rated])
     s = summarize(pairs)
     false_rate, omission_rate = s.false_supersession_rate, s.omission_rate
+    over = f" of {s.pairs} labelled pairs" if s.pairs else ""
     print(
-        f"\n# labelled pairs: {s.pairs}  (judge calls {usage['calls']}, "
+        f"\n# labelled pairs: {s.pairs} of {s.rated} rated  (judge calls {usage['calls']}, "
         f"tokens in/out {usage['tin']}/{usage['tout']})"
     )
     for k in LABELS:
         n = s.labels[k]
         print(f"  {k:<12} {n:>5}  {100 * n / s.pairs if s.pairs else 0:5.1f}%")
-    print(f"\n  false-supersession rate (unrelated + restates): {_pct(false_rate)}")
-    print(f"  omission rate (narrows):                        {_pct(omission_rate)}")
+    print(f"\n  false-supersession rate (unrelated + restates): {_pct(false_rate)}{over}")
+    print(f"  omission rate (narrows):                        {_pct(omission_rate)}{over}")
+    print(f"\n# re-versions of one stored row, in neither rate: {s.reversions.total()}")
+    for move, n in s.reversions.most_common():
+        print(f"  {move:<24} {n:>5}")
     return {
         "org": org,
         "namespaces": list(namespaces),
@@ -292,6 +334,8 @@ async def audit(
         "judge": judge,
         "version_rows": len(rows),
         "pairs": len(pairs),
+        "reversions": {"total": s.reversions.total(), "by_move": dict(s.reversions)},
+        "rated_pairs": s.rated,
         "labelled": s.pairs,
         "labels": dict(s.labels),
         "false_supersession_rate": None if false_rate is None else round(false_rate, 4),
