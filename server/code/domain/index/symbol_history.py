@@ -35,6 +35,9 @@ _FIX_RE = re.compile(
     r"deadlock|race|leak|hang|assert|ub|use-after-free|overflow)\b"
 )
 _BACKPORT_RE = re.compile(r"(?i)^\s*backport\b")
+# the identifier and separator right before a name (`Poco::`, `module.`)
+_QUALIFIER_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:::|\.)$")
+_PARTS_RE = re.compile(r"::|\.")
 
 
 @dataclass
@@ -96,6 +99,18 @@ def in_span(line: int, start: int, end: int, *, slack: int = 3) -> bool:
     return start - slack <= line <= (end if end >= start else start) + slack
 
 
+def names_in_text(text: str, name: str, owners: set[str]) -> bool:
+    """Whether `text` names `name` as a whole identifier and, where it qualifies it
+    (`X::name`, `X.name`), with `X` one of the definition's own qualifiers (`owners`):
+    `Exception` names neither `ParsingException` nor `Poco::Exception` for
+    `DB::Exception::Exception`."""
+    for m in re.finditer(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text):
+        qualifier = _QUALIFIER_RE.search(text, 0, m.start())
+        if qualifier is None or qualifier.group(1) in owners:
+            return True
+    return False
+
+
 def build_rows(
     prs: list[dict[str, Any]],
     *,
@@ -106,11 +121,18 @@ def build_rows(
     tracker_edges: list[dict[str, Any]],
     frames: list[str],
     qa_ok: bool,
+    qualified_name: str = "",
 ) -> list[PrRow]:
-    """The timeline rows, newest first, from the loom PR rows and whatever
-    QA supplied. A PR whose QA diff names none of `frames` is kept but
-    marked `touches_symbol = false` — the file changed, the function did
-    not — so the caller can weigh it."""
+    """The timeline rows, newest first, from the loom PR rows and whatever QA supplied. A PR
+    whose QA diff names none of `frames` is kept but marked `touches_symbol = false` — the
+    file changed, the function did not — so the caller can weigh it. With no QA row, a PR is
+    `named` when its title or description names a frame (`names_in_text`, qualified by the
+    parts of `qualified_name`) or a review comment falls inside the span. A constructor's
+    name is its class's, which any text about the class holds, so only a comment names
+    it."""
+    parts = _PARTS_RE.split(qualified_name)
+    owners = set(parts[:-1])
+    texts = [f for f in frames if len(parts) < 2 or f != parts[-2]]
     by_pr_comments: dict[int, int] = {}
     for c in comments:
         if in_span(int(c.get("line") or 0), span[0], span[1]):
@@ -161,7 +183,7 @@ def build_rows(
         # loom's own function-level hint: the PR's title or description
         # names the function (a review comment inside the span counts too)
         text = f"{title}\n{r.get('body_excerpt') or ''}"
-        if row.comments_on_symbol or any(f and f in text for f in frames):
+        if row.comments_on_symbol or any(f and names_in_text(text, f, owners) for f in texts):
             row.touches_symbol = "named"
         fact = tracker_facts.get(n)
         if fact is not None:

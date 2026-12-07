@@ -618,3 +618,41 @@ def test_a_template_that_does_not_format_counts_as_no_recipe() -> None:
     for run in ("./run {path", "./run {path.x}", "./run {path[x]}"):
         recipes = json.dumps([{"pattern": "^spec/", "run": run}])
         assert _evidence([row], run_templates=recipes)[0]["test_gate"]["files"] == ["spec/a.case"]
+
+
+def test_a_pr_names_the_function_only_as_a_whole_identifier_of_its_own_scope() -> None:
+    """With no tracker row, a PR's title names a definition when it holds the bare name as a
+    whole identifier, unqualified or qualified by a scope of the definition's own: a longer
+    identifier or another class's member of the same name is not it, and no title names a
+    constructor."""
+    owners = {"DB", "Exception"}
+    assert sh.names_in_text("Exception() keeps the stack trace", "Exception", owners)
+    assert sh.names_in_text("Fix DB::Exception message", "Exception", owners)
+    assert sh.names_in_text("Fix crash in Exception.", "Exception", owners)
+    assert not sh.names_in_text("Fix ParsingException::displayText()", "Exception", owners)
+    assert not sh.names_in_text('Fix "no space left" for Poco::Exception', "Exception", owners)
+    assert not sh.names_in_text("ExceptionHandler cleanup", "Exception", owners)
+    assert sh.names_in_text("fix items.load_all", "load_all", {"items"})
+    assert not sh.names_in_text("fix orders.load_all", "load_all", {"items"})
+    prs = [
+        {"pr_number": 2, "title": "Fix ParsingException::displayText()"},
+        {"pr_number": 1, "title": "Fix crash in DB::Exception::what"},
+    ]
+
+    def touch(qualified_name: str, frame: str) -> list[str]:
+        rows = sh.build_rows(
+            prs,
+            issue_facts={},
+            comments=[],
+            span=(1, 2),
+            tracker_facts={},
+            tracker_edges=[],
+            frames=[frame],
+            qa_ok=False,
+            qualified_name=qualified_name,
+        )
+        return [r.touches_symbol for r in rows]
+
+    assert touch("DB::Exception::what", "what") == ["unknown", "named"]
+    # a constructor's name is its class's: no title names it
+    assert touch("DB::Exception::Exception", "Exception") == ["unknown", "unknown"]
