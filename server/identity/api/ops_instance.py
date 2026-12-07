@@ -35,8 +35,9 @@ def _import_subject(inp: InstanceImportInput, response: Any) -> dict[str, Any]:
     }
 
 
-def _part_subject(inp: BundleGetPartInput, response: Any) -> dict[str, Any]:
-    return {"transfer_id": inp.transfer_id, "seq": inp.seq}
+def _part_subject(inp: BundleGetPartInput | BundlePutPartInput, response: Any) -> dict[str, Any]:
+    """An upload's first part names no transfer: it is the one the part started."""
+    return {"transfer_id": inp.transfer_id or response["id"], "seq": inp.seq}
 
 
 def _op(name: str, inp: Any, out: Any, handler: Any, **kw: Any) -> Operation:
@@ -112,6 +113,10 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         replays=False,
         retains_no_payload=True,
+        # Each part stores another deployment's password hashes and high memories: who
+        # sent it is recorded.
+        audit=True,
+        audit_subject=_part_subject,
     ),
     _op(
         "instance.bundle.get_part",

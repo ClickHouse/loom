@@ -2562,7 +2562,7 @@ OPS: dict[str, OpSpec] = {
         "platform_admin",
         "experimental",
         2000,
-        False,
+        True,
         False,
     ),
     "instance.export": OpSpec(

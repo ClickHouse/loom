@@ -20,9 +20,10 @@ from pathlib import Path
 from typing import Any
 
 from server.auth.revocation import SCIM_PREFIX
-from server.cli.instance_bundle import BundleWriter, TransferRefused, in_thread
+from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core.ch import sequential_reads
 from server.core.grant_sql import LIVE_GRANT
+from server.core.shielded import in_thread
 from server.identity.domain.instance_map import org_refusal, quoted
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain.trust import subject_of

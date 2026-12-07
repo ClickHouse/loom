@@ -49,6 +49,7 @@ from server.erasure.store.predicates import (
     label_actors,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
+from server.identity.domain.instance_map import DELETED_VERSION
 from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.observability import events_stream
@@ -188,11 +189,6 @@ async def delete_idempotency_by_namespace(
     return n
 
 
-# A deleted instance transfer's version, as server.identity.store.instance_transfers writes
-# it: the largest UInt64, which no later write of the transfer reaches.
-_TRANSFER_DELETED = 2**64 - 1
-
-
 async def drop_instance_transfers(
     org: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -217,7 +213,7 @@ async def drop_instance_transfers(
             params={"org": org},
         )
         for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
-            params = {"ids": ids, "deleted": _TRANSFER_DELETED}
+            params = {"ids": ids, "deleted": DELETED_VERSION}
             named = "transfer_id IN {ids:Array(String)}"
             await count_then_mutate(
                 "loom.instance_transfer_parts",

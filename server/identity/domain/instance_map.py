@@ -16,6 +16,9 @@ SubjectAction = Literal["claim", "map", "keep", "drop"]
 # The org index rows one import writes, which a consolidation's handful of orgs, each
 # key's prefixes counted, stays far below.
 MAP_ORGS_MAX = 10_000  # not a setting: a bound on the orgs one map names
+# A deleted transfer's version, the largest UInt64, as `instance.transfer.delete` and an
+# erasure write it: no later write, made from a read before the delete, replaces it.
+DELETED_VERSION = 2**64 - 1
 
 
 class MapError(ValidationError):

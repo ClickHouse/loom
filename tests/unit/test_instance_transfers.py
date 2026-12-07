@@ -47,6 +47,7 @@ from server.identity.api.models_instance import (
 )
 from server.identity.app import instance_transfers as h
 from server.identity.domain.instance_map import (
+    DELETED_VERSION,
     MAP_ORGS_MAX,
     MapError,
     load_map,
@@ -127,9 +128,7 @@ class _Store:
     async def drop_parts(self, transfer_id: str) -> None:
         self.parts = {k: v for k, v in self.parts.items() if k[0] != transfer_id}
 
-    async def drop_older_versions(
-        self, transfer_id: str, below: int = store._DELETED_VERSION
-    ) -> None:
+    async def drop_older_versions(self, transfer_id: str, below: int = DELETED_VERSION) -> None:
         self.pruned[transfer_id] = below
         held = self.rows.get(transfer_id)
         if held is not None and held["version"] < below:
@@ -844,7 +843,7 @@ async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_coul
     hold its map (a timeout, a crash between the two): the next pass does."""
     pruned = ledger.drop_older_versions
 
-    async def timeout(transfer_id: str, below: int = store._DELETED_VERSION) -> None:
+    async def timeout(transfer_id: str, below: int = DELETED_VERSION) -> None:
         raise ConnectionError("the delete timed out waiting for its replicas")
 
     bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
@@ -1540,12 +1539,6 @@ async def test_a_run_cut_off_after_an_erasure_ended_it_leaves_nothing_after_a_pa
     assert ledger.parts == {} and t.id in ledger.pruned
 
 
-def test_an_erasure_ends_a_transfer_at_the_version_a_delete_writes() -> None:
-    from server.erasure.store import steps_ledgers
-
-    assert steps_ledgers._TRANSFER_DELETED == store._DELETED_VERSION
-
-
 async def test_an_import_deleted_keeps_no_map_or_plan(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1592,8 +1585,9 @@ def test_no_transfer_answer_is_kept_in_the_replay_cache() -> None:
 
 
 def test_every_op_that_queues_drops_or_serves_a_bundle_is_audited() -> None:
-    """A part's bytes hold password hashes and high memories: each read of one names its
-    admin, by the transfer and the part."""
+    """A part's bytes hold password hashes and high memories: each write or read of one
+    names its admin, by the transfer and the part, an upload's first part by the transfer
+    it started."""
     from server.identity.api.ops_instance import OPERATIONS
 
     by_name = {o.name: o for o in OPERATIONS}
@@ -1601,12 +1595,17 @@ def test_every_op_that_queues_drops_or_serves_a_bundle_is_audited() -> None:
         "instance.export",
         "instance.import",
         "instance.transfer.delete",
+        "instance.bundle.put_part",
         "instance.bundle.get_part",
     }
-    part = by_name["instance.bundle.get_part"]
-    assert part.audit_subject is not None
+    get, put = by_name["instance.bundle.get_part"], by_name["instance.bundle.put_part"]
+    assert get.audit_subject is not None and put.audit_subject is not None
     inp = BundleGetPartInput(transfer_id="t1", seq=3)
-    assert part.audit_subject(inp, {"data_b64": "x"}) == {"transfer_id": "t1", "seq": 3}
+    assert get.audit_subject(inp, {"data_b64": "x"}) == {"transfer_id": "t1", "seq": 3}
+    first = BundlePutPartInput(seq=0, data_b64="x")
+    assert put.audit_subject(first, {"id": "t2"}) == {"transfer_id": "t2", "seq": 0}
+    later = BundlePutPartInput(transfer_id="t2", seq=4, data_b64="x")
+    assert put.audit_subject(later, {"id": "t2"}) == {"transfer_id": "t2", "seq": 4}
 
 
 async def test_a_stored_bundle_is_read_back_with_no_time_limit(

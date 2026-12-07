@@ -30,7 +30,7 @@ One part of a stored bundle's tar, base64 (platform admin).
 
 Store one part of an uploaded bundle's tar; the last queues its check (platform admin).
 
-`POST /v1/instance.bundle.put_part` · not served over MCP · role `platform_admin` · idempotent
+`POST /v1/instance.bundle.put_part` · not served over MCP · role `platform_admin` · idempotent · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

@@ -17,6 +17,7 @@ from server.core.ch_params import chunks
 from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
+from server.identity.domain.instance_map import DELETED_VERSION
 
 LEDGER = "loom.instance_transfers"
 PARTS = "loom.instance_transfer_parts"
@@ -50,9 +51,6 @@ _SYNC = {"async_insert": 0, "wait_for_async_insert": 1}
 # How much earlier than a transfer's creation an erasure's stamp may read and still count
 # as requested after it: the two stamps come from different hosts' clocks.
 _CLOCK_MARGIN = timedelta(minutes=5)  # not a setting: a bound on clock skew, not a policy
-# A deleted transfer's version: no later write, made from a read before the delete,
-# replaces it.
-_DELETED_VERSION = 2**64 - 1
 
 
 def new_row(
@@ -90,11 +88,11 @@ def new_row(
 def next_row(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
     """The transfer's next version: a version above the row's even when this clock runs
     behind the one that wrote it, and the last one once it is deleted."""
-    later = min(max(time.time_ns(), int(row["version"]) + 1), _DELETED_VERSION - 1)
+    later = min(max(time.time_ns(), int(row["version"]) + 1), DELETED_VERSION - 1)
     return {
         **row,
         **changes,
-        "version": _DELETED_VERSION if changes.get("status") == "deleted" else later,
+        "version": DELETED_VERSION if changes.get("status") == "deleted" else later,
         "updated_at": naive_utc_now(),
     }
 
@@ -165,7 +163,7 @@ async def leftovers(limit: int, *, ch: _CHClient | None = None) -> list[dict[str
             f"OR (status = 'failed' AND kind = 'import' AND map_yaml = '' AND id IN "
             f"(SELECT id FROM {LEDGER} WHERE map_yaml != '')) "
             "LIMIT {limit:UInt32}",
-            params={"deleted": _DELETED_VERSION, "limit": limit},
+            params={"deleted": DELETED_VERSION, "limit": limit},
         )
     return rows
 
@@ -250,7 +248,7 @@ async def drop_parts(transfer_id: str, *, ch: _CHClient | None = None) -> None:
 
 
 async def drop_older_versions(
-    transfer_id: str, below: int = _DELETED_VERSION, *, ch: _CHClient | None = None
+    transfer_id: str, below: int = DELETED_VERSION, *, ch: _CHClient | None = None
 ) -> None:
     """Delete every version of the transfer below `below`, by default every one but a
     deleted one: an older version holds the map and the result until a merge would

@@ -13,8 +13,6 @@ trusted: the importer authorizes and admits every row as it would any other writ
 from __future__ import annotations
 
 import asyncio
-import contextvars
-import functools
 import gzip
 import hashlib
 import json
@@ -23,7 +21,7 @@ import re
 import shutil
 import tarfile
 import time
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -32,10 +30,9 @@ from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import UUID
 
-import anyio
-
 from server.cli._paths import write_private
 from server.core.hashing import valid_unicode
+from server.core.shielded import in_thread
 from server.identity.domain.instance_map import org_refusal, quoted
 
 FORMAT = "loom-instance-bundle"
@@ -219,26 +216,6 @@ def pack(src: Path, out: BinaryIO) -> None:
 
 
 _ORIGINAL = re.compile(ORIGINALS + r"/[0-9a-f]{64}")
-
-
-async def in_thread[T](fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
-    """`fn(*args, **kwargs)` off the event loop, waited for to its end however often the
-    caller is cancelled, as a thread cannot be stopped: no cleanup then removes files the
-    thread is still writing. The step is a future, not a task, so the cancel a loop's
-    shutdown sends every task leaves it running too; the cancel is raised once it ends."""
-    call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
-    step = asyncio.get_running_loop().run_in_executor(None, call)
-    cancelled: asyncio.CancelledError | None = None
-    with anyio.CancelScope(shield=True):  # anyio cancels again at every await
-        while not step.done():
-            try:
-                await asyncio.wait({step})
-            except asyncio.CancelledError as e:
-                cancelled = cancelled or e
-    if cancelled is not None:
-        step.exception()  # retrieved: the cancel is the answer
-        raise cancelled
-    return step.result()
 
 
 _SLICE_S = 0.05  # not a setting: the longest a scan keeps the event loop

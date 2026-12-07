@@ -177,7 +177,8 @@ rolling upgrade, `instance.export`, `instance.import` and an upload's first part
 503 until every replica serves the transfer tables
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 `instance.export`, `instance.import`, `instance.transfer.delete` and each
-`instance.bundle.get_part` write an audit row; the map file stays out of it.
+`instance.bundle.put_part` and `instance.bundle.get_part` write an audit row; the map
+file stays out of it.
 
 ## The map
 

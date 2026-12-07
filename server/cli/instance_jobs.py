@@ -24,12 +24,12 @@ from server.cli.instance_bundle import (
     Bundle,
     BundleError,
     TransferRefused,
-    in_thread,
     pack,
     unpack,
 )
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import LoomServerError, PreconditionFailedError, caller_text
+from server.core.shielded import in_thread
 from server.identity.api.models_instance import BUNDLE_PART_BYTES
 from server.identity.app.instance_transfers import (
     BUNDLES,
