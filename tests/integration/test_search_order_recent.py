@@ -57,10 +57,9 @@ def _entry(uri: str, at: str | None, text: str = "") -> dict[str, Any]:
 
 
 async def _write(c: httpx.AsyncClient, org: str, entries: list[dict[str, Any]]) -> None:
-    """Add `entries`. A write the namespace's rate limit refuses waits the time the
-    refusal names and is sent again, as a client does: these tests are about the order
-    of the reads, not the pace of the writes."""
-    while True:
+    """Add `entries`; a write the namespace's rate limit refuses waits and is sent again:
+    these tests are about the order of the reads, not the pace of the writes."""
+    for _ in range(10):
         r = await _post(c, "knowledge.bulk_add", org, entries=entries, replace=True)
         if r.status_code != 429:
             break
