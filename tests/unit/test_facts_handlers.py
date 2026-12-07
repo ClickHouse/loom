@@ -556,8 +556,10 @@ async def test_traverse_unknown_seed_returns_no_nodes_after_the_variants(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retired_status", ["superseded", "deleted"])
 async def test_facts_list_source_status_flags_a_triple_with_no_active_row(
     monkeypatch: pytest.MonkeyPatch,
+    retired_status: str,
 ) -> None:
     """The planes disagree when an open triple's every source row is
     superseded (a common multi-hop miss); `include_source_status` reads the
@@ -592,7 +594,7 @@ async def test_facts_list_source_status_flags_a_triple_with_no_active_row(
                     "moshe_kahlon_chairperson",
                 ]
                 return [
-                    {"memory_key": "fatah_chairperson_of", "statuses": ["superseded"]},
+                    {"memory_key": "fatah_chairperson_of", "statuses": [retired_status]},
                     {
                         "memory_key": "moshe_kahlon_chairperson",
                         "statuses": ["superseded", "active"],
@@ -633,7 +635,7 @@ async def test_facts_list_source_status_flags_a_triple_with_no_active_row(
     by_obj = {r.object: r for r in out.rows}
     assert by_obj["mahmoud abba"].stale is True
     assert [(s.memory_key, s.status) for s in by_obj["mahmoud abba"].sources] == [
-        ("fatah_chairperson_of", "superseded")
+        ("fatah_chairperson_of", retired_status)
     ]
     assert by_obj["moshe kahlon"].stale is False
     assert {s.status for s in by_obj["moshe kahlon"].sources} == {"active", ""}
