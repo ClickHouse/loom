@@ -549,7 +549,8 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
             lost.append(e.extra.get("reason", "closed"))
             return 0
         except LoomServerError as e:
-            # Busy, or ClickHouse failed; one that failed after its insert stored its version.
+            # Busy, ClickHouse failed, or the claim's time ran out; one whose time ran out
+            # after its insert returned stored its version.
             assert e.status_code == 503, e
             lost.append("busy")
             return 0
@@ -561,8 +562,8 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
         won += sum(n or 0 for n in await asyncio.gather(*tasks))
         if stored:
             break
-    # A success that wrote nothing is not in `stored`, and only this catches a second
-    # such success. The stored resolve can answer 503, so `won` can be 0.
+    # A second success that wrote nothing leaves no entry in `stored`; only this catches it.
+    # The stored resolve can answer 503, so `won` can be 0.
     assert won <= 1
     assert set(lost) <= {"not_newer", "not_served_revision", "closed", "busy"}
     row = await reports_store.latest(org, NS, report_id)
@@ -753,15 +754,16 @@ async def test_concurrent_references_store_one_whole_reference(
             lost.append(e.extra.get("reason", "closed"))
             return 0
         except LoomServerError as e:
-            # Busy, or ClickHouse failed; one that failed after its insert stored its version.
+            # Busy, ClickHouse failed, or the claim's time ran out; one whose time ran out
+            # after its insert returned stored its version.
             assert e.status_code == 503, e
             lost.append("busy")
             return 0
         return 1
 
     won = sum(await asyncio.gather(*(resolve(k, a) for k, a in facts)))
-    # A success that wrote nothing is not in `stored`, and only this catches a second
-    # such success. The stored resolve can answer 503, so `won` can be 0.
+    # A second success that wrote nothing leaves no entry in `stored`; only this catches it.
+    # The stored resolve can answer 503, so `won` can be 0.
     assert won <= 1 and set(lost) <= {"closed", "busy"}
     row = await reports_store.latest(org, NS, upd["report_id"])
     assert row is not None
