@@ -227,7 +227,7 @@ module ClickHouse
         "memory.auto_retirements" => OpSpec.new("memory.auto_retirements", "memory", "auto_retirements", true, true, "viewer", "experimental", %w[org namespace since limit cursor].freeze, %w[org namespace].freeze),
         "memory.backlinks" => OpSpec.new("memory.backlinks", "memory", "backlinks", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key limit].freeze, %w[org namespace agent memory_key].freeze),
         "memory.brief" => OpSpec.new("memory.brief", "memory", "brief", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id query top_k tags].freeze, %w[org namespace agent query].freeze),
-        "memory.bulk_get" => OpSpec.new("memory.bulk_get", "memory", "bulk_get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_keys fields].freeze, %w[org namespace agent memory_keys].freeze),
+        "memory.bulk_get" => OpSpec.new("memory.bulk_get", "memory", "bulk_get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_keys fields known_as_of as_of stated_dates_only].freeze, %w[org namespace agent memory_keys].freeze),
         "memory.bulk_set" => OpSpec.new("memory.bulk_set", "memory", "bulk_set", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id entries contextualize detect_updates].freeze, %w[org namespace agent entries].freeze),
         "memory.clear" => OpSpec.new("memory.clear", "memory", "clear", true, false, "admin", "stable", %w[org namespace user_id agent confirm_subject].freeze, %w[org namespace confirm_subject].freeze),
         "memory.consolidate" => OpSpec.new("memory.consolidate", "memory", "consolidate", false, false, "writer", "stable", %w[org namespace agent user_id session_id run_id limit similarity_threshold min_age_seconds dry_run].freeze, %w[org namespace agent].freeze),
@@ -254,8 +254,8 @@ module ClickHouse
         "memory.extraction_status" => OpSpec.new("memory.extraction_status", "memory", "extraction_status", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id queue_id status limit].freeze, %w[org namespace].freeze),
         "memory.extraction_status_mine" => OpSpec.new("memory.extraction_status_mine", "memory", "extraction_status_mine", true, true, "viewer", "experimental", %w[org namespace queue_ids].freeze, %w[org namespace queue_ids].freeze),
         "memory.for_file" => OpSpec.new("memory.for_file", "memory", "for_file", true, true, "viewer", "stable", %w[org namespace path tags top_k token_budget include_conflicted extra_namespaces].freeze, %w[org namespace path].freeze),
-        "memory.get" => OpSpec.new("memory.get", "memory", "get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_key if_version include_recall_breakdown as_of fields follow].freeze, %w[org namespace agent memory_key].freeze),
-        "memory.get_by_id" => OpSpec.new("memory.get_by_id", "memory", "get_by_id", true, true, "viewer", "stable", %w[org memory_id as_of omit_high_value].freeze, %w[org memory_id].freeze),
+        "memory.get" => OpSpec.new("memory.get", "memory", "get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_key if_version include_recall_breakdown known_as_of as_of version stated_dates_only fields follow].freeze, %w[org namespace agent memory_key].freeze),
+        "memory.get_by_id" => OpSpec.new("memory.get_by_id", "memory", "get_by_id", true, true, "viewer", "stable", %w[org memory_id known_as_of as_of stated_dates_only omit_high_value].freeze, %w[org memory_id].freeze),
         "memory.health" => OpSpec.new("memory.health", "memory", "health", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id silent_after_days top_k].freeze, %w[org namespace].freeze),
         "memory.history" => OpSpec.new("memory.history", "memory", "history", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key limit].freeze, %w[org namespace agent memory_key].freeze),
         "memory.import" => OpSpec.new("memory.import", "memory", "import", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id entries dry_run].freeze, %w[org namespace agent entries].freeze),
@@ -443,6 +443,14 @@ module ClickHouse
         "working_memory.render" => OpSpec.new("working_memory.render", "working_memory", "render", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id block_keys format limit].freeze, %w[org namespace agent].freeze),
         "working_memory.replace" => OpSpec.new("working_memory.replace", "working_memory", "replace", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id block_key old new].freeze, %w[org namespace agent old].freeze),
         "working_memory.set" => OpSpec.new("working_memory.set", "working_memory", "set", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id block_key content char_limit].freeze, %w[org namespace agent].freeze),
+      }.freeze
+
+      # Each op whose answer carries the coverage block: the request fields that ask it
+      # for another time, and the answer field that holds the block.
+      PAST_TIME_OPS = {
+        "memory.bulk_get" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
+        "memory.get" => [%w[known_as_of as_of version].freeze, "coverage"].freeze,
+        "memory.get_by_id" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
       }.freeze
 
       # The `admin.*` operations.

@@ -2243,6 +2243,18 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
 ];
 
+/// Each operation whose answer carries the coverage block: the request fields
+/// that ask it for another time, and the answer field that holds the block.
+pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
+    ("memory.bulk_get", &["known_as_of", "as_of"], "coverage"),
+    (
+        "memory.get",
+        &["known_as_of", "as_of", "version"],
+        "coverage",
+    ),
+    ("memory.get_by_id", &["known_as_of", "as_of"], "coverage"),
+];
+
 pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
     "code.repos",
     "extraction_policy.clear",
@@ -3761,6 +3773,221 @@ impl MemoryDeleteInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryGetOutputVerdict {
+    #[serde(rename = "value")]
+    Value,
+    #[serde(rename = "no_recorded_assertion")]
+    NoRecordedAssertion,
+    #[serde(rename = "not_retained")]
+    NotRetained,
+    #[serde(rename = "withdrawn")]
+    Withdrawn,
+    #[serde(rename = "ended")]
+    Ended,
+    #[serde(rename = "redacted")]
+    Redacted,
+    #[serde(rename = "pending")]
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetOutputValidBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "anchor")]
+    Anchor,
+    #[serde(rename = "first_write")]
+    FirstWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetOutputSince {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetOutputWithheld {
+    #[serde(rename = "refused")]
+    Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CoverageClock {
+    #[serde(rename = "record")]
+    Record,
+    #[serde(rename = "world")]
+    World,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KindCoverageKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "shared")]
+    Shared,
+    #[serde(rename = "documents")]
+    Documents,
+    #[serde(rename = "skills")]
+    Skills,
+    #[serde(rename = "guides")]
+    Guides,
+    #[serde(rename = "receipts")]
+    Receipts,
+    #[serde(rename = "graph")]
+    Graph,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "tracker")]
+    Tracker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KindCoverageLevel {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "identified")]
+    Identified,
+    #[serde(rename = "today_only")]
+    TodayOnly,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KindCoverage {
+    pub kind: KindCoverageKind,
+    pub level: KindCoverageLevel,
+    #[serde(default = "default_kind_coverage_retained_from")]
+    pub retained_from: Option<String>,
+    #[serde(default = "default_kind_coverage_reason")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GapKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "shared")]
+    Shared,
+    #[serde(rename = "documents")]
+    Documents,
+    #[serde(rename = "skills")]
+    Skills,
+    #[serde(rename = "guides")]
+    Guides,
+    #[serde(rename = "receipts")]
+    Receipts,
+    #[serde(rename = "graph")]
+    Graph,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "tracker")]
+    Tracker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GapReason {
+    #[serde(rename = "before_retained_history")]
+    BeforeRetainedHistory,
+    #[serde(rename = "retention_window")]
+    RetentionWindow,
+    #[serde(rename = "not_recorded")]
+    NotRecorded,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "cut")]
+    Cut,
+    #[serde(rename = "date_not_stated")]
+    DateNotStated,
+    #[serde(rename = "below_precision")]
+    BelowPrecision,
+    #[serde(rename = "todays")]
+    Todays,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Gap {
+    pub kind: GapKind,
+    pub reason: GapReason,
+    #[serde(default = "default_gap_count")]
+    pub count: Option<Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PrecisionRecordClock {
+    #[serde(rename = "server_stamp_ns")]
+    ServerStampNs,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Precision {
+    #[serde(default = "default_precision_record_clock")]
+    pub record_clock: PrecisionRecordClock,
+    #[serde(default = "default_precision_tolerance_s")]
+    pub tolerance_s: Integer,
+    pub settle_s: f64,
+    #[serde(default = "default_precision_documents_s")]
+    pub documents_s: Integer,
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ValidBasis {
+    #[serde(default = "default_valid_basis_stated")]
+    pub stated: Integer,
+    #[serde(default = "default_valid_basis_anchor")]
+    pub anchor: Integer,
+    #[serde(default = "default_valid_basis_first_write")]
+    pub first_write: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Coverage {
+    pub clock: CoverageClock,
+    pub known_as_of: String,
+    pub record_defaulted: bool,
+    #[serde(deserialize_with = "required_nullable")]
+    pub as_of: Option<String>,
+    pub namespace: String,
+    pub complete: bool,
+    pub kinds: Vec<KindCoverage>,
+    pub gaps: Vec<Gap>,
+    pub todays: Vec<String>,
+    pub precision: Precision,
+    #[serde(deserialize_with = "required_nullable")]
+    pub retention_days: Option<Integer>,
+    #[serde(default = "default_coverage_valid_basis")]
+    pub valid_basis: Option<ValidBasis>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CodeLinkState {
     #[serde(rename = "fresh")]
     Fresh,
@@ -3811,9 +4038,75 @@ pub struct MemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub verdict: Option<Option<MemoryGetOutputVerdict>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recorded_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_from: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_basis: Option<Option<MemoryGetOutputValidBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<MemoryGetOutputSince>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub superseded_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub status_dated: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub redacted_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub redaction_reason: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub withheld: Option<Option<MemoryGetOutputWithheld>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub found: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub coverage: Option<Option<Coverage>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -4104,6 +4397,27 @@ pub struct MemoryGetOutput {
     pub sensitivity: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MemoryGetInputVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for MemoryGetInputVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for MemoryGetInputVersion",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryGetInput {
@@ -4161,7 +4475,25 @@ pub struct MemoryGetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub version: Option<Option<MemoryGetInputVersion>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stated_dates_only: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -4187,7 +4519,10 @@ impl MemoryGetInput {
             memory_key: memory_key.into(),
             if_version: None,
             include_recall_breakdown: None,
+            known_as_of: None,
             as_of: None,
+            version: None,
+            stated_dates_only: None,
             fields: None,
             follow: None,
         }
@@ -4228,12 +4563,32 @@ impl MemoryGetInput {
         self.include_recall_breakdown = Some(include_recall_breakdown);
         self
     }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
+        self
+    }
     pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
         self.as_of = Some(Some(as_of.into()));
         self
     }
     pub fn as_of_null(mut self) -> Self {
         self.as_of = Some(None);
+        self
+    }
+    pub fn version(mut self, version: MemoryGetInputVersion) -> Self {
+        self.version = Some(Some(version));
+        self
+    }
+    pub fn version_null(mut self) -> Self {
+        self.version = Some(None);
+        self
+    }
+    pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
+        self.stated_dates_only = Some(stated_dates_only);
         self
     }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -37024,15 +37379,129 @@ impl MemoryBriefInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputVerdict {
+    #[serde(rename = "value")]
+    Value,
+    #[serde(rename = "no_recorded_assertion")]
+    NoRecordedAssertion,
+    #[serde(rename = "not_retained")]
+    NotRetained,
+    #[serde(rename = "withdrawn")]
+    Withdrawn,
+    #[serde(rename = "ended")]
+    Ended,
+    #[serde(rename = "redacted")]
+    Redacted,
+    #[serde(rename = "pending")]
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputValidBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "anchor")]
+    Anchor,
+    #[serde(rename = "first_write")]
+    FirstWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputSince {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputWithheld {
+    #[serde(rename = "refused")]
+    Refused,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub verdict: Option<Option<MemoryBulkGetOutputMemoryGetOutputVerdict>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recorded_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_from: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_basis: Option<Option<MemoryBulkGetOutputMemoryGetOutputValidBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<MemoryBulkGetOutputMemoryGetOutputSince>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub superseded_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub status_dated: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub redacted_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub redaction_reason: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub withheld: Option<Option<MemoryBulkGetOutputMemoryGetOutputWithheld>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub found: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub coverage: Option<Option<Coverage>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -37330,6 +37799,8 @@ pub struct MemoryBulkGetOutput {
     pub results: std::collections::HashMap<String, MemoryBulkGetOutputMemoryGetOutput>,
     #[serde(default = "default_memory_bulk_get_output_missing")]
     pub missing: Vec<String>,
+    #[serde(default = "default_memory_bulk_get_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37378,6 +37849,24 @@ pub struct MemoryBulkGetInput {
         deserialize_with = "present_value"
     )]
     pub fields: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stated_dates_only: Option<bool>,
 }
 impl MemoryBulkGetInput {
     pub fn new(memory_keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -37390,6 +37879,9 @@ impl MemoryBulkGetInput {
             run_id: None,
             memory_keys: memory_keys.into_iter().map(Into::into).collect(),
             fields: None,
+            known_as_of: None,
+            as_of: None,
+            stated_dates_only: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -37418,6 +37910,26 @@ impl MemoryBulkGetInput {
     }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.fields = Some(fields.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
+        self
+    }
+    pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
+        self.as_of = Some(Some(as_of.into()));
+        self
+    }
+    pub fn as_of_null(mut self) -> Self {
+        self.as_of = Some(None);
+        self
+    }
+    pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
+        self.stated_dates_only = Some(stated_dates_only);
         self
     }
     pub async fn send(
@@ -40732,10 +41244,82 @@ impl MemoryForFileInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetByIdOutputVerdict {
+    #[serde(rename = "value")]
+    Value,
+    #[serde(rename = "no_recorded_assertion")]
+    NoRecordedAssertion,
+    #[serde(rename = "not_retained")]
+    NotRetained,
+    #[serde(rename = "withdrawn")]
+    Withdrawn,
+    #[serde(rename = "ended")]
+    Ended,
+    #[serde(rename = "redacted")]
+    Redacted,
+    #[serde(rename = "pending")]
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetByIdOutputValidBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "anchor")]
+    Anchor,
+    #[serde(rename = "first_write")]
+    FirstWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetByIdOutputSince {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetByIdOutputWithheld {
+    #[serde(rename = "refused")]
+    Refused,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryGetByIdOutput {
+    #[serde(default = "default_memory_get_by_id_output_verdict")]
+    pub verdict: Option<MemoryGetByIdOutputVerdict>,
+    #[serde(default = "default_memory_get_by_id_output_recorded_at")]
+    pub recorded_at: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_valid_from")]
+    pub valid_from: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_valid_basis")]
+    pub valid_basis: Option<MemoryGetByIdOutputValidBasis>,
+    #[serde(default = "default_memory_get_by_id_output_since")]
+    pub since: Option<MemoryGetByIdOutputSince>,
+    #[serde(default = "default_memory_get_by_id_output_superseded_at")]
+    pub superseded_at: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_status_dated")]
+    pub status_dated: Option<bool>,
+    #[serde(default = "default_memory_get_by_id_output_redacted_at")]
+    pub redacted_at: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_redaction_reason")]
+    pub redaction_reason: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_withheld")]
+    pub withheld: Option<MemoryGetByIdOutputWithheld>,
     pub found: bool,
+    #[serde(default = "default_memory_get_by_id_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_memory_get_by_id_output_status")]
+    pub status: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_memory_id")]
     pub memory_id: String,
     #[serde(default = "default_memory_get_by_id_output_namespace")]
@@ -40809,7 +41393,19 @@ pub struct MemoryGetByIdInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stated_dates_only: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -40822,12 +41418,22 @@ impl MemoryGetByIdInput {
         Self {
             org: None,
             memory_id: memory_id.into(),
+            known_as_of: None,
             as_of: None,
+            stated_dates_only: None,
             omit_high_value: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
+        self
+    }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
         self
     }
     pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
@@ -40836,6 +41442,10 @@ impl MemoryGetByIdInput {
     }
     pub fn as_of_null(mut self) -> Self {
         self.as_of = Some(None);
+        self
+    }
+    pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
+        self.stated_dates_only = Some(stated_dates_only);
         self
     }
     pub fn omit_high_value(mut self, omit_high_value: bool) -> Self {
@@ -41037,6 +41647,13 @@ impl MemoryHealthInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryHistoryRowWithheld {
+    #[serde(rename = "refused")]
+    Refused,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryHistoryRow {
@@ -41088,6 +41705,8 @@ pub struct MemoryHistoryRow {
     pub lock_reason: String,
     #[serde(default = "default_memory_history_row_lock_until")]
     pub lock_until: Option<String>,
+    #[serde(default = "default_memory_history_row_withheld")]
+    pub withheld: Option<MemoryHistoryRowWithheld>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69386,6 +70005,36 @@ fn default_memory_delete_output_dependents_tombstoned() -> Integer {
 fn default_memory_delete_output_dependents_downgraded() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_kind_coverage_retained_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_kind_coverage_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_gap_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_precision_record_clock() -> PrecisionRecordClock {
+    serde_json::from_str("\"server_stamp_ns\"").expect("schema default")
+}
+fn default_precision_tolerance_s() -> Integer {
+    serde_json::from_str("60").expect("schema default")
+}
+fn default_precision_documents_s() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_valid_basis_stated() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_valid_basis_anchor() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_valid_basis_first_write() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_coverage_valid_basis() -> Option<ValidBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_code_link_symbol() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -74265,6 +74914,9 @@ fn default_memory_bulk_get_output_results(
 fn default_memory_bulk_get_output_missing() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_bulk_get_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_clear_output_locked_skipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -74706,6 +75358,42 @@ fn default_memory_for_file_printed_row_binding() -> bool {
 fn default_memory_for_file_output_printed() -> Vec<MemoryForFilePrintedRow> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_get_by_id_output_verdict() -> Option<MemoryGetByIdOutputVerdict> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_recorded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_valid_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_valid_basis() -> Option<MemoryGetByIdOutputValidBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_since() -> Option<MemoryGetByIdOutputSince> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_superseded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_status_dated() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_redacted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_redaction_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_withheld() -> Option<MemoryGetByIdOutputWithheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_status() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_get_by_id_output_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -74909,6 +75597,9 @@ fn default_memory_history_row_lock_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_history_row_lock_until() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_history_row_withheld() -> Option<MemoryHistoryRowWithheld> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_import_totals_written() -> Integer {

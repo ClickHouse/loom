@@ -8,6 +8,8 @@ Then it writes from each build and reads from the other, and checks:
 
 - memories, runs and conflict verdicts one build wrote read back whole on the
   other, and survive the other build's version writes;
+- a read at another time answers with a coverage block on N, and on a base build
+  that has no such field serves today's row and names the field in `ignored_args`;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -56,6 +58,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -375,6 +378,7 @@ class Scenario:
         self.all_ready()
         ids = self.memories_read_across()
         self.absence_precondition_across()
+        self.past_time_get_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -406,6 +410,31 @@ class Scenario:
             got = self.get(label, f"facts/{other}")
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
+
+    def past_time_get_across(self) -> None:
+        """A read at another time on each build. N answers from the key's history with a
+        verdict and a `coverage` block. A base build that has no `known_as_of` serves
+        today's row, names the field in `ignored_args` and returns no `coverage`, which
+        is how a caller tells that the time asked was not answered."""
+        asked = datetime.now(UTC) - timedelta(seconds=1)
+        body = {**self.ident, "memory_key": "facts/N", "known_as_of": asked.isoformat()}
+        new = self.call("N", "memory.get", body)
+        self.check(
+            isinstance(new.get("coverage"), dict) and bool(new.get("verdict")),
+            "N answers a read at another time with a verdict and a coverage block",
+        )
+        old = self.call("N-1", "memory.get", body)
+        if "coverage" in old:
+            self.check(bool(old.get("verdict")), "N-1 answers a read at another time as N does")
+            return
+        self.check(
+            "known_as_of" in (old.get("ignored_args") or []),
+            "N-1 names the time field it did not apply in ignored_args",
+        )
+        self.check(
+            old.get("value") == "by N" and "verdict" not in old,
+            "N-1 serves today's row for a read at another time, with no coverage",
+        )
 
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field
