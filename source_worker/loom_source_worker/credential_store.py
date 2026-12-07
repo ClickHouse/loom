@@ -295,9 +295,10 @@ class VaultCredentialStore:
 
     async def put_token(self, connection_id: UUID, token: TokenRecord, *, version: int) -> bool:
         """Write a token record over the version the caller read, 0 for the first. False
-        when another write came first: the stored record is that one. False for version 0
-        while `get_token` still answers None is a deleted or destroyed version the path
-        keeps; only then does a caller remove it with `delete_token`."""
+        when another write or a `delete_token` came first: the stored record, if any, is
+        not the caller's. False for version 0 while `get_token` still answers None is a
+        deleted or destroyed version the path keeps; only then does a caller remove it
+        with `delete_token`."""
         if type(version) is not int or version < 0:
             raise ValueError("invalid token record version")
         url = self._record_url(connection_id, token=True)
