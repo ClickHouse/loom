@@ -565,8 +565,7 @@ async def _check_delegated(
     elif not (is_read and _is_code_namespace(org, namespace)):
         ceiling = ceiling_role(auth, org, namespace, write=not is_read)
         if ceiling is None or ceiling.value < required_role.value:
-            # The token's own ceiling refuses it. No grant lifts that for any op but a
-            # repository member's own write, which `member_writes` decides after this.
+            # The token's own ceiling refuses it.
             raise PermissionError(denied)
     grant = (
         known_grant
@@ -764,10 +763,16 @@ def _scoped_refusal(
     cap: int | None,
     member_write: bool,
 ) -> PermissionError:
-    if member_write and _is_code_namespace(org, namespace):
+    from server.auth.delegation import ceiling_role
+
+    if (
+        member_write
+        and _is_code_namespace(org, namespace)
+        and ceiling_role(auth, org, namespace, write=True) is not None
+    ):
         # A join makes the caller a member of the repository, and a member's own writes there
-        # need a read and a grant only (`member_writes`), whatever the token's role reaches:
-        # the caller can take that remedy alone.
+        # need a grant beside a token that may write there (`member_writes`): the caller can
+        # take that remedy alone.
         held = _scoped_role(auth, required_role, org, namespace, cap=cap)
         return _refused(
             f"scoped token: {required_role.name} required on {org}/{namespace}; token grants "
