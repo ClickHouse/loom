@@ -564,7 +564,7 @@ async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(imp, "load_target", load_target)
     monkeypatch.setattr(imp, "check", check)
     monkeypatch.setattr(imp, "plan_lines", lambda *_: [])
-    bundle: Any = SimpleNamespace(manifest={"namespaces": {}})
+    bundle: Any = SimpleNamespace(manifest={"namespaces": {}}, arecords=lambda _: _aiter([]))
     await imp.plan_import(None, bundle, parse_map(None))
     assert planned_in and planned_in[0] is not threading.main_thread()
 
@@ -590,17 +590,52 @@ def test_a_record_past_its_bound_or_not_an_object_refuses_the_bundle(
         assert read == [{"k": "ok"}]
     # An export refuses what no import reads, naming the record and what settles it.
     then = "an import reads; shorten or delete it on the source and export again$"
-    for big, which in (
-        ({"org": "a", "namespace": "n", "memory_key": "k", "v": "x"}, "a/n/k"),
-        ({"v": "past the bound"}, "record 2"),
+    for i, (big, which) in enumerate(
+        (
+            ({"org": "a", "namespace": "n", "memory_key": "k", "v": "x"}, "a/n/k"),
+            ({"v": "past the bound"}, "record 2"),
+        )
     ):
         said = rf"^section 'memories': {which} holds \d+ bytes, past the 16 {then}"
         with (
             pytest.raises(TransferRefused, match=said),
-            BundleWriter(tmp_path / f"out-{which}").section("memories") as sink,
+            BundleWriter(tmp_path / f"out-{i}").section("memories") as sink,
         ):
             sink.write({"k": "ok"})
             sink.write(big)
+
+
+async def test_the_plan_reads_every_section_before_any_write() -> None:
+    """A record the reader refuses in a section only the apply uses stops the plan, not an
+    apply that already wrote: the plan reads each section the check does not."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+
+    read: list[str] = []
+    refuse = ""
+
+    async def arecords(name: str) -> AsyncIterator[dict[str, Any]]:
+        read.append(name)
+        if name == refuse:
+            raise BundleError(f"section {name!r} holds a record that is not a JSON object")
+        yield {}
+
+    async def nothing(*_: Any) -> Any:
+        return {}, {}
+
+    plan = SimpleNamespace(problems=[], digest="d1")
+    bundle = SimpleNamespace(manifest={"namespaces": {"a": ["n"]}}, arecords=arecords)
+    with pytest.MonkeyPatch.context() as mp:
+        for name, fake in (("load_target", nothing), ("check", nothing)):
+            mp.setattr(imp, name, fake)
+        mp.setattr(imp, "build_plan", lambda *_: plan)
+        mp.setattr(imp, "plan_lines", lambda *_: [])
+        await imp.plan_import(None, bundle, parse_map(None))
+        assert set(read) == SECTIONS - {"memories", "documents"}
+        refuse = "connected_accounts"  # read by the apply alone
+        with pytest.raises(BundleError, match="'connected_accounts' holds a record"):
+            await imp.plan_import(None, bundle, parse_map(None))
 
 
 async def test_a_coroutine_reading_a_section_lets_the_event_loop_run(tmp_path: Path) -> None:
@@ -2204,7 +2239,8 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     plan = SimpleNamespace(problems=[], digest="d1")
     # The orgs the plan reads are the manifest's namespaces', whatever its orgs list says.
     manifest = {"orgs": ["a"], "namespaces": {"a": ["n"], "b": ["m"]}}
-    monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest=manifest))
+    opened = SimpleNamespace(manifest=manifest, arecords=lambda _: _aiter([]))
+    monkeypatch.setattr(Bundle, "open", lambda _: opened)
     monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
     monkeypatch.setattr(_ch, "check_acceptance", accept)
     for name, fake in (("load_target", load), ("check", nothing), ("apply", changed)):

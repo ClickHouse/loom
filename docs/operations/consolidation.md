@@ -152,8 +152,8 @@ the result and every earlier version of the transfer's row, and neither op shows
 transfer again; it is refused while the transfer runs. No answer of these ops is kept in
 the replay cache. An erasure of any scope in an org deletes, in the same way, every
 transfer whose bundle, map or plan names the org, and the stored bundle of each such
-import that applied; a run under way ends with no outcome, and what a run cut off since
-then stored goes at the worker's next pass. A bundle an erasure of its orgs was
+import that began to apply; a run under way ends with no outcome, and what a run cut off
+since then stored goes at the worker's next pass. A bundle an erasure of its orgs was
 requested for since its transfer began is dropped before any part of it is served or
 imported. An import an erasure in an org its bundle or map names was requested for
 since it was queued ends unapplied, with no map or plan, and an

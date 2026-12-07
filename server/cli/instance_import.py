@@ -32,7 +32,13 @@ from datetime import datetime, timedelta
 from itertools import batched
 from typing import Any, NamedTuple
 
-from server.cli.instance_bundle import Bundle, BundleError, TransferRefused, in_thread
+from server.cli.instance_bundle import (
+    SECTIONS,
+    Bundle,
+    BundleError,
+    TransferRefused,
+    in_thread,
+)
 from server.cli.instance_export import (
     PG_PAGE,
     REFUSAL_COLUMNS,
@@ -1505,6 +1511,11 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     # A scan of the bundle's sections, which holds no await: off the event loop.
     p = await in_thread(build_plan, bundle, rules, targets, signs_in)
     await check(ch, bundle, p, targets)
+    # Every section is read whole before any write, so a record the reader refuses stops
+    # the plan rather than an apply part way. The check above read memories and documents.
+    for name in sorted(SECTIONS - {"memories", "documents"}):
+        async for _ in bundle.arecords(name):
+            pass
     return Planned(p, targets, orgs, await in_thread(plan_lines, bundle, p, targets))
 
 

@@ -20,6 +20,7 @@ from server.auth import machines
 from server.cli import instance_jobs
 from server.core.ch import get_client
 from server.core.errors import PreconditionFailedError
+from server.erasure.store.census import table_residue
 from server.erasure.store.steps_ledgers import drop_instance_transfers
 from server.identity.api.models_instance import (
     BundleGetPartInput,
@@ -319,3 +320,48 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
         )
         == []
     )
+
+
+async def test_a_bundle_indexed_after_the_step_read_the_index_fails_the_census(ch: Any) -> None:
+    """An import that begins to apply after an erasure's step read the org's transfers
+    names its bundle there: the step's deletes, named by the transfers it read, leave that
+    row, the census counts it, and the saga's retry drops the bundle."""
+    org, other = unique_org("xlat"), unique_org("xlbo")
+    await _account(ch, org, "alice")
+    await _account(ch, other, "bob")
+    found = await _settled((await h.handle_export(InstanceExportInput(orgs=[org]))).id)
+    late = await _settled((await h.handle_export(InstanceExportInput(orgs=[other]))).id)
+    assert (found.status, late.status) == ("ready", "ready"), (found.error, late.error)
+    stored = await store.get(late.id)
+    assert stored is not None
+
+    class _AfterRead:
+        """The client, with the late bundle named by the org right after the step's read."""
+
+        def __init__(self) -> None:
+            self.done = False
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(ch, name)
+
+        async def query_all(self, sql: str, *args: Any, **kw: Any) -> Any:
+            rows = await ch.query_all(sql, *args, **kw)
+            if not self.done and "FROM loom.instance_transfer_orgs" in sql:
+                self.done = True
+                await store.index_orgs(late.id, [org], stored["expires_at"])
+            return rows
+
+    async def left() -> int:
+        return (await table_residue(org, "namespace", "alice", ch=ch))[
+            "loom.instance_transfer_orgs"
+        ]
+
+    await drop_instance_transfers(org, "alice", ch=_AfterRead())
+    dropped, kept = await store.get(found.id), await store.get(late.id)
+    assert dropped is not None and dropped["status"] == "deleted"
+    assert kept is not None and kept["status"] == "ready"
+    assert await left() == 1
+    await drop_instance_transfers(org, "alice", ch=ch)  # the saga's retry
+    kept = await store.get(late.id)
+    assert kept is not None and kept["status"] == "deleted"
+    assert await store.held_parts(late.id) == [] and await left() == 0

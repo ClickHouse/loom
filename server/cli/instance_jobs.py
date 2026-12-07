@@ -206,23 +206,27 @@ def _sweep() -> None:
     """Remove the scratch no run holds (a run whose process died), whichever process's it
     was: a run's bundle copy outlives a container restart in either directory. One with no
     lock yet goes once older than any run, as a crash between its creation and its lock
-    leaves it so."""
+    leaves it so. A work dir it cannot list raises, which `Path.glob` would not."""
     cutoff = time.time() - settings.instance_transfer_max_pass_seconds - 3600
-    for old in _work_dir().glob(f"{_SCRATCH}*"):
-        with suppress(OSError):  # BlockingIOError: a live run holds it
-            if not old.is_dir():
+    with os.scandir(_work_dir()) as entries:
+        for entry in entries:
+            if not entry.name.startswith(_SCRATCH):
                 continue
-            try:
-                lock = os.open(old / _HELD, os.O_WRONLY)  # flock on NFS needs it
-            except FileNotFoundError:
-                if old.stat().st_mtime < cutoff:
+            old = Path(entry.path)
+            with suppress(OSError):  # BlockingIOError: a live run holds it
+                if not old.is_dir():
+                    continue
+                try:
+                    lock = os.open(old / _HELD, os.O_WRONLY)  # flock on NFS needs it
+                except FileNotFoundError:
+                    if old.stat().st_mtime < cutoff:
+                        shutil.rmtree(old, ignore_errors=True)
+                    continue
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     shutil.rmtree(old, ignore_errors=True)
-                continue
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                shutil.rmtree(old, ignore_errors=True)
-            finally:
-                os.close(lock)
+                finally:
+                    os.close(lock)
 
 
 def _summary(manifest: dict[str, Any]) -> str:

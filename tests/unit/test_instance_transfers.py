@@ -1092,24 +1092,32 @@ async def test_a_sweep_between_a_scratch_and_its_lock_leaves_the_scratch(
     assert ledger.rows[tid]["status"] == "ready", ledger.rows[tid]["error"]
 
 
-async def test_a_sweep_that_cannot_read_the_work_dir_stops_neither_leftovers_nor_runs(
-    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+async def test_a_work_dir_the_sweep_cannot_list_is_logged_and_stops_nothing_else(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Listing the work dir is refused (its mode, a mount): the pass logs it, clears the
+    leftovers and runs the transfer, whose own scratch it can still make."""
     from server.cli import instance_export
 
     async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
         return _bundle(out, orgs)
 
-    def unreadable() -> None:
-        raise PermissionError("the work dir cannot be listed")
+    work = Path(settings.instance_transfer_work_dir)  # absolute: under tmp_path
+    real = os.scandir
+
+    def scandir(path: Any = ".") -> Any:
+        if isinstance(path, (str, os.PathLike)) and Path(path) == work:
+            raise PermissionError(13, "Permission denied", str(work))
+        return real(path)
 
     monkeypatch.setattr(instance_export, "export", export)
-    monkeypatch.setattr(instance_jobs, "_sweep", unreadable)
+    monkeypatch.setattr(os, "scandir", scandir)
     t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
     ledger.rows["left"] = {**ledger.rows[t.id], "id": "left", "status": "deleted"}
     ledger.parts[("left", 0)] = b"x"
     assert await _pass() == 1
     assert ledger.rows[t.id]["status"] == "ready" and ("left", 0) not in ledger.parts
+    assert "cannot clear their work dir" in caplog.text
 
 
 async def test_a_delete_drops_the_bundle_but_waits_out_a_run(
