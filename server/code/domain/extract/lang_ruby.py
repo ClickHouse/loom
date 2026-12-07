@@ -283,6 +283,7 @@ class _Reader:
         self.pf, self.source, self.scope = pf, pf.source, ruby_scope(pf.path)
         self.requires: list[str] = []
         self.defined: set[tuple[str, ...]] = set()  # the classes and modules read so far
+        self.vanished: set[tuple[str, ...]] = set()  # the lone constants a hidden scope took
 
     def read(self, root: Any) -> None:
         # (node, context, doc comment, the siblings before a class body)
@@ -318,7 +319,7 @@ class _Reader:
                 if self_is in (_INSTANCE, *_NAMELESS):
                     return names, True, _HIDDEN
                 return names, True, _META
-            owner = self._owner(value, names)
+            owner = self._owner(value, names, self_is == _HIDDEN)
             return (owner, True, _META) if owner else (names, True, _HIDDEN)
         if t == "method":
             if self_is in _NAMELESS:
@@ -356,7 +357,7 @@ class _Reader:
             if self_is in (_INSTANCE, _UNNAMED):
                 return names, single, _UNNAMED
             return names, self_is == _META or on_singleton, self_is
-        owner = self._owner(receiver, names)
+        owner = self._owner(receiver, names, self_is == _HIDDEN)
         if owner:
             return owner, on_singleton, _CLASS
         return names, single, _HIDDEN if self_is == _HIDDEN else _UNNAMED
@@ -380,13 +381,31 @@ class _Reader:
         parts, rooted = _const_parts(left, self.source) if left is not None else ([], False)
         if not parts:
             return names, False, unnamed
-        if ctx[2] == _HIDDEN and not rooted and len(parts) == 1:
+        if ctx[2] == _HIDDEN and not rooted and self._vanishes(parts, names):
             return names, False, _HIDDEN
         built = self._declared(parts, rooted, names)
         self.defined.add(built)
         return built, False, _CLASS
 
-    def _owner(self, node: Any, names: tuple[str, ...]) -> tuple[str, ...]:
+    def _hides(self, parts: list[str], names: tuple[str, ...]) -> bool:
+        """Whether the first name of a path read in a hidden scope is a constant that scope
+        defined above, looked up from the innermost namespace out."""
+        for depth in range(len(names), -1, -1):
+            if (*names[:depth], parts[0]) in self.defined:
+                return False
+            if (*names[:depth], parts[0]) in self.vanished:
+                return True
+        return False
+
+    def _vanishes(self, parts: list[str], names: tuple[str, ...]) -> bool:
+        """Whether a class or module declared in a hidden scope is a constant of it: a lone
+        name is, a path is when its first name is. A lone name is remembered."""
+        if len(parts) > 1:
+            return self._hides(parts, names)
+        self.vanished.add((*names, parts[0]))
+        return True
+
+    def _owner(self, node: Any, names: tuple[str, ...], hidden: bool = False) -> tuple[str, ...]:
         """The class a constant names where the reader stands, () for any other expression.
         Ruby looks up its first name from the innermost namespace out: the first this file
         defined above wins. Else a lone name takes the innermost one and a path (`A::B`) is
@@ -394,6 +413,8 @@ class _Reader:
         parts, rooted = _const_parts(node, self.source)
         if rooted or not parts:
             return tuple(parts)
+        if hidden and self._hides(parts, names):
+            return ()
         return self._lookup(parts, names, len(parts) == 1)
 
     def _lookup(self, parts: list[str], names: tuple[str, ...], local: bool) -> tuple[str, ...]:
@@ -431,7 +452,7 @@ class _Reader:
         )
         if not parts:
             return ctx
-        if ctx[2] == _HIDDEN and not rooted and len(parts) == 1:
+        if ctx[2] == _HIDDEN and not rooted and self._vanishes(parts, ctx[0]):
             return ctx[0], False, _HIDDEN
         inner = self._declared(parts, rooted, ctx[0])
         self.defined.add(inner)

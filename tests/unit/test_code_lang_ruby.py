@@ -308,6 +308,26 @@ end
     assert pf.includes == ["helpers", "panel"]
 
 
+def test_a_qualified_class_under_a_hidden_class_is_hidden_too() -> None:
+    # `Panel` lives on the object's singleton class, so `Panel::Child` and `Panel.class_eval`
+    # define there too; `::Top` still defines at the top.
+    src = b"""module Admin
+  class << config
+    class Panel; end
+    class Panel::Child
+      def hidden; end
+    end
+    Panel.class_eval do
+      def also_hidden; end
+    end
+    class ::Top; end
+  end
+end
+"""
+    pf = parse_ruby("admin.rb", src)
+    assert [s.qualified_name for s in pf.symbols] == ["root.admin::Admin", "root.admin::Top"]
+
+
 def test_a_class_built_by_a_call_holds_the_methods_of_its_block() -> None:
     src = b"""module Geo
   Point = Struct.new(:x, :y) do
