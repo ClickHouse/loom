@@ -250,9 +250,9 @@ Each op declares `required_role`.
   a handle promotes only an account that existed before it was listed. An OAuth refresh
   re-derives the role and never promotes.
   An OIDC sign-in whose verified ID token, completed from UserInfo where it lacks the claim
-  ([identity modes](#identity-modes)), lists `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its `groups` claim gets the role too
-  (`oidc.in_platform_admin_group`): whoever manages that group at the provider decides who
-  administers the platform. A refresh keeps a role so conferred only while the ID token the
+  ([identity modes](#identity-modes)), lists `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its
+  `groups` claim gets the role too (`oidc.in_platform_admin_group`): whoever manages that
+  group at the provider decides who administers the platform. A refresh keeps a role so conferred only while the ID token the
   provider issues with it verifies and, completed from UserInfo as at sign-in, names the
   same verified email and still lists the group (`_still_in_admin_group` in
   `server/auth/oauth.py`); that ID token is checked without a nonce, since it answers

@@ -211,47 +211,63 @@ async def test_a_flag_without_an_address_verifies_nothing(monkeypatch) -> None:
     assert oidc.verified_email(claims) == ""  # never the ID token's address
 
 
-@pytest.mark.parametrize("kind", ["dashboard", "mcp"])
-async def test_a_thin_id_tokens_person_signs_in_with_the_userinfo_claims(
-    monkeypatch, kind: str
-) -> None:
-    pending = {"kind": kind, "nonce": "n", "code_verifier": "v", "state": "s"}
+class _Req:
+    """A callback from the browser that started a sign-in of `kind` (its cookie set)."""
+
+    client = None  # no peer address
+
+    def __init__(self, kind: str = "dashboard") -> None:
+        pending = {"kind": kind, "nonce": "n", "code_verifier": "v", "state": "s"}
+        self.query_params = {"code": "c", "state": "s"}
+        self.cookies = {
+            oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": int(time.time()) + 600})
+        }
+
+
+def _sign_in(
+    monkeypatch: pytest.MonkeyPatch, claims: dict[str, Any], **tokens: str
+) -> dict[str, Any]:
+    """The provider answers the code with an access token (and `tokens`), its ID token
+    verifies to `claims`, and the account is a writer's. Returns what the account lookup
+    saw: the `email` it was asked for."""
     signed_in: dict[str, Any] = {}
-    seen = _userinfo(
-        monkeypatch,
-        _answer(sub="u1", email="ada@example.com", email_verified=True, groups=["admins"]),
-    )
 
     async def exchange(**_k: Any) -> dict[str, str]:
-        return {"id_token": "t", "access_token": "at-1", "token_type": "Bearer"}
+        return {"id_token": "t", "access_token": "at-1", "token_type": "Bearer", **tokens}
 
-    async def thin(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return dict(_THIN)
+    async def verified(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return dict(claims)
 
     async def account(email: str, *_a: Any) -> login.Identity:
         signed_in["email"] = email
         return ("ada", "acme", ["ada"], ["writer"])
 
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(oidc, "exchange_code", exchange)
+    monkeypatch.setattr(oidc, "verify_id_token", verified)
+    monkeypatch.setattr(oauth, "_account_for", account)
+    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
+    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
+    return signed_in
+
+
+@pytest.mark.parametrize("kind", ["dashboard", "mcp"])
+async def test_a_thin_id_tokens_person_signs_in_with_the_userinfo_claims(
+    monkeypatch, kind: str
+) -> None:
+    seen = _userinfo(
+        monkeypatch,
+        _answer(sub="u1", email="ada@example.com", email_verified=True, groups=["admins"]),
+    )
+    signed_in = _sign_in(monkeypatch, _THIN)
+
     async def connect(_p: Any, identity: login.Identity, *_a: Any, **_k: Any) -> Response:
         signed_in["roles"] = identity[3]
         return Response(status_code=302)
 
-    class _Req:
-        client = None
-        query_params = {"code": "c", "state": "s"}
-        cookies = {
-            oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": int(time.time()) + 600})
-        }
-
-    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
-    monkeypatch.setattr(oidc, "exchange_code", exchange)
-    monkeypatch.setattr(oidc, "verify_id_token", thin)
-    monkeypatch.setattr(oauth, "_account_for", account)
     monkeypatch.setattr(oauth, "_connect_consent", connect)
-    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
-    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
-    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
-    resp = await oauth.oidc_callback(_Req())  # type: ignore[arg-type]
+    resp = await oauth.oidc_callback(_Req(kind))  # type: ignore[arg-type]
     assert resp.status_code == 302
     if kind == "dashboard":
         token = verify_token(resp.headers["location"].split("#token=")[1])
@@ -263,35 +279,14 @@ async def test_a_thin_id_tokens_person_signs_in_with_the_userinfo_claims(
 async def test_a_userinfo_outage_at_sign_in_answers_unavailable_and_revokes(monkeypatch) -> None:
     # The code is spent: the page starts a fresh sign-in, the provider's refresh token is
     # revoked, and no failed sign-in is counted against the person.
-    pending = {"kind": "dashboard", "nonce": "n", "code_verifier": "v", "state": "s"}
     _userinfo(monkeypatch, lambda request: httpx.Response(503))
+    _sign_in(monkeypatch, _THIN, refresh_token="r1")
     revoked: list[str] = []
-
-    async def exchange(**_k: Any) -> dict[str, str]:
-        return {
-            "id_token": "t",
-            "access_token": "at-1",
-            "token_type": "Bearer",
-            "refresh_token": "r1",
-        }
-
-    async def thin(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return dict(_THIN)
 
     async def revoke(token: str) -> None:
         revoked.append(token)
 
-    class _Req:
-        client = None
-        query_params = {"code": "c", "state": "s"}
-        cookies = {
-            oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": int(time.time()) + 600})
-        }
-
     counted = AsyncMock()
-    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
-    monkeypatch.setattr(oidc, "exchange_code", exchange)
-    monkeypatch.setattr(oidc, "verify_id_token", thin)
     monkeypatch.setattr(oidc, "revoke", revoke)
     monkeypatch.setattr(oauth.Attempts, "record", counted)  # frozen: patched on the class
     page = await oauth.oidc_callback(_Req())  # type: ignore[arg-type]
@@ -304,33 +299,9 @@ async def test_a_userinfo_outage_at_sign_in_costs_only_the_group_of_a_verified_e
     monkeypatch,
 ) -> None:
     # Read only for the group: the person signs in on the ID token's own claims, as a writer.
-    pending = {"kind": "dashboard", "nonce": "n", "code_verifier": "v", "state": "s"}
     seen = _userinfo(monkeypatch, lambda request: httpx.Response(503))
-
-    async def exchange(**_k: Any) -> dict[str, str]:
-        return {"id_token": "t", "access_token": "at-1", "token_type": "Bearer"}
-
-    async def verified(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {**_THIN, "email_verified": True}
-
-    async def account(_email: str, *_a: Any) -> login.Identity:
-        return ("ada", "acme", ["ada"], ["writer"])
-
-    class _Req:
-        client = None
-        query_params = {"code": "c", "state": "s"}
-        cookies = {
-            oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": int(time.time()) + 600})
-        }
-
+    _sign_in(monkeypatch, {**_THIN, "email_verified": True})
     counted = AsyncMock()
-    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
-    monkeypatch.setattr(oidc, "exchange_code", exchange)
-    monkeypatch.setattr(oidc, "verify_id_token", verified)
-    monkeypatch.setattr(oauth, "_account_for", account)
-    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
-    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
-    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
     monkeypatch.setattr(oauth.Attempts, "record", counted)  # frozen: patched on the class
     resp = await oauth.oidc_callback(_Req())  # type: ignore[arg-type]
     assert resp.status_code == 302
