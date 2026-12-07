@@ -34,11 +34,15 @@ Run `loom-source-worker`, or build the image from the repository root with
 `docker build -f source_worker/Dockerfile .`. The worker serves a private Unix
 socket. Put a TLS proxy in front of that socket and limit it to the authorized
 Loom service. Disable proxy access, header, body and trace logging and response
-caching. Forward only `POST /v1/live`, `POST /v1/check-access` and, with
-enrollment on, `POST /v1/enroll`. Neither read route accepts a query string or
-request body; the enrollment route accepts no query string and only the body
-`{}` as `application/json`. The worker verifies an issuer-pinned, short-lived
-Ed25519 grant in the authorization header, scoped to the worker, operation,
+caching. Forward only `POST /v1/live`, `POST /v1/check-access`, with
+enrollment on `POST /v1/enroll`, and for a worker whose profile has an
+[authorization block](#a-persons-own-authorization)
+`POST /v1/authorize/start` and `POST /v1/authorize/finish`; the bundled
+`proxy.conf` forwards all five, and a worker that does not serve one answers
+`404` itself. Neither read route and neither authorization route accepts a
+query string or request body; the enrollment route accepts no query string and
+only the body `{}` as `application/json`. The worker verifies an issuer-pinned,
+short-lived Ed25519 grant in the authorization header, scoped to the worker, operation,
 requester, connection, tenant and selected resource. Do not forward this grant
 to an upstream server.
 
@@ -427,10 +431,11 @@ until it replies or the request disconnects.
 A profile may carry an `authorization` block: every address and value an
 authorization-code grant for an account of that profile uses, written where an
 operator reviews it. The worker checks the block when it starts, reads the two
-credential files it needs and can then write a connection into its own prefix of
-the secret mount. It serves no route that starts an authorization, and a read or
-an enrollment of a record it wrote answers `denied` while no token is loaded for
-it.
+credential files it needs and serves two routes through which Loom runs the
+grant for a person: one answers the address the person's browser opens, the
+other redeems the code the browser brings back and writes the connection into
+the worker's own prefix of the secret mount. Loom relays both with signed grants
+and never holds the token, the code verifier or the client secret.
 
 This profile holds every field of the block, as an operator writes it so that
 a person authorizes their own account through it:
@@ -463,7 +468,9 @@ a person authorizes their own account through it:
   `http` URL under it whose host is written exactly `localhost`, `127.0.0.1` or
   `[::1]`.
 - `scopes` (optional): at most 32 distinct values, each 1 to 255 visible ASCII
-  characters other than `"` and `\`. An empty or absent list sends no scope.
+  characters other than `"` and `\`, and at most 2,048 characters when joined by
+  one space, which is what a token record's `scope` holds. An empty or absent
+  list sends no scope.
 - `client_secret_file` (optional): the name of a file in
   `/run/loom-source-worker/credentials`, matching
   `^client-[a-z0-9][a-z0-9-]{0,54}$` and never a path. Leave it out for a public
@@ -484,6 +491,72 @@ digest covers its block with every default. A profile without a block has the
 digest it has under a worker version that knows no block, so its records and
 approvals stay as they are.
 
+**The grants.** Both routes take one grant of the enrollment family: the same
+issuer key and audience as an [enrollment](#enrollment) grant, a life of at most
+30 seconds and the same `binding`, whose `generation` is `1` because the
+connection is new. Everything a route needs is inside the grant:
+
+- `authorize_start`: `iss`, `aud`, `iat`, `exp`, `operation`, `binding` and
+  `state`, 1 to 512 visible ASCII characters that Loom chooses.
+- `authorize_finish`: `iss`, `aud`, `iat`, `exp`, `operation`, `binding`,
+  `code` (1 to 2,048 characters from space to `~`) and `key_id` (16 lowercase
+  hexadecimal characters).
+
+A grant with any other claim, operation or shape is `denied`, and so is a read
+grant or an enrollment grant on these routes and one of these grants on any
+other route.
+
+**The start.** `POST /v1/authorize/start` answers
+`{"authorization_url": "<address>", "key_id": "<id>"}`. The address is the
+block's `authorization_endpoint` with these percent-encoded parameters:
+`response_type=code`, `client_id`, `redirect_uri`, `scope` (the block's scopes
+joined by one space, left out when there are none), `state` (the grant's,
+unchanged), `code_challenge`, `code_challenge_method=S256` and `resource` (the
+profile's `bearer_audience`). The challenge is the SHA-256 of a code verifier
+that the worker derives from the grant's nonce under the state key, so the
+worker stores nothing between the two calls and any replica with the same key
+finishes what another started. `key_id` is the first 16 hexadecimal characters
+of the state key's SHA-256; Loom sends it back with the finish. The start reads
+no record and calls no endpoint. An address over 8,192 characters answers
+`unavailable`.
+
+**The finish.** `POST /v1/authorize/finish` answers
+`{"status": "ok", "generation": 1}` once the connection holds its token:
+
+1. A `key_id` that is not this replica's answers `denied` before any call: a
+   verifier from another key would spend the code for nothing.
+2. The worker creates the binding record, which succeeds only where the path
+   holds nothing. Only the call that created it redeems the code. Any other call
+   answers for the record it finds: `ok` when that record is this binding's and
+   its token is stored, `unavailable` when the token is not stored, `denied`
+   when the record is revoked, an operator's or another binding's, and
+   `unavailable` when the record cannot be read: a removed one, or an operator's
+   that has expired.
+3. It sends one `POST` to the block's `token_endpoint` with the form fields
+   `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier` and
+   `resource`. A client with a `client_secret_file` authenticates with HTTP
+   Basic over the form-encoded client id and secret; a public client sends
+   `client_id` in the form. The request goes to the endpoint's one public
+   address under the rule of the profile's `endpoint`, on a connection the
+   worker opens for it and does not keep, follows no redirect and ends when the
+   grant expires.
+4. It stores the reply only when the status is `200`, the body is an
+   uncompressed JSON object of at most 32,768 bytes, `token_type` is `bearer` in
+   any letter case, `access_token` is visible ASCII of at most 8,192 characters,
+   `expires_in` is a positive integer, `refresh_token` if present follows the
+   access token's rule and every space-separated value of `scope` if present is
+   one of the block's scopes.
+
+A token endpoint that answers `400`, `401` or `403`, and a `200` whose reply
+fails that check, has spent or refused the code: the worker revokes the binding
+record and answers `denied`, without reading an error body. A redirect, any
+other status, a connection failure and a secret mount that fails answer
+`unavailable`; a slow endpoint or mount answers `timeout`. In those two cases
+the binding record stays active with no token record, a token the mount did not
+store is lost, and the person starts again under a new connection. A binding
+record without a token record holds no credential and reads as `reconnect`; the
+operator may delete it.
+
 **The state key.** Mount the same value in every replica. It protects an
 authorization while it is in flight, which is at most ten minutes, so replacing
 it ends the authorizations in flight and no stored connection.
@@ -499,7 +572,15 @@ it ends the authorizations in flight and no stored connection.
 - `<worker id>/<connection id>/token`: the token record, `access_token`,
   `expires_at` (Unix seconds), an optional `refresh_token` and `scope`. Each
   write names the version it replaces, so of two writers over one version one is
-  refused.
+  refused. A deleted or destroyed version is replaced the same way, by its
+  number, never by deleting the path first.
+
+A read and an enrollment of an `oauth` record load its token record after the
+binding record, and use the stored access token with the record's audience. The
+profile must carry an authorization block and have that audience, else the
+answer is `denied`; a token record that is missing, deleted, destroyed or past
+its `expires_at` answers `reconnect`. The recheck before each upstream request
+reads the binding record alone.
 
 **The mount policy.** Give the token of a worker with a block `create`, `update`
 and `read` on `<mount>/data/<worker id>/*`, and `delete` on
@@ -550,15 +631,24 @@ query string, a body other than `{}`, another content type, a content or
 transfer encoding, or a body not sent within 5 seconds. With `enrollment` off,
 the route answers `404`.
 
+The two authorization handlers answer `200` with the bodies in
+[a person's own authorization](#a-persons-own-authorization), `403 denied`,
+`503 unavailable` and `504 timeout` as that section says, `429 overloaded` when
+the four enrollment slots, which they share, are full, and `400 invalid` for a
+query string, a body or a transfer encoding. A refusal body is
+`{"status": "<code>"}` with no other text. A worker with no authorization block
+answers `404` on both.
+
 The handler's `429 overloaded` means no read slot is available. The listener
 enforces a separate connection and task limit before the handler runs. When that
 limit is reached, the listener returns a plain-text `503` that the TLS proxy
 passes through. Callers must handle that `503` without expecting the worker's
 JSON envelope. The TLS proxy also answers with nginx's HTML error page, without
 that envelope: `404` for any request other than an HTTP/1.1 `POST` to one of the
-three routes, query strings included, `413` for a read route body over one byte
-or an enrollment body over two, `400` for a one-byte read route body or an
-enrollment request whose declared length is not two bytes, chunked transfer
+five routes, query strings included, `413` for a body over one byte on a read or
+authorization route or over two on the enrollment route, `400` for a one-byte
+body on a read or authorization route or an enrollment request whose declared
+length is not two bytes, chunked transfer
 encoding, a duplicate `Authorization` header, an oversized header or a missing,
 untrusted or expired client certificate (some TLS stacks see a handshake alert
 for the last two instead), `414` for a request line over the header buffer, and

@@ -1677,7 +1677,7 @@ A cursor is refused with 422, never read as a first page:
 | `CURSOR_NEEDS_ORDER_RECENT` | `cursor` is sent without `order: "recent"`.                                    | `order: "recent"`; relevance order is not paged.    |
 
 A server that predates `cursor` names it in `ignored_args` and answers the first page
-again: stop reading there ([rolling upgrades](../architecture/rolling-upgrades.md), rule 120). The Python
+again: stop reading there ([rolling upgrades](../architecture/rolling-upgrades.md), rule 121). The Python
 client's `search_page` raises `LoomError` on such an answer.
 
 **The hit's document.** Every hit also carries three fields of its document, so an agent
@@ -2954,6 +2954,14 @@ reports alone, and adds evidence to their own report with `knowledge.reports.evi
 Deleting a report's target deletes no report: the target then reads as gone, the reporter
 still reads their own words, and a maintainer's reason is shown to nobody while the target
 cannot be read.
+
+In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
+report with the acts its state allows. An admin takes or releases it, asks its reporter
+for evidence, dismisses or reopens it, each of the three with a reason, and links a
+related report by its id; a link is added to the report's links and merges nothing. The
+person who filed a report that waits for evidence adds a run's id as evidence, which
+sends the report back to the admin who took it, or to the queue. Resolving a report with
+the revision that fixed its target is done through the API, the SDKs or `loom call`.
 
 ```bash
 curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \
