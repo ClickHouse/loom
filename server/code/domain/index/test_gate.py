@@ -505,7 +505,7 @@ def _test_rows(
     static, linked = static_test_files(inp.impacted)
     chains = {f["path"]: f for f in static}
     must = {str(f["path"]) for f in static if f["must"]}  # their rows are no leads
-    # a lead whose test uses the change through a helper comes before a longer chain
+    # a lead whose test uses the change through a helper comes first among the leads
     helped = {str(f["path"]) for f in static if f["helped"]}
 
     # 2. tests a coverage run measured executing a touched definition. A file a call chain
