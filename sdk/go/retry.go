@@ -4,6 +4,7 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -154,6 +155,9 @@ func (p RetryPolicy) retryStatus(e *Error, op operationPolicy) bool {
 }
 
 func requestMayHaveRun(e *Error) bool {
+	if e.redirected {
+		return true
+	}
 	if e.Status == 0 {
 		return !failedDial(e.cause) && ambiguousNetwork(e.cause)
 	}
@@ -162,6 +166,10 @@ func requestMayHaveRun(e *Error) bool {
 }
 
 func failedDial(err error) bool {
+	var redirect *redirectError
+	if errors.As(err, &redirect) {
+		return false
+	}
 	var op *net.OpError
 	if !errors.As(err, &op) {
 		return false
@@ -183,6 +191,14 @@ func (p RetryPolicy) retryNetwork(err error, op operationPolicy) bool {
 
 func ambiguousNetwork(err error) bool {
 	// A bad URL, certificate or redirect policy is not a transient execution failure.
+	var redirect *redirectError
+	if errors.As(err, &redirect) {
+		var certificate *tls.CertificateVerificationError
+		if redirect.rejected || errors.As(redirect.cause, &certificate) {
+			return false
+		}
+		return failedDial(redirect.cause) || ambiguousNetwork(redirect.cause)
+	}
 	var network net.Error
 	var socket *net.OpError
 	var corrupt flate.CorruptInputError
@@ -190,7 +206,8 @@ func ambiguousNetwork(err error) bool {
 	if errors.As(err, &socket) && socket.Op == "proxyconnect" {
 		return ambiguousNetwork(socket.Err)
 	}
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+	return errors.Is(err, errBodyReplaySuppressed) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum) || errors.As(err, &corrupt) ||
 		errors.As(err, &network) && network.Timeout() ||
 		errors.As(err, &socket) && (socket.Op == "read" || socket.Op == "write") ||

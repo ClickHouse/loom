@@ -45,9 +45,11 @@ type Error struct {
 	cause          error
 	retryHint      *time.Duration
 	retryableNamed bool
+	redirected     bool
 }
 
-// Unwrap retains the original network error for errors.Is and errors.As.
+// Unwrap returns the transport or response-read error when available.
+// A suppressed transport replay can replace the original peer failure.
 func (e *Error) Unwrap() error { return e.cause }
 
 func networkError(op, requestID string, cause error) *Error {

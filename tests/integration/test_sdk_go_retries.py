@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tests.integration._eventually import eventually
+from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._resources import unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,6 +48,7 @@ async def test_go_retries_against_loom(control_plane_url, mint_test_token, ch_cl
         }
         log = tmp_path / "go-retries.log"
         try:
+            await overrides_adopted()
             # Compile the scenario as a consumer importing only the public SDK.
             (tmp_path / "go.mod").write_text(
                 "module example.test/loom-retry-consumer\n\ngo 1.22\n\n"

@@ -139,6 +139,8 @@ func (p *retryHTTP2Peer) serve(t *testing.T, server net.Conn) {
 		if fail {
 			if p.failure == "REFUSED_STREAM" {
 				out <- retryHTTP2Frame(3, 0, id, []byte{0, 0, 0, 7})
+			} else if p.failure == "PROTOCOL_ERROR" {
+				out <- retryHTTP2Frame(3, 0, id, []byte{0, 0, 0, 1})
 			} else {
 				out <- retryHTTP2Frame(7, 0, 0, make([]byte, 8))
 			}

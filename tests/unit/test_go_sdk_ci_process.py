@@ -16,6 +16,64 @@ import pytest
 from tests.integration import test_sdk_go_retries as runner
 
 
+@pytest.fixture(autouse=True)
+def adopt_override(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    adopted = AsyncMock()
+    monkeypatch.setattr(runner, "overrides_adopted", adopted, raising=False)
+    return adopted
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
+@pytest.mark.asyncio
+async def test_go_runner_waits_for_override_before_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, adopt_override: AsyncMock, outcome: str
+) -> None:
+    client = AsyncMock()
+    client.post.return_value.raise_for_status = Mock()
+    context = AsyncMock()
+    context.__aenter__.return_value = client
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **_: context)
+    monkeypatch.setattr(runner.shutil, "which", lambda _: "fake-go")
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def adopted():
+        waiting.set()
+        await release.wait()
+        if outcome == "failure":
+            raise RuntimeError("override adoption failed")
+
+    adopt_override.side_effect = adopted
+    spawn = AsyncMock(side_effect=RuntimeError("spawn reached"))
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", spawn)
+    task = asyncio.create_task(
+        runner.test_go_retries_against_loom(
+            "http://unused", lambda **_: "token", SimpleNamespace(), tmp_path
+        )
+    )
+    try:
+        await asyncio.wait_for(waiting.wait(), 0.5)
+        spawn.assert_not_awaited()
+        if outcome == "cancel":
+            task.cancel()
+        else:
+            release.set()
+        result = (await asyncio.gather(task, return_exceptions=True))[0]
+        if outcome == "success":
+            assert isinstance(result, RuntimeError) and str(result) == "spawn reached"
+            spawn.assert_awaited_once()
+        elif outcome == "failure":
+            assert isinstance(result, RuntimeError) and str(result) == "override adoption failed"
+            spawn.assert_not_awaited()
+        else:
+            assert isinstance(result, asyncio.CancelledError)
+            spawn.assert_not_awaited()
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert client.post.call_args.kwargs["json"]["clear"] is True
+
+
 @pytest.mark.parametrize(
     ("snapshots", "error"),
     [

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -82,6 +84,19 @@ func New(cfg Config) *Client {
 	if client.CheckRedirect == nil {
 		// Following one would resend the memory body and the bearer token to wherever it points.
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	checkRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		state, _ := via[0].Context().Value(redirectStateKey{}).(*redirectState)
+		err := checkRedirect(req, via)
+		if state != nil {
+			if err == nil {
+				state.followed = true
+			} else if err != http.ErrUseLastResponse {
+				state.rejected = true
+			}
+		}
+		return err
 	}
 	transport := client.Transport
 	if transport == nil {
@@ -190,6 +205,12 @@ func (c *clientTransport) callWithRetry(
 			return err
 		}
 		mayHaveRun = mayHaveRun || requestMayHaveRun(e)
+		// A receipt's refusal does not prove the original write was refused.
+		if e.redirected && (retry.RetryTimeouts == RetryTimeoutNever ||
+			!policy.replayable() && retry.RetryTimeouts != RetryTimeoutAlways) {
+			e.Retryable = false
+			return err
+		}
 		if e.Status == 429 {
 			if c.disablePacing {
 				return err
@@ -228,7 +249,14 @@ func (c *clientTransport) callWithRetry(
 
 func (c *clientTransport) postOnce(
 	ctx context.Context, op string, body []byte, out any, requestID, key string, sent int,
-) error {
+) (result error) {
+	redirects := &redirectState{}
+	defer func() {
+		if e, ok := result.(*Error); ok {
+			e.redirected = redirects.followed
+		}
+	}()
+	ctx = context.WithValue(ctx, redirectStateKey{}, redirects)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/"+op, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("%s: %w", op, err)
@@ -248,6 +276,9 @@ func (c *clientTransport) postOnce(
 
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if redirects.followed || redirects.rejected {
+			err = &redirectError{cause: err, rejected: redirects.rejected}
+		}
 		return networkError(op, requestID, err)
 	}
 	defer resp.Body.Close()
@@ -293,11 +324,51 @@ func invalidResponse(op string, status int, raw []byte, requestID string) *Error
 
 type singleAttemptTransport struct{ base http.RoundTripper }
 
+var errBodyReplaySuppressed = errors.New("transport replay suppressed after request body read")
+
+type redirectStateKey struct{}
+type redirectState struct{ followed, rejected bool }
+type redirectError struct {
+	cause    error
+	rejected bool
+}
+
+func (e *redirectError) Error() string { return e.cause.Error() }
+func (e *redirectError) Unwrap() error { return e.cause }
+
+type attemptBody struct {
+	body io.ReadCloser
+	read *atomic.Bool
+}
+
+func (b attemptBody) Read(p []byte) (int, error) {
+	b.read.Store(true)
+	return b.body.Read(p)
+}
+
+func (b attemptBody) Close() error { return b.body.Close() }
+
 func (t singleAttemptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// net/http otherwise resends keyed requests on reused connections, outside
-	// the SDK's attempt limit. Keep the original body factory for a redirect
-	// the caller explicitly permits, while each transport attempt sends once.
+	// Keep net/http's recovery before body reads, but let the SDK decide any
+	// resend after consumption. The original factory still serves redirects.
 	attempt := req.Clone(req.Context())
-	attempt.GetBody = nil
+	if req.Body != nil && req.Body != http.NoBody {
+		read := &atomic.Bool{}
+		attempt.Body = attemptBody{body: req.Body, read: read}
+		if factory := req.GetBody; factory != nil {
+			attempt.GetBody = func() (io.ReadCloser, error) {
+				if read.Load() {
+					// net/http discards the triggering error on factory failure.
+					// Consumption makes that failure ambiguous for SDK retries.
+					return nil, errBodyReplaySuppressed
+				}
+				body, err := factory()
+				if err != nil {
+					return nil, err
+				}
+				return attemptBody{body: body, read: read}, nil
+			}
+		}
+	}
 	return t.base.RoundTrip(attempt)
 }
