@@ -311,8 +311,10 @@ through an invitation: the link went to that address, and opening it proves the 
 got it. The whole link is a fragment, which a browser never sends to a server or puts in a
 Referer. Namespaces in your org moves it out of the address into the tab's session
 storage, where it waits until the person accepts it or closes the card, the server
-refuses it, or they sign out of its org (a link to another org stays for the sign-in there
-it asks for); where the browser refuses that storage, the page holds it until it reloads.
+refuses it, or the person signed in to its org leaves the tab: a sign-out in this tab or
+another, or another account's sign-in in another tab. A link to another org stays for the
+sign-in there it asks for, and one opened before anyone signed in waits for that sign-in;
+where the browser refuses that storage, the page holds it until it reloads.
 
 ## Consistency
 

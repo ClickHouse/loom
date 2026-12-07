@@ -72,12 +72,11 @@ export function Header() {
 
   const onLogout = () => {
     const out = signOut();
-    // The assistant's conversations saved in this browser go with the session, and so does
-    // an invitation link kept for this org.
-    if (out) {
-      forgetAssistantConversations();
-      dropInviteLinkAtSignOut(identity?.org);
-    }
+    // The assistant's conversations saved in this browser go with the session. An
+    // invitation link kept for this org goes either way: the page reloads for whoever is
+    // signed in next, which is another account when the sign-out finds one stored.
+    if (out) forgetAssistantConversations();
+    dropInviteLinkAtSignOut(identity?.org);
     toast(out ? "Signed out" : "Another account is signed in here", "info");
     setTimeout(() => location.reload(), 300);
   };

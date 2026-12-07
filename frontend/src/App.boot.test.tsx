@@ -21,6 +21,7 @@ import { useStore } from "./lib/state";
 import { resetNamespaceRoleCache } from "./lib/namespaceRole";
 import { invalidateShared } from "./lib/sharedReads";
 import { claimsFromToken } from "./lib/boot";
+import { INVITE_LINK } from "./lib/inviteLink";
 
 const ORG = "acme";
 const NS = "team";
@@ -1301,12 +1302,14 @@ describe("a refused token", { timeout: 30_000 }, () => {
     expect(screen.queryByTestId("session-expired-bar")).not.toBeInTheDocument();
   });
 
-  it("reloads when someone else signed in in another tab", async () => {
+  it("reloads when someone else signed in in another tab, keeping no invitation link of this org", async () => {
     await expireMidSession();
     refuse = false;
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org: ORG, namespace: NS }));
     await act(async () => storeElsewhere(bob));
     await until(() => vi.mocked(reloadPage).mock.calls.length > 0);
     expect(useStore.getState().whoami?.subject).toBe("alice");
+    expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
   });
 
   it("keeps the card when a newer drop lands while whoami answers for a stored token", async () => {
@@ -1332,14 +1335,16 @@ describe("a refused token", { timeout: 30_000 }, () => {
     expect(useStore.getState().sessionExpired).toBe(false);
   });
 
-  it("reloads to a plain sign-in when the person signed out in another tab", async () => {
+  it("reloads to a plain sign-in when the person signed out in another tab, keeping no invitation link of this org", async () => {
     render(<App />);
     await until(() => useStore.getState().whoami !== null);
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org: ORG, namespace: NS }));
     localStorage.setItem("loom_signed_out_v1", "1");
     await act(async () => storeElsewhere(null));
     await until(() => vi.mocked(reloadPage).mock.calls.length > 0);
     expect(useStore.getState().sessionExpired).toBe(false);
     expect(sessionStorage.getItem("loom_session_ended_v1")).toBeNull();
+    expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
   });
 
   it("ends this tab's session, keeping the page, when another tab stores a token the server refuses", async () => {
