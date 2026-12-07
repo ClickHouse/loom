@@ -15,8 +15,9 @@ from server.auth.fanout import namespaces_to_search
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.naming import SENTINEL, named
+from server.core.past_time import CLOCK_MARGIN_S
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
 from server.identity.app.conversation_logging import set_conversation_logging
@@ -332,14 +333,18 @@ async def _replay_import_turn(
 
 
 def _resolve_append_ts(ts: datetime | None, now: datetime) -> datetime:
+    """A turn's stored time: `now` for a live append, an import's own stamp unchanged.
+    Each turn of an import may reach a different replica, so clamping to the receiving
+    replica's clock could reverse adjacent turns; a stamp later than now by more than
+    the clock margin is refused instead."""
     if ts is None:
         return now
-    try:
-        msg_ts = to_naive_utc(ts)
-    except OverflowError:
-        offset = ts.utcoffset()
-        msg_ts = datetime.min if offset is not None and offset > timedelta(0) else now
-    return min(msg_ts, now)
+    msg_ts = to_naive_utc(ts)  # the input model refuses a stamp outside the UTC range
+    if msg_ts > now + timedelta(seconds=CLOCK_MARGIN_S):
+        raise ValidationError(
+            "ts is later than the server's clock; send the time the turn happened, at or before now"
+        )
+    return msg_ts
 
 
 async def _append_turn(
