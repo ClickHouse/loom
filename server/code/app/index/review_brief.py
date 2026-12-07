@@ -790,9 +790,9 @@ NOT_READ = "not_read"
 # commit's or none (`index_error:<n>`)
 DRIFTED = "drifted"
 # A merged brief's payload key: its build placed the lines of drifted files at the rows'
-# commit (`placed_old_side`). A stored merged brief with a drifted file and no such key was
-# built before placement and is built again once on read. The key and that rebuild go
-# with the next PAYLOAD_VERSION raise, which rebuilds every such brief anyway.
+# commit (`placed_old_side`). A stored merged brief with a drifted cause and no such key
+# is built again once on read; delete the key and that rebuild at the next
+# PAYLOAD_VERSION raise, which rebuilds every such brief anyway.
 DRIFT_PLACED = "drift_placed"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
