@@ -34,6 +34,7 @@ from server.core.retirement import ProcessStopping, get_gate
 from server.observability.traffic_class import bind_background
 from server.settings import settings
 from server.workers import leader, pass_context, status_store
+from server.workers.pass_waits import pass_waits
 from server.workers.registry import (
     FIRST_PASS_DUE_TIMEOUT_SECONDS,
     WorkerSpec,
@@ -69,12 +70,33 @@ class _FailureStreaks:
         return self.ordinary
 
 
-def _log_waits(name: str, ctx: pass_context.PassContext) -> None:
-    """Log the await chain of each task still running for the pass `ctx`."""
-    from server.workers.pass_waits import pass_waits
+# How long before its deadline a pass logs where it waits (`_bounded_pass`)
+_WAITS_LEAD_S = 1.0
 
-    for line in pass_waits(ctx) or ["no running task"]:
-        log.error("%s: pass at its deadline waits in %s", name, line)
+
+def _log_waits(name: str, ctx: pass_context.PassContext, first: asyncio.Task[Any] | None) -> None:
+    """Log the await chain of each task still running for the pass `ctx`. A private pass
+    logs nothing: its work stays out of shared diagnostics."""
+    if ctx.private_work:
+        return
+    for line in pass_waits(ctx, first):
+        log.error("%s: pass a second before its deadline waits in %s", name, line)
+
+
+async def _bounded_pass(spec: WorkerSpec, ctx: pass_context.PassContext, deadline: float) -> None:
+    """Run the pass under `deadline` (TimeoutError past it). A pass still running a second
+    before the deadline logs where each of its tasks waits."""
+    waits = None
+    if deadline > _WAITS_LEAD_S:
+        waits = asyncio.get_running_loop().call_later(
+            deadline - _WAITS_LEAD_S, _log_waits, spec.name, ctx, asyncio.current_task()
+        )
+    try:
+        async with asyncio.timeout(deadline):
+            await spec.pass_callable()
+    finally:
+        if waits is not None:
+            waits.cancel()
 
 
 def _record_cancelled(spec: WorkerSpec, started: float, ctx: Any, state: Any, streak: int) -> None:
@@ -304,15 +326,7 @@ class WorkerSupervisor:
                     # steps run under (`pass_context.git_fetch_timeout_s`).
                     ctx.git_fetch_timeout_s = float(settings.code_git_fetch_timeout_s)
                     deadline = spec.deadline_seconds(ctx.git_fetch_timeout_s)
-                    # a second before the deadline cancels the pass, log where it waits
-                    waits = asyncio.get_running_loop().call_later(
-                        max(0.0, deadline - 1.0), _log_waits, spec.name, ctx
-                    )
-                    try:
-                        async with asyncio.timeout(deadline):
-                            await spec.pass_callable()
-                    finally:
-                        waits.cancel()
+                    await _bounded_pass(spec, ctx, deadline)
                 in_pass = False
                 failures.ordinary = _after_pass(
                     spec, acc, ctx, state, started=started, streak=failures.ordinary
