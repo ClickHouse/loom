@@ -18125,6 +18125,7 @@ class MemoryRedactOutput(TypedDict, total=False):
     redacted_at: NotRequired[Optional[str]]
     cache_rows_deleted: NotRequired[int]
     precedent_rows_deleted: NotRequired[int]
+    records_deleted: NotRequired[int]
 
 
 class MemoryReindexInput(TypedDict, total=False):

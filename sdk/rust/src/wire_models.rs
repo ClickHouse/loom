@@ -45547,6 +45547,8 @@ pub struct MemoryRedactOutput {
     pub cache_rows_deleted: Integer,
     #[serde(default = "default_memory_redact_output_precedent_rows_deleted")]
     pub precedent_rows_deleted: Integer,
+    #[serde(default = "default_memory_redact_output_records_deleted")]
+    pub records_deleted: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -74791,6 +74793,9 @@ fn default_memory_redact_output_cache_rows_deleted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_redact_output_precedent_rows_deleted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_redact_output_records_deleted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_reject_output_rejected_at() -> Option<String> {

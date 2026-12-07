@@ -1524,6 +1524,62 @@ Triples, records, summaries and aggregates
 are rebuilt by their workers (`memory/domain/rollback.py` plans the rollback,
 `memory/app/namespace_rollback.py` applies it, `identity/app/namespace_rollback.py` is the handler).
 
+### A decision's record in a redaction
+
+`decision.record` writes a version's memory row and a typed record of the same fields,
+under one key and writer. The record is the version's derived copy, as its embedding and
+chunk rows are, so `memory.redact` of a historical decision version deletes it: one
+lightweight `DELETE` on each of `loom.memory_records`, `loom.memory_record_versions`,
+`loom.memory_record_fields` and `loom.memory_record_conflicts`, bounded by org, namespace,
+the `decision` schema and, where the sort key has it, the key. A conflict row goes when it
+names a deleted record as its prior or incoming one, since it holds that record's value of
+the field. The purge runs after the version rows are scrubbed and before the key's
+embedding and chunk purges; a failed read or purge fails the redaction, and
+`records_deleted` counts the records. The mirror `loom.memory_record_versions` is purged
+last, because the purge finds a record by its version rows: a repeat reaches what a failed
+run left.
+
+A record carries no memory version. `redaction_lineage.records_of_versions` names the
+records of the redacted versions (the named one and its later copies) among the decision
+records the key's writer wrote under the key, by either rule:
+
+- **written with it**: the record's first version stamp is at or after the version's and
+  before the key's next version. One call stamps the row and then the record on the same
+  wall clock, so a record sits between its row and the key's next write.
+- **states it**: the record's statement, built as `decision.record` builds the row's text
+  from the same fields, has the version's `content_sha256`. Two overlapping writes of one
+  key can land a record after the other call's row; its text still names its version.
+
+The live head is not redacted, and its record stays. A pin, a touch or an entity pass
+copies the head without a new record, so the head's record is one first written at or
+after the first version of the head's unbroken run of copies. It is kept unless it states
+a redacted version's text and not the head's, which makes it an overlapping write's late
+record or a copy a racing write left. The version stamps come from `loom.memory_versions`
+by the key; under the Postgres authority the journal's versions of the redacted and the
+live memory ids are added, so a version not yet delivered to ClickHouse still bounds a
+record. A version of a memory that is neither typed nor tagged as a decision reads no
+record table.
+
+The record is deleted, not blanked, because it is a derived copy and the redacted version
+row already is the marker of who redacted what, when and why. The alternatives cost more
+for the same result:
+
+- blanking the record's fields behind a marker column needs a migration on the record
+  tables, a change to the mirror view and a filter on every record read, for a marker the
+  version row already carries;
+- a memory version column on the record tables needs the same migration and view change
+  and names no version for the records already stored, which would still be matched by
+  stamp and text;
+- deleting every record of the key that is not active removes the records of versions
+  nobody asked to redact;
+- a filter at read time joins every record read to the version history and leaves the
+  fields stored.
+
+Only the `decision` schema's records of the key's writer are read. A record a caller
+wrote with `memory.record.write` under its own schema is the caller's content, and a
+record `memory.set_from_messages` projected from a transcript is erased with its source
+transcript: a redaction reaches neither.
+
 ## Erasure saga
 
 `erasure.request` (`erasure/app/handlers.py`) starts a saga (`erasure/app/saga.py`)

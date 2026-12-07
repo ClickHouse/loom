@@ -103,6 +103,9 @@ class HistoryTarget:
     redacted_at: str | None = None
     expires_at: str | None = None
     source_trace: str = ""  # names the review candidate an accepted draft came from
+    # None when the store does not hold it: a journal revision whose payload was cleared
+    # names neither its type nor its tags.
+    memory_type: str | None = ""
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryTarget:
@@ -120,6 +123,7 @@ class HistoryTarget:
             redacted_at=str(r["redacted_at"]) if r.get("redacted_at") else None,
             expires_at=str(r["expires_at"]) if r.get("expires_at") is not None else None,
             source_trace=str(r.get("source_trace") or ""),
+            memory_type=r.get("memory_type", ""),
         )
 
 
@@ -253,7 +257,7 @@ async def find_history_target(
     cols = (
         "org, memory_id, namespace, agent, user_id, session_id, memory_key, version, "
         "toStringCutToZero(content_sha256) AS content_sha256, tags, redacted_at, expires_at, "
-        "source_trace"
+        "source_trace, memory_type"
     )
     at = "org = {org:String} AND memory_id = {mid:UUID} AND version = {v:UInt64}"
     with sequential_reads():
@@ -261,7 +265,7 @@ async def find_history_target(
             f"""
         SELECT org, toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
                memory_key, version, content_sha256, tags, redacted_at, expires_at,
-               source_trace
+               source_trace, memory_type
         FROM (
             SELECT {cols} FROM loom.memory_versions WHERE {at}
             UNION ALL
