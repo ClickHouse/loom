@@ -177,6 +177,52 @@ describe("HeaderSearch", () => {
     expect(screen.queryByText("coffee-ops")).not.toBeInTheDocument();
   });
 
+  it("saves a jump to a namespace only platform reach opened in this browser, never as the server default", async () => {
+    const posted: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        posted.push(String(input));
+        return new Response("{}", { headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    vi.mocked(sharedMine).mockResolvedValueOnce([
+      { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },
+    ] as never);
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
+      reachedNamespaces: [
+        {
+          namespace: "coffee-ops",
+          role: "jwt",
+          kind: "memory",
+          visibility: "private",
+          description: "",
+          joined_at: null,
+          is_new: false,
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const jumpTo = async (ns: string) => {
+      const input = screen.getByRole("combobox", { name: "Search Loom" });
+      await user.click(input);
+      await user.type(input, "coffee");
+      const jump = await screen.findByRole("group", { name: "Jump to" });
+      const option = within(jump).getByText(ns).closest("button");
+      if (option) await user.click(option);
+    };
+    await jumpTo("coffee-ops");
+    expect(localStorage.getItem("loom_namespace_v1")).toBe("coffee-ops");
+    expect(posted.some((url) => url.includes("me/set-default-namespace"))).toBe(false);
+    // A namespace list_mine names is the server default too.
+    await jumpTo("coffee-team");
+    expect(localStorage.getItem("loom_namespace_v1")).toBe("coffee-team");
+    await waitFor(() => expect(posted.some((url) => url.includes("me/set-default-namespace"))).toBe(true));
+    vi.unstubAllGlobals();
+  });
+
   it("offers no collection as a namespace to jump to", async () => {
     vi.mocked(sharedMine).mockResolvedValueOnce([
       { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },

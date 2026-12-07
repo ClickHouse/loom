@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { setSavedNamespace } from "../api";
-import { navigationHref, useStore } from "./state";
+import { isReachedNamespace, navigationHref, useStore } from "./state";
 
 type Store = ReturnType<typeof useStore.getState>;
 
@@ -50,7 +50,7 @@ export function useLeaveGuard(dirty: boolean, ask: () => Promise<boolean>): void
           if (leave) setIdentity(next);
           // The picker has saved its pick as the namespace to open next: staying saves
           // this one again.
-          else setSavedNamespace(now.namespace);
+          else setSavedNamespace(now.namespace, isReachedNamespace(now.namespace));
         });
       },
     });

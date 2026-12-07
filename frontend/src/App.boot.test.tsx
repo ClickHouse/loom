@@ -640,6 +640,8 @@ describe("a link's namespace", () => {
     await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-b-shared"));
     expect(useStore.getState()).toMatchObject({ identity: { namespace: "group-b-shared" }, deniedNamespace: null });
     expect(screen.queryByRole("heading", { name: /No access/ })).toBeNull();
+    // The next visit does not remember its kind: namespace.get is asked again.
+    expect(JSON.parse(localStorage.getItem("loom_kinds_v1") || "{}")).not.toHaveProperty("group-b-shared");
     // A later membership read keeps its row, and the picker lists it.
     useStore.getState().setMyNamespaces(MINE as MyNamespaceEntry[]);
     expect(useStore.getState().myNamespaces?.find((m) => m.namespace === "group-b-shared")?.kind).toBe("memory");
@@ -664,6 +666,17 @@ describe("a link's namespace", () => {
     // The open picker, past its own read, drops it too.
     await until(() => document.querySelector('[data-nav="ns:group-b-shared"]') === null);
     expect(document.querySelector('[data-nav="ns:joined-later"]')).not.toBeNull();
+  });
+
+  it("lands a platform admin on a saved pick its request to join waits on, asking namespace.get nothing", async () => {
+    localStorage.setItem("loom_namespace_v1", "group-c-shared");
+    serve(
+      [...MINE, { ...MINE[0], namespace: "group-c-shared", role: "writer", status: "pending" }],
+      ["PLATFORM_ADMIN"],
+    );
+    render(<App />);
+    await until(() => useStore.getState().identity?.namespace === "group-c-shared");
+    expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
   });
 
   it("keeps and opens nothing namespace.get found once whoami lost the role while it was asked", async () => {

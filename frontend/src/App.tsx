@@ -31,6 +31,7 @@ import {
   isMemoryNamespace,
   landingTarget,
   needsMemoryNamespace,
+  reachableNamespaces,
 } from "./lib/namespace";
 import {
   claimsFromToken,
@@ -514,7 +515,8 @@ export default function App() {
             saved &&
             saved !== linked &&
             !isCollectionName(saved) &&
-            !canReadNamespace(saved, claims, known)
+            !reachableNamespaces(claims, known).has(saved) && // the landing rule's own test
+            stillAdmin()
           ) {
             await reachRow(saved).catch(() => undefined); // a saved pick without a row is passed over
           }
@@ -525,8 +527,9 @@ export default function App() {
         // collection only if collection.list names it.
         const collectionLink = initial === "knowledge" && isCollectionName(urlParam("collection"));
         const denied = linked !== null && !readable && !collectionLink ? linked : null;
-        const pick = readable ? linked : saved;
-        const reach = readable && linked !== null ? [linked] : claims;
+        const opened = readable ? linked : null;
+        const pick = opened ?? saved;
+        const reach = opened ? [opened] : claims;
         // URL routing: an explicit path (e.g. /memories) always wins — the landing rule decides a
         // view only for the bare root. A deep link keeps its view; its namespace is the
         // default-namespace chain's answer, else the first reachable namespace of the
@@ -538,7 +541,7 @@ export default function App() {
           // An empty namespace is the honest "nothing selected" state; every
           // view's ScopeBadge names it. The provisional paint above usually already
           // holds this answer, and an equal identity keeps its object.
-          bootIdentity({ org: effectiveOrg, namespace: ns ?? "", agent: "loom-ui" }, denied, readable ? linked : null);
+          bootIdentity({ org: effectiveOrg, namespace: ns ?? "", agent: "loom-ui" }, denied, opened);
           bootView(initial);
         } else {
           // The bare root: the default-namespace chain (saved pick → own memory namespace →
@@ -558,11 +561,7 @@ export default function App() {
               () => setup,
             );
           }
-          bootIdentity(
-            { org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" },
-            denied,
-            readable ? linked : null,
-          );
+          bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
           bootView(target.view ?? "memories");
         }
 

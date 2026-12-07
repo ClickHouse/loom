@@ -17,7 +17,10 @@ export function getSavedNamespace(): string | null {
   return localStorage.getItem(KEY_NAMESPACE);
 }
 
-export function setSavedNamespace(ns: string): void {
+/** `browserOnly` saves the pick here and leaves the server-side default as it is: a
+ *  namespace only platform reach opens (`isReachedNamespace`) never steers the person's agent
+ *  calls that name no namespace. */
+export function setSavedNamespace(ns: string, browserOnly = false): void {
   // Auth-disabled mode serves exactly one namespace: the SPA identity is
   // pinned to LOOM_DEFAULT_NAMESPACE and the MCP resolver uses the same
   // setting, so there is no pick to save — and persisting one to
@@ -25,6 +28,7 @@ export function setSavedNamespace(ns: string): void {
   // to the picker's suspenders (`NamespacePicker` shows the one namespace as static text in this mode).
   if (isAuthDisabled()) return;
   localStorage.setItem(KEY_NAMESPACE, ns);
+  if (browserOnly) return;
   // Persist server-side too so MCP clients pick up the same default the
   // next time the user calls a Loom tool. Failure is non-fatal: the
   // localStorage cache keeps the browser session working.

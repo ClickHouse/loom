@@ -773,6 +773,11 @@ export const useStore = create<AppState>((set, get) => ({
     }),
 }));
 
+/** A namespace only platform reach opened (`reachedNamespaces`): a pick of it is saved in
+ *  this browser only (`setSavedNamespace`'s `browserOnly`). */
+export const isReachedNamespace = (ns: string): boolean =>
+  useStore.getState().reachedNamespaces.some((r) => r.namespace === ns);
+
 /**
  * The caller's identity, for components App renders only once identity is set
  * (its gate is `identity && whoami`, and nothing sets identity back to null).
