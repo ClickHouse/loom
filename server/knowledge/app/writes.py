@@ -365,6 +365,7 @@ async def handle_knowledge_upsert(
     permissions: access_list.AccessList = access_list.UNREAD,
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
     author: str = "",
+    duplicate_hints: bool = True,
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -393,6 +394,10 @@ async def handle_knowledge_upsert(
     document, for `source_worker_turns` alone to pass; never a field of the op, so no other
     request writes as the sync worker. The row's actor is then `SYNC_WORKER_ACTOR`, whatever
     the token, and its metadata names the subject (`source_worker_subject`).
+
+    `duplicate_hints`: false for a sync write, whose answer no caller reads: it runs
+    neither read over the namespace's hashes and answers no hint, so its reads do not
+    grow with what other writers stored there. Never a field of the op.
     """
     from server.knowledge.store import chunks as knowledge_repo
 
@@ -409,14 +414,15 @@ async def handle_knowledge_upsert(
     doc_id = str(uuid.uuid4())
     now = datetime.now(UTC).replace(tzinfo=None)
 
-    doc_sha = _content_sha256(f"{input.title}\n{input.content}")
-    dup_doc_row = await knowledge_repo.find_doc_by_content_sha256(
-        input.org,
-        input.namespace,
-        doc_sha,
-        excluding_source_uri=input.source_uri,
-    )
-    duplicate_of_uri = str(dup_doc_row["source_uri"]) if dup_doc_row else ""
+    duplicate_of_uri = ""
+    if duplicate_hints:
+        dup_doc_row = await knowledge_repo.find_doc_by_content_sha256(
+            input.org,
+            input.namespace,
+            _content_sha256(f"{input.title}\n{input.content}"),
+            excluding_source_uri=input.source_uri,
+        )
+        duplicate_of_uri = str(dup_doc_row["source_uri"]) if dup_doc_row else ""
 
     superseded_count = await knowledge_repo.count_active_for_doc(
         input.org,
@@ -533,12 +539,14 @@ async def handle_knowledge_upsert(
             )
         raise
 
-    duplicate_chunk_count = await knowledge_repo.count_matching_chunk_hashes(
-        input.org,
-        input.namespace,
-        [r["content_sha256"] for r in rows],
-        excluding_source_uri=input.source_uri,
-    )
+    duplicate_chunk_count = 0
+    if duplicate_hints:
+        duplicate_chunk_count = await knowledge_repo.count_matching_chunk_hashes(
+            input.org,
+            input.namespace,
+            [r["content_sha256"] for r in rows],
+            excluding_source_uri=input.source_uri,
+        )
 
     return KnowledgeUpsertOutput(
         doc_id=doc_id,
