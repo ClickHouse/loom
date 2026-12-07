@@ -10,12 +10,21 @@ reject proposals by the hash of the text that was read.
   loom proposals reject --namespace team --from decisions.jsonl --apply
 
 `list` prints one line per pending proposal, as `memory.proposals` lists them: its key,
-who proposed it, how long ago, the graded runs that relied on it and its content hash.
-The listing serves no hash for a row marked `high`, so that row's line ends without one.
+who proposed it, how long ago, the graded runs that relied on it, the advice on it
+(`accept`, `reject`, or `-` for neither), the state of the checks of the regression suite
+that covers its key (`-` when the answer lists none) and its content hash. The listing
+serves no hash for a row marked `high`, so that row's line ends without one.
 
 `show` prints each pending proposal under one key whole, as `memory.get_by_id` reads it,
 with the `content_sha256` the server answers for that read. An acceptance sends that
-hash. The command computes no hash.
+hash. The command computes no hash. Above the hash it prints the advice with one line
+for each reason, the rows the proposal contradicted while on trial (how many, the first
+five ids and the command that reads one) and the checks: the suite, its revision, the
+state, the cases passed, failed and unavailable, and `required` when an acceptance needs
+them satisfied.
+
+The advice is the server's and decides nothing: the command derives none from the
+counts, and `accept` and `reject` send only the keys and hashes given.
 
 `accept` and `reject` send `memory.proposal_decide` for one key with `--sha256`, or for
 each line of `--from FILE` (`-` reads standard input): JSON lines, each an object with
@@ -53,7 +62,7 @@ from pathlib import Path
 from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
-from loom.cli_curator import _line, _session, _session_options
+from loom.cli_curator import _line, _session, _session_options, _titled
 from loom.cli_skill import _text
 
 LIST_OP = "memory.proposals"
@@ -141,9 +150,48 @@ def _graded(row: Mapping[str, Any]) -> str:
     return f"{row.get('graded_passes', 0)} pass, {row.get('graded_fails', 0)} fail"
 
 
+def _checks(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The row's `checks`, the suite that covers its key; empty when the answer lists none."""
+    checks = row.get("checks")
+    return checks if isinstance(checks, Mapping) else {}
+
+
+# How many of the rows a proposal contradicted `show` names; the rest are counted.
+_CONTRADICTED_SHOWN = 5
+
+
+def _evidence(row: Mapping[str, Any]) -> list[str]:
+    """The lines of `show` for what the server answered beside the counts: its advice
+    with each reason, the rows the proposal contradicted on trial, and the checks."""
+    lines = [f"  advice          {_line(row.get('advice') or '-')}"]
+    lines += [f"    {_titled(reason)}" for reason in row.get("advice_reasons") or []]
+    ids = [_line(memory_id) for memory_id in row.get("conflict_with") or []]
+    if ids:
+        count = "1 row" if len(ids) == 1 else f"{len(ids)} rows"
+        more = len(ids) - _CONTRADICTED_SHOWN
+        lines += [
+            f"  contradicts     {count}: {', '.join(ids[:_CONTRADICTED_SHOWN])}"
+            + (f" and {more} more" if more > 0 else ""),
+            f"    read one with: loom call {GET_OP} memory_id={ids[0]}",
+        ]
+    checks = _checks(row)
+    if not checks:
+        return [*lines, "  checks          -"]
+    counts = ", ".join(
+        f"{_line(checks.get(outcome, 0))} {outcome}"
+        for outcome in ("passed", "failed", "unavailable")
+    )
+    required = "; required" if checks.get("required") else ""
+    return [
+        *lines,
+        f"  checks          {_line(checks.get('suite'))} revision {_line(checks.get('revision'))}"
+        f": {_line(checks.get('state'))}; {counts}{required}",
+    ]
+
+
 def render_list(answer: Mapping[str, Any]) -> str:
-    """The listing as lines: key, proposer, age, graded runs and the listed hash, then
-    how many are pending."""
+    """The listing as lines: key, proposer, age, graded runs, the server's advice, the
+    state of the suite's checks and the listed hash, then how many are pending."""
     rows = [r for r in answer.get("proposals") or [] if isinstance(r, Mapping)]
     if not rows:
         return "No pending proposals."
@@ -153,11 +201,13 @@ def render_list(answer: Mapping[str, Any]) -> str:
             _line(r.get("actor") or "-"),
             _age(r.get("created_at")),
             _graded(r),
+            _line(r.get("advice") or "-"),
+            _line(_checks(r).get("state") or "-"),
             _line(r.get("content_sha256") or ""),
         )
         for r in rows
     ]
-    widths = [max(len(row[column]) for row in cells) for column in range(5)]
+    widths = [max(len(row[column]) for row in cells) for column in range(7)]
     lines = [
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
         for row in cells
@@ -168,8 +218,9 @@ def render_list(answer: Mapping[str, Any]) -> str:
 
 
 def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
-    """One proposal: who proposed it and when, its graded runs and the hash of this
-    read, then the value whole. A value that is not text is printed as JSON."""
+    """One proposal: who proposed it and when, its graded runs, the server's advice,
+    contradictions and checks, and the hash of this read, then the value whole. A value
+    that is not text is printed as JSON."""
     value = read.get("value")
     text = value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=False)
     head = [
@@ -177,6 +228,7 @@ def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
         f"  proposer        {_line(row.get('actor') or '-')}",
         f"  proposed        {_line(row.get('created_at'))} ({_age(row.get('created_at'))} ago)",
         f"  graded runs     {_graded(row)}",
+        *_evidence(row),
         f"  content_sha256  {_line(read.get('content_sha256') or '-')}",
         "",
     ]

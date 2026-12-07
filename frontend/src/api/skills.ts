@@ -71,9 +71,12 @@ export interface SkillListOpts {
   openDraftOnly?: boolean;
   /** Skills a page; the server's default without one. */
   limit?: number;
+  /** The `next_cursor` of the page before; without one, the first page. */
+  cursor?: string;
 }
 
-/** POST /v1/skill.list: the skills the server holds, the addressed namespace's first. */
+/** POST /v1/skill.list: one page of the skills the server holds, the addressed namespace's
+ *  first. */
 export async function listSkills(
   id: Pick<Identity, "org" | "namespace">,
   opts: SkillListOpts & RequestOpts = {},
@@ -91,6 +94,7 @@ export async function listSkills(
       open_draft_only: opts.openDraftOnly ?? false,
       query: opts.query ?? "",
       ...(opts.limit ? { limit: opts.limit } : {}),
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
     },
     opts.signal,
   );
