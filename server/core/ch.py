@@ -1146,14 +1146,10 @@ class CHClient:
         if not reusable or not transport.current(self):
             # A failed or still-running proof must never lend its channel to another owner.
             session.channel._force_close()
-        elif len(self._coordination_idle) < PROOF_SLOTS:
-            self._coordination_idle.append(transport)
         else:
-            try:
-                await session.channel.close()
-            except BaseException:
-                session.channel._force_close()
-                raise
+            # Returned while the session still holds its slot, and a driver is built only
+            # when none is idle: the gate keeps this list at `PROOF_SLOTS`.
+            self._coordination_idle.append(transport)
 
     @property
     def connected(self) -> bool:

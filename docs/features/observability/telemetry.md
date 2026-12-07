@@ -473,9 +473,12 @@ every request to such an op, declared or not.
 The 5-second deadline bounds the sum of a proof's stages, the cleanup aside. A high
 `gate_wait` under `unreadable` is a process with more proofs at once than proof slots; a
 high `channel_open` or `statements` is a busy ClickHouse, since a proof's statements go
-out on its session's own connection and wait for no pooled one. Under `ensure`,
-`statements` also counts the latch write between its two sessions, which does wait for a
-pooled connection.
+out on its session's own connection and wait for no pooled one. At most once a minute
+per process, either stage also counts one read of the migration ledger, which waits up
+to `LOOM_CH_POOL_WAIT_MS` for a pooled connection: the first statement to find the
+pending-migration set a minute old makes it, and that statement may be a proof's. Under
+`ensure`, `statements` also counts the latch write between its two sessions, which does
+wait for a pooled connection.
 
 ### Retrieval quality
 

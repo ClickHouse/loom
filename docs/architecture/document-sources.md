@@ -1537,17 +1537,21 @@ the channel open and the statements are the `stage` of
 ([telemetry](../features/observability/telemetry.md#session-protection)), recorded after
 the decision, and a refusal's log line names the stage it ended in.
 
-Inside the process a proof waits on one thing: a gate of four proofs, held from its
-coordination session's entry to its exit. The wait counts inside the 5-second deadline,
+Inside the process a proof waits on a gate of four proofs, held from its coordination
+session's entry to its exit. The wait counts inside the 5-second deadline,
 so a proof that gets no slot in time is refused with the 503 above. No other work holds
 those slots: streamed reads, which keep theirs for as long as their clients read, the
 request pool and the heartbeat each have a gate of their own
 ([the client's gates](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
 Each statement of the session goes out on the session's own connection, with no
 request-pool slot and without its caller's traffic-class settings, so a proof waits
-neither for a pool full of slow reads nor behind reads of a class above its caller's. A
-connection a proof returns is kept for the next, up to four, and a process that never
-runs a proof opens none.
+neither for a pool full of slow reads nor behind reads of a class above its caller's.
+One read is the exception: the first statement of the process to find the
+pending-migration set a minute old, which may be a proof's, first reads the migration
+ledger through the request pool, under its caller's traffic class. It waits up to
+`LOOM_CH_POOL_WAIT_MS` for a slot, inside the proof's deadline, and goes on without the
+read when it gets none. A connection a proof returns is kept for the next, up to four,
+and a process that never runs a proof opens none.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant

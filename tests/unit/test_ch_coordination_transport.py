@@ -395,8 +395,7 @@ async def test_idle_transports_are_kept_up_to_the_gate_and_closed_on_disconnect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when fewer transports than `PROOF_SLOTS` are kept idle (concurrent proofs
-    would build a driver each time), when more are, or when `disconnect` leaves one
-    open."""
+    would build a driver each time), or when `disconnect` leaves one open."""
     client, factory = _client_with_channel(monkeypatch, _RoutedDriver(pooled=False))
     channels: list[_RoutedDriver] = []
 
@@ -427,12 +426,7 @@ async def test_idle_transports_are_kept_up_to_the_gate_and_closed_on_disconnect(
     await together(ch.PROOF_SLOTS)
     assert len(channels) == ch.PROOF_SLOTS, "a full gate of proofs built a driver"
     assert not any(channel.closed for channel in channels)
-    # A wider gate than the constant: the bound on kept transports is the one under test.
-    client._proof_slots = asyncio.Semaphore(ch.PROOF_SLOTS + 1)
-    await together(ch.PROOF_SLOTS + 1)
-    assert len(channels) == ch.PROOF_SLOTS + 1
-    assert sum(not channel.closed for channel in channels) == ch.PROOF_SLOTS
-    assert sum(channel.close_calls for channel in channels) == 1
+    assert len(client._coordination_idle) == ch.PROOF_SLOTS
     shared = client.client
     await client.disconnect()
     assert all(channel.closed and channel.close_calls == 1 for channel in channels)
