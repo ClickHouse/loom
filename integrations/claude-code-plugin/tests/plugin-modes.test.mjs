@@ -192,6 +192,9 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "yes", LOOM_PROMPT_CONTEXT: "off" }), "off");
 });
 
+/** The keys of the memory rows the session's hooks read by key. */
+const rowReads = (s) => s.requests.filter((r) => r.op === "memory.get").map((r) => JSON.parse(r.raw).memory_key);
+
 test("in an indexed checkout the prompt's text goes to the code index unless the install or the mode rules it out", async () => {
   const [on, code, memory, memoryOn, silenced, off, codeOff] = await Promise.all([
     runSession({ pointers: "on" }),
@@ -212,6 +215,14 @@ test("in an indexed checkout the prompt's text goes to the code index unless the
   // Off: the session keeps its other code requests and sends no search for the prompt.
   assert.deepEqual(off.ops, [...CODE, ...LEDGER, ...MEMORY].sort());
   assert.deepEqual(codeOff.ops, [...CODE, ...LEDGER].sort());
+  // The prompt reads as a bug report: its repository's command conventions row is
+  // read once wherever the memory plane runs, with the pointers on, off or ruled
+  // out by the mode, and not where the prompt gets nothing or memory does not run.
+  for (const s of [on, memory, memoryOn, off]) {
+    assert.equal(rowReads(s).length, 1);
+    assert.match(rowReads(s)[0], /^repo:\w+\/command-flags\/shell$/);
+  }
+  for (const s of [code, codeOff, silenced]) assert.deepEqual(rowReads(s), []);
 });
 
 /** The session's code-plane requests in the order sent, each with its body. */
@@ -276,6 +287,8 @@ test("in a checkout no index holds, a session at the default sends the code requ
   lookupsOnly(on);
   // Memory mode asks the code index nothing, not the lookup either.
   assert.deepEqual(codeRequests(memory), []);
+  // The bug report still reads its repository's command conventions row, which needs no index.
+  for (const s of [auto, off, on, memory]) assert.equal(rowReads(s).length, 1);
 });
 
 test("at the default a session sends no prompt text to an index that is not its checkout's own repository", async () => {
