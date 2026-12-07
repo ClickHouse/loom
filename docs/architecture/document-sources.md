@@ -1523,12 +1523,13 @@ A proof that ran past its 5-second deadline, or one of whose statements the stor
 too busy to run (ClickHouse short of the memory its queries share or at its limit of
 simultaneous queries, or, for the latch write a process sends between its two sessions,
 every pooled connection of the process in use), ended
-without a decision about the latch, whichever statement of the proof met it. The gate
+without a decision about the latch, whichever statement of the proof met it. So did a
+request that waited 5 seconds from its arrival without an answer. The gate
 refuses that request too, before the body is read, with 503 `BACKEND_UNAVAILABLE`,
 `Retry-After: 5` and `retryable: true`; over MCP it is a JSON-RPC error with the same
 code and class. The answers differ because their remedies do: a 409 resent unchanged
 cannot pass, while a busy store clears and the same request can then be admitted. The
-hint is the proof's own deadline, because a resend runs a whole new proof. Neither
+hint is the proof's own deadline, because a resend waits for a whole new proof. Neither
 answer admits the request or caches an absence. Worker setup and a live source read,
 which require the same protection inside their handlers, answer the 503 for the same
 condition. A proof's stages are timed, whatever it decides: the wait for a proof slot,
@@ -1537,21 +1538,43 @@ the channel open and the statements are the `stage` of
 ([telemetry](../features/observability/telemetry.md#session-protection)), recorded after
 the decision, and a refusal's log line names the stage it ended in.
 
-Inside the process a proof waits on a gate of four proofs, held from its coordination
-session's entry to its exit. The wait counts inside the 5-second deadline,
-so a proof that gets no slot in time is refused with the 503 above. No other work holds
+Requests that wait at the same time share one proof. A request joins the group whose
+proof has not started, or starts one. A group's proof starts when it takes one of the
+process's four proof slots, and from then no request joins it: every statement of the
+proof that answers a request was sent after that request arrived, so a latch set and
+acknowledged before the request arrived is always read. A request that arrives after a
+proof started waits for the next one, and with no request waiting no proof runs. Each
+request keeps 5 seconds of its own from its arrival, which cover the wait for a slot
+and the proof; the proof has 5 seconds from its start. A latch read as set answers every
+request of the group with the 409 and is final. After a proof that reached no decision,
+or distrusted what it read, a request with time left waits for one more proof, which
+also starts after it arrived, and takes that proof's answer.
+
+The proof runs in a task of its own that carries no request's context: no request's
+traffic class, quota key or cancellation reaches it. A request that disconnects leaves
+the proof to the others; a group whose requests have all left before its proof started
+runs none, and a proof that has started finishes, answering nobody. A request under an
+analyst identity, or inside a coordination session, is refused with the 409 before it
+joins a group. A proof task that ends without a decision, as when the process
+disconnects from ClickHouse, answers its requests the 503. Because requests add no
+proofs, a process runs at most four proofs at a time at any request rate, and
+`loom.knowledge.session_proof.members` records how many requests each proof answered.
+
+A proof holds its slot from its coordination session's entry to its exit. A group
+waits for a slot outside its proof's deadline and inside each of its requests' own, so a
+request that gets no proof in time is refused with the 503 above. No other work holds
 those slots: streamed reads, which keep theirs for as long as their clients read, the
 request pool and the heartbeat each have a gate of their own
 ([the client's gates](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
 Each statement of the session goes out on the session's own connection, with no
-request-pool slot and without its caller's traffic-class settings, so a proof waits
-neither for a pool full of slow reads nor behind reads of a class above its caller's.
-One read is the exception: the first statement of the process to find the
-pending-migration set a minute old, which may be a proof's, first reads the migration
-ledger through the request pool, under its caller's traffic class. It waits up to
-`LOOM_CH_POOL_WAIT_MS` for a slot, inside the proof's deadline, and goes on without the
-read when it gets none. A connection a proof returns is kept for the next, up to four,
-and a process that never runs a proof opens none.
+request-pool slot and no traffic-class settings, so a proof waits neither for a pool
+full of slow reads nor behind reads of a higher traffic class. One read is the
+exception: the first statement of the process to find the pending-migration set a
+minute old, which may be a proof's, first reads the migration ledger through the
+request pool. When that statement is a proof's, the read runs under no traffic class.
+It waits up to `LOOM_CH_POOL_WAIT_MS` for a slot, inside the proof's deadline, and goes
+on without the read when it gets none. A connection a proof returns is kept for the
+next, up to four, and a process that never runs a proof opens none.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant
@@ -1569,7 +1592,9 @@ lease is disposable; a cleanup fault leaves an expiring row and never admits a r
 A positive repair computes its fixed row key in the INSERT from a check of the writing
 server's UUID against the validated backend. A differently routed write refuses; an
 acknowledged strict insert or duplicate is followed by a fresh validated positive read.
-No negative result is cached. The named-session transport alone is not a Keeper proof.
+No negative result is cached: what requests share is a proof that started after each of
+them arrived, and its answer goes to no later request. The named-session transport
+alone is not a Keeper proof.
 
 Mirrored sources are off for a deployment until an operator turns them on, after every
 Loom client and hook that sends session content honours the flag. Each pull request that

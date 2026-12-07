@@ -120,7 +120,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    position in N, after the org hash in its second string. N-1 reads that string whole
    as the queue's position, where it sorts as the hash does, so its page is the same; it
    writes the cursor back without the scan's position, and N's scan starts over
-   (rule 81). The re-extraction's progress record (the `extractor_stamp` row's detail in
+   (rule 81). The `adoption_telemetry` resume cursor appends the last processed snapshot
+   timestamp after the report window. The suffix preserves N-1's report window comparison.
+   If N-1 advances the report cursor, N can send a snapshot on its next pass.
+   The re-extraction's progress record (the `extractor_stamp` row's detail in
    `code_index_state`) names in N the last path healed (`through`) and the language families
    healed (`languages`). N writes both at once, an exception to this rule that is safe
    because N-1 ignores `through` and reads `languages` as the families it would compute
@@ -2025,7 +2028,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      gate sends the request to each build: neither refuses it, and a build that answers
      no unscored hit names `order` in `ignored_args`.
 
-118. **The cursor of a search ordered by date** (`cursor` and `next_cursor` on
+118. **A report about a memory is resolved only by a revision served as accepted**
+     (`knowledge.reports.update` with `action: "resolve"`; no migration): N refuses the
+     resolve while the head of the reported row awaits review or is not served, or while
+     the shared copy promoted from it under the same key holds other text, and each
+     refusal of a resolution carries `reason` in the error's detail
+     ([knowledge reports](knowledge-reports.md#maintainers-actions)). N-1 resolves the
+     report with any head revision newer than the reported one and sends no `reason`.
+     So a resolve an N-1 replica answers can close a report whose correction awaits
+     review or promotion; a maintainer who finds one reopens it. A client reads a 422
+     without `reason` as not a refusal of the resolution and shows its message. Both
+     builds store the same columns with the same meaning, so no gate holds the rollout
+     and a rollback leaves nothing behind. `tests/unit/test_knowledge_reports.py` checks
+     N's side; the mixed-version gate does not check this rule.
+
+119. **The cursor of a search ordered by date** (`cursor` and `next_cursor` on
      `knowledge.search`; no migration): N answers `next_cursor` on a search with
      `order: "recent"` and reads `cursor` as the position the next page continues from.
      The cursor holds a position and a digest of the request's filters, no scope, and
@@ -2060,7 +2077,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `ignored_args` by one that does not, and neither refuses it (rule 117);
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
-  `ignored_args` by one that does not (rule 118);
+  `ignored_args` by one that does not (rule 119);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

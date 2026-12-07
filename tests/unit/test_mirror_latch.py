@@ -1,10 +1,13 @@
-"""A negative deployment decision needs fresh, same-backend ordered evidence."""
+"""A negative deployment decision needs fresh, same-backend ordered evidence.
+
+Each test here is about one proof. What requests share, and the one more proof a
+request gets after a refused one, is `tests/unit/test_mirror_latch_shared.py`.
+"""
 
 from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -12,6 +15,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.core import request_work
 from server.core.ch import (
+    PROOF_SLOTS,
     CoordinationSessionLost,
     current_query_tag,
     query_tag,
@@ -20,7 +24,12 @@ from server.core.ch import (
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.knowledge.store import mirror_latch as store
 from tests.unit.clock_fake import ManualClock
-from tests.unit.mirror_latch_fake import A, B, KeeperWorld
+from tests.unit.mirror_latch_fake import A, B, KeeperWorld, one_proof_a_request
+
+
+@pytest.fixture(autouse=True)
+def one_proof(monkeypatch):
+    one_proof_a_request(monkeypatch)
 
 
 @pytest.mark.parametrize(
@@ -123,13 +132,16 @@ async def test_timeout_warning_records_phase_elapsed_and_actual_outer_expiry(
     monkeypatch.setattr(store, "monotonic", clock.monotonic, raising=False)
     deadlines = []
 
+    real_timeout = asyncio.timeout
+
     def timeout(seconds):
-        assert seconds == 5
-        deadline = asyncio.timeout(seconds)
+        # The request's own 5 seconds, then the proof's, which start with its slot.
+        assert seconds == (None if deadlines else 5)
+        deadline = real_timeout(seconds)
         deadlines.append(deadline)
         return deadline
 
-    monkeypatch.setattr(store, "asyncio", SimpleNamespace(timeout=timeout))
+    monkeypatch.setattr(asyncio, "timeout", timeout)
 
     class TimedWorld(KeeperWorld):
         @asynccontextmanager
@@ -142,7 +154,8 @@ async def test_timeout_warning_records_phase_elapsed_and_actual_outer_expiry(
             if sql == store._LATCH:
                 clock.advance(0.375)
                 if outer_expires:
-                    deadlines[0].reschedule(asyncio.get_running_loop().time() - 1)
+                    assert deadlines[1].when() is not None
+                    deadlines[1].reschedule(asyncio.get_running_loop().time() - 1)
                     await asyncio.sleep(0)
                     pytest.fail("the outer deadline must cancel the proof")
                 raise TimeoutError("private-body SELECT secret https://example.invalid/token")
@@ -168,7 +181,8 @@ async def test_timeout_warning_records_phase_elapsed_and_actual_outer_expiry(
             "enabled.engines": 1125,
         },
     )
-    assert deadlines[0].expired() is outer_expires
+    assert len(deadlines) == 2 and not deadlines[0].expired()
+    assert deadlines[1].expired() is outer_expires
     assert records[0].exc_info is None and records[0].stack_info is None
     assert "private-body" not in caplog.text and "example.invalid" not in caplog.text
     assert world.calls == ["engines"] and not world.leases
@@ -308,7 +322,8 @@ async def test_a_refused_proof_records_its_outcome_and_names_its_stage(
 
 async def test_a_proof_that_distrusts_what_it_read_is_timed_as_unavailable(observed):
     """Fails when the two refusals share an outcome, when `ensure` is recorded as
-    `enabled`, or when a cancelled proof, which reached no decision, is recorded."""
+    `enabled`, or when a cancelled proof, which reached no decision, is recorded or
+    answers its request with anything but the retryable refusal."""
     for operation, proof in ((store.enabled, "enabled"), (store.ensure, "ensure")):
         world = KeeperWorld()
         world.fault = "wrong_engine"
@@ -324,15 +339,16 @@ async def test_a_proof_that_distrusts_what_it_read_is_timed_as_unavailable(obser
 
     world = KeeperWorld()
     world.fault = "cancelled_write"
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(store.LatchUnreadable):
         await store.enabled(ch=world)
-    assert observed == []
+    assert observed == [] and world.sessions == 1
 
 
-async def test_the_proof_histogram_is_in_seconds_with_buckets_inside_the_deadline(monkeypatch):
-    """Fails when the instrument is created under another name or unit, when its
+async def test_the_proof_histograms_have_units_and_buckets_that_tell_proofs_apart(monkeypatch):
+    """Fails when an instrument is created under another name or unit, when its
     creation fails and is swallowed, or on the default boundaries, which put every
-    proof inside its deadline into one bucket."""
+    proof inside its deadline into one bucket, and a proof for one request with a proof
+    for four."""
     from opentelemetry import metrics
     from opentelemetry.sdk.metrics import MeterProvider
     from opentelemetry.sdk.metrics.export import InMemoryMetricReader
@@ -341,6 +357,7 @@ async def test_the_proof_histogram_is_in_seconds_with_buckets_inside_the_deadlin
     provider = MeterProvider(metric_readers=[reader])
     monkeypatch.setattr(metrics, "get_meter", provider.get_meter)
     monkeypatch.setattr(store, "_PROOF_SECONDS", None)
+    monkeypatch.setattr(store, "_PROOF_MEMBERS", None)
     try:
         assert not await store.enabled(ch=KeeperWorld())
         exported = [
@@ -352,9 +369,17 @@ async def test_the_proof_histogram_is_in_seconds_with_buckets_inside_the_deadlin
     finally:
         provider.shutdown()
 
+    exported.sort(key=lambda metric: metric.name)
     assert [(metric.name, metric.unit) for metric in exported] == [
-        ("loom.knowledge.session_proof.duration", "s")
+        ("loom.knowledge.session_proof.duration", "s"),
+        ("loom.knowledge.session_proof.members", "{request}"),
     ]
+    (answered,) = exported[1].data.data_points
+    assert dict(answered.attributes) == {"outcome": "absent", "proof": "enabled"}
+    assert (answered.count, answered.sum) == (1, 1)
+    assert tuple(answered.explicit_bounds) == store._PROOF_MEMBERS_BOUNDS
+    # Nobody, one request and two each have a bucket: a bound is inclusive.
+    assert store._PROOF_MEMBERS_BOUNDS[:3] == (0, 1, 2)
     points = exported[0].data.data_points
     assert sorted(tuple(sorted(point.attributes.items())) for point in points) == [
         (("outcome", "absent"), ("proof", "enabled"), ("stage", stage))
@@ -580,12 +605,14 @@ async def test_cleanup_failure_cannot_turn_an_unlatched_read_into_admission():
     assert len(world.leases) == 1 and world.counts["release"] == 2
 
 
-async def test_cancellation_after_commit_cleans_only_the_own_key_and_stays_cancellation():
+async def test_cancellation_after_commit_cleans_only_the_own_key_and_never_admits():
     world = KeeperWorld()
     world.fault = "cancelled_write"
-    with pytest.raises(asyncio.CancelledError):
+    # The proof's task is cancelled, not the request: the request is refused, retryably.
+    with pytest.raises(store.LatchUnreadable):
         await store.enabled(ch=world)
     assert not world.leases and world.counts["release"] == 1
+    assert world.slots._value == PROOF_SLOTS and not world.proof_tasks
 
 
 @pytest.mark.parametrize("racing", [False, True])
@@ -620,7 +647,8 @@ async def test_admission_restores_the_callers_query_tag_after_every_exit(operati
         if outcome == "success":
             await operation(ch=world)
         else:
-            error = asyncio.CancelledError if outcome == "cancelled" else store.LatchUnavailable
+            # A proof cancelled in its own task refuses the request; it cancels nothing.
+            error = store.LatchUnreadable if outcome == "cancelled" else store.LatchUnavailable
             with pytest.raises(error):
                 await operation(ch=world)
         assert current_query_tag() == "memory.search caller-request-id"

@@ -5,15 +5,24 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass
 from typing import Protocol
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
 
 from ._syntax import MAX_METADATA_BYTES, https_origin, visible_ascii
-from .credential_store import CredentialRecord
-from .mcp_client import ErrorCode, MCPBearer, MCPSourceClient, MCPSourceConfig, MCPSourceError
+from .credential_store import CredentialRecord, _realm
+from .mcp_client import (
+    ErrorCode,
+    MCPBearer,
+    MCPSourceClient,
+    MCPSourceConfig,
+    MCPSourceError,
+    _endpoint_url,
+)
 from .protocol import ConnectionBinding, ReadBinding
 from .read_service import BoundReader, CurrentAccess, Document, FailureCode, ReadFailure
 
@@ -34,14 +43,79 @@ _CHECK_CODES: dict[FailureCode, ErrorCode] = {
 }
 
 
+_SCOPE = re.compile(r"[\x21\x23-\x5B\x5D-\x7E]{1,255}")
+_CLIENT_SECRET_FILE = re.compile(r"client-[a-z0-9][a-z0-9-]{0,54}")
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
+
+
+def _endpoint(value: str) -> bool:
+    """Whether value is an `https` URL spelled as a profile's MCP endpoint must be."""
+    try:
+        _endpoint_url(value)
+    except MCPSourceError:
+        return False
+    return True
+
+
+def _loopback(value: str) -> bool:
+    """Whether value is an `http` URL under the endpoint spelling whose host is written
+    exactly as one of the loopback names: the redirect address of a local install."""
+    try:
+        _endpoint_url(value, scheme="http")
+    except MCPSourceError:
+        return False
+    authority = urlsplit(value).netloc
+    host, colon, port = authority.rpartition(":")
+    ported = bool(colon) and port.isascii() and port.isdecimal()
+    return (host if ported else authority) in _LOOPBACK_HOSTS
+
+
+@dataclass(frozen=True, repr=False)
+class Authorization:
+    """What a person's own authorization of an account uses, as the operator reviewed it.
+    The worker calls only the token endpoint; the person's browser opens the other."""
+
+    authorization_endpoint: str
+    token_endpoint: str
+    client_id: str
+    redirect_uri: str
+    # An empty list sends no scope.
+    scopes: tuple[str, ...] = ()
+    # A file name in the worker's credentials directory, never a path; none for a
+    # public client.
+    client_secret_file: str | None = None
+    # The realm of every account authorized through the profile.
+    resource_realm: str | None = None
+
+    def __post_init__(self) -> None:
+        scopes, secret_file = self.scopes, self.client_secret_file
+        if (
+            not _endpoint(self.authorization_endpoint)
+            or not _endpoint(self.token_endpoint)
+            or not visible_ascii(self.client_id, 255)
+            or not (_endpoint(self.redirect_uri) or _loopback(self.redirect_uri))
+            or len(scopes) > 32
+            or len(set(scopes)) != len(scopes)
+            or not all(_SCOPE.fullmatch(scope) for scope in scopes)
+            or (secret_file is not None and not _CLIENT_SECRET_FILE.fullmatch(secret_file))
+        ):
+            raise ValueError("invalid authorization block")
+        if self.resource_realm is not None:
+            _realm(self.resource_realm)
+
+
 @dataclass(frozen=True, repr=False)
 class ApprovedProfile:
     config: MCPSourceConfig
     organizations: tuple[str, ...]
     link_origins: tuple[str, ...] = ()
+    authorization: Authorization | None = None
 
     def __post_init__(self) -> None:
         organizations, origins = self.organizations, self.link_origins
+        # The audience of an authorized account is the profile's: the block has no copy.
+        if self.authorization is not None and self.config.bearer_audience is None:
+            raise ValueError("an authorization block needs a bearer audience")
         if (
             not 1 <= len(organizations) <= 256
             or len(set(organizations)) != len(organizations)
@@ -57,8 +131,13 @@ class ApprovedProfile:
 
     @property
     def digest(self) -> str:
+        fields = asdict(self)
+        if self.authorization is None:
+            # An absent block is not hashed: a profile without one has the digest its
+            # records and approvals are bound to, whatever build computes it.
+            del fields["authorization"]
         payload = json.dumps(
-            asdict(self), allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            fields, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()
         return hashlib.sha256(payload).hexdigest()
 
