@@ -17,7 +17,7 @@ import { toast, toastError } from "./Toast";
 type Scope = { org: string; namespace: string };
 
 /** The links adds made, newest first, in one status region that stays mounted, so a link
- *  added to it is announced. */
+ *  added to it is announced, and only that one (`aria-atomic` false, as the toasts'). */
 export function InviteLinks({
   links,
   className,
@@ -26,7 +26,12 @@ export function InviteLinks({
   className?: string;
 }) {
   return (
-    <div role="status" className={links.length ? className : undefined}>
+    <div
+      role="status"
+      aria-atomic="false"
+      aria-label="Invitation links"
+      className={links.length ? className : undefined}
+    >
       {links.map((x) => (
         <InviteSent key={x.result.invite_id} email={x.email} result={x.result} />
       ))}
@@ -35,7 +40,7 @@ export function InviteLinks({
 }
 
 /** What an invitation by email did: the link, and whether the server emailed it. */
-export function InviteSent({ email, result }: { email: string; result: InviteResult }) {
+function InviteSent({ email, result }: { email: string; result: InviteResult }) {
   const link = inviteLink(result);
   return (
     <div className="space-y-2 rounded-lg border border-border p-3 text-sm">

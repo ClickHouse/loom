@@ -152,12 +152,15 @@ it("keeps an earlier link on screen through another invitation and a grant", asy
   render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
   const field = await screen.findByRole("textbox", { name: "Login handle or email of the reader to add" });
   await waitFor(() => expect(field).toBeEnabled());
+  // The region is there, empty, before the first link, so the first is announced too.
+  const region = screen.getByRole("status", { name: "Invitation links" });
+  expect(region).toBeEmptyDOMElement();
   await user.type(field, "pat@example.com{Enter}");
   await screen.findByText(/verified pat@example\.com/);
   await user.type(field, "sam@example.com{Enter}");
   await screen.findByText(/verified sam@example\.com/);
   await user.type(field, "Robin{Enter}");
   await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^robin is now a /), "ok"));
-  expect(screen.getByText(/verified pat@example\.com/)).toBeInTheDocument();
-  expect(screen.getByText(/verified sam@example\.com/)).toBeInTheDocument();
+  expect(region).toHaveTextContent(/verified pat@example\.com/);
+  expect(region).toHaveTextContent(/verified sam@example\.com/);
 });

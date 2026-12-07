@@ -114,17 +114,20 @@ describe("MembersDialog invites a person", () => {
       .mockResolvedValueOnce({ ...invited, invite_id: "def", emailed: false })
       .mockResolvedValueOnce({ ...granted, subject: "robin" });
     const user = userEvent.setup();
-    await add("pat@example.com");
+    render(<MembersDialog open onOpenChange={() => {}} org="dev" namespace="team" kind="memory" />);
+    // The region is there, empty, before the first link, so the first is announced too.
+    const region = await screen.findByRole("status", { name: "Invitation links" });
+    expect(region).toBeEmptyDOMElement();
+    await user.click((await screen.findAllByRole("button", { name: /Add member/ }))[0]);
+    const field = await screen.findByRole("textbox", { name: /member to add/ });
+    await user.type(field, "pat@example.com{Enter}");
     await screen.findByText(/Emailed an invitation to pat@example\.com/);
-    const field = screen.getByRole("textbox", { name: /member to add/ });
     await user.type(field, "sam@example.com{Enter}");
     await screen.findByText(/verified sam@example\.com/);
     await user.type(field, "robin{Enter}");
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Added robin as writer", "ok"));
-    // One status region that stayed mounted, so each link added to it is announced.
-    const region = screen
-      .getByText(/Emailed an invitation to pat@example\.com/)
-      .closest('[role="status"]') as HTMLElement;
+    // The same region holds every link: it stayed mounted, so each one added is announced.
+    expect(within(region).getByText(/Emailed an invitation to pat@example\.com/)).toBeInTheDocument();
     expect(within(region).getByText(/verified sam@example\.com/)).toBeInTheDocument();
     expect(within(region).getByRole("button", { name: "Copy link for pat@example.com" })).toBeInTheDocument();
     expect(within(region).getByRole("button", { name: "Copy link for sam@example.com" })).toBeInTheDocument();
