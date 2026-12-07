@@ -564,11 +564,15 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     inside = "diff --git a/src/g0.cpp b/src/g0.cpp\n--- a/src/g0.cpp\n+++ b/src/g0.cpp\n"
     inside += "@@ -2,1 +1,0 @@\n-a();\n"
 
-    async def causes(diff: str, **detail: Any) -> list[str]:
+    def healing(**detail: Any) -> _ClassRepo:
         impact._SYMBOL_STAGE_CACHE.clear()
         heal = {"target": extractor_stamp(), "stages": ["symbol"], **detail}
-        repo = _ClassRepo(stamp="an older parser", detail=json.dumps(heal))
-        out = await _impact(impact, repo, diff=diff, new_side_sha="c" * 40)
+        return _ClassRepo(stamp="an older parser", detail=json.dumps(heal))
+
+    async def causes(diff: str, files: list[str] | None = None, **detail: Any) -> list[str]:
+        repo = healing(**detail)
+        kw = {"files": files} if files is not None else {}
+        out = await _impact(impact, repo, diff=diff, new_side_sha="c" * 40, **kw)
         return [c for c in out.causes if c in ("unmapped_changes", "placement_pending")]
 
     pending = ["unmapped_changes", "placement_pending"]
@@ -595,26 +599,15 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     assert await causes(loose + kept, through="src/W.h", **cpp) == pending
     gone = "diff --git a/src/Z.cpp b/src/Z.cpp\ndeleted file mode 100644\n"
     gone += "--- a/src/Z.cpp\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-int z;\n"
-    impact._SYMBOL_STAGE_CACHE.clear()
-    heal = {"target": extractor_stamp(), "stages": ["symbol"], "through": "src/W.h", **cpp}
-    repo = _ClassRepo(stamp="an older parser", detail=json.dumps(heal))
-    out = await _impact(
-        impact, repo, diff=loose + gone, files=["src/W.h", "src/Z.cpp"], new_side_sha="c" * 40
-    )
-    assert [c for c in out.causes if c in pending] == pending
+    files = ["src/W.h", "src/Z.cpp"]
+    assert await causes(loose + gone, files, through="src/W.h", **cpp) == pending
     # a stored brief lists paths, not what the diff did: a listed file it deletes waits
-    impact._SYMBOL_STAGE_CACHE.clear()
-    heal = {"target": extractor_stamp(), "stages": ["symbol"], "through": "src/W.h", **cpp}
-    repo = _ClassRepo(stamp="an older parser", detail=json.dumps(heal))
+    repo = healing(through="src/W.h", **cpp)
     assert await impact.placement_held(repo, "o", "n", ["src/Z.cpp"])
     assert not await impact.placement_held(repo, "o", "n", ["src/W.h"])
 
     async def named(files: list[str]) -> list[str]:
-        impact._SYMBOL_STAGE_CACHE.clear()
-        heal = {"target": extractor_stamp(), "stages": ["symbol"], "through": "src/W.h", **cpp}
-        repo = _ClassRepo(stamp="an older parser", detail=json.dumps(heal))
-        out = await _impact(impact, repo, diff=loose, files=files, new_side_sha="c" * 40)
-        return [c for c in out.causes if c in ("unmapped_changes", "placement_pending")]
+        return await causes(loose, files, through="src/W.h", **cpp)
 
     # a line placed on nothing names the hold of a file the request only reads too, whose
     # rows a prototype may be placed on, or that has no rows yet and may get one, but not
