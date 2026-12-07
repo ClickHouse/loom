@@ -1156,7 +1156,7 @@ async def _read_edit_targets(
         async with share_edit_example_reads():
             try:
                 results = await gather_edit_reads(readers, read_target)
-            except Exception as e:  # noqa: BLE001 — raised below, outside the group's wrap
+            except Exception as e:  # noqa: BLE001 — share_edit_example_reads' group would wrap it
                 failed = e
         if failed is not None:
             raise failed
