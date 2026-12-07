@@ -46255,6 +46255,8 @@ pub struct MemoryRedactOutput {
     pub cache_rows_deleted: Integer,
     #[serde(default = "default_memory_redact_output_precedent_rows_deleted")]
     pub precedent_rows_deleted: Integer,
+    #[serde(default = "default_memory_redact_output_records_deleted")]
+    pub records_deleted: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -49796,6 +49798,12 @@ pub struct MemoryUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entities: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub relations: Option<Vec<(String, String, String)>>,
@@ -49818,6 +49826,7 @@ impl MemoryUpdateInput {
             if_match_sha256: None,
             char_limit: None,
             revive: None,
+            entities: None,
             relations: None,
         }
     }
@@ -49891,6 +49900,14 @@ impl MemoryUpdateInput {
     }
     pub fn revive(mut self, revive: bool) -> Self {
         self.revive = Some(revive);
+        self
+    }
+    pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.entities = Some(Some(entities.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn entities_null(mut self) -> Self {
+        self.entities = Some(None);
         self
     }
     pub fn relations(mut self, relations: Vec<(String, String, String)>) -> Self {
@@ -49971,6 +49988,12 @@ pub struct MemoryUpdateByIdInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entities: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub relations: Option<Vec<(String, String, String)>>,
@@ -49986,6 +50009,7 @@ impl MemoryUpdateByIdInput {
             if_match_sha256: None,
             char_limit: None,
             revive: None,
+            entities: None,
             relations: None,
         }
     }
@@ -50027,6 +50051,14 @@ impl MemoryUpdateByIdInput {
     }
     pub fn revive(mut self, revive: bool) -> Self {
         self.revive = Some(revive);
+        self
+    }
+    pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.entities = Some(Some(entities.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn entities_null(mut self) -> Self {
+        self.entities = Some(None);
         self
     }
     pub fn relations(mut self, relations: Vec<(String, String, String)>) -> Self {
@@ -75535,6 +75567,9 @@ fn default_memory_redact_output_cache_rows_deleted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_redact_output_precedent_rows_deleted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_redact_output_records_deleted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_reject_output_rejected_at() -> Option<String> {

@@ -2249,6 +2249,11 @@ fn memory_redact() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.redact:precedent_rows_deleted"
     );
+    assert_eq!(
+        encoded["records_deleted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.redact:records_deleted"
+    );
 }
 #[test]
 fn memory_digests() {

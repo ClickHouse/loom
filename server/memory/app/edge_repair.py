@@ -20,6 +20,7 @@ from server.memory.domain.temporal_sql import (
     HOLDS_VALUE_SQL,
     edge_holder_sql,
 )
+from server.memory.store import edge_row_links
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +55,7 @@ async def close_overtaken_values(org: str, namespace: str, memory_id: str, *, ch
         keep=sorted(keep),
         page=_VALUES_PAGE,
         skip_versions=[],
+        dropped_versions=[],
         edge_links=projections.EDGE_ROW_LINKS_MIGRATION,
     )
     held = projections.held_pairs_ctes("(SELECT entity_a, entity_b FROM row_pairs)")
@@ -318,19 +320,9 @@ async def _end_edges_of(
     """End at `ended_at` the open edges linked to the row's value `content_sha256` that
     no live row names (`end_edges` keeps those), but for the edges between two of the
     entities `keep`. An edge row another row closed since keeps its end."""
-    pairs = await ch.query_all(
-        """
-        SELECT DISTINCT entity_a, entity_b FROM loom.entity_edge_rows
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_id = {id:UUID} AND content_sha256 = {sha:String}
-        SETTINGS select_sequential_consistency = 1
-        """,
-        params={"org": org, "ns": namespace, "id": memory_id, "sha": content_sha256},
+    pairs = await edge_row_links.pairs_at(
+        ch, org=org, namespace=namespace, memory_id=memory_id, content_sha256=content_sha256
     )
     kept = set(keep)
-    ends = [
-        (str(p["entity_a"]), str(p["entity_b"]), ended_at)
-        for p in pairs
-        if not {str(p["entity_a"]), str(p["entity_b"])} <= kept
-    ]
+    ends = [(a, b, ended_at) for a, b in pairs if not {a, b} <= kept]
     await projections.end_edges(ch, org=org, namespace=namespace, ends=ends, open_only=True)
