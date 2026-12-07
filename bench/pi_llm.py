@@ -78,7 +78,8 @@ The exit code follows the gate, so a caller reads the comparison from it:
 Usage:
   LOOM_API_KEY=... python bench/pi_llm.py --base-url http://localhost:7777 \\
       --namespace pi-bench --episodes 20 --depths 1,2,5,10,15,20,30
-  python bench/pi_llm.py --dry --kinds current,current_2hop,asof,asof_2hop --gate
+  python bench/pi_llm.py --dry --kinds current,current_2hop,asof,asof_2hop --gate \\
+      --gate-min-delta -4
 """
 
 from __future__ import annotations
@@ -728,7 +729,7 @@ def _finish(
         return 0
     code = GATE_EXIT[gate.verdict]
     if code:
-        print(f"the gate reads {gate.verdict}: exit {code}", file=sys.stderr)
+        print(f"the gate reads {gate.verdict}", file=sys.stderr)
     return code
 
 

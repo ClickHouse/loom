@@ -327,8 +327,8 @@ delta and its distance from the threshold, `|delta − threshold|`, which is the
 band is compared with: a delta of −2.5 against a threshold of −4 is 1.5 points from it.
 Under a band passed as `--gate-band` the reason says whether that distance is inside or
 outside the measured band. Under the default (`DEFAULT_BAND_PP` = 4.0 pp) it says the null
-band was not measured for this harness and sorts the distance as neither: the run needs
-more items, or a measured band.
+band was not measured for this run and sorts the distance as neither: the run needs
+more items, or a measured band. A passed band equal to the default reads as the default.
 
 **Measure your own band.** The default came from one harness and one reader. Run the same
 configuration as arms A and B with `--repeats 3 --gate`, and pass the result's wider side

@@ -464,7 +464,7 @@ _DRY = ["--dry", "--kinds", ",".join(pi_llm.KINDS), "--depths", "1,2,5", "--epis
 
 
 async def test_dry_run_passes_and_writes_the_artifact_shape(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = tmp_path / "pi_llm.jsonl"
     flags = [*_DRY, "--repeats", "3", "--gate", "--gate-min-delta", "-4", "--out", str(out)]
@@ -532,6 +532,12 @@ async def test_dry_run_passes_and_writes_the_artifact_shape(
         lambda _a, _q: {**always_clean, "clean_correct": True, "abstain": False},
     )
     assert await pi_llm.main(_DRY) == 1
+    # The failed self-check sets the exit code after the gate's line is printed:
+    # that line names the verdict and no code the run may not return.
+    capsys.readouterr()
+    assert await pi_llm.main([*lone, "--gate"]) == 1
+    err = capsys.readouterr().err
+    assert "the gate reads unresolved\n" in err and "dry self-check failed" in err
 
 
 def test_a_run_with_no_repeat_is_refused_when_its_flags_are_read(

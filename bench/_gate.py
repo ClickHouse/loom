@@ -32,7 +32,7 @@ verdict:
                 band (`|delta - threshold| < band_pp`) it is the noise floor,
                 not a null result; outside it the run is under-powered (more
                 n). Under `DEFAULT_BAND_PP` the reason says the band was not
-                measured for the harness and sorts the distance as neither.
+                measured for the run and sorts the distance as neither.
   An item unusable in either arm leaves both denominators, and the excluded
   count prints with every result (`printed_lines`).
 * `JudgeCalibration` — the judge's TPR/FPR measured once on known-correct and
@@ -430,7 +430,7 @@ def verdict_for(
     lb_pp: float,
     ub_pp: float,
     *,
-    band_pp: float = DEFAULT_BAND_PP,
+    band_pp: float,
     min_delta_pp: float = 0.0,
 ) -> tuple[str, str]:
     """pass / fail / unresolved with the reason the record quotes. Pass and
@@ -450,7 +450,7 @@ def verdict_for(
         # another run's distance is noise.
         return (
             "unresolved",
-            f"{stated}, and the null band was not measured for this harness "
+            f"{stated}, and the null band was not measured for this run "
             f"(default ±{band_pp:.1f} pp) — raise n, or measure the band",
         )
     if distance < band_pp:
@@ -666,7 +666,8 @@ def add_gate_arguments(
         default=DEFAULT_BAND_PP,
         help=f"the measured null band in pp (default {DEFAULT_BAND_PP}: two identical "
         "single-trial LoCoMo ask runs at n=164); pass the band a null pair measured. An "
-        "unresolved reason under the default says the band was not measured for the harness",
+        "unresolved reason under the default says the band was not measured for the run, "
+        "and a passed band equal to the default reads as the default",
     )
     p.add_argument(
         f"--{prefix}-min-delta",

@@ -117,17 +117,17 @@ def test_verdict_pass_fail_and_the_two_unresolved_reasons() -> None:
 def test_an_unresolved_reason_prints_the_tested_distance() -> None:
     # The band is compared with the distance from the threshold, 1.50 points
     # here. A reason that prints |delta| = 2.50 names a number that was not
-    # tested, and "the noise floor" under a band no null pair of this harness
+    # tested, and "the noise floor" under a band no null pair of this run
     # measured says that more items cannot resolve the run.
-    v, reason = verdict_for(-2.50, -5.0, -0.5, min_delta_pp=-4.0)
+    v, reason = verdict_for(-2.50, -5.0, -0.5, band_pp=DEFAULT_BAND_PP, min_delta_pp=-4.0)
     assert v == "unresolved"
     assert reason == (
         "interval straddles -4.00; delta -2.50 is 1.50 pp from it, and the null band was not "
-        "measured for this harness (default ±4.0 pp) — raise n, or measure the band"
+        "measured for this run (default ±4.0 pp) — raise n, or measure the band"
     )
     # The default sorts nothing on either side of it: 10 points from the threshold.
     far = verdict_for(6.0, -5.0, 17.0, band_pp=DEFAULT_BAND_PP, min_delta_pp=-4.0)[1]
-    assert "delta +6.00 is 10.00 pp from it" in far and "not measured for this harness" in far
+    assert "delta +6.00 is 10.00 pp from it" in far and "not measured for this run" in far
     # The same interval gives the same verdict: only an unresolved reason reads the band.
     for band in (DEFAULT_BAND_PP, 1.0):
         assert verdict_for(-2.50, -3.9, -0.5, band_pp=band, min_delta_pp=-4.0) == (
@@ -181,7 +181,7 @@ def test_paired_gate_same_labels_is_a_zero_delta_unresolved_inside_the_band() ->
     assert g.delta_pp == 0.0 and g.lb_pp == 0.0 and g.ub_pp == 0.0
     assert g.wins == g.losses == 0 and g.ties == 200
     # No band was passed: the default is not this pair's measured noise.
-    assert g.verdict == "unresolved" and "not measured for this harness" in g.reason
+    assert g.verdict == "unresolved" and "not measured for this run" in g.reason
     assert "noise floor" not in g.reason
 
 
