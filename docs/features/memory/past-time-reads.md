@@ -169,3 +169,6 @@ typed `get` and reach every other op through their generic call.
 Search and listing over another time are described in
 [validity time](./writing.md#validity-time-valid_at-and-valid_to); the version list of
 one key is in [history and provenance](./history-and-provenance.md#versions-memoryhistory).
+
+In the dashboard, the **History** section of a memory reads the key at another time:
+see the Memories row of [the pages](../dashboard.md#the-pages).
