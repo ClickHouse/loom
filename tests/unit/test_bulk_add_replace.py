@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from server.core import pg
+from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
 from server.core.vectors import codes_state
 from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
@@ -42,11 +43,14 @@ class _Store:
     """Documents and chunks in memory, with the stores' rules: the newest version row of
     a source is its document, live or a tombstone, a write retires a source's older
     chunk versions only when asked, and under the Postgres authority a write over a
-    version that is no longer the head is refused."""
+    version that is no longer the head is refused. A delete made on another replica
+    reaches a read of the documents only when that read is sequentially consistent."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
         self.postgres = postgres
         self.documents: dict[str, documents_repo.DocumentRow] = {}
+        # A source's row on the replica that has not received its delete.
+        self.behind: dict[str, documents_repo.DocumentRow] = {}
         self.chunks: list[dict[str, Any]] = []
         self.retired: set[tuple[str, int]] = set()
         self.own_retirements: list[tuple[str, int]] = []  # what a load retired of its own
@@ -70,7 +74,8 @@ class _Store:
     async def get_many_by_uris(
         self, org: str, namespace: str, uris: list[str], *, include_superseded: bool = False
     ) -> list[documents_repo.DocumentRow]:
-        found = [self.documents[u] for u in uris if u in self.documents]
+        rows = self.documents if sequential_reads_active() else {**self.documents, **self.behind}
+        found = [rows[u] for u in uris if u in rows]
         return [d for d in found if include_superseded or d.superseded_at is None]
 
     async def insert_many(
@@ -90,6 +95,8 @@ class _Store:
                 raise HeadMoved(uri)
             if held is None or held.version < row["version"]:
                 self.documents[uri] = documents_repo.DocumentRow(**row)
+            elif uri in self.behind:  # the replica this write reached lacks the newer row
+                self.behind[uri] = documents_repo.DocumentRow(**row)
         if self.retirement_fails:
             raise documents_repo.OlderNotRetired(RuntimeError("the retirement was cut off"))
         for row in rows:
@@ -120,11 +127,14 @@ class _Store:
         self.own_retirements += [(u, int(v)) for u, v in versions]
         self.retired |= set(self.own_retirements)
 
-    def delete(self, uri: str, *, past: int) -> None:
+    def delete(self, uri: str, *, past: int, elsewhere: bool = False) -> None:
         """A delete of `uri` as it lands under the ClickHouse authority: the chunk
         versions stored at that moment and older than its tombstone are retired, then
-        the tombstone, newer than `past`, is the source's row."""
+        the tombstone, newer than `past`, is the source's row. With `elsewhere` it lands
+        on another replica, and the one a load writes to has not received it."""
         held = self.documents[uri]
+        if elsewhere:
+            self.behind[uri] = held
         version = max(held.version, past) + 1
         self.retired |= {
             (uri, c["doc_version"])
@@ -362,15 +372,16 @@ def test_a_delete_that_overtakes_a_load_retires_the_loads_chunks(
 ) -> None:
     """Fails when a load leaves its chunks live at an address a delete took while the
     load ran: the tombstone is newer than the load's version and retired only the chunks
-    stored before the load's, so search would serve a deleted document. The batch's
-    other addresses keep their chunks."""
+    stored before the load's, so search would serve a deleted document. The delete lands
+    on another replica, so it also fails when the load reads the address without
+    sequential consistency. The batch's other addresses keep their chunks."""
     store = _Store(monkeypatch)
     _load(_entry(), _entry("doc-b"))
     insert_chunks = store.insert_chunks
 
     async def deleted_before(rows: list[Any]) -> int:
         # The delete lands once the load has stamped its version, before its chunks.
-        store.delete("doc-a", past=max(r["doc_version"] for r in rows))
+        store.delete("doc-a", past=max(r["doc_version"] for r in rows), elsewhere=True)
         return await insert_chunks(rows)
 
     monkeypatch.setattr(knowledge_repo, "insert_chunks", deleted_before)
