@@ -23,6 +23,7 @@ import {
   type SkillDetail,
   type SkillFileEntry,
   type SkillKind,
+  type SkillListResponse,
   type SkillRow,
   type SkillState,
 } from "../api";
@@ -162,7 +163,7 @@ interface ListRead {
 }
 
 /** What one page of `skill.list` adds to a read. */
-function pageOf(answer: Awaited<ReturnType<typeof listSkills>>) {
+function pageOf(answer: SkillListResponse) {
   return {
     // A count the server did not send is no count, never zero.
     total: typeof answer.total === "number" ? answer.total : null,
@@ -190,6 +191,8 @@ function SkillList() {
   // Bumped by Retry, and by a save or a delete, whose row the list must show or drop.
   const [reads, setReads] = useState(0);
   const [read, setRead] = useState<ListRead | null>(null);
+  // A later page that failed, with the list's key and the cursor asked.
+  const [moreFailed, setMoreFailed] = useState<{ key: string; cursor: string; error: unknown } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const [archiving, setArchiving] = useState<ArchiveTarget | null>(null);
@@ -208,11 +211,17 @@ function SkillList() {
   useAbortableEffect(
     async (signal, live) => {
       const asked = { scope, key };
+      // A first page starts the list again: a later page that failed before it is not this
+      // list's failure, although a filter set and taken off gives the same key.
       try {
         const answer = await listSkills(identity, { ...asks, signal });
-        if (live()) setRead({ ...asked, skills: answer.skills ?? [], ...pageOf(answer), error: null });
+        if (!live()) return;
+        setMoreFailed(null);
+        setRead({ ...asked, skills: answer.skills ?? [], ...pageOf(answer), error: null });
       } catch (e) {
-        if (live()) setRead({ ...asked, skills: [], total: null, skipped: 0, notListed: [], nextCursor: "", error: e });
+        if (!live()) return;
+        setMoreFailed(null);
+        setRead({ ...asked, skills: [], total: null, skipped: 0, notListed: [], nextCursor: "", error: e });
       }
     },
     [identity.org, identity.namespace, builtinOnly, within, state, draftOnly, query, reads],
@@ -227,14 +236,14 @@ function SkillList() {
 
   // Load more: the page after the newest one, asked with the same search and filters. The
   // key of the list a read was pressed on stamps the read in flight and its failure, so
-  // neither shows under another search, filter or namespace, or after a reload.
+  // neither shows under another search, filter or namespace, or after a reload. A failure
+  // also holds its cursor: it shows only while the list drawn still waits on that page.
   const drawnKey = useRef(key);
   drawnKey.current = key;
   const mounted = useMounted();
   const [moreKey, setMoreKey] = useState<string | null>(null);
-  const [moreFailed, setMoreFailed] = useState<{ key: string; error: unknown } | null>(null);
   const loadingMore = moreKey === key;
-  const moreError = moreFailed?.key === key ? moreFailed.error : null;
+  const moreError = moreFailed?.key === key && moreFailed.cursor === current?.nextCursor ? moreFailed.error : null;
   const listBox = useRef<HTMLDivElement | null>(null);
   const markShown = useLastPageFocus({
     loading: loadingMore,
@@ -263,7 +272,8 @@ function SkillList() {
           : held,
       );
     } catch (e) {
-      if (mounted.current) setMoreFailed({ key: pressed, error: e });
+      // As for a page that answers: a failure of a list the page has left is dropped.
+      if (mounted.current && drawnKey.current === pressed) setMoreFailed({ key: pressed, cursor, error: e });
     } finally {
       if (mounted.current) setMoreKey((held) => (held === pressed ? null : held));
     }

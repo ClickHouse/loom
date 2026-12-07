@@ -1512,7 +1512,8 @@ describe("Skills", () => {
   });
 
   // Fails if a later page's failure empties the list or draws the list's error state, if
-  // the failure is not said, or if Retry reads another cursor than the one that failed.
+  // the failure is not said, if it is said again under the same search read from its first
+  // page, or if Retry reads another cursor than the one that failed.
   it("a failed page keeps the rows and retries the same cursor", async () => {
     let fail = true;
     vi.mocked(listSkills).mockImplementation(async (_id, opts = {}) => {
@@ -1530,12 +1531,51 @@ describe("Skills", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
 
+    // A filter set and taken off reads the same search from its first page: no read of the
+    // list now drawn failed.
+    const waiting = screen.getByRole("checkbox", { name: "Waiting for review" });
+    await user.click(waiting);
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
+    await user.click(waiting);
+    await waitFor(() => expect(cursors()).toEqual(["", "2", "", ""]));
+    expect(await screen.findByRole("button", { name: "Load more" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("alert");
     fail = false;
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001", "skill-002", "skill-003"]));
-    expect(cursors()).toEqual(["", "2", "2"]);
+    expect(cursors()).toEqual(["", "2", "", "", "2", "2"]);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+  });
+
+  // Fails if a page that fails once its list has been read again from the first page is
+  // said under the new rows, where Retry would read another cursor than the one that failed.
+  it("a page that fails after its list was read again is not said", async () => {
+    let failLate: (error: unknown) => void = () => {};
+    vi.mocked(listSkills).mockImplementation((_id, opts = {}) =>
+      opts.cursor === "4" ? new Promise((_, reject) => (failLate = reject)) : Promise.resolve(paged(opts)),
+    );
+    const user = userEvent.setup();
+    render(<Skills />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(names()).toHaveLength(4));
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(cursors()).toEqual(["", "2", "4"]));
+
+    const waiting = screen.getByRole("checkbox", { name: "Waiting for review" });
+    await user.click(waiting);
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
+    await user.click(waiting);
+    await waitFor(() => expect(cursors()).toEqual(["", "2", "4", "", ""]));
+    await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001"]));
+
+    await act(async () => failLate(new ApiError({ status: 503, message: "the store is away" })));
+    expect(await screen.findByRole("button", { name: "Load more" })).not.toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(names()).toEqual(["skill-000", "skill-001"]);
   });
 
   /** A published revision of `ns/deploy-notes`, as its writer reads it. */

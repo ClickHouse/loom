@@ -254,17 +254,27 @@ def test_list_limit_asks_no_more_rows_than_it_prints(
     assert len(_listed(capsys.readouterr().out)) == int(limit)
 
 
-@pytest.mark.parametrize("limit", ["0", "-3", "ten", "1.5"])
+@pytest.mark.parametrize(
+    ("limit", "words"),
+    [
+        ("0", "--limit takes a whole number from 1"),
+        ("-3", "--limit takes a whole number from 1"),
+        ("ten", "argument --limit: invalid int value"),
+        ("1.5", "argument --limit: invalid int value"),
+    ],
+)
 def test_list_refuses_a_limit_below_one(
-    server: _Server, capsys: pytest.CaptureFixture[str], limit: str
+    server: _Server, capsys: pytest.CaptureFixture[str], limit: str, words: str
 ) -> None:
-    """Fails if a limit that is not a whole number from 1 sends any request."""
+    """Fails if a limit that is not a whole number from 1 sends any request, or is refused
+    in other words than the flag's own: a command without the flag refuses it as an
+    unrecognized argument."""
     try:
         code: object = cli.main(["skill", "list", "--limit", limit])
     except SystemExit as refused:
         code = refused.code
     printed = capsys.readouterr()
-    assert code == 2 and "--limit" in printed.err and printed.out == ""
+    assert code == 2 and words in printed.err and printed.out == ""
     assert server.calls == [] and server.capability_reads == 0
 
 
@@ -507,7 +517,8 @@ def test_show_prints_no_source_for_a_skill_with_no_revision_answered(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails if a skill with nothing published and no `--revision`, which answers no
-    revision, is given a label."""
+    revision, is given a label. A guard on the label's absence: it passes while no
+    `source:` line is printed at all, and fails only when this answer is given one."""
     server.answers["skill.get"] = _revision(
         revision=0, notice="", content="", state="unpublished", open_draft={"revision": 1}
     )
