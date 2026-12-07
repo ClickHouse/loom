@@ -68,6 +68,7 @@ from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.app.symbol.edit_target import EditTarget
@@ -783,7 +784,8 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
 
 async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
     """The answer for a diff: its changed lines' names (`changed_line_names`), the first
-    `EDIT_CONTEXT_MAX_NAMES` read as `names`, the next `DIFF_NAMES_LISTED` listed in
+    `code_edit_context_diff_names` read as one batch of `names` (`_read_edit_targets` reads
+    `EDIT_CONTEXT_MAX_NAMES` at a time), the next `DIFF_NAMES_LISTED` listed in
     `names_not_read` and any past them counted in `names_not_listed`."""
     from server.code.app.symbol.diff import changed_line_names
 
@@ -811,11 +813,12 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
             f"code.edit_context diff names {long[:200]!r}, longer than the "
             f"{EDIT_NAME_CHARS} characters a name allows"
         )
-    asked = CodeEditContextInput.model_validate(
-        {**input.model_dump(exclude={"diff"}), "names": names[:EDIT_CONTEXT_MAX_NAMES]}
-    )
+    read = settings.code_edit_context_diff_names
+    # past the request's limit of `names`, which a caller's batch keeps to
+    asked = input.model_copy(update={"diff": "", "names": names[:read]})
     out = await handle_code_edit_context(asked)
-    rest = names[EDIT_CONTEXT_MAX_NAMES:]
+    note_budget_shape("diff_batch")
+    rest = names[read:]
     out.names_not_read = rest[:DIFF_NAMES_LISTED]
     out.names_not_listed = len(rest) - len(out.names_not_read)
     return out
@@ -1135,9 +1138,13 @@ async def _read_edit_targets(
     them once (`_shared_read_key`)."""
     from server.code.app.enrich import share_edit_example_reads
 
+    # a diff's batch holds more names than a caller's: read at most eight at once
+    reading = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)
+
     async def read_target(name: str) -> CodeSymbolOutput:
-        with code_span("edit_context.target"):
-            return await _edit_context_for_target(input, lookups[name], in_batch=True)
+        async with reading:
+            with code_span("edit_context.target"):
+                return await _edit_context_for_target(input, lookups[name], in_batch=True)
 
     keys = {name: _shared_read_key(lookups[name]) for name in names}
     first: dict[str, str] = {}

@@ -1,8 +1,10 @@
 """code.edit_context with a `diff`: each run of changed lines is named `path:line` on the
-diff's old side and read as `names`; past eight, the rest are listed, not read."""
+diff's old side and read as one batch of `names`, eight at a time; past
+`code_edit_context_diff_names`, the rest are listed, not read."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import pytest
@@ -168,7 +170,36 @@ def test_the_diff_reads_its_changed_lines_as_names() -> None:
     assert "names_not_listed" not in out.model_dump()
 
 
-def test_names_past_eight_are_listed_not_read() -> None:
+def test_a_diffs_runs_are_read_in_one_call_eight_at_a_time(monkeypatch) -> None:
+    """Twenty runs are read in one call, never more than eight reads at once."""
+    from server.code.app.symbol import symbol
+
+    reading = peak = 0
+    read = symbol._edit_context_for_target
+
+    async def counted(*args, **kwargs):
+        nonlocal reading, peak
+        reading += 1
+        peak = max(peak, reading)
+        try:
+            await asyncio.sleep(0.01)
+            return await read(*args, **kwargs)
+        finally:
+            reading -= 1
+
+    monkeypatch.setattr(symbol, "_edit_context_for_target", counted)
+    rows = [
+        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
+        for n in range(1, 41, 2)
+    ]
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 41, 2))
+    out = run_edit_context(EditRepo(rows), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}")
+    assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in range(1, 41, 2)]
+    assert not out.names_not_read and peak == 8
+
+
+def test_names_past_the_read_bound_are_listed_not_read(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 21, 2))
     out = run_edit_context(
         EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
@@ -207,10 +238,9 @@ def test_a_path_longer_than_a_name_is_refused_by_its_name() -> None:
 
 
 def test_files_without_definitions_name_no_line(monkeypatch) -> None:
-    """Files the index reads no definitions from take none of the eight reads: by the
-    language it recorded for a file it holds, else by the path and the ingest's denylist.
-    A templated manifest, a YAML only its text marks as one, reads by its recorded
-    language."""
+    """Files the index reads no definitions from take none of the reads: by the language it
+    recorded for a file it holds, else by the path and the ingest's denylist. A templated
+    manifest, a YAML only its text marks as one, reads by its recorded language."""
     monkeypatch.setattr(settings, "code_ingest_denylist_builtin", True)
 
     template = "deploy/c/templates/pod.yaml"
@@ -255,7 +285,7 @@ def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) ->
 
 
 def test_names_past_the_listed_bound_are_counted() -> None:
-    count = 8 + DIFF_NAMES_LISTED + 5
+    count = settings.code_edit_context_diff_names + DIFF_NAMES_LISTED + 5
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * count, 2))
     out = run_edit_context(
         EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"

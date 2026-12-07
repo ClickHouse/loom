@@ -1079,6 +1079,13 @@
           "type": "integer",
           "description": "A file's chunk descriptions in flight at once; 1 = serial."
         },
+        "code_edit_context_diff_names": {
+          "default": 64,
+          "maximum": 256,
+          "minimum": 8,
+          "type": "integer",
+          "description": "Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a time; the rest are listed in `names_not_read`. Its `diff_batch` budget prices 64."
+        },
         "code_egress_connect_timeout_s": {
           "default": 15.0,
           "exclusiveMinimum": 0,

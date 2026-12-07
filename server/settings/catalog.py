@@ -2070,6 +2070,9 @@ class CodeSettings(BaseModel):
     # that reads lessons holds it back from its `lead` budget (1 s), so a value near that
     # serves such a call no `lead` block.
     code_enrich_timeout_s: Annotated[float, LIVE] = Field(default=0.5, gt=0)
+    # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
+    # time; the rest are listed in `names_not_read`. Its `diff_batch` budget prices 64.
+    code_edit_context_diff_names: int = Field(default=64, ge=8, le=256)
     # Incoming call sites read before ranking usage examples. The coverage lookup
     # accepts up to 50 paths.
     code_enrich_example_candidate_limit: int = Field(default=50, ge=1, le=50)
@@ -7264,9 +7267,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "named_batch": up to eight `names` read side by side, names that reach the same
     # definition the same way reading it once; four runs of 40 batches of a merged pull
     # request's changed `path:line` lines, with `include_lessons=false`, measured p50
-    # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take
-    # it unmeasured.
-    "code.edit_context": {"named_batch": 1600},
+    # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take it
+    # unmeasured. "diff_batch": a `diff`'s runs of changed lines, up to
+    # `code_edit_context_diff_names` (64), read eight at a time: priced as eight
+    # `named_batch` reads one after another.
+    "code.edit_context": {"diff_batch": 12800, "named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.
