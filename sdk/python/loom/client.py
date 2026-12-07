@@ -1403,6 +1403,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.citations.check", body, **options),
         )
 
+    async def corrections_cancel(
+        self, body: _ops.KnowledgeCorrectionsCancelBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsCancelOutput:
+        """`knowledge.corrections.cancel`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsCancelOutput",
+            await self._agent.call("knowledge.corrections.cancel", body, **options),
+        )
+
     async def corrections_get(
         self, body: _ops.KnowledgeCorrectionsGetBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeCorrectionsGetOutput:
@@ -1410,6 +1419,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeCorrectionsGetOutput",
             await self._agent.call("knowledge.corrections.get", body, **options),
+        )
+
+    async def corrections_list(
+        self, body: _ops.KnowledgeCorrectionsListBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsListOutput:
+        """`knowledge.corrections.list`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsListOutput",
+            await self._agent.call("knowledge.corrections.list", body, **options),
         )
 
     async def corrections_open(

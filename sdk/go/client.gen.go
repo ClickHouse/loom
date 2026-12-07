@@ -845,6 +845,9 @@ type CorrectionInput = wire.CorrectionInput
 // CorrectionLimits is a model used by Loom operations.
 type CorrectionLimits = wire.CorrectionLimits
 
+// CorrectionListItem is a model used by Loom operations.
+type CorrectionListItem = wire.CorrectionListItem
+
 // CostAgentSummaryInput is the request to cost.agent_summary.
 type CostAgentSummaryInput = wire.CostAgentSummaryInput
 
@@ -1358,11 +1361,23 @@ type KnowledgeCitationsCheckInput = wire.KnowledgeCitationsCheckInput
 // KnowledgeCitationsCheckOutput is the response from knowledge.citations.check.
 type KnowledgeCitationsCheckOutput = wire.KnowledgeCitationsCheckOutput
 
+// KnowledgeCorrectionsCancelInput is the request to knowledge.corrections.cancel.
+type KnowledgeCorrectionsCancelInput = wire.KnowledgeCorrectionsCancelInput
+
+// KnowledgeCorrectionsCancelOutput is the response from knowledge.corrections.cancel.
+type KnowledgeCorrectionsCancelOutput = wire.KnowledgeCorrectionsCancelOutput
+
 // KnowledgeCorrectionsGetInput is the request to knowledge.corrections.get.
 type KnowledgeCorrectionsGetInput = wire.KnowledgeCorrectionsGetInput
 
 // KnowledgeCorrectionsGetOutput is the response from knowledge.corrections.get.
 type KnowledgeCorrectionsGetOutput = wire.KnowledgeCorrectionsGetOutput
+
+// KnowledgeCorrectionsListInput is the request to knowledge.corrections.list.
+type KnowledgeCorrectionsListInput = wire.KnowledgeCorrectionsListInput
+
+// KnowledgeCorrectionsListOutput is the response from knowledge.corrections.list.
+type KnowledgeCorrectionsListOutput = wire.KnowledgeCorrectionsListOutput
 
 // KnowledgeCorrectionsOpenInput is the request to knowledge.corrections.open.
 type KnowledgeCorrectionsOpenInput = wire.KnowledgeCorrectionsOpenInput
@@ -6124,6 +6139,17 @@ func (s KnowledgeService) CitationsCheck(ctx context.Context, in KnowledgeCitati
 	return callOperation[KnowledgeCitationsCheckOutput](s.client, ctx, "knowledge.citations.check", in)
 }
 
+// CorrectionsCancel calls knowledge.corrections.cancel.
+func (s KnowledgeService) CorrectionsCancel(ctx context.Context, in KnowledgeCorrectionsCancelInput) (*KnowledgeCorrectionsCancelOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsCancelOutput](s.client, ctx, "knowledge.corrections.cancel", in)
+}
+
 // CorrectionsGet calls knowledge.corrections.get.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) CorrectionsGet(ctx context.Context, correctionID string, opts ...Option[KnowledgeCorrectionsGetInput]) (*KnowledgeCorrectionsGetOutput, error) {
@@ -6136,6 +6162,19 @@ func (s KnowledgeService) CorrectionsGet(ctx context.Context, correctionID strin
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeCorrectionsGetOutput](s.client, ctx, "knowledge.corrections.get", in)
+}
+
+// CorrectionsList calls knowledge.corrections.list.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) CorrectionsList(ctx context.Context, opts ...Option[KnowledgeCorrectionsListInput]) (*KnowledgeCorrectionsListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsListOutput](s.client, ctx, "knowledge.corrections.list", in)
 }
 
 // CorrectionsOpen calls knowledge.corrections.open.
@@ -10280,7 +10319,9 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.bulk_add":                 {idempotent: true, readOnly: false},
 	"knowledge.bulk_delete":              {idempotent: true, readOnly: false},
 	"knowledge.citations.check":          {idempotent: true, readOnly: true},
+	"knowledge.corrections.cancel":       {idempotent: true, readOnly: false},
 	"knowledge.corrections.get":          {idempotent: true, readOnly: false},
+	"knowledge.corrections.list":         {idempotent: true, readOnly: false},
 	"knowledge.corrections.open":         {idempotent: true, readOnly: false},
 	"knowledge.dataset_approve":          {idempotent: false, readOnly: false},
 	"knowledge.dataset_get":              {idempotent: true, readOnly: true},

@@ -8,9 +8,12 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import named
-from server.knowledge.domain.corrections import ID_PATTERN
+from server.knowledge.domain.corrections import ID_PATTERN, MAX_REPORT_ID_CHARS
 
 CorrectionStateWire = Literal["open", "closed", "cancelled"]
+CorrectionPlanStateWire = Literal[
+    "awaiting_review", "partly_applied", "applied", "rejected", "stale"
+]
 CorrectionRefKindWire = Literal["report", "memory", "document", "gap", "run", "reflection"]
 
 _INPUTS_HELP = (
@@ -98,6 +101,11 @@ class Correction(BaseModel):
     state: CorrectionStateWire
     result: str = ""
     reason: str = ""
+    decided_by: str = Field(
+        default="",
+        description="The person who cancelled the correction, or the cancelling token's own"
+        " subject when no person stands behind it; '-' with no token, empty while nobody has.",
+    )
     cost_usd: float = 0
     limits: CorrectionLimits
     inputs: list[CorrectionInput] = Field(default_factory=list)
@@ -139,3 +147,89 @@ class KnowledgeCorrectionsGetInput(BaseModel):
 class KnowledgeCorrectionsGetOutput(BaseModel):
     found: bool
     correction: Correction | None = None
+
+
+class KnowledgeCorrectionsListInput(BaseModel):
+    """The namespace's corrections, newest change first: all of them for an admin of the
+    namespace, your own for anyone else. Each filter narrows the list, and a page holds
+    `limit` rows while more match. Pass `next_cursor` back as `cursor` for the next page."""
+
+    org: str
+    namespace: str
+    states: list[CorrectionStateWire] | None = Field(
+        default=None,
+        max_length=3,
+        description="Only corrections in one of these states; empty means any.",
+    )
+    plan_states: list[CorrectionPlanStateWire] | None = Field(
+        default=None,
+        max_length=5,
+        description="Only corrections whose change plan is in one of these states; empty"
+        " means any.",
+    )
+    interrupted: bool | None = Field(
+        default=None,
+        description="true: only open corrections with no write for longer than their"
+        " max_idle_s. false: only the others. Omitted: both.",
+    )
+    report_id: str = Field(
+        default="",
+        max_length=MAX_REPORT_ID_CHARS,
+        description="Only corrections opened on this knowledge report.",
+    )
+    limit: int = Field(default=50, ge=1, le=100, description="Rows in one page.")
+    cursor: str = Field(
+        default="",
+        max_length=512,
+        description="The next_cursor of the page before, for the same org and namespace.",
+    )
+
+
+class CorrectionListItem(BaseModel):
+    correction_id: str
+    version: int
+    state: CorrectionStateWire
+    result: str = ""
+    plan_state: str = Field(
+        default="", description="The state of the correction's change plan; empty with no plan."
+    )
+    plan_items: int = Field(default=0, description="Changes in the plan; 0 with no plan.")
+    applied_items: int = Field(default=0, description="Changes of the plan that are applied.")
+    opened_by: str
+    report_ids: list[str] = Field(default_factory=list)
+    attempt: int
+    cost_usd: float = 0
+    interrupted: bool = Field(
+        default=False,
+        description="True when the correction is open and has had no write for longer than"
+        " its max_idle_s, by the store's clock.",
+    )
+    opened_at: datetime
+    updated_at: datetime
+
+
+class KnowledgeCorrectionsListOutput(BaseModel):
+    items: list[CorrectionListItem] = Field(default_factory=list)
+    next_cursor: str = Field(
+        default="", description="Pass as `cursor` for the next page; empty on the last page."
+    )
+
+
+class KnowledgeCorrectionsCancelInput(BaseModel):
+    """End an open correction, as its opener or an admin of the namespace; anyone else is
+    answered as for an id that does not exist. Cancelling a cancelled correction answers
+    it as stored, and a closed one is refused. The next open of the same inputs is a new
+    attempt."""
+
+    org: str
+    namespace: str
+    correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
+    reason: str = Field(
+        max_length=2000,
+        description="Why, stored with the correction: 1 to 500 characters once trimmed, with"
+        " no credential, card or identity number or PIN.",
+    )
+
+
+class KnowledgeCorrectionsCancelOutput(BaseModel):
+    correction: Correction

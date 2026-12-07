@@ -179,7 +179,9 @@ OpName = Literal[
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
     "knowledge.citations.check",
+    "knowledge.corrections.cancel",
     "knowledge.corrections.get",
+    "knowledge.corrections.list",
     "knowledge.corrections.open",
     "knowledge.dataset_approve",
     "knowledge.dataset_get",
@@ -615,7 +617,9 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
     "knowledge.citations.check",
+    "knowledge.corrections.cancel",
     "knowledge.corrections.get",
+    "knowledge.corrections.list",
     "knowledge.corrections.open",
     "knowledge.dataset_approve",
     "knowledge.dataset_get",
@@ -2580,6 +2584,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "knowledge.corrections.cancel": OpSpec(
+        "knowledge.corrections.cancel",
+        "KnowledgeCorrectionsCancelInput",
+        "KnowledgeCorrectionsCancelBody",
+        "KnowledgeCorrectionsCancelOutput",
+        True,
+        "writer",
+        "experimental",
+        300,
+        True,
+        False,
+    ),
     "knowledge.corrections.get": OpSpec(
         "knowledge.corrections.get",
         "KnowledgeCorrectionsGetInput",
@@ -2589,6 +2605,18 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         150,
+        False,
+        False,
+    ),
+    "knowledge.corrections.list": OpSpec(
+        "knowledge.corrections.list",
+        "KnowledgeCorrectionsListInput",
+        "KnowledgeCorrectionsListBody",
+        "KnowledgeCorrectionsListOutput",
+        True,
+        "writer",
+        "experimental",
+        200,
         False,
         False,
     ),
@@ -12083,25 +12111,26 @@ class CitationAnswer(TypedDict, total=False):
     text_sha256: NotRequired[str]
 
 
-class KnowledgeCorrectionsGetInput(TypedDict, total=False):
-    "One correction, for its opener or an admin of the namespace; anyone else is answered"
+class KnowledgeCorrectionsCancelInput(TypedDict, total=False):
+    "End an open correction, as its opener or an admin of the namespace; anyone else is"
 
     org: Required[str]
     namespace: Required[str]
     correction_id: Required[str]
+    reason: Required[str]
 
 
-class KnowledgeCorrectionsGetBody(TypedDict, total=False):
-    "One correction, for its opener or an admin of the namespace; anyone else is answered"
+class KnowledgeCorrectionsCancelBody(TypedDict, total=False):
+    "End an open correction, as its opener or an admin of the namespace; anyone else is"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     correction_id: Required[str]
+    reason: Required[str]
 
 
-class KnowledgeCorrectionsGetOutput(TypedDict, total=False):
-    found: Required[bool]
-    correction: NotRequired[Optional["Correction"]]
+class KnowledgeCorrectionsCancelOutput(TypedDict, total=False):
+    correction: Required["Correction"]
 
 
 class Correction(TypedDict, total=False):
@@ -12117,6 +12146,7 @@ class Correction(TypedDict, total=False):
     state: Required[Literal["open", "closed", "cancelled"]]
     result: NotRequired[str]
     reason: NotRequired[str]
+    decided_by: NotRequired[str]
     cost_usd: NotRequired[float]
     limits: Required["CorrectionLimits"]
     inputs: NotRequired[list["CorrectionInput"]]
@@ -12140,6 +12170,79 @@ class CorrectionInput(TypedDict, total=False):
     revision: NotRequired[int]
     revision_text: NotRequired[str]
     sha256: NotRequired[str]
+
+
+class KnowledgeCorrectionsGetInput(TypedDict, total=False):
+    "One correction, for its opener or an admin of the namespace; anyone else is answered"
+
+    org: Required[str]
+    namespace: Required[str]
+    correction_id: Required[str]
+
+
+class KnowledgeCorrectionsGetBody(TypedDict, total=False):
+    "One correction, for its opener or an admin of the namespace; anyone else is answered"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    correction_id: Required[str]
+
+
+class KnowledgeCorrectionsGetOutput(TypedDict, total=False):
+    found: Required[bool]
+    correction: NotRequired[Optional["Correction"]]
+
+
+class KnowledgeCorrectionsListInput(TypedDict, total=False):
+    "The namespace's corrections, newest change first: all of them for an admin of the"
+
+    org: Required[str]
+    namespace: Required[str]
+    states: NotRequired[Optional[list[Literal["open", "closed", "cancelled"]]]]
+    plan_states: NotRequired[
+        Optional[list[Literal["awaiting_review", "partly_applied", "applied", "rejected", "stale"]]]
+    ]
+    interrupted: NotRequired[Optional[bool]]
+    report_id: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class KnowledgeCorrectionsListBody(TypedDict, total=False):
+    "The namespace's corrections, newest change first: all of them for an admin of the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    states: NotRequired[Optional[list[Literal["open", "closed", "cancelled"]]]]
+    plan_states: NotRequired[
+        Optional[list[Literal["awaiting_review", "partly_applied", "applied", "rejected", "stale"]]]
+    ]
+    interrupted: NotRequired[Optional[bool]]
+    report_id: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class KnowledgeCorrectionsListOutput(TypedDict, total=False):
+    items: NotRequired[list["CorrectionListItem"]]
+    next_cursor: NotRequired[str]
+
+
+class CorrectionListItem(TypedDict, total=False):
+    correction_id: Required[str]
+    version: Required[int]
+    state: Required[Literal["open", "closed", "cancelled"]]
+    result: NotRequired[str]
+    plan_state: NotRequired[str]
+    plan_items: NotRequired[int]
+    applied_items: NotRequired[int]
+    opened_by: Required[str]
+    report_ids: NotRequired[list[str]]
+    attempt: Required[int]
+    cost_usd: NotRequired[float]
+    interrupted: NotRequired[bool]
+    opened_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
 
 
 class KnowledgeCorrectionsOpenInput(TypedDict, total=False):
@@ -12889,6 +12992,7 @@ class KnowledgeListInput(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
+    order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
@@ -12906,6 +13010,7 @@ class KnowledgeListBody(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
+    order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]

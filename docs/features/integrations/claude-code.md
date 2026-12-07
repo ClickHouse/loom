@@ -1906,11 +1906,17 @@ checkout's, and one git ignores is not the repository's.
 alone where the search sends none:
 
 ```text
-Test cost in this repository (measured in earlier sessions): a whole run of tests/test_big.py collects about 8000 cases and takes about 140 s, longer than the default 120 s timeout of a shell call. A run filtered with -k takes about 2 s. Check a change with -k selections of the cases it affects.
+Test cost in this repository (measured in earlier sessions): a whole run of tests/test_big.py collects about 8000 cases and takes about 140 s. A run filtered with -k takes about 2 s. Check a change with -k selections of the cases it affects. A whole run needs a shell call timeout of about 210000 ms, more than the default 120000 ms.
 ```
 
-The clause about the timeout is printed for a run over 120 s, the default of a shell call
-under Claude Code, and the middle sentence where a filtered run was measured. The row is
+The sentence on a filtered run is printed where one was measured. The timeout of the last
+sentence is one and a half times the run's seconds, rounded up to a multiple of ten
+seconds and given in milliseconds. The half is there because pytest's seconds leave out
+the interpreter's start, and a busy machine runs slower. The last sentence is printed
+where that timeout is over 120 s, the default of a shell call under Claude Code (a run
+over 80 s). Where the timeout is over 600 s, the longest a call can ask for by default (a
+run over 400 s), the sentence names that limit and ends
+`more than the longest a call can ask for, 600000 ms` in place of the default. The row is
 read with one `memory.get`, sent beside the prompt's search and never waited for past its
 answer: a read that fails or is slow adds nothing, and the pointers are printed as they
 are. The session keeps the row it read last, with the checkout it was read in: a later
@@ -1930,6 +1936,13 @@ What it does not do:
 
 - it is one row a repository and names one test file, the costliest one a session ran
   whole;
+- the factor is one and a half, whatever the machine and however the measured run was
+  started: a run that takes longer than the timeout, such as one without the xdist
+  workers the measured run had, still outlives its call, and a run stored at 401 to
+  600 s, whose measured seconds are within the longest call, is said to need more than
+  it; the 120 s and the 600 s are Claude Code's defaults, and a host that sets another
+  default or another longest timeout gets a sentence computed against 120 s and 600 s all
+  the same;
 - the session's state holds eight test files, the one with the costliest whole run and
   the seven others run last: the runs of any other file are dropped;
 - a whole run started with xdist workers (`-n`) counts with the seconds it took, and the

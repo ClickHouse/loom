@@ -1,5 +1,6 @@
-"""Corrections: the id, the reference rules, the fleet gate, opening and resuming, and who
-reads one, with the store, the leases and the reference reads replaced."""
+"""Corrections: the id, the reference rules, the fleet gate, opening and resuming, who
+reads and lists them, and cancelling one, with the store, the leases and the reference
+reads replaced."""
 
 from __future__ import annotations
 
@@ -20,9 +21,11 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 from server.auth.jwt import AuthInfo
+from server.core.cursors import encode_bound_cursor
 from server.core.errors import (
     BackendUnavailableError,
     ErasureRunningError,
+    NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -30,7 +33,9 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import honours_read_scope
 from server.knowledge.api.models_corrections import (
+    KnowledgeCorrectionsCancelInput,
     KnowledgeCorrectionsGetInput,
+    KnowledgeCorrectionsListInput,
     KnowledgeCorrectionsOpenInput,
 )
 from server.knowledge.app import corrections as corrections_app
@@ -61,6 +66,7 @@ class _Store:
         self.missing: set[str] = set()
         self.admin_only: set[str] = set()
         self.reads: list[list[str]] = []
+        self.listings: list[dict[str, Any]] = []
 
     async def latest(self, org: str, namespace: str, correction_id: str, **_: Any) -> Any:
         row = self.rows.get(correction_id)
@@ -74,6 +80,13 @@ class _Store:
         stored = {c: row[c] for c in corrections_store.COLUMNS}
         self.inserts.append(stored)
         self.rows[row["correction_id"]] = stored
+
+    async def list_corrections(self, org: str, namespace: str, **asked: Any) -> Any:
+        """Every stored row, newest id first, cut at the limit: the statement's filters
+        are its own and run as SQL in test_corrections_list_sql.py."""
+        self.listings.append(asked)
+        rows = sorted(self.rows.values(), key=lambda r: r["correction_id"], reverse=True)
+        return [{**r, "interrupted": False} for r in rows][: asked["limit"]]
 
     async def read_each(
         self, scope: dict[str, Any], refs: list[str], *, admin: bool, person: str | None
@@ -90,7 +103,7 @@ class _Store:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     s = _Store()
-    for name in ("latest", "newest_attempt", "insert_version"):
+    for name in ("latest", "newest_attempt", "insert_version", "list_corrections"):
         monkeypatch.setattr(corrections_store, name, getattr(s, name))
     monkeypatch.setattr(report_refs, "read_each", s.read_each)
     monkeypatch.setattr(
@@ -320,7 +333,7 @@ def test_open_stores_the_row_and_a_repeat_resumes_it(
     ]
     assert store.fences == [[rules.writer_lease_name(ORG)]]
     assert first.inputs[1].revision_text == "3" and first.limits.max_idle_s == 3600
-    assert (first.actions, first.action_reasons) == ([], {})
+    assert (first.actions, first.action_reasons) == (["cancel"], {})
     # The repeat names the inputs in another order, other limits and a run: all ignored.
     again = _open(inputs=[MEMORY, "report:r1"], user_id="carol", run_id="r9", limits={})
     assert again.resumed and again.correction == first
@@ -499,13 +512,267 @@ def test_a_server_job_opens_with_its_own_actor(store: _Store) -> None:
 
 
 def test_the_ops_are_writer_ops_a_narrowed_token_cannot_reach() -> None:
-    for name in ("knowledge.corrections.open", "knowledge.corrections.get"):
-        op = OPERATIONS_BY_NAME[name]
+    for name in ("open", "get", "list", "cancel"):
+        op = OPERATIONS_BY_NAME[f"knowledge.corrections.{name}"]
         assert (op.required_role, op.idempotent, op.maturity) == (Role.WRITER, True, "experimental")
-        assert not honours_read_scope(name)
+        # A cancel is a decision on a record and is audited; no other op of the family is.
+        assert op.audit == (name == "cancel")
+        assert not honours_read_scope(op.name)
 
 
 def test_a_conflict_carries_its_free_fields_beside_the_hash() -> None:
     detail = PreconditionFailedError("no", reason="attempts_exhausted").to_detail()
     assert (detail["reason"], detail["current_sha256"]) == ("attempts_exhausted", "")
     assert "reason" not in PreconditionFailedError("no", current_sha256="a").to_detail()
+
+
+# ---- the listing and the cancel
+
+
+def _list(**kw: Any) -> Any:
+    return asyncio.run(
+        corrections_app.handle_knowledge_corrections_list(
+            KnowledgeCorrectionsListInput(org=ORG, namespace=NS, **kw)
+        )
+    )
+
+
+def _cancel(correction_id: str, reason: str = "The host stopped.") -> Any:
+    return asyncio.run(
+        corrections_app.handle_knowledge_corrections_cancel(
+            KnowledgeCorrectionsCancelInput(
+                org=ORG, namespace=NS, correction_id=correction_id, reason=reason
+            )
+        )
+    )
+
+
+def test_actions_name_only_registered_ops() -> None:
+    assert rules._REVIEW_ACTIONS, "the table lists the review calls"
+    for name, states in rules._REVIEW_ACTIONS.items():
+        assert f"knowledge.corrections.{name}" in OPERATIONS_BY_NAME, name
+        assert states <= {"open", "closed", "cancelled"}
+    for state in ("open", "closed", "cancelled"):
+        offered, refused = rules.actions({"state": state})
+        assert set(offered) | set(refused) == set(rules._REVIEW_ACTIONS)
+
+
+def test_cancel_is_offered_to_the_opener_and_an_admin_while_open(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert rules.actions({"state": "open"}) == (["cancel"], {})
+    for state in ("closed", "cancelled"):
+        assert rules.actions({"state": state}) == ([], {"cancel": "state"})
+    _as(monkeypatch, "alice")
+    cid = _open().correction.correction_id
+    assert _get(cid).correction.actions == ["cancel"]
+    _as(monkeypatch, "erin", Role.ADMIN)
+    seen = _get(cid).correction
+    assert (seen.actions, seen.action_reasons) == (["cancel"], {})
+    _cancel(cid)
+    after = _get(cid).correction
+    assert (after.actions, after.action_reasons) == ([], {"cancel": "state"})
+
+
+def test_a_cancel_writes_the_next_version_inside_the_fence(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    opened = _open().correction
+    first = dict(store.rows[opened.correction_id])
+    asked = _erasure(monkeypatch, False)
+    _as(monkeypatch, "erin", Role.ADMIN)
+    out = _cancel(opened.correction_id, "  The host stopped.\n").correction
+    second = store.inserts[-1]
+    assert {k for k in second if second[k] != first[k]} == {
+        "version",
+        "state",
+        "reason",
+        "decided_by",
+        "actor",
+        "updated_at",
+    }
+    assert (second["version"], second["state"], second["reason"]) == (
+        2,
+        "cancelled",
+        "The host stopped.",
+    )
+    assert (second["decided_by"], second["actor"], second["source_class"]) == (
+        "erin",
+        "human:erin",
+        "asserted",
+    )
+    assert second["updated_at"].microsecond % 1000 == 0
+    assert (out.version, out.state, out.reason, out.decided_by) == (
+        2,
+        "cancelled",
+        "The host stopped.",
+        "erin",
+    )
+    # The claim is the open's, on the id base; the fence is the organisation's, and the
+    # erasure check names the row's people and the canceller.
+    base = rules.base_of(opened.correction_id)
+    assert rules.correction_id(base, 1) == opened.correction_id
+    assert store.claims[-1] == rules.claim_name(ORG, NS, base) == store.claims[0]
+    assert store.fences[-1] == [rules.writer_lease_name(ORG)]
+    assert asked == [{"alice", "bob", "erin"}]
+    # A repeat answers the stored correction and writes nothing, whatever its reason.
+    written = len(store.inserts)
+    again = _cancel(opened.correction_id, "Another reason.").correction
+    assert again.model_dump() == out.model_dump() and len(store.inserts) == written
+
+
+def test_a_closed_correction_refuses_a_cancel_with_its_state(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    cid = _open().correction.correction_id
+    store.rows[cid] = {**store.rows[cid], "version": 2, "state": "closed"}
+    written = len(store.inserts)
+    with pytest.raises(PreconditionFailedError) as refused:
+        _cancel(cid)
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"], detail["state"]) == (
+        409,
+        "state",
+        "closed",
+    )
+    assert len(store.inserts) == written
+
+
+def test_a_stranger_is_answered_as_for_a_missing_id_before_any_claim(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    cid = _open().correction.correction_id
+    claims, written = len(store.claims), len(store.inserts)
+    _as(monkeypatch, "bob")
+    answers = []
+    for target in (cid, cid[:-2] + "09"):
+        with pytest.raises(NotFoundError) as refused:
+            _cancel(target)
+        answers.append((refused.value.status_code, refused.value.to_detail()))
+    assert answers[0] == answers[1] and answers[0][0] == 404
+    assert (len(store.claims), len(store.inserts)) == (claims, written)
+
+    # A busy correction asks its reader for a retry, and still answers a stranger 404.
+    @asynccontextmanager
+    async def busy(name: str, **_: Any) -> AsyncIterator[bool]:
+        yield False
+
+    monkeypatch.setattr(record_writes.leases, "holding", busy)
+    with pytest.raises(NotFoundError):
+        _cancel(cid)
+    _as(monkeypatch, "alice")
+    with pytest.raises(OverloadedError) as retry:
+        _cancel(cid)
+    assert retry.value.extra["retry_after_s"] == 1 and len(store.inserts) == written
+
+
+def test_a_cancel_waits_for_the_fleet_and_needs_a_person(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app.people import PersonUnresolved
+
+    _as(monkeypatch, "alice")
+    cid = _open().correction.correction_id
+    written = len(store.inserts)
+    monkeypatch.setattr(
+        corrections_app, "every_replica_stores_corrections", AsyncMock(return_value=False)
+    )
+    with pytest.raises(OverloadedError) as refused:
+        _cancel(cid)
+    assert refused.value.extra["retry_after_s"] == 30
+    monkeypatch.setattr(
+        corrections_app, "every_replica_stores_corrections", AsyncMock(return_value=True)
+    )
+
+    async def unfolded(org: str, subject: str) -> str:
+        raise PersonUnresolved("the directory could not be read")
+
+    monkeypatch.setattr(record_writes, "folded_person", unfolded)
+    # An admin's read goes on without a person; a cancel stores one, so it refuses.
+    _as(monkeypatch, "erin", Role.ADMIN)
+    with pytest.raises(BackendUnavailableError):
+        _cancel(cid)
+    assert len(store.inserts) == written
+
+
+@pytest.mark.parametrize(
+    ("reason", "code"),
+    [("", ""), ("   ", ""), ("x" * 501, ""), ('{"password": "hunter2xyz"}', "sensitive_text")],
+)
+def test_a_reason_is_trimmed_bounded_and_screened(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, reason: str, code: str
+) -> None:
+    _as(monkeypatch, "alice")
+    cid = _open().correction.correction_id
+    written = len(store.inserts)
+    with pytest.raises(ValidationError) as refused:
+        _cancel(cid, reason)
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["field"]) == (422, "reason")
+    assert detail.get("reason", "") == code and "hunter2" not in json.dumps(detail)
+    assert len(store.inserts) == written
+    assert corrections_app.screened(f" {'x' * 500} ", "label") == "x" * 500
+
+
+def test_a_writer_lists_their_own_and_an_admin_every_correction(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    cid = _open().correction.correction_id
+    out = _list(states=["open"], plan_states=["applied"], interrupted=True, report_id="r1", limit=7)
+    assert [i.correction_id for i in out.items] == [cid] and out.next_cursor == ""
+    assert store.listings[-1] == {
+        "limit": 8,
+        "opener": "human:alice",
+        "states": ["open"],
+        "plan_states": ["applied"],
+        "interrupted": True,
+        "report_id": "r1",
+        "after": None,
+    }
+    # No filter sent is no filter bound; an admin's statement names no opener.
+    _as(monkeypatch, "erin", Role.ADMIN)
+    _list(states=[], plan_states=[])
+    assert store.listings[-1] == {
+        "limit": 51,
+        "opener": None,
+        "states": None,
+        "plan_states": None,
+        "interrupted": None,
+        "report_id": "",
+        "after": None,
+    }
+    # A caller no token names, who administers nothing, reads an empty list unasked.
+    asked = len(store.listings)
+    nobody = corrections_app.Caller("", None, False)
+    listed = asyncio.run(
+        corrections_app.list_corrections(
+            KnowledgeCorrectionsListInput(org=ORG, namespace=NS), nobody
+        )
+    )
+    assert listed.model_dump() == {"items": [], "next_cursor": ""} and len(store.listings) == asked
+
+
+def test_the_cursor_is_the_last_row_and_reads_back_in_its_namespace_only(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    ids = sorted(
+        (_open(inputs=[f"run:{n}"]).correction.correction_id for n in range(3)), reverse=True
+    )
+    first = _list(limit=2)
+    assert [i.correction_id for i in first.items] == ids[:2] and first.next_cursor
+    _list(limit=2, cursor=first.next_cursor)
+    at, after_id = store.listings[-1]["after"]
+    assert after_id == ids[1] and at == store.rows[ids[1]]["updated_at"]
+    # The last page carries no cursor.
+    assert _list(limit=3).next_cursor == ""
+    other = encode_bound_cursor([corrections_app.LIST_OP, ORG, "another"], at, after_id)
+    for bad in ("bm90LWEtY3Vyc29y", other):
+        with pytest.raises(ValidationError):
+            _list(cursor=bad)
+    with pytest.raises(PydanticValidationError):
+        _list(limit=101)
