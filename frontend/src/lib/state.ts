@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { Identity, MyNamespaceEntry, WhoAmI } from "../api";
 import { hasToken, isAuthDisabled, isProxyMode } from "../api";
 import { sameIdentity } from "./boot";
-import { NAMESPACE_NAME, isCollectionName } from "./namespace";
+import { NAMESPACE_NAME, isCollectionName, withReached } from "./namespace";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
   patchEntry,
@@ -428,6 +428,9 @@ export interface AppState {
    *  boot. null = not fetched / the fetch failed, which the role helpers
    * treat as "unknown", not "no access". */
   myNamespaces: MyNamespaceEntry[] | null;
+  /** Namespaces a platform admin opened by link though no claim or grant names them, as
+   *  token rows with the kind `namespace.get` gave: kept in `myNamespaces` by every set. */
+  reachedNamespaces: MyNamespaceEntry[];
   /** The namespace a link named that the account cannot read. The page says so, over the
    *  namespace a visit without the link opens, until a navigation or a pick leaves it. */
   deniedNamespace: string | null;
@@ -478,6 +481,7 @@ export interface AppState {
   setGateReason: (r: GateReason) => void;
   setSessionExpired: (v: boolean) => void;
   setMyNamespaces: (rows: MyNamespaceEntry[] | null) => void;
+  addReachedNamespace: (row: MyNamespaceEntry) => void;
   setWhoami: (w: WhoAmI | null) => void;
   setIdentity: (i: Identity | null) => void;
   /** Boot's identity, provisional or settled: not a switch, so the URL's object stays, and
@@ -554,6 +558,7 @@ export const useStore = create<AppState>((set, get) => ({
   gateReason: null,
   sessionExpired: false,
   myNamespaces: null,
+  reachedNamespaces: [],
   deniedNamespace: null,
   linkOpened: null,
   setLinkOpened: (linkOpened) => set({ linkOpened }),
@@ -576,7 +581,12 @@ export const useStore = create<AppState>((set, get) => ({
   setAuthed: (authed) => set({ authed }),
   setGateReason: (gateReason) => set({ gateReason }),
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
-  setMyNamespaces: (myNamespaces) => set({ myNamespaces }),
+  setMyNamespaces: (rows) => set((s) => ({ myNamespaces: rows && withReached(rows, s.reachedNamespaces) })),
+  addReachedNamespace: (row) =>
+    set((s) => {
+      const reachedNamespaces = [...s.reachedNamespaces, row];
+      return { reachedNamespaces, myNamespaces: s.myNamespaces && withReached(s.myNamespaces, reachedNamespaces) };
+    }),
   setWhoami: (whoami) => set({ whoami }),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left

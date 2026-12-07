@@ -18,10 +18,9 @@ import {
   setPageOwner,
   signedOut,
   storedToken,
-  post,
+  getNamespace,
   ApiError,
   type MyNamespaceEntry,
-  type Visibility,
   type WhoAmI,
 } from "./api";
 import { hasPlatformAdminClaim } from "./lib/role";
@@ -169,22 +168,19 @@ const MemoryScopeMissing = lazy(() =>
 
 /** A platform admin reaches namespaces no claim or grant names (`server/auth/authz.py`'s
  *  platform reach), and list_mine has no row for them, though every view and the picker
- *  read a namespace's kind from its row. namespace.get says whether `namespace` exists and
- *  its kind, kept as a token row, as the picker keeps a claim's. Null when it does not
- *  exist or the server refuses it; any other failure rejects. */
+ *  read a namespace's kind from its row. namespace.get says whether `namespace` is live and
+ *  its kind, kept as a token row, as the picker keeps a claim's. Null when it is not found,
+ *  deleted or refused; any other failure rejects. */
 async function platformReachRow(org: string, namespace: string): Promise<MyNamespaceEntry | null> {
   try {
-    const info = await post<{ found: boolean; kind?: MyNamespaceEntry["kind"] | null; visibility?: Visibility }>(
-      "/v1/namespace.get",
-      { org, namespace },
-    );
-    if (!info.found) return null;
+    const info = await getNamespace({ org, namespace });
+    if (!info?.active) return null;
     return {
       namespace,
       role: "jwt",
-      kind: info.kind ?? undefined,
+      kind: info.kind,
       visibility: info.visibility ?? "private",
-      description: "",
+      description: info.description,
       joined_at: null,
       is_new: false,
     };
@@ -503,16 +499,15 @@ export default function App() {
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
         if (linked !== null && !readable && known && hasPlatformAdminClaim(w)) {
+          const named = known.some((m) => m.namespace === linked); // a pending request: its row has the kind
           try {
-            const row = await platformReachRow(effectiveOrg, linked);
-            if (row) {
-              mine = [...mine, row];
-              useStore.getState().setMyNamespaces(mine);
-              readable = true;
-            }
+            const row = named ? null : await platformReachRow(effectiveOrg, linked);
+            if (row) useStore.getState().addReachedNamespace(row);
+            readable = named || row !== null;
           } catch {
             readable = true; // fail-quiet: the server answers each read
           }
+          mine = useStore.getState().myNamespaces ?? mine;
         }
         // A Library link to a collection is the collection's: one its namespace denies the
         // reader still opens, on the reader's own namespace, and the Library reads the
