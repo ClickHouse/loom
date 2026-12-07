@@ -371,7 +371,9 @@ def _cut_paths(diff: str) -> set[str]:
         return set()
     whole = _parse_unified_diff_full(diff)[2]
     sent = _parse_unified_diff_full(diff[:MAX_DIFF_CHARS])[2]
-    return {p for p, hunks in whole.items() if sent.get(p) != hunks}
+    # the change fields only: a cut inside trailing context leaves every changed line
+    shown = {p: [h._replace(old_lines=()) for h in hs] for p, hs in sent.items()}
+    return {p for p, hs in whole.items() if shown.get(p) != [h._replace(old_lines=()) for h in hs]}
 
 
 _CLASS_KINDS = ("class", "struct")

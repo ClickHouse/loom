@@ -267,10 +267,11 @@ def changed_line_names(diff: str) -> list[str]:
     revision the index holds, or a commit it is read at), the file under its old path: the
     first line a run removes or rewrites, or for lines it adds the old line they follow
     (line 1 at the top of the file), or the line after it for a run of decorators. A name on
-    a decorator the hunk shows, its `@` line or a line of its call, moves down past the
-    decorators below it, to the definition they decorate, where the parser's extent starts.
-    In the diff's order, each name once. A file the diff adds, copies or deletes names no
-    line, and neither does a path a name cannot spell as a location (`Makefile`)."""
+    a decorator whose `@` line the hunk shows, that line or a line of its call, moves down
+    past the decorators below it, to the definition they decorate, where the parser's extent
+    starts. In the diff's order, each name once. A file the diff adds, copies or deletes
+    names no line, and neither does a path a name cannot spell as a location
+    (`Makefile`)."""
     from server.code.app.symbol.resolve import _parse_location
 
     _, _, changes = _parse_unified_diff_full(diff)
@@ -318,14 +319,16 @@ _DEFINES_RE = re.compile(r"\s*(async\s+def|def|class)\b")
 
 
 def _decorated(shown: dict[int, str]) -> dict[int, int]:
-    """Each old line of a decorator a hunk shows, its `@` line or a line of its call, to
-    the definition the decorators decorate: the first shown line below at the `@` line's
-    depth that is a `def` or `class`, or the line past the shown text when the decorators
-    run to its end. Decorators whose definition the shown text does not reach (a line at
-    their depth that is neither) map nowhere."""
+    """Each old line of a decorator a hunk shows, from its `@` line through its call's
+    lines, to the definition the decorators decorate: the first shown line below at the
+    `@` line's depth that is a `def` or `class`, or the line past the shown text when the
+    decorators run to its end. A line of a call whose `@` line the hunk does not show is
+    not moved, nor are decorators whose definition the shown text does not reach (a line
+    at their depth that is neither). Each shown line is walked once."""
     out: dict[int, int] = {}
+    walked: set[int] = set()
     for n in sorted(shown):
-        if n in out or not _DECORATOR_RE.match(shown[n]):
+        if n in walked or not _DECORATOR_RE.match(shown[n]):
             continue
         depth, k = _indent(shown[n]), n + 1
         while k in shown and not (_indent(shown[k]) <= depth and _DEFINES_RE.match(shown[k])):
@@ -335,6 +338,7 @@ def _decorated(shown: dict[int, str]) -> dict[int, int]:
             k += 1
         else:
             out.update(dict.fromkeys(range(n, k), k))
+        walked.update(range(n, k))
     return out
 
 

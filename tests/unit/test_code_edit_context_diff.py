@@ -3,6 +3,8 @@ diff's old side and read as `names`; past eight, the rest are listed, not read."
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from server.code.api.models_symbol import DIFF_NAMES_LISTED
@@ -116,6 +118,14 @@ def test_a_bracket_in_a_decorator_string_keeps_the_definition_below() -> None:
         "     assert s\n x = 1\n"
     )
     assert changed_line_names(diff) == ["t.py:11"]
+
+
+def test_a_long_decorator_run_is_walked_once() -> None:
+    # 40,000 `@` lines ending in no definition: linear, and each run names its first line
+    diff = "--- a/m.py\n+++ b/m.py\n@@ -1,40000 +0,0 @@\n" + "-@a\n" * 39999 + "-x\n"
+    started = time.perf_counter()
+    assert changed_line_names(diff) == ["m.py:1"]
+    assert time.perf_counter() - started < 5
 
 
 def test_headers_only_hunks_stop_at_the_next_files_headers() -> None:
@@ -252,3 +262,14 @@ def test_names_past_the_listed_bound_are_counted() -> None:
     )
     assert len(out.names_not_read) == DIFF_NAMES_LISTED and out.names_not_listed == 5
     assert out.model_dump()["names_not_listed"] == 5
+
+
+def test_a_brief_cut_inside_trailing_context_leaves_the_file_whole(monkeypatch) -> None:
+    # the old lines a hunk shows are no change: a cut past the last changed line is none
+    from server.code.app.index import review_brief_build as build
+
+    diff = "--- a/m.py\n+++ b/m.py\n@@ -1,3 +1,3 @@\n-a\n+b\n c\n d\n"
+    monkeypatch.setattr(build, "MAX_DIFF_CHARS", len(diff) - 2)
+    assert build._cut_paths(diff) == set()
+    monkeypatch.setattr(build, "MAX_DIFF_CHARS", diff.index("+b"))
+    assert build._cut_paths(diff) == {"m.py"}
