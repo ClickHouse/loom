@@ -220,3 +220,68 @@ async def test_a_member_below_the_role_is_told_what_they_hold_and_not_to_join(
             "WRITER. An admin of the namespace can raise the grant."
         )
     assert str(ei.value) == said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth", "said"),
+    [
+        pytest.param(
+            AuthInfo(
+                subject="someone@x",
+                org=ORG,
+                namespaces=("*",),
+                roles=(Role.VIEWER,),
+                is_service_account=False,
+            ),
+            "role WRITER required; principal has ['VIEWER'] (no per-namespace grant elevates). "
+            f"To hold it: a grant from an admin of {ORG}/{CODE_NS}, or a token minted with "
+            "WRITER on it.",
+            id="covered",
+        ),
+        pytest.param(
+            _scoped(CODE_NS, "viewer"),
+            f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held "
+            "there, which does not allow WRITER. To hold it, the grant held there and the "
+            "token's own role must both allow WRITER.",
+            id="scoped",
+        ),
+        pytest.param(
+            AuthInfo(
+                subject="sa:bot",
+                org=ORG,
+                namespaces=(CODE_NS,),
+                roles=(Role.WRITER,),
+                is_service_account=True,
+                creator="ann",
+            ),
+            f"the account that created this token holds VIEWER on {ORG}/{CODE_NS}, which "
+            "does not allow WRITER. An admin of the namespace can raise the grant.",
+            id="delegated",
+        ),
+    ],
+)
+async def test_a_repository_member_is_never_told_to_join(
+    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, said: str
+) -> None:
+    """Every refusal of a caller who holds a grant on the repository (or whose token's
+    creator does) leaves out the join hint: they have joined."""
+
+    async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
+        return grant_rank("viewer") if auth.ns_roles else None
+
+    async def _viewer(*_a: object) -> Role:
+        return Role.VIEWER
+
+    monkeypatch.setattr(authz, "claim_cap", _cap)
+    monkeypatch.setattr(authz, "_lookup_grant", _viewer)
+    monkeypatch.setattr(authz, "_creator_grant", _viewer)
+
+    async def _creator_stands(*_a: object, **_k: object) -> None:
+        return None
+
+    # The creator's account is active in the org; only their grant is in question.
+    monkeypatch.setattr(authz, "_check_creator", _creator_stands)
+    with pytest.raises(PermissionError) as ei:
+        await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
+    assert str(ei.value) == said

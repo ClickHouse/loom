@@ -363,7 +363,7 @@ async def _check_authorized_claims(
         if role is not None and role.value >= required_role.value:
             return
         if not _code_namespace_read(required_role, org, namespace):
-            raise _scoped_refusal(required_role, org, namespace, role, capped=capped)
+            raise _scoped_refusal(required_role, org, namespace, role, cap=cap)
 
     covered, registry_unread = (
         await _claim_or_platform_coverage(auth, required_role, org, namespace, cap, known_grant)
@@ -564,8 +564,15 @@ async def _check_delegated(
         if known_grant is not _UNKNOWN_GRANT
         else await _creator_grant(org, namespace, auth.creator)
     )
-    if grant is None or grant.value < required_role.value:
+    if grant is None:
         raise refusal
+    if grant.value < required_role.value:
+        # The creator has joined: the grant they hold is the remedy, not a join.
+        raise PermissionError(
+            f"the account that created this token holds {grant.name} on {org}/{namespace}, "
+            f"which does not allow {required_role.name}. An admin of the namespace can raise "
+            f"the grant."
+        )
 
 
 async def _creator_grant(org: str, namespace: str, creator: str) -> Role | None:
@@ -736,9 +743,9 @@ def _code_namespace_read(required_role: Role, org: str, namespace: str) -> bool:
 
 
 def _scoped_refusal(
-    required_role: Role, org: str, namespace: str, role: Role | None, *, capped: bool
+    required_role: Role, org: str, namespace: str, role: Role | None, *, cap: int | None
 ) -> PermissionError:
-    if capped:
+    if cap is not None:
         # Either the grant or the token's own role may be the lower one here, and
         # raising one alone admits nothing while the other stays below the role.
         return _refused(
@@ -746,6 +753,7 @@ def _scoped_refusal(
             f"there and the token's own role must both allow {required_role.name}.",
             org,
             namespace,
+            joined=rank_role(cap) is not None,
         )
     # A grant never lifts a scoped token above its own role, so the refusal offers none.
     return _refused(
@@ -927,10 +935,10 @@ def _refused(message: str, org: str, namespace: str, *, joined: bool = False) ->
     """The refusal for a namespace-bound check. On a repository namespace the refusal
     also says how to get in: the join IS the read, so "no access" on a code namespace is
     an invitation the caller could not see; a caller that `joined` (holds a grant there)
-    is not told to join. The kind comes from the in-memory repo
-    config this path already consults (`_is_code_namespace`) — no directory read, no CH;
-    the scoped-resolve path stays CH-free. The error class, and so the AUTH_INSUFFICIENT
-    code the transport maps it to, is unchanged."""
+    is not told to join. The kind comes from the in-memory repo config this path already
+    consults (`_is_code_namespace`) — no directory read, no CH; the scoped-resolve path
+    stays CH-free. The error class, and so the AUTH_INSUFFICIENT code the transport maps
+    it to, is unchanged."""
     if not joined and _is_code_namespace(org, namespace):
         message += _JOIN_HINT
     return PermissionError(message)
