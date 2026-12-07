@@ -705,6 +705,7 @@ async def handle_knowledge_source_list(
                 access_rule=_access_rule(
                     s, items_shown=details or bool(assigned), selection=selection
                 ),
+                mine_decisions=domain.mines(s),
                 worker=await _worker_registration(s, viewer),
             )
         )
@@ -759,6 +760,7 @@ async def handle_knowledge_source_inspect(
             access_rule=_access_rule(
                 src, items_shown=details or bool(assigned), selection=selection
             ),
+            mine_decisions=domain.mines(src),
             worker=await _worker_registration(src, _WorkerViewer(caller)),
         )
         if src.access == domain.MIRRORED_ACCESS and details:
@@ -842,6 +844,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         source_id=str(uuid.uuid4()),
         config=config,
         items=items,
+        mine_decisions=input.mine_decisions,
         created_by=subject,
     )
     src = _with_credential(src, input.credential)
@@ -1114,6 +1117,7 @@ async def handle_knowledge_source_update(
     input: KnowledgeSourceUpdateInput,
 ) -> KnowledgeSourceUpdateOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
+    _require_mined(src, input.mine_decisions)
     _require_native(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import update
@@ -1129,10 +1133,13 @@ async def handle_knowledge_source_update(
         raise AuthInsufficientError("a namespace administrator is required for a shared source")
     _require_served(src)
     _require_supported_recording_provider(src)
-    if src.kind not in domain.ITEM_FIELDS:
-        raise ValidationError(f"a {src.kind} source has no items", code="BAD_KIND")
-    plan = await _update_plan(src, input)
-    if plan is None:
+    plan = None
+    # The switch alone changes no item, so it is set on a source that has none.
+    if input.mine_decisions is None or _names_items(input):
+        if src.kind not in domain.ITEM_FIELDS:
+            raise ValidationError(f"a {src.kind} source has no items", code="BAD_KIND")
+        plan = await _update_plan(src, input)
+    if plan is None and input.mine_decisions in (None, src.mine_decisions):
         return KnowledgeSourceUpdateOutput(
             name=src.name,
             items=src.items,
@@ -1153,12 +1160,19 @@ async def handle_knowledge_source_update(
                 "probed; update the current source"
             )
         _require_native(fresh)
-        if _moved(fresh, src):
+        # The switch alone ran no probe: it is set on the source as it is now.
+        if plan is not None and _moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
-        change = _updated(fresh, plan.added, plan.removed, plan.include)
+        change = (
+            _updated(fresh, plan.added, plan.removed, plan.include)
+            if plan is not None
+            else _Change(fresh, [], [])
+        )
         updated = change.source
+        if input.mine_decisions is not None:
+            updated = dataclasses.replace(updated, mine_decisions=input.mine_decisions)
         # The probe can name an added folder as a drive the source already holds.
-        if updated.items != fresh.items or plan.include is not None:
+        if updated.items != fresh.items or (plan is not None and plan.include is not None):
             from server.knowledge.app.source_push import retire
 
             await retire(fresh)
@@ -1168,6 +1182,10 @@ async def handle_knowledge_source_update(
             state = await _read_state(updated)
             await _update_state(updated, state, _asked(full=True))
             await start_soon(updated, state)
+        elif updated.mine_decisions != fresh.mine_decisions:
+            # Only the switch changes: every other column is carried forward, and
+            # nothing is listed again.
+            await store.insert_source(updated)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         items=updated.items,
@@ -1175,7 +1193,24 @@ async def handle_knowledge_source_update(
         config=domain.id_list_config(updated) or {},
         added=change.added,
         removed=change.removed,
-        probe=plan.probe,
+        probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
+    )
+
+
+def _names_items(input: KnowledgeSourceUpdateInput) -> bool:
+    """Whether an update names an item, a link or `include` to change."""
+    named = (input.add_items, input.add_links, input.remove_items, input.remove_links)
+    return any(named) or input.include is not None
+
+
+def _require_mined(src: KnowledgeSource, mine_decisions: bool | None) -> None:
+    """Refuse turning mining on for a source this build never mines (`domain.mines`)."""
+    if not mine_decisions or domain.served(src):
+        return
+    if domain.is_assigned(src):
+        raise BadConfigError("A source filled by a document worker is never mined.")
+    raise BadConfigError(
+        "Decisions are mined only from a source shown to every reader of its namespace."
     )
 
 
@@ -1801,6 +1836,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         "added": response["added"],
         "removed": response["removed"],
         "include": response["include"] if input.include is not None else None,
+        "mine_decisions": input.mine_decisions,
     }
 
 

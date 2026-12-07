@@ -1978,7 +1978,11 @@ def test_update_records_the_items_it_added_and_removed() -> None:
         "added": [{"type": "file", "id": FILE}],
         "removed": [],
         "include": None,
+        "mine_decisions": None,
     }
+    # The switch is recorded as the call set it.
+    off = op.audit_subject(_update(mine_decisions=False), {**response, "added": []})  # type: ignore[misc]
+    assert (off["mine_decisions"], off["added"]) == (False, [])
 
 
 def test_parse_links_answers_each_link_and_reads_no_store(fake: _Store) -> None:

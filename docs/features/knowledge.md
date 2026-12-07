@@ -1199,6 +1199,23 @@ its document in `source_resource_id`, written through `decision.record` as agent
 `loom-decisions` with the actor `worker:knowledge-source-sync` and the audit row the
 transport would write.
 
+A source added with a shared credential is mined unless its `mine_decisions` is off.
+`mine_decisions: false` on `knowledge.source.add` (`--no-mining` on
+`loom knowledge source add`, or the **Mine decisions from these documents** switch of
+Add a source) registers a source whose documents are written and searched and never
+mined: one of reference pages or exported records that state no decision.
+`knowledge.source.update` takes `mine_decisions` alone or with an item change
+(`--mining` or `--no-mining` on `loom knowledge source update`, or the same switch in
+Edit items, which the dashboard offers for every kind but `recording`); the switch alone
+runs no probe and asks for no listing.
+Turning it off stops the pass before its next document and deletes nothing: the
+decisions already mined stay, and a later write of their document no longer revises
+them. The source's `sync` then shows no `pending_extract` and no reason for a wait.
+Turned on again, the next pass mines each document whose stored revision is not the one
+last mined. `list` and `inspect` answer `mine_decisions` for every source. It is `false`
+for a mirrored source and for one assigned to a worker subject, which are never mined,
+and `knowledge.source.update` refuses `true` for those (`BAD_CONFIG`).
+
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
 write of the document revises or retires the extractor's own rows. A pinned or attested
 row, or one with a recorded outcome, is never rewritten: it is tagged `source-changed`

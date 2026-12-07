@@ -141,6 +141,7 @@ from server.knowledge.domain.sources import (
     include_in,
     is_worker_source,
     json_object,
+    mines,
     mirror_synced,
     mirror_uri,
     owner_only,
@@ -1939,8 +1940,9 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
     from server.memory.app.decision_extract import no_model_error
 
     # A mirrored document is shown only to the readers its list admits, and a decision
-    # row to every reader of the namespace: nothing of a mirror is mined.
-    order = [s for s in order if served(s)]
+    # row to every reader of the namespace: nothing of a mirror is mined. Nor is a
+    # source whose mining is off.
+    order = [s for s in order if mines(s)]
     with sequential_reads():
         # What this pass's turns just wrote.
         states = await _states(order)
@@ -2118,6 +2120,16 @@ async def _extract_all(
             return
 
 
+async def _still_mined(src: KnowledgeSource) -> bool:
+    """Whether the registration, read again before a document, is one the leg mines;
+    SourceGone when it is no longer active."""
+    with sequential_reads():
+        fresh = await source_ops.current_native_source(src)
+    if fresh is None:
+        raise SourceGone(_cursor_of(src))
+    return mines(fresh)
+
+
 def _counts_as_try(report: ExtractReport) -> bool:
     """Whether the run failed in a way a later run may not: it could not run, a window
     or a retire step was refused or lost, or a write was refused for a reason of the
@@ -2134,9 +2146,11 @@ async def _extract_one(
     mined: _Mined,
     may_write: Callable[[], bool],
 ) -> bool:
-    """Mine one document; False when a hold or a lost lease stops the source's turn."""
+    """Mine one document; False when a hold, a lost lease or mining turned off stops
+    the source's turn."""
     uri, revision = doc["source_uri"], _mined_revision(doc)
-    await require_current(src)
+    if not await _still_mined(src):
+        return False  # turned off since the pass read the source: no later document
     pass_context.check_stop()  # a stopped pass or a lost worker's lease writes nothing
     run.left -= 1
     read_s = _read_deadline(run) - time.monotonic()

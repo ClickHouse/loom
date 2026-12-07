@@ -28966,6 +28966,12 @@ pub struct KnowledgeSourceAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub mine_decisions: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub dry_run: Option<bool>,
 }
 impl KnowledgeSourceAddInput {
@@ -28982,6 +28988,7 @@ impl KnowledgeSourceAddInput {
             credential_mode: None,
             crawl_options: None,
             credential: None,
+            mine_decisions: None,
             dry_run: None,
         }
     }
@@ -29042,6 +29049,10 @@ impl KnowledgeSourceAddInput {
     }
     pub fn credential(mut self, credential: impl Into<String>) -> Self {
         self.credential = Some(credential.into());
+        self
+    }
+    pub fn mine_decisions(mut self, mine_decisions: bool) -> Self {
+        self.mine_decisions = Some(mine_decisions);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -29250,6 +29261,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub max_documents: Integer,
     #[serde(default = "default_knowledge_source_inspect_output_uri_prefix")]
     pub uri_prefix: String,
+    #[serde(default = "default_knowledge_source_inspect_output_mine_decisions")]
+    pub mine_decisions: bool,
     #[serde(default = "default_knowledge_source_inspect_output_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
 }
@@ -29337,6 +29350,8 @@ pub struct KnowledgeSourceEntry {
     pub max_documents: Integer,
     #[serde(default = "default_knowledge_source_entry_uri_prefix")]
     pub uri_prefix: String,
+    #[serde(default = "default_knowledge_source_entry_mine_decisions")]
+    pub mine_decisions: bool,
     #[serde(default = "default_knowledge_source_entry_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
 }
@@ -30093,6 +30108,12 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_nullable"
     )]
     pub include: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mine_decisions: Option<Option<bool>>,
 }
 impl KnowledgeSourceUpdateInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -30106,6 +30127,7 @@ impl KnowledgeSourceUpdateInput {
             remove_links: None,
             crawl_options: None,
             include: None,
+            mine_decisions: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -30152,6 +30174,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn include_null(mut self) -> Self {
         self.include = Some(None);
+        self
+    }
+    pub fn mine_decisions(mut self, mine_decisions: bool) -> Self {
+        self.mine_decisions = Some(Some(mine_decisions));
+        self
+    }
+    pub fn mine_decisions_null(mut self) -> Self {
+        self.mine_decisions = Some(None);
         self
     }
     pub async fn send(
@@ -72329,6 +72359,9 @@ fn default_knowledge_source_inspect_output_max_documents() -> Integer {
 fn default_knowledge_source_inspect_output_uri_prefix() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_mine_decisions() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_worker_interval_seconds() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -72400,6 +72433,9 @@ fn default_knowledge_source_entry_max_documents() -> Integer {
 }
 fn default_knowledge_source_entry_uri_prefix() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_entry_mine_decisions() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_entry_worker() -> Option<KnowledgeSourceWorker> {
     serde_json::from_str("null").expect("schema default")
