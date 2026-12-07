@@ -148,20 +148,6 @@ def test_a_refusal_says_the_claim_goes_no_further_than_the_grant(ch: _CH) -> Non
         asyncio.run(check_authorized(_flat("team"), Role.VIEWER, ORG, "team"))
 
 
-def test_a_member_below_the_role_is_told_the_role_they_hold(
-    ch: _CH, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def writer(*_a: Any) -> Role:
-        return Role.WRITER
-
-    # A grant on a namespace the token does not name: no claim to cap.
-    monkeypatch.setattr(authz, "_lookup_grant", writer)
-    with pytest.raises(
-        PermissionError, match="holds WRITER on acme/team, which does not allow ADMIN"
-    ):
-        asyncio.run(check_authorized(_flat("personal-alice"), Role.ADMIN, ORG, "team"))
-
-
 def test_a_grant_change_in_this_process_applies_at_once(ch: _CH) -> None:
     ch.grants["team"] = ("writer", "active", False)
     assert _admits(_flat("team"), "team", Role.WRITER)

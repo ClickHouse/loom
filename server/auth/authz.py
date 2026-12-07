@@ -410,7 +410,8 @@ async def _check_authorized_claims(
             "the repository registry could not be read", operation="code_repos"
         )
 
-    # Be specific so the failing gate is visible to debug clients.
+    # Be specific so the failing gate is visible to debug clients. A caller holding a grant
+    # there has joined, so no refusal tells them to join.
     if capped:
         # The grant step above admits on the grant alone, so raising it is the whole remedy.
         raise _refused(
@@ -418,6 +419,7 @@ async def _check_authorized_claims(
             f"can raise the grant.",
             org,
             namespace,
+            joined=grant_role is not None,
         )
     if not covered and grant_role is not None:
         raise _refused(
@@ -425,6 +427,7 @@ async def _check_authorized_claims(
             f"does not allow {required_role.name}. An admin of the namespace can raise the grant.",
             org,
             namespace,
+            joined=True,
         )
     if not covered:
         raise _refused(
@@ -440,6 +443,7 @@ async def _check_authorized_claims(
         f"{org}/{namespace}, or a token minted with {required_role.name} on it.",
         org,
         namespace,
+        joined=grant_role is not None,
     )
 
 
@@ -919,14 +923,15 @@ _JOIN_HINT = (
 )
 
 
-def _refused(message: str, org: str, namespace: str) -> PermissionError:
+def _refused(message: str, org: str, namespace: str, *, joined: bool = False) -> PermissionError:
     """The refusal for a namespace-bound check. On a repository namespace the refusal
     also says how to get in: the join IS the read, so "no access" on a code namespace is
-    an invitation the caller could not see. The kind comes from the in-memory repo
+    an invitation the caller could not see; a caller that `joined` (holds a grant there)
+    is not told to join. The kind comes from the in-memory repo
     config this path already consults (`_is_code_namespace`) — no directory read, no CH;
     the scoped-resolve path stays CH-free. The error class, and so the AUTH_INSUFFICIENT
     code the transport maps it to, is unchanged."""
-    if _is_code_namespace(org, namespace):
+    if not joined and _is_code_namespace(org, namespace):
         message += _JOIN_HINT
     return PermissionError(message)
 

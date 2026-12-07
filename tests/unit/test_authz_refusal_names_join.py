@@ -186,3 +186,37 @@ async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=MEMORY_NS)
     assert str(ei.value) == said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("namespace", [MEMORY_NS, CODE_NS])
+@pytest.mark.parametrize("claimed", [False, True], ids=["unclaimed", "capped"])
+async def test_a_member_below_the_role_is_told_what_they_hold_and_not_to_join(
+    plane, monkeypatch: pytest.MonkeyPatch, namespace: str, claimed: bool
+) -> None:
+    """A viewer asking for WRITER holds a grant there: the refusal says what it allows
+    and who can raise it, and on a repository it does not say to join, which they have."""
+
+    async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
+        return grant_rank("viewer") if claimed else None
+
+    async def _viewer(*_a: object) -> Role:
+        return Role.VIEWER
+
+    monkeypatch.setattr(authz, "claim_cap", _cap)
+    monkeypatch.setattr(authz, "_lookup_grant", _viewer)
+    # Unclaimed: the token names another namespace, so no claim covers this one.
+    auth = _flat_viewer(namespace if claimed else "personal")
+    with pytest.raises(PermissionError) as ei:
+        await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=namespace)
+    if claimed:
+        said = (
+            f"this token's claim on {ORG}/{namespace} goes no further than the grant held "
+            "there, which does not allow WRITER. An admin of the namespace can raise the grant."
+        )
+    else:
+        said = (
+            f"principal 'someone@x' holds VIEWER on {ORG}/{namespace}, which does not allow "
+            "WRITER. An admin of the namespace can raise the grant."
+        )
+    assert str(ei.value) == said
