@@ -124,9 +124,12 @@ In the Library, the add dialog's **Source link** takes the https address a docum
 from; a link that is not https is refused before anything is sent. A document's preview
 shows the link, which opens in a new tab, and its **Source date**, and its row shows the
 source date in place of the upload time. A document with neither shows no link and no
-source date. **Edit content** fills the link from the document and sends the document's
-source date back with the new content, because a write that leaves either out stores the
-document without it. See [source link and source date](knowledge.md#source-link-and-source-date).
+source date. A passage that **Find a passage** finds is headed by its document's title;
+one whose document has a source date shows it as **Source date**, and one whose document
+has a link has **Source link** beside it, which opens that link in a new tab. **Edit
+content** fills the link from the document and sends the document's source date back
+with the new content, because a write that leaves either out stores the document without
+it. See [source link and source date](knowledge.md#source-link-and-source-date).
 
 In the Library, **Stewardship…** in a document's row menu shows who answers for the
 document: its steward, its review interval and its review's state to every reader, and

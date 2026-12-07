@@ -132,11 +132,6 @@ class _SyncedFrom(BaseModel):
 
     # The source's name in the hit's namespace.
     name: str = ""
-    # The document's title.
-    title: str = ""
-    # The https link to the document at the host; '' when it has none or the stored
-    # link is not one a reader may be shown.
-    link: str = ""
     # The host's id of the document: what the host's own read tool takes (an MCP worker
     # copy's selected resource id).
     document_id: str = ""
@@ -160,6 +155,14 @@ class _SearchHit(BaseModel):
     similarity: float  # 1 - distance (caller-friendly)
     namespace: str = ""  # source namespace; populated on cross-namespace search
     ingested_at: datetime | None = None  # when the document was written
+    # The document's title; '' when it has none or its row was not found.
+    title: str = ""
+    # The https link to the document at its source, as the document's `metadata` holds
+    # it under `source_link`; None when it holds none, or one that is not such a link.
+    source_link: str | None = None
+    # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
+    # it under `source_modified_at`; None when it holds none, or no such time.
+    source_modified_at: str | None = None
     # Where in the document this chunk sits: the heading
     # breadcrumb as a list and as "A > B > C". Empty for unstructured text.
     section_path: list[str] = Field(default_factory=list)
@@ -208,9 +211,9 @@ class _SearchHit(BaseModel):
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
     # For a chunk of a document a source's worker uploaded or an MCP worker source
-    # copied: the source, the document's title, link and id at the host, how old the
-    # copy's text is at most and who uploaded it (no one for an MCP worker copy). None
-    # for every other chunk.
+    # copied: the source, the document's id at the host, how old the copy's text is at
+    # most and who uploaded it (no one for an MCP worker copy). None for every other
+    # chunk.
     synced_from: _SyncedFrom | None = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")

@@ -13368,6 +13368,9 @@ class SearchHit(TypedDict, total=False):
     similarity: Required[float]
     namespace: NotRequired[str]
     ingested_at: NotRequired[Optional[str]]
+    title: NotRequired[str]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     section_path: NotRequired[list[str]]
     section: NotRequired[str]
     lexical_score: NotRequired[float]
@@ -13394,8 +13397,6 @@ class SyncedFrom(TypedDict, total=False):
     "Where a hit's copy came from: an assigned source's upload or an MCP worker copy."
 
     name: NotRequired[str]
-    title: NotRequired[str]
-    link: NotRequired[str]
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
@@ -20973,6 +20974,9 @@ class OpCapability(TypedDict, total=False):
     mcp_tier: Required[Literal["core", "code", "extended", "hidden"]]
     required_role: Required[str]
     budget_p99_ms: Required[int]
+    shape_budgets_p99_ms: NotRequired[dict[str, int]]
+    held_budget_ms: NotRequired[int]
+    held_shape_budgets_ms: NotRequired[dict[str, int]]
     idempotent: Required[bool]
     audit: Required[bool]
     request_fields: NotRequired[list[str]]

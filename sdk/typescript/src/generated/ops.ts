@@ -4911,6 +4911,9 @@ export interface SearchHit {
   similarity: number;
   namespace?: string;
   ingested_at?: string | null;
+  title?: string;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   section_path?: string[];
   section?: string;
   lexical_score?: number;
@@ -4935,8 +4938,6 @@ export interface SearchHit {
 
 export interface SyncedFrom {
   name?: string;
-  title?: string;
-  link?: string;
   document_id?: string;
   synced_at?: string;
   uploaded_by?: string;
@@ -10276,6 +10277,9 @@ export interface OpCapability {
   mcp_tier: "core" | "code" | "extended" | "hidden";
   required_role: string;
   budget_p99_ms: number;
+  shape_budgets_p99_ms?: Record<string, number>;
+  held_budget_ms?: number;
+  held_shape_budgets_ms?: Record<string, number>;
   idempotent: boolean;
   audit: boolean;
   request_fields?: string[];

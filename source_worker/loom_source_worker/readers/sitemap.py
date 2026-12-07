@@ -62,6 +62,8 @@ PAGE_ITEMS = 100
 MIN_DELAY_MS = 200
 # How long a request waits for a connection, and for the next bytes of an answer.
 REQUEST_TIMEOUT_S = 30.0
+# The characters of a tag a put stores at most; an upload with a longer one is refused.
+MAX_TAG_CHARS = 64
 # The character sets a page may declare; any other is not decoded.
 _CHARSETS = {
     "utf-8": "utf-8",
@@ -89,6 +91,9 @@ class _Config(Strict):
     max_page_bytes: Annotated[int, Field(ge=1, le=4_000_000)]
     # The wait before each request after a turn's first, in milliseconds.
     delay_ms: Annotated[int, Field(ge=MIN_DELAY_MS, le=60_000)] = MIN_DELAY_MS
+    # The leading path segments a page is tagged with, a `path:<segment>` tag each; 0
+    # sends no tag.
+    path_tag_segments: Annotated[int, Field(ge=0, le=3)] = 0
 
 
 def _is_path(value: str) -> bool:
@@ -282,6 +287,16 @@ def _modified(lastmod: str) -> str:
     except ValueError:
         return ""
     return lastmod if when.tzinfo is not None else when.replace(tzinfo=UTC).isoformat()
+
+
+def _path_tags(path: str, count: int) -> tuple[str, ...]:
+    """`path:<segment>` for each of the first `count` segments of a page's path, as the
+    URL writes them and in lower case, each tag once. A segment whose tag would be
+    over the bound of a put is left out, and no later segment takes its place: one
+    long name costs the page a tag, never its upload."""
+    segments = [segment for segment in path.split("?", 1)[0].split("/") if segment][:count]
+    tags = (f"path:{segment.lower()}" for segment in segments)
+    return tuple(dict.fromkeys(tag for tag in tags if len(tag) <= MAX_TAG_CHARS))
 
 
 def _media_type(headers: httpx.Headers) -> str:
@@ -611,6 +626,7 @@ class SitemapReader:
             link=self._origin.origin + document_id,
             revision=lastmod or hashlib.sha256(text.encode()).hexdigest(),
             modified_at=_modified(lastmod),
+            tags=_path_tags(document_id, self._config.path_tag_segments),
             mime_type="text/markdown",
         )
 

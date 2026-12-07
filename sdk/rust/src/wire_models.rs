@@ -3155,10 +3155,6 @@ impl KnowledgeGetInput {
 pub struct SyncedFrom {
     #[serde(default = "default_synced_from_name")]
     pub name: String,
-    #[serde(default = "default_synced_from_title")]
-    pub title: String,
-    #[serde(default = "default_synced_from_link")]
-    pub link: String,
     #[serde(default = "default_synced_from_document_id")]
     pub document_id: String,
     #[serde(default = "default_synced_from_synced_at")]
@@ -3182,6 +3178,12 @@ pub struct KnowledgeSearchHit {
     pub namespace: String,
     #[serde(default = "default_knowledge_search_hit_ingested_at")]
     pub ingested_at: Option<String>,
+    #[serde(default = "default_knowledge_search_hit_title")]
+    pub title: String,
+    #[serde(default = "default_knowledge_search_hit_source_link")]
+    pub source_link: Option<String>,
+    #[serde(default = "default_knowledge_search_hit_source_modified_at")]
+    pub source_modified_at: Option<String>,
     #[serde(default = "default_knowledge_search_hit_section_path")]
     pub section_path: Vec<String>,
     #[serde(default = "default_knowledge_search_hit_section")]
@@ -5841,6 +5843,12 @@ pub struct OpCapability {
     pub mcp_tier: OpCapabilityMcpTier,
     pub required_role: String,
     pub budget_p99_ms: Integer,
+    #[serde(default = "default_op_capability_shape_budgets_p99_ms")]
+    pub shape_budgets_p99_ms: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_op_capability_held_budget_ms")]
+    pub held_budget_ms: Integer,
+    #[serde(default = "default_op_capability_held_shape_budgets_ms")]
+    pub held_shape_budgets_ms: std::collections::HashMap<String, Integer>,
     pub idempotent: bool,
     pub audit: bool,
     #[serde(default = "default_op_capability_request_fields")]
@@ -68963,6 +68971,15 @@ fn default_knowledge_search_hit_namespace() -> String {
 fn default_knowledge_search_hit_ingested_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_search_hit_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_search_hit_source_link() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_source_modified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_search_hit_section_path() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -69021,12 +69038,6 @@ fn default_knowledge_search_hit_noise() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_synced_from_name() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_synced_from_title() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_synced_from_link() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_synced_from_document_id() -> String {
@@ -69411,6 +69422,15 @@ fn default_ops_capabilities_output_build_commit() -> String {
 }
 fn default_ops_capabilities_output_schema_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_op_capability_shape_budgets_p99_ms() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_op_capability_held_budget_ms() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_op_capability_held_shape_budgets_ms() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_op_capability_request_fields() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
