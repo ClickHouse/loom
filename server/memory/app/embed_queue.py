@@ -31,8 +31,9 @@ async def queue_written(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
     except Exception as e:  # noqa: BLE001 — the memory rows are stored; the write must not fail
         log.warning(
             "%d stored memories were not queued for embedding; the embedding worker's "
-            "orphan scan queues those whose key holds no live embedding row of their "
-            "text: %s",
+            "orphan scan queues those whose key holds no live embedding row and, among "
+            "memories created in its recent window, those whose served row holds "
+            "another text: %s",
             len(rows),
             error_summary(e),
         )

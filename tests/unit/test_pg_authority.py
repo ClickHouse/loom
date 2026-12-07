@@ -1442,7 +1442,13 @@ async def test_delivery_queues_the_rows_it_publishes_without_a_vector(
     without it a restored key that holds a vector keeps the vector of its older text.
     A row whose document the delivery builds, a delete, a `high` row and a claim whose
     memory row was already in are not queued, and a queue that fails leaves the
-    publish as it is."""
+    publish as it is.
+
+    A key whose newest revision in the publish gets its document from a claim of the
+    same publish is not queued either: its stub would land at the version of that
+    document, just before it. That is a pin of a `memory.set` beside it, and a restored
+    row under a `memory.set`. A restore over a `memory.set` of other content is queued:
+    the older claim's document is not built."""
     from dataclasses import replace
 
     from server.memory.app import pg_delivery
@@ -1466,6 +1472,12 @@ async def test_delivery_queues_the_rows_it_publishes_without_a_vector(
         claim(4, plain | pg_memory.OLD_VECTORS, sensitivity="high"),
         claim(5, pg_memory.AUDIT_ROW),  # its memory row is in: its request queued it
         claim(6, plain),
+        claim(7, plain | pg_memory.SEARCH_DOC, memory_key="pinned", content_sha256="a" * 64),
+        claim(8, plain, memory_key="pinned", content_sha256="a" * 64),  # a pin of 7
+        claim(9, plain, memory_key="set-over", content_sha256="a" * 64),  # a restored row
+        claim(10, plain | pg_memory.SEARCH_DOC, memory_key="set-over", content_sha256="b" * 64),
+        claim(11, plain | pg_memory.SEARCH_DOC, memory_key="restored", content_sha256="a" * 64),
+        claim(12, plain, memory_key="restored", content_sha256="b" * 64),  # a restore over 11
     ]
     events: list[Any] = []
 
@@ -1503,9 +1515,10 @@ async def test_delivery_queues_the_rows_it_publishes_without_a_vector(
 
     assert await pg_delivery._publish(claims) == len(claims)
     key = ("o", "n", "a", "-", "-")
+    pairs = ["pinned", "pinned", "set-over", "set-over", "restored", "restored"]
     assert events == [
-        ("published", ["k1", "k2", "k3", "k4", "k6"]),
-        ("queued", [(*key, "k1"), (*key, "k6")], "served-model"),
+        ("published", ["k1", "k2", "k3", "k4", "k6", *pairs]),
+        ("queued", [(*key, "k1"), (*key, "k6"), (*key, "restored")], "served-model"),
     ]
 
 

@@ -202,7 +202,9 @@ the statement compares the head's content hash with the hash on the served row. 
 queues a stub and retires nothing, and a `high` row, a type that is never embedded and
 an empty value get none. Its slower pass over every memory joins on the key alone, so a
 vector of other text under a memory created before that window stays until the key is
-written again or `memory.reindex` runs with `force`.
+written again or `memory.reindex` runs with `force`. So does every such vector when no
+pass reads the window (`embedding_worker_orphan_full_scan_seconds` or
+`embedding_worker_orphan_recent_seconds` at 0) or the window is at or below the grace.
 Observation rows are `episodic` and
 are never embedded. `embedding_worker` fills a stub at the stub's version plus one, so a
 later real write still wins. A row that keeps failing accrues `embed_attempts` and is

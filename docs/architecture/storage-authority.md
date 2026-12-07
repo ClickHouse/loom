@@ -656,7 +656,10 @@ embedded it with a contextual prefix gets the plain text's vector instead, the o
 `memory.set` would have given it. A live, embedded row published here that owes no
 search document (a `namespace.restore` batch whose request did not publish it) is queued
 for `embedding_worker` once its memory row is in, as its request queues a batch it
-publishes itself; a queue that fails leaves the publish as it is. Claims are published a
+publishes itself; a queue that fails leaves the publish as it is. A key whose newest
+revision in the publish gets its document from a claim of the same publish (a
+`memory.set` and a pin of it, a restored row under a `memory.set`) is not queued: the
+stub would land at that document's version. Claims are published a
 namespace at a time, and one by one when a namespace's batch fails, so a revision ClickHouse keeps refusing holds back
 only itself. At `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes (a refused row, a
 refused Postgres statement, a lease that ran out during the publish) a delivery owing

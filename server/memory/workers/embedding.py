@@ -48,7 +48,7 @@ class EmbeddingWorkerResult:
     embedded: list[dict[str, Any]] = field(default_factory=list)
     failed: list[dict[str, Any]] = field(default_factory=list)
     poisoned: list[dict[str, Any]] = field(default_factory=list)
-    # Memories that had NO embedding row and were given a stub this pass.
+    # Memories with no embedding row of their text that were given a stub this pass.
     reconciled: list[dict[str, Any]] = field(default_factory=list)
 
     @property
