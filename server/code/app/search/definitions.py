@@ -58,9 +58,10 @@ _MAX_FRAMES = 64  # not a setting: a bound on one query's reads
 _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
 # The symbol kinds a long report names as nouns (`a Dataset with a variable of type
 # ...`): measured on Python classes, and a struct is the class of a language that has
-# one, as a Java record is a class of fields. The other kinds chunked as a skeleton (a
-# constant, a macro, an interface, a trait, an enum, a type alias, a module) are placed
-# like any definition.
+# one, as a Java record is a class of fields. The schema parsers write a proto message,
+# a Thrift struct, a GraphQL object type and a FlatBuffers table as a struct too. The
+# other kinds chunked as a skeleton (a constant, a macro, an interface, a trait, an
+# enum, a type alias, a module, a Prisma model) are placed like any definition.
 _NOUN_KINDS = frozenset({"class", "struct", "record"})
 # Literals read from one query, and the chunks one read returns for each. A literal
 # with that many chunks is held by more definitions than say where, or by one function
@@ -155,9 +156,13 @@ def _reached_by_bare_call(path: str, qualified_name: str) -> bool:
 def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
     """The `(path, qualified name)` definitions among `symbols` that a bare name of a
     long report does not place: a class, a struct or a record (`_NOUN_KINDS`), and the
-    constructor a language names after it (`Quota::Quota`, `Quota.Quota`), which the
-    same word reaches. The kind is the symbol's: a chunk's `class_skeleton` is also
-    that of a constant or a macro."""
+    member function that has its name (`Quota::Quota`, `Quota.Quota`), which the same
+    word reaches. That is the constructor in C++ and Java, and in every other language
+    a method named after its type, a Go `func (l *Limiter) Limiter()` among them: no
+    language is read. The kind is the symbol's: a chunk's `class_skeleton` is also
+    that of a constant or a macro. A function that shares its file and its name with a
+    struct, as C allows (`struct stat`, `stat()`), has the struct's key and is dropped
+    with it."""
     constructors = {
         f"{row['qualified_name']}{sep}{row['name']}"
         for row in symbols
