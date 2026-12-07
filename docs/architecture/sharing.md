@@ -255,26 +255,27 @@ A namespace's admins whose accounts have an email are told of a new `namespace.j
 request there, or a member's request for a higher role, with a link to that page. The
 email goes after the grant's claim. `namespaces.login_emails` finds the account an
 admin's grant names, by handle or by a verified email, and each mailbox, as the limits
-below fold an address, gets one email. The same request again, or one made with no
-token, tells no one. At most four mailboxes are told, the first in address order, one per
-mail thread, so no send queues behind another of the request and one request spends a
-bounded share of the org's hourly mail; any other admin sees the request in the
-dashboard. A request that reads the mail limits answers once its emails are sent or past
-`smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms.
+below fold an address, gets one email. The same request again, or one made with no token,
+tells no one. At most four mailboxes are asked, the first in address order (one past its
+limit is not replaced by the next), one per mail thread, so no send queues behind another
+of the request and one request spends a bounded share of the org's hourly mail; any other
+admin sees the request in the dashboard. A request that reads the mail limits answers
+once its emails are sent or past `smtp_timeout_seconds`, held to a `mail` budget of 3,000
+ms.
 
 A password account's address is whatever its sign-up typed, unchecked: where sign-up is
 open, anyone can make an outside address count by signing up under it, and the limits
 below, not membership, then bound the mail that address gets.
 
-The server's mail is no relay for a namespace admin, whom any sign-up can make: it sends
-at most 100 emails an hour per org, which more sign-ups do not multiply, 20 an hour
-per inviter (for a join request, the person behind it, whose delegated tokens share
-theirs) and 3 a day per mailbox (an address with its `+tag` and the dots of its local
-part dropped and its domain in IDNA's ASCII form, since a provider may ignore them; two
-people whose addresses differ only so share one limit), counted in `loom.auth_attempts`
-across the deployment (`server.auth.attempts`). Past any limit the invitation is still
-made, and its link is the inviter's to pass on; a grant is made without its notice, and
-a join request waits in the dashboard untold.
+The server's mail is no relay for a namespace admin or a requester, whom any sign-up can
+make: it sends at most 100 emails an hour per org, which more sign-ups do not multiply,
+20 an hour per inviter (for a join request, the person behind it, whose delegated tokens
+share theirs) and 3 a day per mailbox (an address with its `+tag` and the dots of its
+local part dropped and its domain in IDNA's ASCII form, since a provider may ignore them;
+two people whose addresses differ only so share one limit), counted in
+`loom.auth_attempts` across the deployment (`server.auth.attempts`). Past any limit the
+invitation is still made, and its link is the inviter's to pass on; a grant is made
+without its notice, and a join request waits in the dashboard untold.
 
 `grants.accept_invite` gives the invitation's role to the signed-in caller, under the
 handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's

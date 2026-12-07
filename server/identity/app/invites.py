@@ -121,7 +121,8 @@ def _shown_name(subject: str) -> str:
     acting as itself or an end user's `user:<id>`, who name nobody the reader knows. An
     invitation or notice passes `_maker()`, so a delegated token's creator, or the subject
     an on-behalf request acts for, is named; a join request passes its requester, the
-    token's own subject, so a delegated token's request names nobody."""
+    token's own subject, so a request through a service account's delegated token names
+    nobody."""
     from server.auth.context import current_auth
 
     auth = current_auth()

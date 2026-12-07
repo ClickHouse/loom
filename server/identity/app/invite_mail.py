@@ -82,7 +82,7 @@ def _request(to: str, *, requester: str, namespace: str, role: str, url: str) ->
     msg, where = _headers(to, lead=lead, namespace=namespace)
     msg.set_content(
         f"{lead} to {where}, with the role {role}.\n\n"
-        f"You are an admin there. Approve or decline the request in Loom:\n{url}\n"
+        f"You can approve or decline it in Loom:\n{url}\n"
     )
     return msg
 

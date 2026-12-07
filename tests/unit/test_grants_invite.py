@@ -1297,7 +1297,7 @@ async def test_a_join_request_says_who_asks_and_where(monkeypatch: pytest.Monkey
     )
     assert sent[0].get_content() == (
         "pat asks for access to the Loom namespace team, with the role writer.\n\n"
-        f"You are an admin there. Approve or decline the request in Loom:\n{url}\n"
+        f"You can approve or decline it in Loom:\n{url}\n"
     )
     assert await invite_mail.send_request("ann@example.com", requester="", **args)
     assert sent[1]["Subject"] == "Someone asks for access to team on Loom"
@@ -1432,14 +1432,19 @@ async def test_a_join_request_emails_no_admin_past_a_limit_or_with_no_mail(
     await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann"])
     assert world.login_reads == [] and world.mail_asked == []
     assert current_budget_shape() == ""  # no mail work done
-    world.can_send, world.may_mail = True, False
+    # Admins with no account email (an agent's) leave nothing to ask: the base budget.
+    world.can_send = True
+    await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ci-bot"])
+    assert world.login_reads == ["ci-bot"] and world.mail_asked == []
+    assert current_budget_shape() == ""
+    world.may_mail = False
     await mod.tell_admins("o", "team", "memory", "pat", "writer", ["ann"])
     assert admins == [] and world.mail_asked == [("o", "pat", "ann@example.com")]
     assert current_budget_shape() == "mail"  # the limits were read
 
 
 @pytest.mark.asyncio
-async def test_a_join_request_tells_at_most_one_admin_per_mail_thread(
+async def test_a_join_request_asks_at_most_one_mailbox_per_mail_thread(
     world: World, admins: list[dict[str, Any]]
 ) -> None:
     """The first in address order: no send queues behind another of the request, and one
