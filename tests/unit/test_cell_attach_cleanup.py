@@ -111,7 +111,7 @@ async def test_lock_owner_bounds_close_inside_the_same_cleanup_allowance(pg_cloc
     started = pg_clock()
     with pytest.raises(TimeoutError):
         await owned.close()
-    assert pg_clock() - started < 0.15
+    assert pg_clock() - started == pytest.approx(0.03)
     assert closing.is_set() and owned.closed
     conn.close.assert_awaited_once()
     await asyncio.sleep(0)
@@ -150,39 +150,3 @@ async def test_run_preserves_its_own_failure_without_hiding_normal_close_failure
         if failed:
             assert caught.value is original
     conn.close.assert_awaited_once()
-
-
-@pytest.mark.parametrize("scheduler_s", [0.0, 0.16])
-async def test_cleanup_allowance_ignores_independent_scheduler_time(
-    monkeypatch, scheduler_s, pg_clock
-):
-    import time as wall_time
-
-    real_monotonic = wall_time.monotonic
-    elapsed = 0.0
-
-    def monotonic():
-        return real_monotonic() + elapsed
-
-    actual_close = cell_control.Owner.close
-
-    async def close(owned):
-        nonlocal elapsed
-        try:
-            return await actual_close(owned)
-        finally:
-            elapsed += scheduler_s
-
-    monkeypatch.setattr(wall_time, "monotonic", monotonic)
-    monkeypatch.setattr(cell_control.Owner, "close", close)
-    await test_lock_owner_bounds_close_inside_the_same_cleanup_allowance(pg_clock)
-
-
-async def test_cleanup_clock_preserves_the_close_deadline(pg_clock):
-    from server.core import pg
-
-    loop = asyncio.get_running_loop()
-    assert loop.time == cell_control.time.monotonic == pg.time.monotonic
-    began = pg_clock()
-    await test_lock_owner_bounds_close_inside_the_same_cleanup_allowance(pg_clock)
-    assert pg_clock() - began == pytest.approx(0.03)

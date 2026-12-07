@@ -28,7 +28,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import dns.asyncresolver
 import pytest
@@ -58,6 +58,9 @@ os.environ["LOOM_ENV_FILE"] = ""
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
+
+if TYPE_CHECKING:
+    from tests.unit.clock_fake import ManualClock
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -305,7 +308,7 @@ def settings_override() -> Iterator[Callable[..., None]]:
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def pg_clock(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+async def pg_clock(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ManualClock]:
     """Postgres cleanup deadlines and the test's loop on one manual clock that moves only
     while every task waits, so a paused process cannot spend a deadline before the close or
     drain it bounds has started. `pg`, `pg_migrate`, `cell_control` and `provider_barrier`

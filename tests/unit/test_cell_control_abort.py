@@ -58,7 +58,9 @@ async def test_outer_signal_wins_over_later_close_and_abort_failures(
     first, secondary = first_kind("close failed after signal"), abort_kind("abort failure")
     seen = []
     actual_wait = asyncio.wait
-    owner = cell_control.Owner(exit_s=0.2)
+    # On the wall clock: with CancelledError the close cancels itself, and a close that spins on
+    # it would hang a manual clock. The allowance and the waits are far above any process pause.
+    owner = cell_control.Owner(exit_s=10)
 
     class Connection:
         def terminate(self):
@@ -81,13 +83,13 @@ async def test_outer_signal_wins_over_later_close_and_abort_failures(
     monkeypatch.setattr(cell_control.asyncio, "wait", wait)
     task = asyncio.create_task(outcome(owner.close))
     try:
-        await asyncio.wait_for(entered.wait(), timeout=0.5)
+        await asyncio.wait_for(entered.wait(), timeout=5)
         original_end = owner.close_end
         task.cancel("original outer cancellation")
         await asyncio.sleep(0)
         assert len(seen) == 1 and not task.done()
         finish.set()
-        done, _ = await asyncio.wait({task}, timeout=0.5)
+        done, _ = await asyncio.wait({task}, timeout=5)
         if not done:
             raise TimeoutError("owned test task did not finish")
         result = await task
@@ -111,8 +113,9 @@ async def test_outer_signal_wins_over_later_close_and_abort_failures(
 
 
 @pytest.mark.parametrize("abort_kind", ABORT_ERRORS)
+@pytest.mark.asyncio(loop_scope="function")
 async def test_abort_failure_still_cancels_and_retrieves_expired_close_child(
-    monkeypatch, abort_kind
+    monkeypatch, abort_kind, pg_clock
 ):
     entered, ended = asyncio.Event(), asyncio.Event()
     secondary = abort_kind("abort failure")
@@ -132,10 +135,10 @@ async def test_abort_failure_still_cancels_and_retrieves_expired_close_child(
     owner = cell_control.Owner(exit_s=0.02)
     owner.conn = Connection()
     monkeypatch.setattr(cell_control.pg, "close_owned", close)
-    started = time.monotonic()
+    started = pg_clock()
     result = await outcome(owner.close)
     assert isinstance(result, TimeoutError)
-    assert time.monotonic() - started < 0.2
+    assert pg_clock() - started == pytest.approx(0.02)
     assert entered.is_set()
     await asyncio.wait_for(ended.wait(), 0.2)
     await asyncio.sleep(0)
@@ -162,7 +165,10 @@ async def test_self_cancelled_close_is_terminal_even_when_abort_fails(monkeypatc
     started = time.monotonic()
     result = await outcome(owner.close)
     assert result is first
-    assert time.monotonic() - started < 0.2
+    # Half the 60 s allowance leaves room for any process pause, and a close that waits the
+    # allowance out still fails. A close that spins would hang on a manual clock, so this one
+    # stays on the wall clock.
+    assert time.monotonic() - started < owner.exit_s / 2
     assert calls == ["close", "abort"]
 
 

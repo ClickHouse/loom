@@ -57,7 +57,8 @@ async def test_failure_never_starts_rollback_or_replaces_original():
     assert "ROLLBACK" not in conn.executed and "TERMINATE" not in conn.executed
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("pg_clock")
 async def test_cancellation_during_body_closes_before_work_cancel():
     conn = FakeConn()
     owner = cell_control.Owner()
@@ -228,22 +229,13 @@ async def test_terminal_mode_failure_never_resets_unknown_or_retries(failed):
     assert conn.executed.count("BEGIN") == 1
 
 
-@pytest.mark.asyncio
-async def test_expired_phase_does_not_receive_another_exit_allowance(monkeypatch):
-    import time
-
-    from server.core import pg
-    from tests.unit.clock_fake import ManualClock
-
-    clock = ManualClock()
-    monkeypatch.setattr(cell_control, "time", clock)
-    monkeypatch.setattr(pg, "time", clock)
-
+@pytest.mark.asyncio(loop_scope="function")
+async def test_expired_phase_does_not_receive_another_exit_allowance(monkeypatch, pg_clock):
     class StalledClose(FakeConn):
         async def close(self, **kwargs):
             self.timeouts = [kwargs["timeout"]]
             self.executed.append("CLOSE START")
-            clock.advance(kwargs["timeout"])
+            pg_clock.advance(kwargs["timeout"])
             await asyncio.Future()
 
     conn = StalledClose()
@@ -255,16 +247,16 @@ async def test_expired_phase_does_not_receive_another_exit_allowance(monkeypatch
     monkeypatch.setattr(cell_control, "TRANSACTION_S", 0.04)
 
     async def stalled():
-        clock.advance(0.03)
+        pg_clock.advance(0.03)
         await asyncio.Future()
 
     async def body(owned):
         return await owned.transaction(stalled)
 
-    started = time.monotonic()
+    started = pg_clock()
     with pytest.raises(TimeoutError):
         await cell_control.run("test", body)
-    assert time.monotonic() - started < 0.3
+    assert pg_clock() - started == pytest.approx(0.04)
     assert conn.executed.count("CLOSE START") == 1
     assert 0 < conn.timeouts[0] <= 0.02
     assert "TERMINATE" in conn.executed
@@ -328,7 +320,8 @@ async def test_successful_body_cannot_hide_failed_required_close(monkeypatch):
     assert "TERMINATE" in conn.executed
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("pg_clock")
 async def test_late_connection_arriving_inside_reserve_is_closed_once(monkeypatch):
     import asyncpg
 

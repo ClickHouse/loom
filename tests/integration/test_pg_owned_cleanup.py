@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +17,8 @@ from server.core.schema import pg_migrate
 from tests.integration._pg_database import create_database, drop_database
 
 pytestmark = pytest.mark.asyncio
-# A backend gets 5 s to reach its sleep, a close or release 5 s, and a cancelled task 2.5 s to
-# finish: room for a paused process, while the work under test sleeps 10 s, so a cleanup that
-# waits it out still fails.
+# Every bounded wait here gets 5 s and a cancelled task 2.5 s to finish: room for a paused
+# process, while the work under test sleeps 10 s, so a cleanup that waits it out still fails.
 CLEANUP_S = 5.0
 
 
@@ -46,17 +45,24 @@ async def database() -> AsyncIterator[tuple[Any, Any]]:
             raise
 
 
-async def sleeping(observer: Any, pid: int) -> None:
+async def until(check: Callable[[], Awaitable[Any]], failure: str) -> None:
     try:
         async with asyncio.timeout(CLEANUP_S):
             while True:
-                if await observer.fetchval(
-                    "SELECT wait_event='PgSleep' FROM pg_stat_activity WHERE pid=$1", pid
-                ):
+                if await check():
                     break
                 await asyncio.sleep(0.005)
     except TimeoutError:
-        pytest.fail("backend did not reach pg_sleep")
+        pytest.fail(failure)
+
+
+async def sleeping(observer: Any, pid: int) -> None:
+    await until(
+        lambda: observer.fetchval(
+            "SELECT wait_event='PgSleep' FROM pg_stat_activity WHERE pid=$1", pid
+        ),
+        "backend did not reach pg_sleep",
+    )
     assert await observer.fetchval("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1)", pid)
 
 
@@ -82,11 +88,9 @@ async def test_owned_migrator_cancellation_releases_server_locks(
     try:
         await sleeping(observer, conn.get_server_pid())
         pid = conn.get_server_pid()
-        started = time.monotonic()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, CLEANUP_S / 2)
-        assert time.monotonic() - started < CLEANUP_S / 2
         await released(observer, pid)
     finally:
         if not task.done():
@@ -123,7 +127,7 @@ async def test_owned_migrator_keeps_real_cancel_request_alive(
     try:
         await sleeping(observer, pid)
         task.cancel("first signal")
-        await asyncio.wait_for(cancelling.wait(), 2)
+        await asyncio.wait_for(cancelling.wait(), CLEANUP_S)
         if signals == 2:
             task.cancel("second signal")
         await asyncio.sleep(0.03)
@@ -141,15 +145,12 @@ async def test_owned_migrator_keeps_real_cancel_request_alive(
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await observer.execute("SELECT pg_cancel_backend($1)", pid)
-        async with asyncio.timeout(2):
-            for _ in range(200):
-                if not await observer.fetchval(
-                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)", pid
-                ):
-                    break
-                await asyncio.sleep(0.01)
-            else:
-                pytest.fail("owned backend did not end after teardown cancellation")
+        await until(
+            lambda: observer.fetchval(
+                "SELECT NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)", pid
+            ),
+            "owned backend did not end after teardown cancellation",
+        )
 
 
 @pytest.mark.parametrize("transaction_context", [False, True])
