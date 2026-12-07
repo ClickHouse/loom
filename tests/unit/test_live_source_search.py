@@ -643,9 +643,17 @@ async def test_refused_gates_answer_unavailable_with_the_request_reason_and_read
         monkeypatch.setattr(live_search.settings, refused["setting"], False)
     auth = None if refused.get("anonymous") else named.auth
     if refused.get("answer_token"):
-        # An assistant answer token that does not mirror.
-        auth = replace(named.auth, token_id="assistant-answer-1", answer_mirrors=False)
+        # An assistant answer token that does not mirror. Its promise is a claim of the
+        # token, not the request's header, so the case sets it there: with the promise
+        # kept, the mirror gate is the only one that refuses.
+        auth = replace(
+            named.auth,
+            token_id="assistant-answer-1",
+            answer_mirrors=False,
+            session_protection=refused.get("protected", True),
+        )
         assert live_search.is_answer_token(auth)
+        assert protected_for(auth) is refused.get("protected", True)
     async with _request(
         auth,
         bag=refused.get("bag", True),
