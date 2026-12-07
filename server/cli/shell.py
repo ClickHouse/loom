@@ -705,10 +705,18 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     def redact(text: str, n: int) -> str:
         return redact_head(text, n, token=run.token)
 
+    turn_ts = {t.msg_id: t.ts for t in sess.turns}
+
     def past_retention(t: ExportTurn) -> bool:
         if t.msg_id in run.tally.refused:
             return True
-        return cutoff is not None and t.ts is not None and t.ts < cutoff + _RETENTION_MARGIN
+        if t.ts is None:
+            return False
+        if cutoff is not None and t.ts < cutoff + _RETENTION_MARGIN:
+            return True
+        # A turn the server refused moves the cutoff past every turn up to its time.
+        refused = [ts for i in run.tally.refused if (ts := turn_ts.get(i)) is not None]
+        return bool(refused) and t.ts <= max(refused)
 
     def write(turns: Sequence[ExportTurn], metadata: dict[str, Any] | None = None) -> int:
         return _import_turns(
@@ -733,14 +741,15 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
         ]
         if not fresh:
             continue  # stored already, or past retention
-        if n == len(windows) and not window_messages(window, redact):
+        live = [t for t in window if not past_retention(t)]
+        if n == len(windows) and not window_messages(live, redact):
             break  # too little yet: it waits, unwritten, for the turns that follow
         *head, last = fresh
         code = write(head)
         if code != 0 or run.tally.logging_disabled:
             return code
         # Turns another agent's batch sent are not extracted here.
-        todo = [t for t in window if not past_retention(t) and t.msg_id not in covered]
+        todo = [t for t in live if not past_retention(t) and t.msg_id not in covered]
         msgs = window_messages(todo, redact)
         if msgs:
             code = _queue_window(run, file, msgs)
