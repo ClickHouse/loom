@@ -1747,32 +1747,32 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 103. **A review brief's payload version** (`PAYLOAD_VERSION` in
      `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
      lower version on read and stores it under the same key, and once, the same way, a
-     merged brief of its own version stored drifted without `drift_placed`, a key N-1 does
-     not read and every merged build of N writes (the change that raises the version deletes
-     it and this rebuild); N-1 serves a brief of N's higher version as it is, answering its
-     verdict (where N-1 has one) by its own rules, and never rewrites a row of its own
-     version or higher, or one a newer build marked. So a bump that adds a cause N-1 does
-     not know ships N-1's reading of that cause first (rule 3), or N-1 can settle a brief N
-     leaves `unsettled`. A brief N-1's ingest writes while both serve is of N-1's version,
-     and N rebuilds it once. N rebuilds nothing, and marks nothing, while `code.impact` may
-     place no line of the files the brief lists, or of any file when it lists none or may
-     list only part (`placement_pending`: the recorded symbol stage stamp is not N's, as
-     while N-1 holds the ingest, or N re-extracts after a parser change and has not healed
-     those files), and a brief N builds then whose build names `placement_pending` is not
-     stored. On a rebuild, that replica then serves the old brief for five minutes without
-     building it; a later read once placement runs builds it. Which files N holds during its
-     re-extraction is rule 4's. A build that cannot store its brief writes the old one again
-     with `rebuilt_for` set to its version, with the replaced row's `version` column plus
-     one, so any build stored later replaces it, and neither build tries that row again
-     until a higher version serves, whatever made the build fail; a row whose marker could
-     not be written is built again by the next read. A rebuild's `version` is its host's
-     clock: on a host whose clock runs behind the stale row's writer by more than the time
-     since that write, the stored rebuild loses to the row, and reads build again until the
-     clock passes it. Both builds read the same rows, so a rollback leaves rebuilt briefs as
-     newer rows N-1 serves as they are ([PR
-     history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
-     `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
-     gate does not check this rule.
+     merged brief of its own version stored drifted without `drift_placed`, or with history
+     verdict `regressions` without `history_named`, keys N-1 does not read and every merged
+     build of N writes (the change that raises the version deletes them and these rebuilds);
+     N-1 serves a brief of N's higher version as it is, answering its verdict (where N-1 has
+     one) by its own rules, and never rewrites a row of its own version or higher, or one a
+     newer build marked. So a bump that adds a cause N-1 does not know ships N-1's reading
+     of that cause first (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief
+     N-1's ingest writes while both serve is of N-1's version, and N rebuilds it once. N
+     rebuilds nothing, and marks nothing, while `code.impact` may place no line of the files
+     the brief lists, or of any file when it lists none or may list only part
+     (`placement_pending`: the recorded symbol stage stamp is not N's, as while N-1 holds
+     the ingest, or N re-extracts after a parser change and has not healed those files), and
+     a brief N builds then whose build names `placement_pending` is not stored. On a
+     rebuild, that replica then serves the old brief for five minutes without building it; a
+     later read once placement runs builds it. Which files N holds during its re-extraction
+     is rule 4's. A build that cannot store its brief writes the old one again with
+     `rebuilt_for` set to its version, with the replaced row's `version` column plus one, so
+     any build stored later replaces it, and neither build tries that row again until a
+     higher version serves, whatever made the build fail; a row whose marker could not be
+     written is built again by the next read. A rebuild's `version` is its host's clock: on
+     a host whose clock runs behind the stale row's writer by more than the time since that
+     write, the stored rebuild loses to the row, and reads build again until the clock
+     passes it. Both builds read the same rows, so a rollback leaves rebuilt briefs as newer
+     rows N-1 serves as they are ([PR history](../features/code-index/history-and-prs.md)).
+     No gate holds the rollout. `tests/unit/test_code_review_brief_mirror.py` checks N's
+     side, and the mixed-version gate does not check this rule.
 
 104. **A curator's draft in the review queue** (`evidence` on `loom.learnings_queue`,
      migration `139_curator_draft_evidence.sql`): N keeps a candidate of `source_kind`
@@ -2122,7 +2122,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      ([corrections](corrections.md#rolling-upgrades)). `tests/unit/test_corrections.py`
      checks the refusal; the mixed-version gate does not.
 
-123. **A list of memory at another time** (`known_as_of`, `stated_dates_only` and
+123. **The cursor of a search ordered by date** (`cursor` and `next_cursor` on
+     `knowledge.search`; no migration): N answers `next_cursor` on a search with
+     `order: "recent"` and reads `cursor` as the position the next page continues from.
+     The cursor holds a position and a digest of the request's filters, no scope, and
+     nothing about it is stored, so any replica of N reads a cursor another issued and a
+     restart loses none. N-1 does not know the field: it names `cursor` in
+     `ignored_args`, answers the first page again and answers no `next_cursor`. A client
+     that pages during a rollout reads `ignored_args` on each answer and stops, or sends
+     the call again, when it names `cursor`: a page that names it is not the
+     continuation. The Python client's `search_page` raises on such an answer. The
+     change adds no column and no stored shape, no gate holds the rollout, and after a
+     rollback N-1 ignores the field again; a cursor N issued is then ignored, not
+     misread. `tests/unit/test_search_recent_cursor.py` checks N's side, and the
+     mixed-version gate reads a second page from each build with a cursor N issued: a
+     build that does not answer the older document alone names `cursor` in
+     `ignored_args`.
+
+124. **A list of memory at another time** (`known_as_of`, `stated_dates_only` and
      `cursor` on `memory.list`, and `as_of` there; no migration and no setting): N
      answers such a request from `loom.memory_versions`, which both builds fill, and
      stores nothing: the cursor holds the whole state of a list, so any replica of N
@@ -2155,6 +2172,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);
+- the second page of that search, read with a `next_cursor` this build issued, holds the
+  older of two documents alone from a build that knows `cursor` and is named in
+  `ignored_args` by one that does not (rule 123);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

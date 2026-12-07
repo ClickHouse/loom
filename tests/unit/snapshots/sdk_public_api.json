@@ -3017,6 +3017,20 @@
           "since",
           "until",
           "order",
+          "cursor",
+          "extra"
+        ],
+        "search_page": [
+          "query",
+          "tags",
+          "since_seconds",
+          "top_k",
+          "uri_prefix",
+          "tags_every",
+          "since",
+          "until",
+          "order",
+          "cursor",
           "extra"
         ],
         "synthesize": [

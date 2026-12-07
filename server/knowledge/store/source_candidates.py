@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, asynccontextmanager
+from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from server.core import bm25
@@ -106,8 +107,29 @@ async def _read_chunks(
     )
 
 
+# A chunk with no text is no lexical candidate, whatever its context.
+_TOKEN_MATCH = (
+    "(hasAnyTokens(content_lc, {toks:Array(String)}) "
+    "OR hasAnyTokens(context_lc, {toks:Array(String)})) AND content_lc != ''"
+)
+# A row's place in a search ordered by date, and the bound position of a cursor: the
+# columns the order statement sorts by first and keeps one row of. The document version
+# is one of them, so a position between two live versions of one document and one date
+# stands for the rows read and no others.
+_POSITION = "(dated_at, namespace, source_uri, doc_version)"
+_AFTER = "({c_at:DateTime}, {c_ns:String}, {c_uri:String}, {c_version:UInt64})"
+# The live versions of one document the read of answered documents returns, as an
+# average over a page's documents (`answered_statement`). A document holds one live
+# version, and others only while a retirement is owed or a write did not commit.
+_ANSWERED_VERSIONS = 8
+
+
 def recent_statement(
-    where: list[str], params: dict[str, Any], *, page_k: int | None
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    page_k: int | None,
+    after: tuple[datetime, str, str, int] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The order statement of a search by date: the chunks under `where` whose text or
     context holds one of `params["toks"]`, newest document first by `dated_at`, one row
@@ -116,23 +138,40 @@ def recent_statement(
     the key columns, the chunk's revision and `dated_at`, plus what `where` filters on:
     no vector and no `content`, which the keyed read (`chunks`) fetches for the rows
     kept. `page_k` rows for the ordinary pass; None streams every row, with the constant
-    columns a mirrored candidate carries, for the pass over a mirror's copies."""
+    columns a mirrored candidate carries, for the pass over a mirror's copies.
+
+    `after` is the position a later page continues from: one row of this statement, as
+    its date, namespace, address and document version. The ordinary pass keeps the rows
+    that sort after it, in one comparison on the statement's first four sort keys, the
+    ones it keeps one row of, so the page reads every row the page before did not, the
+    older versions of the position's own document among them. It is the first PREWHERE
+    condition, so ClickHouse reads the text columns only of the rows after the
+    position: a deeper page reads fewer bytes, not more. A copy is served under its
+    original namespace and address, which its row does not hold, so the pass over a
+    mirror's copies keeps the rows dated at or before the position's second, and its
+    caller compares the copies of that second once they are admitted."""
     params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+    position = ""
     constants, limit, tail = "", "LIMIT {page_k:UInt32}", ""
     if page_k is None:
         constants = ", 1.0 AS distance, 0.0 AS lexical, [] AS matched"
         limit, tail = "", "FORMAT JSONEachRow"
     else:
         params["page_k"] = int(page_k)
-    # A chunk with no text is no lexical candidate, whatever its context. Direct read
-    # is off, as every text-index leg sets it: it can drop rows under ORDER BY ... LIMIT.
+    if after is not None and page_k is None:
+        position = "dated_at <= {c_at:DateTime} AND "
+        params["c_at"] = after[0]
+    elif after is not None:
+        position = f"{_POSITION} < {_AFTER} AND "
+        params.update(c_at=after[0], c_ns=after[1], c_uri=after[2], c_version=after[3])
+    # Direct read is off, as every text-index leg sets it: it can drop rows under
+    # ORDER BY ... LIMIT.
     return (
         f"""
         SELECT namespace, source_uri, chunk_idx, doc_version,
             JSONExtractUInt(chunk_metadata, 'revision') AS revision, dated_at{constants}
         FROM loom.chunks
-        PREWHERE (hasAnyTokens(content_lc, {{toks:Array(String)}})
-            OR hasAnyTokens(context_lc, {{toks:Array(String)}})) AND content_lc != ''
+        PREWHERE {position}{_TOKEN_MATCH}
         WHERE {" AND ".join(where)}
         ORDER BY dated_at DESC, namespace DESC, source_uri DESC, doc_version DESC, chunk_idx ASC
         LIMIT 1 BY namespace, source_uri, doc_version
@@ -143,14 +182,70 @@ def recent_statement(
     )
 
 
+def answered_statement(
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    after: tuple[datetime, str, str, int],
+    addresses: list[tuple[str, str]],
+) -> tuple[str, dict[str, Any]]:
+    """For a later page's documents (`addresses`): one matching live chunk of each
+    version of each that sorts at or before the position `after`, where an earlier page
+    answered it. The order statement dates a document once per live version, so a
+    document answered at its newest version would answer again at an older one; the
+    page leaves out the documents of which this read returns a version the head
+    serves. One row per version and revision, not per document: a head can serve one
+    live version of a document and refuse another, so one row says nothing about the
+    rest. The addresses and the position come first in PREWHERE: it reads the key
+    ranges of the page's own addresses, and the text columns only of their rows at or
+    before the position.
+
+    The comparison is on the order statement's four keys, version included: the rows at
+    or before the position are the rows the pages before read, and no others. Compared
+    without the version, a version of the position's document that shares its date and
+    was not read would be returned; where the head serves that one alone, the page
+    would leave out a document no page answered.
+
+    The statement returns at most `_ANSWERED_VERSIONS` rows times the number of
+    addresses. Where the page's documents hold more live versions than that at or
+    before the position, it returns some and not the others, and a document whose
+    served version is cut answers again on this page; a cut never leaves a document
+    out."""
+    params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+    addresses = sorted(set(addresses))
+    params.update(
+        c_at=after[0],
+        c_ns=after[1],
+        c_uri=after[2],
+        c_version=after[3],
+        addresses=addresses,
+        limit=len(addresses) * _ANSWERED_VERSIONS,
+    )
+    return (
+        f"""
+        SELECT namespace, source_uri, chunk_idx, doc_version,
+            JSONExtractUInt(chunk_metadata, 'revision') AS revision
+        FROM loom.chunks
+        PREWHERE (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}
+            AND {_POSITION} >= {_AFTER} AND {_TOKEN_MATCH}
+        WHERE {" AND ".join(where)}
+        LIMIT 1 BY namespace, source_uri, doc_version, revision
+        LIMIT {{limit:UInt32}}
+        SETTINGS query_plan_direct_read_from_text_index = 0""",
+        params,
+    )
+
+
 def statement(
     where: list[str],
     params: dict[str, Any],
     *,
     leg: Leg,
     access_keys: list[str] | None,
+    after: tuple[datetime, str, str, int] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Use trusted shared chunk filters; a Postgres head never depends on CH ACL keys."""
+    """Use trusted shared chunk filters; a Postgres head never depends on CH ACL keys.
+    `after` is the position a later page of the `recent` leg continues from."""
     where, params = list(where), dict(params)
     if access_keys is not None:
         params["acl_keys"] = access_keys
@@ -161,7 +256,7 @@ def statement(
             "AND hasAny(access_keys, {acl_keys:Array(String)}))"
         )
     if leg == "recent":
-        return recent_statement(where, params, page_k=None)
+        return recent_statement(where, params, page_k=None, after=after)
     prelude, score, matched = "", "0.0", "[]"
     order = "distance ASC"
     if leg == "lexical":

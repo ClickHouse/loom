@@ -3531,6 +3531,11 @@ fn knowledge_search() {
         "knowledge.search:stale_dropped"
     );
     assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:next_cursor"
+    );
+    assert_eq!(
         encoded["live"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:live"

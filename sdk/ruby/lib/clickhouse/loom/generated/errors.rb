@@ -320,6 +320,26 @@ module ClickHouse
       CODE = "CROSS_SITE_REQUEST"
     end
 
+    # `CURSOR_FILTERS_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.search` was issued for another query or other filters: send the ones it was made with, or start again without it.
+    class CursorFiltersChanged < Error
+      CODE = "CURSOR_FILTERS_CHANGED"
+    end
+
+    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a `knowledge.search` cannot be read as one this op issued: start again without a cursor.
+    class CursorInvalid < Error
+      CODE = "CURSOR_INVALID"
+    end
+
+    # `CURSOR_NEEDS_ORDER_RECENT`: HTTP 422. 422 — a `knowledge.search` sends a `cursor` without `order: "recent"`: only a search ordered by date is paged.
+    class CursorNeedsOrderRecent < Error
+      CODE = "CURSOR_NEEDS_ORDER_RECENT"
+    end
+
+    # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a `knowledge.search` was issued in a form this build does not read: start again without a cursor.
+    class CursorVersionUnknown < Error
+      CODE = "CURSOR_VERSION_UNKNOWN"
+    end
+
     # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document: swap the two bounds.
     class DateRangeEmpty < Error
       CODE = "DATE_RANGE_EMPTY"
@@ -1070,7 +1090,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (213 codes); a code not
+    # The Error subclass for each server code (217 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1136,6 +1156,10 @@ module ClickHouse
       "CREDENTIAL_READONLY_MODE" => CredentialReadonlyMode,
       "CREDENTIAL_REFUSED" => CredentialRefused,
       "CROSS_SITE_REQUEST" => CrossSiteRequest,
+      "CURSOR_FILTERS_CHANGED" => CursorFiltersChanged,
+      "CURSOR_INVALID" => CursorInvalid,
+      "CURSOR_NEEDS_ORDER_RECENT" => CursorNeedsOrderRecent,
+      "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,

@@ -469,6 +469,22 @@ Raised in `server/knowledge/app/connected_sources.py`, `server/knowledge/app/cra
 
 Raised in `server/main.py`.
 
+#### `CURSOR_FILTERS_CHANGED`
+
+HTTP 422, raised as `server.core.errors.CursorFiltersChangedError`. 422 — the `cursor` of a `knowledge.search` was issued for another query or other filters: send the ones it was made with, or start again without it. Category `input`, retryable: no.
+
+#### `CURSOR_INVALID`
+
+HTTP 422, raised as `server.core.errors.CursorInvalidError`. 422 — the `cursor` of a `knowledge.search` cannot be read as one this op issued: start again without a cursor. Category `input`, retryable: no.
+
+#### `CURSOR_NEEDS_ORDER_RECENT`
+
+HTTP 422, raised as `server.core.errors.CursorNeedsOrderRecentError`. 422 — a `knowledge.search` sends a `cursor` without `order: "recent"`: only a search ordered by date is paged. Category `input`, retryable: no.
+
+#### `CURSOR_VERSION_UNKNOWN`
+
+HTTP 422, raised as `server.core.errors.CursorVersionUnknownError`. 422 — the `cursor` of a `knowledge.search` was issued in a form this build does not read: start again without a cursor. Category `input`, retryable: no.
+
 #### `DATE_RANGE_EMPTY`
 
 HTTP 422, raised as `server.core.errors.DateRangeEmptyError`. 422 — a read names `until` earlier than `since`, a date range that holds no document: swap the two bounds. Category `input`, retryable: no.
