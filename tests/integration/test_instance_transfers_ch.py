@@ -225,6 +225,14 @@ async def test_an_org_exports_downloads_uploads_and_imports_through_the_ledger(c
     await h.handle_delete(TransferDeleteInput(transfer_id=applied.id))
     assert await _versions(ch, [applied.id]) == {applied.id: [2**64 - 1]}
 
+    # The bundle the import applied holds what landed in the target: the saga's step for
+    # the target org drops it.
+    assert dst in {r["org"] for r in await _named(ch, uploaded.id)}
+    await drop_instance_transfers(dst, dst, ch=ch)
+    assert await store.held_parts(uploaded.id) == []
+    gone = await store.get(uploaded.id)
+    assert gone is not None and gone["status"] == "deleted"
+
 
 async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any) -> None:
     """The bundles that carry the org, and the import whose map and plan name its subjects
@@ -241,8 +249,8 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
     )
     assert planned.result["plan"]  # refused or not, it names the source's account
     assert {r["org"] for r in await _named(ch, planned.id)} == {src, dst}
-    # The bundle it read too: an erasure where its rows land drops it with the import.
-    assert {r["org"] for r in await _named(ch, uploaded.id)} == {src, dst}
+    # Not the bundle it read: nothing of it landed in the target.
+    assert {r["org"] for r in await _named(ch, uploaded.id)} == {src}
 
     # An import is named by the target org its map lands in from when it is queued, and
     # one an erasure there reached before the worker ran it ends unapplied, with no

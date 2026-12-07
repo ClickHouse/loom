@@ -673,6 +673,12 @@ async def test_an_import_plans_first_and_writes_only_the_plan_reviewed(
     refused = await _imported(ledger, monkeypatch, tmp_path, _planned(["x"]), apply=True)
     assert refused["status"] == "failed" and "1 problem(s)" in refused["error"]
     assert json.loads(refused["result"])["plan"]
+    # Only the bundle an import applied is named by the target org: an erasure there
+    # drops it, as it holds what landed there.
+    named = {
+        r["bundle_id"] for r in (dry, stale, ran, refused) if ("t", r["bundle_id"]) in ledger.orgs
+    }
+    assert named == {ran["bundle_id"]}
 
 
 async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
@@ -758,8 +764,8 @@ async def test_an_import_refuses_a_map_that_does_not_parse_and_names_every_org_o
     t = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=other))
     named = {org for org, tid in ledger.orgs if tid == t.id}
     assert named == {"a", "t", "b", "u", "c", "acme", "acme/eu"}
-    # So is the bundle it reads: an erasure in an org its rows land in drops it.
-    assert {org for org, tid in ledger.orgs if tid == bundle} == named
+    # Not the bundle it reads, whose rows land nowhere until an import applies them.
+    assert {org for org, tid in ledger.orgs if tid == bundle} == {"a"}
     # A character YAML reads nowhere has no line: its place in the text instead.
     with pytest.raises(ValidationError, match="not YAML: character 7"):
         await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: \x07"))
@@ -874,7 +880,7 @@ async def test_an_import_whose_index_write_failed_is_named_and_ended_by_the_work
     row = ledger.rows[tid]
     assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
     assert ("a", tid) in ledger.orgs and ledger.pruned[tid] == row["version"]
-    assert ("t", bundle) in ledger.orgs  # the bundle, by the target org too
+    assert ("t", bundle) not in ledger.orgs  # ended unapplied: nothing of it landed in t
 
 
 async def test_a_transfer_that_keeps_stopping_fails_after_three_runs(

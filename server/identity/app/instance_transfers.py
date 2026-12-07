@@ -177,10 +177,8 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
     # The row, then the orgs the map names (the source orgs, those its entries name and the
     # target orgs they land in), whose subjects the map and the plan name: an erasure of one
     # ends every transfer the org index names, or fails its census on one named after its read.
-    # The bundle is named by them too: an erasure where its rows land drops it with the import.
     await store.write(row)
     await store.index_orgs(row["id"], named, row["expires_at"])
-    await store.index_orgs(bundle["id"], named, bundle["expires_at"])
     return transfer(row)
 
 

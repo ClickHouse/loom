@@ -588,14 +588,19 @@ def test_a_record_past_its_bound_or_not_an_object_refuses_the_bundle(
         with pytest.raises(BundleError, match=f"^section 'memories' {re.escape(why)}$"):
             read.extend(bundle.records("memories"))
         assert read == [{"k": "ok"}]
-    # An export refuses what no import reads.
-    said = "^section 'memories': record 2 holds 23 bytes, past the 16 an import reads$"
-    with (
-        pytest.raises(TransferRefused, match=said),
-        BundleWriter(tmp_path / "out").section("memories") as sink,
+    # An export refuses what no import reads, naming the record and what settles it.
+    then = "an import reads; shorten or delete it on the source and export again$"
+    for big, which in (
+        ({"org": "a", "namespace": "n", "memory_key": "k", "v": "x"}, "a/n/k"),
+        ({"v": "past the bound"}, "record 2"),
     ):
-        sink.write({"k": "ok"})
-        sink.write({"k": "past the bound"})
+        said = rf"^section 'memories': {which} holds \d+ bytes, past the 16 {then}"
+        with (
+            pytest.raises(TransferRefused, match=said),
+            BundleWriter(tmp_path / f"out-{which}").section("memories") as sink,
+        ):
+            sink.write({"k": "ok"})
+            sink.write(big)
 
 
 async def test_a_coroutine_reading_a_section_lets_the_event_loop_run(tmp_path: Path) -> None:

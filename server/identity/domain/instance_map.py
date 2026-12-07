@@ -145,7 +145,8 @@ def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
     """Every org an import of `source_orgs` under `rules` names: each source org, each org
     an entry of the map may name, and the target orgs they land in. An org's name may hold
     `/`, so a `<org>/<name>` key names each of its prefixes up to a `/`: more orgs than
-    the plan reads, which only lets an erasure in one of them end the import. A key with a
+    the plan reads, which only lets an erasure in one of them end the import, or drop the
+    bundle of one that applied. A key with a
     `/` past `ORG_MAX_BYTES` characters, or a map naming more than `MAP_ORGS_MAX` orgs, is
     refused: the set stays small, and no org a key may name goes unnamed."""
     named = {*source_orgs, *rules.orgs, *rules.orgs.values()}

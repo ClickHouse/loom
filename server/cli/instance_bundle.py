@@ -174,9 +174,12 @@ class _SectionSink:
     def write(self, record: Mapping[str, Any]) -> None:
         line = encode(record)
         if len(line) > _RECORD_MAX:  # no import reads it
+            named = (record.get(k) for k in ("org", "namespace", "memory_key", "source_uri"))
+            which = "/".join(str(v) for v in named if v) or f"record {self.rows + 1}"
             raise TransferRefused(
-                f"section {self._name!r}: record {self.rows + 1} holds {len(line)} bytes, "
-                f"past the {_RECORD_MAX} an import reads"
+                f"section {self._name!r}: {which} holds {len(line)} bytes, past the "
+                f"{_RECORD_MAX} an import reads; shorten or delete it on the source and "
+                "export again"
             )
         self._fh.write(line)
         self.rows += 1

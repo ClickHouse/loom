@@ -342,18 +342,15 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.blacklist_guard import whole_checks
 
-    # Named again, as the writes at queue time may have failed: an erasure of an org the
-    # map names finds the import and its bundle from now on, and one requested since it
-    # was queued, whose step may not have, ends it with no map. `instance.import` checked
-    # the map.
+    # Named again, as the write at queue time may have failed: an erasure of an org the
+    # map names finds the import from now on, and one requested since it was queued,
+    # whose step may not have, ends it with no map. `instance.import` checked the map.
     rules = await in_thread(load_map, row["map_yaml"])
     named = named_orgs(row["orgs"], rules)
     await store.index_orgs(row["id"], named, row["expires_at"])
-    source = await store.get(row["bundle_id"])
-    if source is not None and status_of(source) == "ready":
-        await store.index_orgs(source["id"], named, source["expires_at"])
     if erased := await store.erased_since(named, row["created_at"]):
         return await _erased(erased, row["bundle_id"])
+    source = await store.get(row["bundle_id"])
     if source is None or status_of(source) != "ready":
         state = "gone" if source is None else status_of(source)
         raise TransferRefused(f"bundle {row['bundle_id']} is {state}, not a stored bundle")
@@ -379,6 +376,9 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         if row["expect_plan"] != p.digest:
             error = f"expect_plan {row['expect_plan']!r} is not this plan ({p.digest}): review it"
             return {"status": "failed", "error": error, "result": json.dumps(result)}
+        # From here the bundle's rows land in the orgs the map names: an erasure in one drops
+        # the bundle too, or fails its census when its step read the index before this.
+        await store.index_orgs(source["id"], named, source["expires_at"])
         for org in planned.orgs:  # each target org held here, or placed as the cell allows
             await tenancy.ensure_held(org, None)
         try:
