@@ -769,6 +769,40 @@ async def test_a_turn_stops_reading_before_its_claim_ends() -> None:
     assert report.listing == "partial" and report.error == "" and server.commits[-1]["done"]
 
 
+@pytest.mark.parametrize("reads_ids", [True, False])
+async def test_a_read_of_every_copy_stops_before_the_claim_ends(reads_ids: bool) -> None:
+    """Fails when the read of every copy goes on past the turn's deadline, at the end of
+    a full listing or against a server that does not read `document_ids`: the claim
+    ends inside the read and the turn's last commit is refused."""
+    upstream, server, clock = _four(), _Server(), _Clock()
+    server.turn_ends_in_s = 100  # reading stops 30 s before that
+    server.reads_ids = reads_ids
+    _hold_unlisted(server, 1_200)  # three pages of every copy
+    for key in upstream.documents:
+        server.hold(key, upstream.revision(key), upstream.documents[key])
+
+    def spend(op: str, arguments: dict[str, Any]) -> None:
+        # A page of every copy costs 40 s, and a claim past its end is lost.
+        if op == "stored" and "document_ids" not in arguments:
+            clock.t += 40.0
+        if clock.t >= server.turn_ends_in_s:
+            server.claim = ""
+
+    server.seam = spend
+    report = await _turn(server, upstream, clock=clock)
+
+    # Two of the three pages: the second ends past the deadline and inside the claim.
+    assert [ids for ids, _ in _asked(server)].count(None) == 2
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert server.commits[-1]["done"] and server.observed() == []
+
+    # The next turn has the time to read every copy, and reports what no page listed.
+    server.seam = None
+    report = await _turn(server, upstream, clock=clock)
+    assert (report.outcome, report.listing, report.retired) == ("done", "complete", 1_200)
+    assert sorted(server.copies) == ["a", "b", "c", "d"]
+
+
 @pytest.mark.parametrize(
     "listing", ["not full", "selected", "undeclared", "cut", "empty", "failed", "resumed"]
 )

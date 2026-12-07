@@ -320,7 +320,9 @@ class _Turn:
         STORED_IDS_PER_CALL, or every copy for None. The answer may hold more than was
         asked for. A server that does not read `document_ids` answers a page of every
         copy: at the first copy of a document the call did not name, every copy is
-        read, and kept for the rest of the turn."""
+        read, and kept for the rest of the turn. The read of every copy raises `_Spent`
+        at the turn's deadline: its length follows what the source holds, and a claim
+        that ended inside it would refuse the turn's last commit."""
         if self._whole is not None:
             return self._whole
         named = {} if ids is None else {"document_ids": ids}
@@ -342,6 +344,8 @@ class _Turn:
                 break
             if following == after:
                 raise LoomError("UNREADABLE")
+            if ids is None and self._now() >= self._deadline:
+                raise _Spent
             after = following
         if ids is None:
             self._whole = copies
@@ -402,9 +406,14 @@ class _Turn:
             return "partial"
         # Absence is evidence only after a full listing that the reader read whole, and
         # that named every document of the scope and at least one. Finding it reads
-        # every copy the source holds, once.
+        # every copy the source holds, once; a turn whose time ends inside that read
+        # reports none.
         if self._full and complete and self._binding.selection == "listed" and seen:
-            absent = [(held, "absent") for held in sorted(await self._stored()) if held not in seen]
+            try:
+                copies = await self._stored()
+            except _Spent:
+                return "partial"
+            absent = [(held, "absent") for held in sorted(copies) if held not in seen]
             for start in range(0, len(absent), OBSERVATIONS_PER_COMMIT):
                 if self._now() >= self._deadline:
                     return "partial"
