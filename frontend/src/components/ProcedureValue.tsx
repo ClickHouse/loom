@@ -178,22 +178,25 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
         <div className="space-y-2">
           <SectionHeading label="Workflow" level={4} />
           <ul className="space-y-3 rounded-lg border border-border bg-surface-2 p-3">
-            {flow.map(({ id, label, tool, deadEnd }) => (
-              <li key={id} className="whitespace-pre-wrap">
-                <p className="font-medium">
-                  {deadEnd && <span className="mr-2 text-xs text-text-muted">Inactive</span>}
-                  {!deadEnd && !destinations.has(id) && <span className="mr-2 text-xs text-text-muted">Start</span>}
-                  {tool === label ? <code>{tool}</code> : label}
-                </p>
-                {showIds && <StepId id={id} />}
-                {tool && tool !== label && (
-                  <p className="text-xs text-text-muted">
-                    Tool <code>{tool}</code>
+            {flow.map(({ id, label, tool, deadEnd }) => {
+              const transitions = outgoing.get(id);
+              return (
+                <li key={id} className="whitespace-pre-wrap">
+                  <p className="font-medium">
+                    {deadEnd && <span className="mr-2 text-xs text-text-muted">Inactive</span>}
+                    {!deadEnd && !destinations.has(id) && <span className="mr-2 text-xs text-text-muted">Start</span>}
+                    {tool === label ? <code>{tool}</code> : label}
                   </p>
-                )}
-                {outgoing.has(id) && <TransitionList transitions={outgoing.get(id) ?? []} showIds={showIds} />}
-              </li>
-            ))}
+                  {showIds && <StepId id={id} />}
+                  {tool && tool !== label && (
+                    <p className="text-xs text-text-muted">
+                      Tool <code>{tool}</code>
+                    </p>
+                  )}
+                  {transitions && <TransitionList transitions={transitions} showIds={showIds} />}
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
