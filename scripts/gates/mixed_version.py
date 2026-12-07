@@ -20,6 +20,10 @@ Then it writes from each build and reads from the other, and checks:
   answered with that document as one unscored hit by a build that knows the
   field and named in `ignored_args` by one that does not, and neither refuses
   the request;
+- the second page of that search, read with the `next_cursor` of a build that
+  knows `cursor`, holds the older of two documents and not the newer from a
+  build that knows the field, and is named in `ignored_args` by one that does
+  not;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -385,6 +389,7 @@ class Scenario:
         self.unknown_column_survives(ids)
         self.live_selection_across()
         self.search_by_date_across()
+        self.search_cursor_across()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -494,6 +499,48 @@ class Scenario:
             self.check(
                 ordered or ignored,
                 f"{label} orders a search by date or names order in ignored_args",
+            )
+
+    def search_cursor_across(self) -> None:
+        """The second page of a lexical `knowledge.search` with `order: "recent"` over
+        two documents N wrote, read with the `next_cursor` N answers for a page of one:
+        a build that knows `cursor` answers the older document and not the newer, a
+        build that does not names `cursor` in `ignored_args`, where the caller stops.
+        Neither refuses, and neither answers the first page again in silence."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        newer, older = "gate://cursor-newer", "gate://cursor-older"
+        search = {
+            **scope,
+            "query": "lighthouse",
+            "search_mode": "lexical",
+            "order": "recent",
+            "namespace_scope": "this",
+            "top_k": 1,
+        }
+        cursor = None
+        try:
+            for uri, at in ((newer, "2024-03-20T09:00:00Z"), (older, "2024-03-10T09:00:00Z")):
+                text = f"The lighthouse keeper logs the tide for {uri}."
+                document = {"source_uri": uri, "content": text, "source_modified_at": at}
+                self.call("N", "knowledge.add", {**scope, **document})
+            cursor = self.call("N", "knowledge.search", search).get("next_cursor")
+        except AssertionError as e:
+            print(f"  {e}")
+        self.check(bool(cursor), "N answers a next_cursor for a page of one of two documents")
+        if not cursor:
+            return
+        for label in self.builds:
+            try:
+                out = self.call(label, "knowledge.search", {**search, "cursor": cursor})
+            except AssertionError as e:
+                print(f"  {e}")
+                out = {}
+            served = [hit.get("source_uri") for hit in out.get("results") or []]
+            continued = served == [older]
+            ignored = "cursor" in (out.get("ignored_args") or [])
+            self.check(
+                continued or ignored,
+                f"{label} continues a search after its cursor or names cursor in ignored_args",
             )
 
     def absence_precondition_across(self) -> None:

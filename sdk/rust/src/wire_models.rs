@@ -3361,6 +3361,8 @@ pub struct KnowledgeSearchOutput {
     pub namespaces_skipped: Vec<String>,
     #[serde(default = "default_knowledge_search_output_stale_dropped")]
     pub stale_dropped: Integer,
+    #[serde(default = "default_knowledge_search_output_next_cursor")]
+    pub next_cursor: Option<String>,
     #[serde(default = "default_knowledge_search_output_live")]
     pub live: Option<KnowledgeLiveResults>,
 }
@@ -3488,6 +3490,12 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub lexical_weight: Option<f64>,
@@ -3562,6 +3570,7 @@ impl KnowledgeSearchInput {
             namespaces: None,
             search_mode: None,
             order: None,
+            cursor: None,
             lexical_weight: None,
             narrow_spans: None,
             collapse_sections: None,
@@ -3632,6 +3641,14 @@ impl KnowledgeSearchInput {
     }
     pub fn order(mut self, order: KnowledgeSearchInputOrder) -> Self {
         self.order = Some(order);
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
         self
     }
     pub fn lexical_weight(mut self, lexical_weight: f64) -> Self {
@@ -70362,6 +70379,9 @@ fn default_knowledge_search_output_namespaces_skipped() -> Vec<String> {
 }
 fn default_knowledge_search_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_search_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_live_hit_content() -> String {
     serde_json::from_str("\"\"").expect("schema default")
