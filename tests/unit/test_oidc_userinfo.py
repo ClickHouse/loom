@@ -12,7 +12,6 @@ from __future__ import annotations
 import time
 from typing import Any
 from unittest.mock import AsyncMock
-from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -106,11 +105,16 @@ async def test_a_refused_or_unreadable_read_leaves_the_claims(monkeypatch, respo
     assert await oidc.with_userinfo(dict(_THIN), "at-1") == _THIN
 
 
+def _unreachable(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("provider")
+
+
 @pytest.mark.parametrize(
     "respond",
     [
         lambda request: httpx.Response(503),
-        lambda request: (_ for _ in ()).throw(httpx.ConnectError("provider")),
+        lambda request: httpx.Response(429, headers={"retry-after": "1"}),  # throttled
+        _unreachable,
     ],
 )
 async def test_a_userinfo_outage_raises_provider_away(monkeypatch, respond) -> None:
@@ -158,26 +162,20 @@ async def test_userinfo_never_replaces_what_the_id_token_asserts(monkeypatch) ->
     assert claims["groups"] == ["admins"]
 
 
+async def test_an_id_token_that_says_unverified_stays_unverified(monkeypatch) -> None:
+    seen = _userinfo(
+        monkeypatch, _answer(sub="u1", email="ada@example.com", email_verified=True, groups=[])
+    )
+    claims = await oidc.with_userinfo({**_THIN, "email_verified": False}, "at-1")
+    assert len(seen) == 1  # read for the groups alone
+    assert oidc.verified_email(claims) == ""
+
+
 async def test_userinfo_verifies_only_the_address_it_names(monkeypatch) -> None:
     # email and email_verified come from one place, never one address with another's flag.
     _userinfo(monkeypatch, _answer(sub="u1", email="ada@new.example.com", email_verified=True))
     claims = await oidc.with_userinfo(dict(_THIN), "at-1")
     assert oidc.verified_email(claims) == "ada@new.example.com"
-
-
-async def test_extra_scopes_are_asked_once_each_whether_or_not_they_are_listed(
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(settings, "oidc_extra_scopes", "groups  offline_access groups email")
-    url = await oidc.build_authorize_url(
-        redirect_uri="https://loom.example/oauth/callback",
-        state="s",
-        nonce="n",
-        code_challenge="c",
-        offline=True,
-    )
-    scope = parse_qs(urlsplit(url).query)["scope"][0].split()
-    assert scope == ["openid", "email", "profile", "offline_access", "groups"]
 
 
 @pytest.mark.parametrize("kind", ["dashboard", "mcp"])
@@ -226,6 +224,60 @@ async def test_a_thin_id_tokens_person_signs_in_with_the_userinfo_claims(
         token = verify_token(resp.headers["location"].split("#token=")[1])
         signed_in["roles"] = [r.name.lower() for r in token.roles]
     assert signed_in == {"email": "ada@example.com", "roles": ["platform_admin"]}
+
+
+async def test_a_userinfo_outage_at_sign_in_answers_unavailable_and_revokes(monkeypatch) -> None:
+    # The code is spent: the page starts a fresh sign-in, the provider's refresh token is
+    # revoked, and no failed sign-in is counted against the person.
+    pending = {"kind": "dashboard", "nonce": "n", "code_verifier": "v", "state": "s"}
+    _userinfo(monkeypatch, lambda request: httpx.Response(503))
+    revoked: list[str] = []
+
+    async def exchange(**_k: Any) -> dict[str, str]:
+        return {
+            "id_token": "t",
+            "access_token": "at-1",
+            "token_type": "Bearer",
+            "refresh_token": "r1",
+        }
+
+    async def thin(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return dict(_THIN)
+
+    async def revoke(token: str) -> None:
+        revoked.append(token)
+
+    class _Req:
+        client = None
+        query_params = {"code": "c", "state": "s"}
+        cookies = {
+            oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": int(time.time()) + 600})
+        }
+
+    counted = AsyncMock()
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(oidc, "exchange_code", exchange)
+    monkeypatch.setattr(oidc, "verify_id_token", thin)
+    monkeypatch.setattr(oidc, "revoke", revoke)
+    monkeypatch.setattr(oauth.Attempts, "record", counted)  # frozen: patched on the class
+    page = await oauth.oidc_callback(_Req())  # type: ignore[arg-type]
+    assert page.status_code == 503 and b'href="/me?sign_in=sso"' in page.body
+    assert revoked == ["r1"]
+    counted.assert_not_awaited()
+
+
+async def test_a_userinfo_outage_at_refresh_retries_rather_than_ending_the_role(
+    monkeypatch,
+) -> None:
+    _userinfo(monkeypatch, lambda request: httpx.Response(503))
+
+    async def thin(_t: str) -> dict[str, Any]:
+        return dict(_THIN)
+
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", thin)
+    grant = {"roles": ["platform_admin"], "verified_email": "ada@example.com"}
+    with pytest.raises(oidc.PROVIDER_AWAY):
+        await oauth._still_in_admin_group(grant, "t", "at-2")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(("token", "kept"), [("at-2", True), ("", False)])

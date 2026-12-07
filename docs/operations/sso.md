@@ -30,9 +30,7 @@ with their Loom password and approves. Nothing here needs configuring. See
    **Filter**, name `groups`, matching only that group. Its members sign in as
    platform admins ([below](#platform-admins)). The filter matches group names
    from every source, imported directories included, so pick a name no
-   connected directory can create. The org authorization server sends the
-   claim only when asked for the `groups` scope, which its discovery document
-   does not list, so also set `LOOM_OIDC_EXTRA_SCOPES=groups`.
+   connected directory can create.
 6. Copy the client ID and secret, then set:
 
 ```bash
@@ -44,26 +42,31 @@ LOOM_OIDC_CLIENT_SECRET=…
 ```
 
 Loom refuses to start when one of these is missing. The org authorization
-server is enough. Its ID tokens from a sign-in carry `email` but neither
-`email_verified` nor `groups`, and Loom reads those from its UserInfo endpoint
-(below).
+server is enough. Okta's ID tokens from a sign-in carry `email` but not
+`email_verified`, which Loom reads from the UserInfo endpoint (below).
 
 ### Scopes and claims
 
 Loom asks for `openid email profile`, plus `offline_access` when the
-provider's discovery document lists it (Okta's does), `groups` when it lists
-that and a [platform-admin group](#platform-admins) is set, and each scope
-`LOOM_OIDC_EXTRA_SCOPES` names, listed or not. It needs:
+provider's discovery document lists it (Okta's does), and `groups` when it
+lists that and a [platform-admin group](#platform-admins) is set. It needs:
 
 - `email` with `email_verified: true` — the account key. A sign-in without a
   verified email is refused.
 - When the verified ID token has no `email_verified`, or no `groups` while a
   platform-admin group is set, Loom reads the provider's UserInfo endpoint
-  with the access token issued beside it. The reply counts only when its `sub`
-  is the ID token's, and fills only what the ID token lacks: `email` and
-  `email_verified` together, so it never vouches for an address the ID token
-  named, and `groups`. A provider with no UserInfo endpoint, or one that
-  refuses the read, leaves the ID token's claims as they are.
+  with the access token issued beside it, and the sign-in waits on that read.
+  The reply counts only when its `sub` is the ID token's, and it fills only
+  what the ID token lacks. It gives `email` and `email_verified` together, so
+  its verification applies only to the address it names, and it gives
+  `groups` where the ID token has none. With a platform-admin group set, a
+  provider that leaves out an empty `groups` claim (Okta's groups filter does,
+  for a non-member) costs that read at every sign-in.
+- A provider with no UserInfo endpoint, or one that refuses the read, leaves
+  the ID token's claims as they are, and Loom logs why. A UserInfo endpoint
+  that cannot be reached, answers 5xx or throttles the read with 429 counts as
+  away: the sign-in page offers to start again, and a refresh answers 503 and
+  is retried.
 - An Okta refresh token (from `offline_access`). Every Loom refresh, at most
   one access-token lifetime apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an
   hour by default), spends it at Okta first. A user deactivated in Okta, or
@@ -195,10 +198,10 @@ the roles it minted, so the audit log names who signed in as a platform admin
 and when.
 
 With the group set, sign-in asks for the `groups` scope where the provider's
-discovery document lists it. Okta's org authorization server needs the scope
-without listing it: name it in `LOOM_OIDC_EXTRA_SCOPES` there. With a custom
-authorization server, define the groups claim on that server and include it
-in the ID token. Each refresh, at most one access-token lifetime apart
+discovery document lists it (Okta's org authorization server needs it). With
+a custom authorization server, which lists no `groups` scope, define the
+groups claim on that server for any scope, in the ID token or in UserInfo,
+where Loom reads it. Each refresh, at most one access-token lifetime apart
 (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default), reads the ID
 token the provider issues with it, completed from its UserInfo endpoint as at
 sign-in: the role lasts while those claims list the group. A refresh that

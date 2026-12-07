@@ -253,9 +253,10 @@ Each op declares `required_role`.
   (below), lists `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its `groups` claim gets the role too
   (`oidc.in_platform_admin_group`): whoever manages that group at the provider decides who
   administers the platform. A refresh keeps a role so conferred only while the ID token the
-  provider issues with it verifies, names the same email and still lists the group
-  (`_still_in_admin_group` in `server/auth/oauth.py`); that ID token is checked without a
-  nonce, since it answers Loom's own back-channel token request.
+  provider issues with it verifies and, completed from UserInfo as at sign-in, names the
+  same verified email and still lists the group (`_still_in_admin_group` in
+  `server/auth/oauth.py`); that ID token is checked without a nonce, since it answers
+  Loom's own back-channel token request.
   While discovery, the provider's keys or its UserInfo endpoint cannot be reached the
   refresh answers 503 and puts its token back, so an outage ends no role; a key the cache
   lacks is fetched at once (`oidc.signing_key`), so a key rotation ends none either.
@@ -670,8 +671,9 @@ is checked without one), sends PKCE to the provider, and refuses a callback whos
 `groups` while a platform-admin group is set, is completed from the issuer's UserInfo
 endpoint with the access token issued beside it (`oidc.with_userinfo`): the reply counts
 only for the ID token's `sub` (OpenID Connect Core 5.3.2) and fills only what the token
-lacks, `email` and `email_verified` together, so it never verifies an address the ID
-token named. With `LOOM_OAUTH_LOGIN_PROVIDER=oidc` the provider
+lacks. It gives `email` and `email_verified` together, so its verification applies only
+to the address it names, and it never overrides an ID token's own `email_verified` or
+`groups`. With `LOOM_OAUTH_LOGIN_PROVIDER=oidc` the provider
 is the only way in: password sign-in and self-signup are refused, since a local password
 would bypass the provider's MFA and outlive a deactivation there.
 

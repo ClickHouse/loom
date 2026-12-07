@@ -12,8 +12,8 @@ When the IdP advertises `offline_access`, loom asks for it and keeps the IdP's
 refresh token (sealed). Every Loom refresh spends it at the IdP first, so a
 user the IdP has deactivated loses Loom at their next refresh.
 
-Loom's own calls to the IdP (discovery, token, revocation, its signing keys)
-follow no redirect, and with `LOOM_OIDC_BACKCHANNEL_BASE_URL` those to the
+Loom's own calls to the IdP (discovery, token, revocation, UserInfo, its
+signing keys) follow no redirect, and with `LOOM_OIDC_BACKCHANNEL_BASE_URL` those to the
 issuer's host go to that base instead, the issuer's host in `Host` (`_route`).
 A bot trust's keys never do (`signing_key`).
 """
@@ -92,8 +92,8 @@ async def _discover() -> dict[str, Any]:
 
 # The whole IdP leg of a Loom refresh (discovery and the token call): the
 # SDK waits longer than this for a refresh, so it never gives up on one the
-# server is still answering. A platform-admin group check's key fetch runs
-# after it, under `oauth._REFRESH_DEADLINE_S`.
+# server is still answering. A platform-admin group check's key fetch and
+# UserInfo read run after it, under `oauth._REFRESH_DEADLINE_S`.
 _REFRESH_DEADLINE_S = 20
 
 
@@ -115,21 +115,19 @@ async def build_authorize_url(
     refreshes. With `LOOM_OIDC_PLATFORM_ADMIN_GROUP` set it asks for `groups` too,
     which a provider may need before it puts the claim in the ID token. Some IdPs
     reject a scope they don't list, so each only where the discovery document
-    advertises it; `LOOM_OIDC_EXTRA_SCOPES` adds the ones a provider needs without
-    listing them."""
+    advertises it."""
     doc = await _discover()
     listed = doc.get("scopes_supported") or []
-    scopes = ["openid", "email", "profile"]
+    scope = "openid email profile"
     if offline and "offline_access" in listed:
-        scopes.append("offline_access")
+        scope += " offline_access"
     if settings.oidc_platform_admin_group and "groups" in listed:
-        scopes.append("groups")
-    scopes += [s for s in dict.fromkeys(settings.oidc_extra_scopes.split()) if s not in scopes]
+        scope += " groups"
     params = {
         "response_type": "code",
         "client_id": settings.oidc_client_id,
         "redirect_uri": redirect_uri,
-        "scope": " ".join(scopes),
+        "scope": scope,
         "state": state,
         "nonce": nonce,
         "code_challenge": code_challenge,
@@ -180,7 +178,7 @@ class Refreshed(NamedTuple):
 
     refresh_token: str  # the one to keep next (the IdP may rotate it)
     id_token: str  # the ID token the IdP issued with it, unverified; '' when it sent none
-    access_token: str = ""  # the access token issued with it, for `with_userinfo`
+    access_token: str  # the access token issued with it, for `with_userinfo`
 
 
 async def refresh(refresh_token: str) -> Refreshed:
@@ -247,8 +245,9 @@ async def check_callback_issuer(iss: str) -> bool:
 
 
 # What verifying an ID token raises when discovery or the provider's keys cannot be fetched,
-# rather than a token that fails. PyJWT wraps only URLError, TimeoutError and http.client's
-# errors, so a reset or TLS error while it reads the body comes through raw.
+# rather than a token that fails, and what `with_userinfo` raises when the provider's UserInfo
+# endpoint is away. PyJWT wraps only URLError, TimeoutError and http.client's errors, so a
+# reset or TLS error while it reads the body comes through raw.
 PROVIDER_AWAY = (jwt.PyJWKClientConnectionError, httpx.HTTPError, OSError)
 
 
@@ -320,27 +319,35 @@ async def with_userinfo(claims: dict[str, Any], access_token: str) -> dict[str, 
     """Verified ID token `claims`, completed from the provider's UserInfo endpoint when they
     lack `email_verified`, or `groups` while `LOOM_OIDC_PLATFORM_ADMIN_GROUP` is set: in the
     code flow a provider may serve the scope claims only there (OpenID Connect Core 5.4), as
-    Okta's org authorization server does. The reply counts only for the ID token's `sub`
-    (5.3.2), and fills only what the ID token lacks: `email` and `email_verified` together,
-    so its verification never vouches for the ID token's address. No endpoint, a refused
-    read or a reply that is not the subject's claims leaves `claims` as they are; an
-    unreachable endpoint or a 5xx raises one of PROVIDER_AWAY."""
+    Okta does with `email_verified`. The reply counts only for the ID token's `sub`
+    (5.3.2) and fills only what the ID token lacks. It gives `email` and `email_verified`
+    together, so its verification applies only to the address it names, and never
+    overrides an ID token's own `email_verified` or `groups`. No endpoint, a refused read
+    or a reply that is not the subject's claims leaves `claims` as they are, logged; an
+    unreachable endpoint, a 5xx or a 429 raises one of PROVIDER_AWAY."""
     wanted = "email_verified" not in claims or (
         bool(settings.oidc_platform_admin_group) and "groups" not in claims
     )
-    endpoint = (await _discover()).get("userinfo_endpoint") if wanted and access_token else None
+    if not wanted or not access_token:
+        return claims
+    endpoint = (await _discover()).get("userinfo_endpoint")
     if not endpoint:
         return claims
     url, headers = _route(str(endpoint))
     async with _client() as c:
         r = await c.get(url, headers={**headers, "Authorization": f"Bearer {access_token}"})
-    if r.status_code >= 500:
+    if r.status_code >= 500 or r.status_code == 429:  # away or throttled: retried, not refused
         r.raise_for_status()
+    if r.status_code != 200:
+        log.warning("oidc: UserInfo answered %s; the ID token's claims stand", r.status_code)
+        return claims
     try:
-        info = r.json() if r.status_code == 200 else None
-    except ValueError:  # a signed (JWT) reply or a proxy's page: nothing taken from it
-        info = None
+        info = r.json()
+    except ValueError:  # a signed (JWT) reply or a proxy's page
+        log.warning("oidc: UserInfo's reply is not JSON; the ID token's claims stand")
+        return claims
     if not isinstance(info, dict) or not claims.get("sub") or info.get("sub") != claims["sub"]:
+        log.warning("oidc: UserInfo's reply is not the ID token subject's; its claims stand")
         return claims
     merged = dict(claims)
     if "email_verified" not in claims and "email" in info:

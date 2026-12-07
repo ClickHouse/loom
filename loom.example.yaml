@@ -729,11 +729,6 @@ settings:
   # unchanged. [restart]
   # oidc_backchannel_base_url: ""
 
-  # Space-separated scopes each sign-in also asks for, for a provider that needs one its
-  # discovery document does not list (Okta's org authorization server sends `groups`
-  # only when asked for it). Empty = none beyond the ones Loom picks. [restart]
-  # oidc_extra_scopes: ""
-
   # JIT provisioning: a first OIDC sign-in with no account creates a personal namespace
   # in oidc_jit_org instead of being rejected. Off = fail closed. oidc_jit_email_domains
   # (comma-separated) restricts it; empty admits any verified email the IdP
@@ -753,9 +748,9 @@ settings:
   # while listed, never adds it. Empty = none. [restart]
   # oidc_platform_admin_group: ""
 
-  # Seconds one call to an identity provider may take: OIDC discovery, the token and
-  # revocation endpoints, its signing keys, a machine issuer's discovery, and an
-  # end-user issuer's JWKS fetch. [live]
+  # Seconds one call to an identity provider may take: OIDC discovery, the token,
+  # revocation and UserInfo endpoints, its signing keys, a machine issuer's discovery,
+  # and an end-user issuer's JWKS fetch. [live]
   # identity_provider_timeout_s: 10.0
 
   # Seconds between re-reads of loom.signing_keys in every process (at least 1); `loom

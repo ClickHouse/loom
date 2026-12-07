@@ -487,7 +487,7 @@ def test_a_refresh_never_promotes_a_member_the_group_lists(monkeypatch: pytest.M
         return ["writer"]
 
     async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
-        return oidc.Refreshed("idp-next", "idp-id-token")
+        return oidc.Refreshed("idp-next", "idp-id-token", "")
 
     async def listed(grant: dict[str, Any], id_token: str, access_token: str) -> bool:
         return True
@@ -517,7 +517,7 @@ def test_while_the_providers_keys_are_away_a_listed_admin_refreshes_and_a_group_
         return ["platform_admin"] if listed else ["writer"]
 
     async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
-        return oidc.Refreshed("idp-next", "idp-id-token")
+        return oidc.Refreshed("idp-next", "idp-id-token", "")
 
     async def keys_away(token: str) -> dict[str, Any]:
         raise jwt.PyJWKClientConnectionError("keys")
@@ -551,7 +551,7 @@ def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
 
     async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
         sent.append(grant["upstream_refresh"])
-        return oidc.Refreshed(f"idp-{len(sent)}", "idp-id-token")
+        return oidc.Refreshed(f"idp-{len(sent)}", "idp-id-token", "")
 
     async def still(grant: dict[str, Any], id_token: str, access_token: str) -> bool:
         if keys_away.pop():

@@ -263,10 +263,6 @@ class AuthSettings(BaseModel):
     # Origin used for server-side sign-in calls to the issuer, preserving its Host header.
     # Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged.
     oidc_backchannel_base_url: str = ""
-    # Space-separated scopes each sign-in also asks for, for a provider that needs one its
-    # discovery document does not list (Okta's org authorization server sends `groups` only
-    # when asked for it). Empty = none beyond the ones Loom picks.
-    oidc_extra_scopes: str = ""
     # JIT provisioning: a first OIDC sign-in with no account creates a personal
     # namespace in oidc_jit_org instead of being rejected. Off = fail closed.
     # oidc_jit_email_domains (comma-separated) restricts it; empty admits any
@@ -280,8 +276,8 @@ class AuthSettings(BaseModel):
     # platform_admin, with the reach `platform_admins` describes; a refresh keeps the role
     # while listed, never adds it. Empty = none.
     oidc_platform_admin_group: str = ""
-    # Seconds one call to an identity provider may take: OIDC discovery, the token and
-    # revocation endpoints, its signing keys, a machine issuer's discovery, and an end-user
+    # Seconds one call to an identity provider may take: OIDC discovery, the token, revocation
+    # and UserInfo endpoints, its signing keys, a machine issuer's discovery, and an end-user
     # issuer's JWKS fetch.
     identity_provider_timeout_s: Annotated[float, LIVE] = Field(default=10.0, gt=0)
     # Bearer tokens (comma-separated, any one accepted) an identity provider presents to

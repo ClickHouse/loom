@@ -556,7 +556,7 @@ def sso(monkeypatch):
             raise oidc.UpstreamRefused
         if idp["upstream"] == "down":
             raise oidc.UpstreamUnavailable("ConnectError")
-        return oidc.Refreshed(token + "+", "")
+        return oidc.Refreshed(token + "+", "", "")
 
     async def by_email(email: str) -> Any:
         return _USER if email == "alice@example.com" else None

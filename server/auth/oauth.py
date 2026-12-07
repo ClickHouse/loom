@@ -670,11 +670,12 @@ _exchanging: set[str] = set()
 async def _exchange_at_idp(
     request: Request, code: str, pending: dict[str, Any], address: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The IdP's tokens and verified id_token claims for `code`. A code it
-    refuses raises _StartAgain and counts against `address`; a fault on its
-    side (its outage, a rejected client secret) answers 502 and counts not.
-    Its discovery or keys away once the code is spent raise _Spent: a reload
-    cannot finish."""
+    """The IdP's tokens and verified id_token claims for `code`, completed from
+    its UserInfo endpoint (`oidc.with_userinfo`). A code it refuses raises
+    _StartAgain and counts against `address`; a fault on its side (its outage,
+    a rejected client secret) answers 502 and counts not. Its discovery, keys
+    or UserInfo away once the code is spent raise _Spent: a reload cannot
+    finish."""
     from server.auth import oidc
 
     try:
@@ -706,7 +707,9 @@ async def _exchange_at_idp(
         id_claims = await oidc.verify_id_token(tokens.get("id_token", ""), nonce=pending["nonce"])
         id_claims = await oidc.with_userinfo(id_claims, str(tokens.get("access_token") or ""))
     except oidc.PROVIDER_AWAY as e:
-        log.warning("oidc callback: the identity provider's discovery or keys are away: %s", e)
+        log.warning(
+            "oidc callback: the identity provider's discovery, keys or UserInfo are away: %s", e
+        )
         await oidc.revoke(str(tokens.get("refresh_token") or ""))
         raise _Spent from e
     except Exception as e:  # any other verify failure refuses the login (re-raised)
@@ -1438,7 +1441,8 @@ async def _authorization_code_grant(f: dict[str, str]) -> dict[str, Any]:
 async def _ask_identity_provider(grant: Grant, refresh_token: str) -> oidc.Refreshed:
     """Spend the session's IdP refresh token; the IdP refusing means the user
     is gone there (deactivated, signed out everywhere), so the session ends.
-    Returns the IdP refresh token to keep and the ID token issued with it."""
+    Returns the IdP refresh token to keep and the ID and access tokens issued
+    with it."""
     from server.auth import oidc
 
     if not grant["upstream_refresh"]:
