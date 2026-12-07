@@ -194,20 +194,26 @@ def window_due(head: Head, window: Window | None, now: datetime) -> bool:
 def head_verdict(
     head: Head | None, bounds: KeyBounds | None, window: Window | None, now: datetime
 ) -> Literal["serve", "drop", "not_retained", "pending"]:
-    """Whether a key's history may be served, from its head. No head (purged, or removed
-    by a retention TTL): no history is served. A window that has passed is tested before
-    a history that lags, so a head its writer keeps with a later expiry answers
-    `not_retained`, never `pending`. A head above the history's newest row: the history
-    is behind. A head deleted where the history's row at that version is not: an erasure
-    stamped it in place, and the key is dropped."""
+    """Whether a key's history may be served, from its head. The tests run in this order,
+    and the first that holds decides:
+
+    1. No head (purged, or removed by a retention TTL): no history is served.
+    2. A window that has passed: `not_retained`, so a head its writer keeps with a later
+       expiry never answers `pending`.
+    3. A head deleted where the history holds no delete at that version: an erasure
+       stamped it in place, and the key is dropped. A history that is behind, or holds
+       no row of the key, holds no such delete, so a stamped head never answers
+       `pending`; a writer's own delete whose history row has not landed is dropped
+       until it lands.
+    4. A head above the history's newest row, or no history: the history is behind."""
     if head is None:
         return "drop"
     if window_due(head, window, now):
         return "not_retained"
+    if head.tombstoned_at is not None and (bounds is None or bounds.last_delete != head.version):
+        return "drop"
     if bounds is None or head.version > bounds.newest:
         return "pending"
-    if head.tombstoned_at is not None and bounds.last_delete != head.version:
-        return "drop"
     return "serve"
 
 

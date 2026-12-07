@@ -406,6 +406,79 @@ async def test_tombstone_mode_erasure_drops_key(client, me, ch_client) -> None:
     assert history.status_code == 200 and history.json()["rows"] == []
 
 
+def _stamp_head_deleted(ch: Any, me: dict[str, str], key: str) -> None:
+    """Stamp the head of `key` deleted in place, as a tombstone-mode erasure does."""
+    ch.command(
+        "ALTER TABLE loom.memory UPDATE tombstoned_at = now() WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND memory_key = {key:String}"
+        " SETTINGS mutations_sync = 2",
+        parameters={"org": me["org"], "ns": me["namespace"], "key": key},
+    )
+
+
+def _drop_history(ch: Any, me: dict[str, str], key: str, version: int | None = None) -> None:
+    """Remove the history's rows of `key`: all of them, or the one at `version`."""
+    only = "" if version is None else " AND version = {v:UInt64}"
+    ch.command(
+        "ALTER TABLE loom.memory_versions DELETE WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND memory_key = {key:String}"
+        f"{only} SETTINGS mutations_sync = 2",
+        parameters={"org": me["org"], "ns": me["namespace"], "key": key, "v": version or 0},
+    )
+
+
+async def _assert_dropped(
+    client: httpx.AsyncClient, me: dict[str, str], key: str, versions: list[int], texts: list[str]
+) -> None:
+    """Every read of `key` at another time answers as for a key that never existed, and
+    `memory.history` lists no revision of it."""
+    k = _now() - timedelta(hours=1)
+    address = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
+    assert await _get(client, me, key, known_as_of=k) == await _never_existed(
+        client, me, known_as_of=k
+    )
+    for version in versions:
+        exact = await _get(client, me, key, version=version)
+        assert exact == await _never_existed(client, me, version=version)
+        assert (exact["found"], exact["verdict"]) == (False, "no_recorded_assertion"), exact
+    bulk = await _post(
+        client, "memory.bulk_get", {**address, "memory_keys": [key], "known_as_of": k.isoformat()}
+    )
+    assert bulk.status_code == 200, bulk.text
+    entry = bulk.json()["results"][key]
+    assert (entry["found"], entry["verdict"]) == (False, "no_recorded_assertion"), entry
+    assert not any(g["reason"] == "pending" for g in bulk.json()["coverage"]["gaps"])
+    assert not any(text in bulk.text for text in texts)
+    by_id = await _by_id(client, me, _memory_id(me, key), known_as_of=k)
+    assert by_id == await _by_id(client, me, str(uuid.uuid4()), known_as_of=k)
+    history = await _post(client, "memory.history", {**address, "memory_key": key})
+    assert history.status_code == 200, history.text
+    assert history.json()["rows"] == []
+
+
+async def test_erased_head_with_no_history_drops_key(client, me, ch_client) -> None:
+    """What a finished tombstone-mode erasure leaves: the head stamped deleted in place
+    and no history row of the key. The key answers as one that never existed, on every
+    retry, and `memory.history` does not list the stamped head."""
+    now = _now()
+    version = _put(ch_client, me, "erased", "must not return", now - timedelta(hours=3))
+    _drop_history(ch_client, me, "erased")
+    _stamp_head_deleted(ch_client, me, "erased")
+    await _assert_dropped(client, me, "erased", [version], ["must not return"])
+
+
+async def test_erased_head_above_its_history_drops_key(client, me, ch_client) -> None:
+    """A head stamped deleted in place whose own version the history does not hold: the
+    key is dropped, and neither the head's text nor an older version's is served."""
+    now = _now()
+    t1, t2 = now - timedelta(hours=3), now - timedelta(hours=2)
+    v1 = _put(ch_client, me, "k", "older text", t1)
+    v2 = _put(ch_client, me, "k", "newest text", t2, created_at=t1)
+    _drop_history(ch_client, me, "k", v2)
+    _stamp_head_deleted(ch_client, me, "k")
+    await _assert_dropped(client, me, "k", [v1, v2], ["older text", "newest text"])
+
+
 def _ledger_row(ch: Any, me: dict[str, str], scope_type: str, value: str, status: str) -> str:
     erasure_id = str(uuid.uuid4())
     _ledger_version(ch, me, erasure_id, scope_type, value, status, 1)

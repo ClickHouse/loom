@@ -62,10 +62,20 @@ def test_a_head_above_the_history_is_pending() -> None:
 
 
 def test_a_head_deleted_where_the_history_is_not_drops_the_key() -> None:
-    """An erasure that stamps the head in place writes no history row; a delete does."""
+    """An erasure that stamps the head in place writes no history row; a delete does.
+    The stamp is tested before the lag: a stamped head whose history is behind, or holds
+    no row of the key (a finished erasure removed them), drops the key and never answers
+    `pending`."""
     stamped = _head(5, tombstoned_at=NOW)
     assert past_time.head_verdict(stamped, _bounds(5), None, NOW) == "drop"
     assert past_time.head_verdict(stamped, _bounds(5, last_delete=5), None, NOW) == "serve"
+    assert past_time.head_verdict(stamped, None, None, NOW) == "drop"
+    above = _head(9, tombstoned_at=NOW)
+    assert past_time.head_verdict(above, _bounds(5), None, NOW) == "drop"
+    # A delete below the head is another life's: it does not account for the stamp.
+    assert past_time.head_verdict(above, _bounds(5, last_delete=5), None, NOW) == "drop"
+    for bounds in (None, _bounds(5)):
+        assert _judge(bounds, above) == _judge(None, None)
 
 
 def test_the_window_is_tested_before_a_history_that_lags() -> None:
