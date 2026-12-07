@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import heapq
 import logging
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
@@ -30,6 +31,7 @@ from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
+from server.knowledge.domain.search_order import UNSCORED_SOURCE, check_recent, newest_first
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import guidance_for_row
@@ -82,8 +84,11 @@ class _SearchRenderer:
         dropped: int,
         proofs: SearchProofs | None,
     ) -> KnowledgeSearchOutput:
-        all_hits = _as_search_hits(rows)
-        all_hits.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
+        if self.input.order == "recent":
+            all_hits = _newest_first([_as_search_hits([group]) for group in rows])
+        else:
+            all_hits = _as_search_hits(rows)
+            all_hits.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
         if proofs is not None:
             await proofs.check()
         reranked_by = ""
@@ -256,6 +261,15 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     from server.auth.gateway import is_end_user
 
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
+    if input.order == "recent":
+        from server.knowledge.app import bm25 as knowledge_bm25
+
+        check_recent(
+            search_mode=input.search_mode,
+            rerank=input.rerank,
+            narrow_spans=input.narrow_spans,
+            tokens=knowledge_bm25.tokenize(input.query),
+        )
     input = input.model_copy(deep=True)
     if is_end_user(current_auth()) and "namespace_scope" not in input.model_fields_set:
         # An end user's search reads what it names (`namespaces`), not every
@@ -299,9 +313,14 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     namespaces, skipped = list(request.namespaces), list(request.skipped)
     checked = SearchPasses(plan) if plan.marked else None
     embedder = get_embedder()
-    with traced("embed.compute.query", model=embedder.model_name):
-        query_vec = await embedder.embed(input.query)
-    endpoint = _rerank_endpoint(input)
+    # A search ordered by date embeds nothing and takes no reranker, the deployment's
+    # default included: its statement reads no vector and its page is in date order.
+    recent = input.order == "recent"
+    query_vec: list[float] = []
+    if not recent:
+        with traced("embed.compute.query", model=embedder.model_name):
+            query_vec = await embedder.embed(input.query)
+    endpoint = "" if recent else _rerank_endpoint(input)
     pool = settings.knowledge_search_rerank_top if endpoint else 0
     dropped = _Dropped()
     search = _namespaces_search(input, embedder, query_vec, pool, dropped, checked=checked)
@@ -513,6 +532,11 @@ def _namespaces_search(
     # so the page still fills. `pool` is a reranker's head when one applies (0 when
     # none does): the legs fetch at least that many, not that many times three.
     page_k = max(input.top_k * 3 if input.collapse_sections else input.top_k, pool)
+    recent = input.order == "recent"
+    if recent:
+        # One row per document version comes back and one hit per document is served:
+        # three times the page leaves room for the versions the head check drops.
+        page_k = input.top_k * 3
     dated = date_range(input.since, input.until)
 
     async def _ranked(namespaces: list[str], top_k: int) -> LegPools:
@@ -533,6 +557,7 @@ def _namespaces_search(
             block_types=list(input.block_types),
             tokens=tokens,
             keys=keys,
+            recent=recent,
         )
         return await collect(base, input.search_mode, lexical_weight=input.lexical_weight)
 
@@ -578,7 +603,8 @@ async def _search_marked(
     from server.core.vectors.private_first import best_similarity, private_first_passes
 
     possible = [namespaces]
-    if input.namespace_scope == "all_mine" and len(namespaces) > 1:
+    # A search ordered by date has no similarity to end a private pass on: one pass.
+    if input.namespace_scope == "all_mine" and len(namespaces) > 1 and input.order != "recent":
         visibility = await namespace_visibility.visibility_map(input.org, namespaces)
         split = private_first_passes(input.namespace, namespaces, visibility)
         if split is not None:
@@ -621,9 +647,10 @@ async def _search_private_first(
         input.namespace,
         namespaces,
         search,
+        # A search ordered by date has no similarity to end a private pass on: one pass.
         visibility=(
             functools.partial(namespace_visibility.visibility_map, input.org)
-            if input.namespace_scope == "all_mine"
+            if input.namespace_scope == "all_mine" and input.order != "recent"
             else None
         ),
         threshold=PRIVATE_HIT_THRESHOLD,
@@ -666,8 +693,27 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
             )
             hit._context = h.context  # per hit: two versions of one chunk carry their own
             hit._stored_at = h.stored_at
+            hit._dated_at = h.dated_at
             all_hits.append(hit)
     return all_hits
+
+
+def _newest_first(pages: list[list[_SearchHit]]) -> list[_SearchHit]:
+    """One hit per document, newest first, of a search ordered by date. Each of `pages`
+    is one namespace's hits in the order their statement gave them, so they are merged
+    on the statement's key, not sorted again. A document's first hit is kept: the first
+    matching chunk of its newest version that the head check left in. Each is marked
+    as unscored (`UNSCORED_SOURCE`)."""
+    seen: set[tuple[str, str]] = set()
+    out: list[_SearchHit] = []
+    for hit in heapq.merge(
+        *pages, key=lambda h: newest_first(h._dated_at, h.namespace, h.source_uri), reverse=True
+    ):
+        if (address := (hit.namespace, hit.source_uri)) not in seen:
+            seen.add(address)
+            hit.source = UNSCORED_SOURCE
+            out.append(hit)
+    return out
 
 
 async def _narrow_spans(

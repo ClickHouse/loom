@@ -613,7 +613,10 @@ that is a bare distance call. `ORDER BY 1 - cosineDistance(…) DESC`, a second 
 `LIMIT n BY`, a window function or a `JOIN` fall back to a full scan silently. Vector
 queries order by a bare distance alias and compute similarity in Python. The chunk leg
 reads candidates with no `FINAL` or `JOIN`, then looks them up by primary key under
-`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape.
+`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape. A
+`knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
+one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document
+version, over the two lower-case text columns, the chunk keys and `dated_at`.
 
 ### Why there is no vector index
 

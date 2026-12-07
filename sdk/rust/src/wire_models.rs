@@ -3259,6 +3259,15 @@ pub enum KnowledgeSearchInputSearchMode {
     Lexical,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchInputOrder {
+    #[serde(rename = "relevance")]
+    Relevance,
+    #[serde(rename = "recent")]
+    Recent,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchInput {
@@ -3334,6 +3343,12 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub order: Option<KnowledgeSearchInputOrder>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub lexical_weight: Option<f64>,
     #[serde(
         default,
@@ -3399,6 +3414,7 @@ impl KnowledgeSearchInput {
             namespace_scope: None,
             namespaces: None,
             search_mode: None,
+            order: None,
             lexical_weight: None,
             narrow_spans: None,
             collapse_sections: None,
@@ -3464,6 +3480,10 @@ impl KnowledgeSearchInput {
     }
     pub fn search_mode(mut self, search_mode: KnowledgeSearchInputSearchMode) -> Self {
         self.search_mode = Some(search_mode);
+        self
+    }
+    pub fn order(mut self, order: KnowledgeSearchInputOrder) -> Self {
+        self.order = Some(order);
         self
     }
     pub fn lexical_weight(mut self, lexical_weight: f64) -> Self {

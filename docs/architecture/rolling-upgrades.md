@@ -1993,6 +1993,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      check this rule: `tests/integration/test_embedding_worker.py` checks that N's scan
      embeds a head older than the grace and leaves a younger one alone.
 
+116. **A search ordered by date** (`order` on `knowledge.search`; no migration): N
+     answers `order: "recent"` with the documents that hold a word of the query, newest
+     first, one hit per document, unscored, and refuses it with 422 in a mode with a
+     vector leg, with a reranker or `narrow_spans`, or without a word to match. N-1 does
+     not know the field: it ranks by relevance, as it does without it, names `order` in
+     `ignored_args`, and refuses none of the three. A client that orders by date during
+     a rollout reads `ignored_args` on each answer and sends the call again until no
+     answer names the field; a page that names it is in relevance order with scored
+     hits. N's statement reads the `dated_at` column of rule 106, which N's schema holds
+     before N serves. The change adds no column and no stored shape, no gate holds the
+     rollout, and after a rollback N-1 ignores the field again.
+     `tests/unit/test_search_order_recent.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
