@@ -2011,7 +2011,9 @@ it requires `confirm_duplicate_uri` equal to `duplicate_uri` so a mis-picked dro
 cannot supersede the wrong document.
 
 A delete is a soft delete: the rows stay, marked superseded, and `include_superseded`
-reads them. A delete of a source with no document row retires only its chunks older than
+reads them. A delete that lands while a write of the same `source_uri` is in flight wins
+when its row is the newer one: the address stays deleted and none of that write's chunks
+are searched. A delete of a source with no document row retires only its chunks older than
 `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` (never less than an ingest pass plus five
 minutes), since every writer inserts a new source's chunks before its row: a younger
 chunk may be a first write's still to commit, and keeps serving. No table TTL removes

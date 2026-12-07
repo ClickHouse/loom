@@ -532,6 +532,9 @@ async def handle_knowledge_upsert(
                 )
             )
         raise
+    await _retire_overtaken(
+        input.org, input.namespace, {input.source_uri: version}, now, embedder.model_name
+    )
 
     duplicate_chunk_count = await knowledge_repo.count_matching_chunk_hashes(
         input.org,
@@ -703,6 +706,9 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
                 )
             )
         raise
+    await _retire_overtaken(
+        input.org, input.namespace, {input.source_uri: version}, now, embedder.model_name
+    )
 
     return KnowledgeAddOutput(
         doc_id=doc_id,
@@ -1024,23 +1030,33 @@ async def _unchanged(
     return {uri for uri in same if live.get(uri) == {priors[uri].version}}
 
 
-async def _retire_replaced(
-    org: str, namespace: str, own: dict[str, int], now: datetime, embedding_model: str
+async def _retire_overtaken(
+    org: str,
+    namespace: str,
+    own: dict[str, int],
+    now: datetime,
+    embedding_model: str,
+    *,
+    replacing: bool = False,
 ) -> None:
-    """Under the ClickHouse authority, retire a replacing load's chunks (`own`: the
-    version it wrote of each source) at the sources a later write replaced or deleted
-    while it ran. That write retired what loom.chunks held when its row landed, which
-    misses chunks this load inserted after; its row is newer, so this load reads it
-    here, sequentially consistent: the write may have landed on another replica.
+    """Under the ClickHouse authority, retire a write's chunks (`own`: the version it
+    wrote of each source) at the sources a delete took while it ran and, for a
+    `replacing` load, at those a later write replaced. That delete or write retired what
+    loom.chunks held when its row landed, which misses chunks this write inserted after;
+    its row is newer, so this write reads it here, sequentially consistent: it may have
+    landed on another replica. Under the Postgres authority the second of two writes of
+    a source is refused, and drops its own chunks.
 
-    A newer live row retires them when it holds chunks of its own version; one that
-    holds none is a metadata edit of this load's document, whose chunks stay. A newer
-    tombstone retires them while they are live: the ones its delete retired stay that
-    delete's alone, which a restore brings back."""
+    A newer tombstone retires them while they are live: the ones its delete retired stay
+    that delete's alone, which a restore brings back. A newer live row retires a
+    replacing load's when it holds chunks of its own version; one that holds none is a
+    metadata edit of the load's document, whose chunks stay."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import chunks as knowledge_repo
     from server.knowledge.store import documents as documents_repo
 
+    if pg.enabled():
+        return
     try:
         with own_write_reads():
             live = await documents_repo.live_versions(org, namespace, list(own))
@@ -1049,16 +1065,16 @@ async def _retire_replaced(
             rest = await documents_repo.get_many_by_uris(
                 org, namespace, [u for u in own if u not in live], include_superseded=True
             )
-            # One written again between the two reads is live by now.
-            live |= {d.source_uri: d.version for d in rest if d.superseded_at is None}
-            newer = {u: v for u, v in live.items() if v > own[u]}
-            deleted = {
+            # The version whose live chunks decide: under a tombstone, this write's own.
+            decides = {
                 d.source_uri: own[d.source_uri]
                 for d in rest
                 if d.superseded_at is not None and d.version > own[d.source_uri]
             }
-            # The version whose live chunks decide: the newer row's, or this load's own.
-            decides = newer | deleted
+            if replacing:
+                # One written again between the two reads is live by now.
+                live |= {d.source_uri: d.version for d in rest if d.superseded_at is None}
+                decides |= {u: v for u, v in live.items() if v > own[u]}  # the newer row's
             chunked = await knowledge_repo.live_versions_by_uri(
                 org, namespace, list(decides), embedding_model=embedding_model
             )
@@ -1217,9 +1233,9 @@ async def handle_knowledge_bulk_add(
                 )
             )
         raise
-    # Under the Postgres authority the second of two writes of a source is refused.
-    if input.replace and own and not pg.enabled():
-        await _retire_replaced(input.org, input.namespace, own, now, embedder.model_name)
+    await _retire_overtaken(
+        input.org, input.namespace, own, now, embedder.model_name, replacing=input.replace
+    )
 
     return KnowledgeBulkAddOutput(
         written=results,
