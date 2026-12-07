@@ -27,6 +27,7 @@ from server.code.domain.extract.lang_ruby import (
     parse_ruby,
     reference_sites,
     resolve_imports,
+    ruby_file_dialect,
     ruby_sql_units,
     wanted_paths,
 )
@@ -1119,6 +1120,15 @@ def test_sql_a_file_runs_is_lifted_from_the_client_calls_and_literals() -> None:
     # `where("owner = ?")` is a fragment and the prose is not SQL
     assert not any("owner = __var__" == i.text for i in units.islands)
     assert not any("Select a user" in i.text for i in units.islands)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [b'require("pg")', b'require"pg"', b"require %q(pg)", b"  require 'pg' if defined?(X)"],
+)
+def test_a_require_in_any_call_shape_sets_the_dialect_of_the_file(line: bytes) -> None:
+    assert ruby_file_dialect(parse_ruby("a.rb", line + b"\n")) == "postgres"
+    assert ruby_file_dialect(parse_ruby("a.rb", b'require_relative "pg"\n')) == ""
 
 
 def test_each_heredoc_of_a_call_is_a_statement_on_its_own_lines() -> None:

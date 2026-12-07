@@ -9,7 +9,6 @@ from __future__ import annotations
 import dataclasses
 import functools
 import posixpath
-import re
 import textwrap
 from collections import deque
 from typing import Any
@@ -96,7 +95,6 @@ _ASSIGNMENTS = frozenset({"assignment", "operator_assignment"})
 _RETURNS_SELF = frozenset({"freeze", "tap", "itself"})
 _STRING_NODES = frozenset({"string", "heredoc_beginning"})
 _ESCAPES = {"\\n": "\n", "\\t": "\t", "\\\\": "\\", '\\"': '"', "\\'": "'"}
-_REQUIRE_LINE_RE = re.compile(rb"(?m)^[ \t]*require[ \t]+[\"']([^\"'\n]+)[\"']")
 # the parents under which a lone identifier reads a value: a local variable or a method
 _VALUE_PARENTS = frozenset(
     {
@@ -850,8 +848,10 @@ RUBY_ISLANDS = IslandGrammar(
 def ruby_file_dialect(pf: ParsedFile) -> str:
     """What the file's requires say it talks to: pg → postgres, mysql2 → mysql, sqlite3 →
     sqlite, a ClickHouse gem → clickhouse; '' otherwise."""
-    for m in _REQUIRE_LINE_RE.finditer(pf.source):
-        low = m.group(1).decode("utf-8", "replace").lower()
+    for spec in pf.includes:
+        if spec.startswith("."):
+            continue  # `require_relative`: a file of the repo, not a gem
+        low = spec.lower()
         if "clickhouse" in low or "click_house" in low:
             return "clickhouse"
         if low == "pg" or "postgres" in low:
