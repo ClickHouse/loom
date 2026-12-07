@@ -78,8 +78,8 @@ describe("ProblemsBanner", () => {
     expect(fold?.open).toBe(false);
     // The headline opens it, and its marker is Click UI's chevron, not the browser's.
     const summary = container.querySelector("summary") as HTMLElement;
-    expect(summary.className).toContain("list-none");
-    expect(summary.querySelector("svg")).not.toBeNull();
+    expect(summary).toHaveClass("details-summary");
+    expect(summary.querySelector(".details-chevron svg")).not.toBeNull();
     await act(async () => summary.click());
     expect(fold?.open).toBe(true);
     unmount();

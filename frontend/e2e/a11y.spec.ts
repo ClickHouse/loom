@@ -41,8 +41,12 @@ test.describe("a health warning on a 375 px touch screen", () => {
     const box = await boxOf(banner.locator("[class*='alert']").first());
     const dismiss = await boxOf(banner.getByRole("button", { name: "Dismiss for this session" }));
     expect(dismiss.y + dismiss.height).toBeLessThanOrEqual(box.y + box.height);
+    // Its chevron turns while its own <details> is open, with no class on the <details>.
+    const turn = () => headline.locator(".details-chevron").evaluate((el) => getComputedStyle(el).rotate);
+    expect(await turn()).toBe("none");
     await headline.tap();
     await expect(banner.getByText("1 code-index tier is failing.")).toBeVisible();
+    await expect.poll(turn).toBe("90deg");
     expect(await violations(page)).toEqual([]);
   });
 });

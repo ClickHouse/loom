@@ -44,7 +44,7 @@ function RebuildProgress({ pending }: { pending: NonNullable<ModelStatus["pendin
           paused and stored data is kept. Retry resumes from the last checkpoint.
         </p>
       )}
-      <details className="group mt-2 text-sm text-text-muted">
+      <details className="mt-2 text-sm text-text-muted">
         <Summary>Technical details</Summary>
         {pending.error_code && <p>error: {pending.error_code}</p>}
         {Object.entries(pending.progress).map(([name, value]) => (

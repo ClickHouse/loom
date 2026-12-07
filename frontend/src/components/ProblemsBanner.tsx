@@ -102,7 +102,7 @@ export function ProblemsBanner() {
         state={degraded ? "danger" : "warning"}
         size="medium"
         text={
-          <details className="group pr-8" open={degraded}>
+          <details className="pr-8" open={degraded}>
             <Summary>
               <strong>
                 {degraded ? "Loom is degraded" : "Loom is running with warnings"} — {problems.length}{" "}

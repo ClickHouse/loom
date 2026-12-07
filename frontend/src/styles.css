@@ -106,7 +106,7 @@
   /* Surfaces — the ClickHouse site's, from Click UI's dark palette: the page is its
      neutral 900, so panes, cards and dialogs on Click UI's own background stand off it;
      the muted background for hover, selected and header rows, the stroke colour for
-     the deepest fill (skeletons, tracks). */
+     the deepest fill (tracks). */
   --color-bg: var(--palette-neutral-900);
   --color-surface: var(--global-color-background-default);
   --color-surface-2: var(--global-color-background-muted);
@@ -505,6 +505,30 @@ body {
     summary {
       min-height: var(--spacing-hit);
     }
+  }
+}
+
+/* ui/Summary: a <details>'s summary, drawn as Click UI's small Accordion trigger (its gap,
+   and its chevron at Click UI's sm icon size), with no browser marker. Not the Accordion:
+   it names its chevron "accordion icon" in the trigger's name, and a <details> folds with
+   no script. The chevron turns while its own <details> is open. */
+@layer components {
+  .details-summary {
+    display: flex;
+    align-items: center;
+    gap: var(--click-accordion-sm-space-gap);
+    cursor: pointer;
+    list-style: none;
+  }
+  .details-summary::-webkit-details-marker {
+    display: none;
+  }
+  .details-summary > .details-chevron {
+    flex: none;
+    transition: rotate 150ms ease;
+  }
+  details[open] > .details-summary > .details-chevron {
+    rotate: 90deg;
   }
 }
 

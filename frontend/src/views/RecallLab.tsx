@@ -550,7 +550,7 @@ export function RecallLab() {
         </PageHeader>
         <MemoryTabs active="recall" />
         <h2 className="flex items-center gap-2 text-text">
-          <Icon name="flask" size="md" color="var(--color-accent)" aria-hidden="true" /> Recall
+          <Icon name="flask" size="md" aria-hidden="true" /> Recall
         </h2>
         {tab === "score" && (
           <p className="mt-1 text-sm text-text-muted max-w-2xl">

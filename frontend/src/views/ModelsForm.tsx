@@ -285,7 +285,7 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
               />
             ))}
         </div>
-        <details className="group rounded-lg border border-border p-4">
+        <details className="rounded-lg border border-border p-4">
           <Summary className="font-medium">Advanced models per job</Summary>
           <p className="my-3 text-sm text-text-muted">
             Leave overrides blank to use the main model. Optional tiers stay off unless configured. Cross-provider

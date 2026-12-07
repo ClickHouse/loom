@@ -628,7 +628,7 @@ function ReachSection() {
         <div>
           <div className="font-medium text-xs text-text-muted mb-1">Claude Code · Codex — with the Loom plugin</div>
           <div className="mb-2">Delivered when a session starts, with your relevant memories. Nothing to type.</div>
-          <details className="group text-xs text-text-muted">
+          <details className="text-xs text-text-muted">
             <Summary className="hover:text-text">Not installed yet? Two commands.</Summary>
             <pre className="mt-1.5 text-xs font-mono whitespace-pre-wrap break-words p-2 rounded bg-surface-2">
               {plugin}
@@ -643,7 +643,7 @@ function ReachSection() {
             start of the conversation; it re-delivers the same text.
           </div>
         </div>
-        <details className="group">
+        <details>
           <Summary className="font-medium text-xs text-text-muted hover:text-text">Your own bot</Summary>
           <div className="mt-2 space-y-3">
             <div>

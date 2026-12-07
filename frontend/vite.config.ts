@@ -92,6 +92,12 @@ export default defineConfig({
         // chunk of a few hundred bytes, one request each; Rollup merges a chunk under 1 kB
         // into one that loads with it.
         experimentalMinChunkSize: 1000,
+        // The chunk that holds the error wording is named after it, whatever small chunk Rollup
+        // merged it with: lib/staleChunk.ts finds it by that name (WORDING_CHUNK).
+        chunkFileNames: (chunk) =>
+          chunk.moduleIds.some((id) => id.endsWith("/src/lib/errorWords.ts"))
+            ? "assets/errorWords-[hash].js"
+            : "assets/[name]-[hash].js",
         // Long-lived vendor chunks, so an app change does not re-download them. A function, not
         // a package list: a listed package brings its whole entry, and Click UI's entry
         // re-exports every component and its CSS. Only the modules the app imports go in, and
