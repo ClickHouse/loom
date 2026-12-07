@@ -338,12 +338,17 @@ async def test_capabilities_publish_the_budget_the_callers_requests_are_held_to(
             cons.set_current_consumer("")
         return next(o for o in out.ops if o.name == "code.edit_context")
 
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    declared = OPERATIONS_BY_NAME["code.edit_context"]
+    base, shapes = declared.budget_p99_ms, dict(declared.shape_budgets_p99_ms)
+    assert shapes  # the op prices a shape apart
     plain, bench = await op("plugin"), await op("bench")
-    assert plain.budget_p99_ms == bench.budget_p99_ms == 1000
-    assert plain.shape_budgets_p99_ms == {"named_batch": 1600}
-    assert plain.held_budget_ms == 20000 and bench.held_budget_ms == 40000
-    assert plain.held_shape_budgets_ms == {"named_batch": 32000}
-    assert bench.held_shape_budgets_ms == {"named_batch": 64000}
+    assert plain.budget_p99_ms == bench.budget_p99_ms == base
+    assert plain.shape_budgets_p99_ms == shapes
+    assert plain.held_budget_ms == 20 * base and bench.held_budget_ms == 40 * base
+    assert plain.held_shape_budgets_ms == {k: 20 * v for k, v in shapes.items()}
+    assert bench.held_shape_budgets_ms == {k: 40 * v for k, v in shapes.items()}
 
 
 @pytest.mark.asyncio

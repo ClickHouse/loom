@@ -730,5 +730,8 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
     return OpsCapabilitiesOutput(
         build_commit=snap["build_commit"],
         schema_version=snap["schema_version"],
-        ops=[OpCapability(name=n, **spec, **held(n, spec)) for n, spec in snap["ops"].items()],
+        ops=[
+            OpCapability(name=name, **spec, **held(name, spec))
+            for name, spec in snap["ops"].items()
+        ],
     )
