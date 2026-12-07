@@ -113,9 +113,10 @@ nothing, and a token record beside it at `<connection id>/token`. An `oauth` rec
 holds a token or lacks its audience answers `denied`, and so does a read or an
 enrollment of one while no token is loaded for it.
 
-Every write names the version it replaces, so a path that already holds a record, of any
-binding, is never overwritten by a create, and of two writers of one token record one is
-refused. The worker writes only under its own id, deletes only token records, and
+Every record write names the version it replaces, so a path that already holds a record,
+of any binding, is never overwritten by a create, and of two writers over one version of
+a token record one is refused. The token delete names no version and removes whatever
+the path holds. The worker writes only under its own id, deletes only token records, and
 revokes a binding record it wrote by rewriting it with `state: "revoked"`; it leaves a
 record an operator wrote as it is. It sets no deletion time and no other metadata. A
 write the mount refuses changes nothing. A write that timed out or got no answer may

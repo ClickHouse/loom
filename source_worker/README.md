@@ -498,7 +498,8 @@ it ends the authorizations in flight and no stored connection.
   `"state": "revoked"` into it and removes no binding record.
 - `<worker id>/<connection id>/token`: the token record, `access_token`,
   `expires_at` (Unix seconds), an optional `refresh_token` and `scope`. Each
-  write names the version it replaces, so of two writers one is refused.
+  write names the version it replaces, so of two writers over one version one is
+  refused.
 
 **The mount policy.** Give the token of a worker with a block `create`, `update`
 and `read` on `<mount>/data/<worker id>/*`, and `delete` on
