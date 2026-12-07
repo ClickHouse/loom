@@ -162,7 +162,8 @@ def claim_source(
 ) -> AbstractAsyncContextManager[bool]:
     """The source's claim, which an ingest's publish, a dataset approval, a metadata
     edit of an ingested document, a restore, a move and a delete's retirement of a deleted
-    source's leftovers take (text writes and a live document's delete do not):
+    source's leftovers take (text writes do not, and a live document's delete only to
+    retire chunks a write stored after its first retirement):
     `async with` it yields whether it is held, waiting up to `wait_s` for another holder."""
     from server.core import leases
 

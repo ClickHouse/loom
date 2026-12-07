@@ -793,14 +793,29 @@ async def test_every_called_op_is_registered_and_the_experimental_list_is_the_gu
     assert set(re.findall(r"`([a-z_]+(?:\.[a-z_]+)+)`", line)) == experimental
 
 
+def siblings() -> list[Path]:
+    """The modules of the example beside the entry. A test that loops over none would
+    pass without checking anything, so there is at least one."""
+    found = sorted(EXAMPLE.parent.glob("knowledge_factory_*.py"))
+    assert found
+    return found
+
+
 def test_the_example_imports_nothing_from_server() -> None:
-    imported = set()
-    for node in ast.walk(ast.parse(EXAMPLE.read_text())):
-        if isinstance(node, ast.Import):
-            imported |= {alias.name.split(".")[0] for alias in node.names}
-        elif isinstance(node, ast.ImportFrom):
-            imported.add((node.module or "").split(".")[0])
-    assert imported - set(sys.stdlib_module_names) == {"loom"}
+    def imported(path: Path) -> set[str]:
+        found = set()
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                found |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                found.add((node.module or "").split(".")[0])
+        return found - set(sys.stdlib_module_names)
+
+    assert imported(EXAMPLE) == {"loom"}
+    # Neither the entry nor another module of the example: the entry runs as `__main__`,
+    # so an import of it by name would run a second copy.
+    for path in siblings():
+        assert imported(path) <= {"loom"}, path.name
 
 
 async def test_no_model_written_op_and_every_search_is_fast_and_unreranked(
@@ -3024,9 +3039,21 @@ def test_the_fixture_is_in_the_source_distribution(kf: ModuleType) -> None:
     project = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())
     assert "/examples" in project["tool"]["hatch"]["build"]["targets"]["sdist"]["include"]
     assert kf.FIXTURE == ROOT / "sdk/python/examples/knowledge_factory_fixture"
-    assert all((kf.FIXTURE / name).is_file() for name in kf.FIXTURE_FILES)
+    listed = [*kf.FIXTURE_FILES]
+    for path in siblings():
+        listed += getattr(load_example(path.name), "FIXTURE_FILES", ())
+    assert len(listed) == len(set(listed))
     shipped = {p.relative_to(kf.FIXTURE).as_posix() for p in kf.FIXTURE.rglob("*") if p.is_file()}
-    assert shipped == set(kf.FIXTURE_FILES)
+    assert shipped == set(listed)
+
+
+def test_every_example_module_is_in_the_source_distribution() -> None:
+    project = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())
+    build = project["tool"]["hatch"]["build"]
+    assert "/examples" in build["targets"]["sdist"]["include"]
+    # No exclude at all: one is matched as an ignore file's line, which this test cannot
+    # reproduce. The build's own listing is the check once an exclude is needed.
+    assert "exclude" not in build and "exclude" not in build["targets"]["sdist"]
 
 
 def test_the_fixture_definition_has_no_null_field(kf: ModuleType) -> None:

@@ -71,7 +71,7 @@ mapping and no tool channel.
 
 `load` parses version 1 and refuses a key the format does not name. `digest` is the
 SHA-256 of the mapping's canonical JSON, so key order, whitespace and a key written as
-`null` do not change it.
+`null` do not change it. A fetch without `tags_path` is hashed without that key.
 
 | Key            | Value                                                                                   |
 | -------------- | --------------------------------------------------------------------------------------- |
@@ -89,6 +89,7 @@ SHA-256 of the mapping's canonical JSON, so key order, whitespace and a key writ
 | ------------------------------------------ | -------------------------------------------------------------------- |
 | `id_path`, `text_path`                     | Required for a JSON result; the id must equal the requested one      |
 | `title_path`, `link_path`, `revision_path` | Optional paths into a JSON result                                    |
+| `tags_path`                                | Optional path to the list of the document's tags in a JSON result    |
 | `text_frame` (`start`, `end`)              | In a `text` result, the document is the text between the two markers |
 | `title_regex`                              | In a `text` result, a pattern with one group for the title           |
 | `link_template`                            | A link with `{id}` once, used when no other link is known            |
@@ -189,9 +190,17 @@ In a JSON result the id is read at `id_path` and must equal the requested id. In
 | Link     | `link_path`; the listing; `link_template`                                    |
 | Revision | `revision_path`; the listing; the SHA-256 of the text                        |
 | Modified | The listing                                                                  |
+| Tags     | `tags_path`                                                                  |
 
 A link that is not `https`, or whose origin is not in `link_origins`, is dropped: the
 document has an empty link.
+
+`tags_path` names a list of strings, such as an issue's labels. The document carries
+them in the list's order as its tags. A path that is absent at any depth, and a value
+that is not a list of strings, give the document no tags and refuse nothing. The reader
+does not filter the list: [`put`](document-sources.md#a-worker-subjects-turn) refuses
+the document for more than 32 tags, a tag that is empty or over 64 characters, and a
+tag that starts with `source:`, `source-id:` or `source-kind:`.
 
 ## Removal
 
@@ -272,7 +281,10 @@ UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a body over
 `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and the text.
 A list item is indented by the lists around it, eight levels at most, so the text
 stays within a small multiple of the page's size. The revision is the listed
-`<lastmod>`, and the SHA-256 of the text when the listing gave none.
+`<lastmod>`, and the SHA-256 of the text when the listing gave none. The document's
+media type is `text/markdown`. Its tags are `path:<segment>` for each of the first
+`path_tag_segments` segments of its path, in lower case, without a segment whose tag
+would be over 64 characters: none at the profile's default of 0.
 
 **Removal.** `removed` answers `gone` for a page that answers 404 or 410, when this
 reader's listing read the sitemap before that answer and the sitemap answers again
@@ -333,8 +345,10 @@ A turn, in order:
 4. **List.** `list_since` is given the claim's checkpoint and `full`. A listed document
    whose copy is searchable and has the listed revision is skipped. Any other is
    fetched, and uploaded with `put` unless its copy is searchable and has the fetched
-   revision. A text over 64 KiB is sent as one gzip member, and every `put` declares
-   `text/plain`: a reader's document carries no format. Before each `put` the engine
+   revision. A text over 64 KiB is sent as one gzip member. A `put` declares the
+   document's `mime_type`, `text/plain` unless the reader set `text/markdown`, and
+   carries the document's `tags`. A `put` the server refuses for the one document, as
+   for a tag it does not store, is counted `failed`. Before each `put` the engine
    asks `backend.still_bound`; `false` ends the turn with `reconnect_required`. After
    each page, one `commit` carries the next `seq`, the page's checkpoint and the counts
    so far.

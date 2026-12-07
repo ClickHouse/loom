@@ -796,7 +796,15 @@
         "grants": {
           "class": "GrantsOps",
           "methods": {
+            "accept_invite": [
+              "body",
+              "options"
+            ],
             "approve": [
+              "body",
+              "options"
+            ],
+            "cancel_invite": [
               "body",
               "options"
             ],
@@ -804,7 +812,15 @@
               "body",
               "options"
             ],
+            "invite": [
+              "body",
+              "options"
+            ],
             "list": [
+              "body",
+              "options"
+            ],
+            "list_invites": [
               "body",
               "options"
             ],
@@ -2974,7 +2990,9 @@
           "cursor",
           "namespaces",
           "uri_prefix",
-          "fields"
+          "fields",
+          "since",
+          "until"
         ],
         "outline": [
           "source_uri",
@@ -2991,6 +3009,9 @@
           "since_seconds",
           "top_k",
           "uri_prefix",
+          "tags_every",
+          "since",
+          "until",
           "extra"
         ],
         "synthesize": [
@@ -3464,6 +3485,7 @@
           "concepts",
           "confidence",
           "reason",
+          "entities",
           "relations",
           "revive",
           "run_id"
@@ -3475,6 +3497,7 @@
           "char_limit",
           "tags",
           "concepts",
+          "entities",
           "relations",
           "revive"
         ],

@@ -5,12 +5,17 @@ input: a claim is a bearer secret for one turn, and a payload is a document's te
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
-from server.knowledge.domain.source_worker_observations import MAX_PAYLOAD_CHARS, MAX_TITLE_CHARS
+from server.knowledge.domain.source_worker_observations import (
+    MAX_PAYLOAD_CHARS,
+    MAX_TAG_CHARS,
+    MAX_TAGS,
+    MAX_TITLE_CHARS,
+)
 from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
@@ -210,8 +215,10 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
 class KnowledgeSourceWorkerStoredInput(BaseModel):
     """Read one page of what a claimed source holds: for each copy the host's document
     id, the revision it was uploaded at, its stored hash and whether it is searchable.
-    No document text is answered. The claim must be current: 409 CLAIM_LOST otherwise,
-    and for any caller but the source's worker subject."""
+    With `document_ids` the pages hold the source's copies of those documents and no
+    other: a document the source holds no copy of is left out. No document text is
+    answered. The claim must be current: 409 CLAIM_LOST otherwise, and for any caller
+    but the source's worker subject."""
 
     model_config = _PRIVATE
 
@@ -228,6 +235,14 @@ class KnowledgeSourceWorkerStoredInput(BaseModel):
         le=STORED_PAGE_MAX,
         description=f"Copies a page holds at most, 1-{STORED_PAGE_MAX}; a page also stops "
         "at 1,000,000 bytes.",
+    )
+    document_ids: list[
+        Annotated[str, StringConstraints(min_length=1, max_length=MAX_ITEM_ID_BYTES)]
+    ] = Field(
+        default_factory=list,
+        max_length=STORED_PAGE_MAX,
+        description=f"The host's ids of the documents to answer the copies of, at most "
+        f"{STORED_PAGE_MAX}; empty for every copy of the source.",
     )
 
 
@@ -257,7 +272,9 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     4,000,000 bytes); `over_cap` (a new document, and the source is at its
     `max_documents`); `over_budget` (the model gateway refused the embedding call for
     the namespace's identity). Only `stored` writes. 409 SOURCE_ADDRESS_TAKEN when a
-    document another writer made is at the copy's address."""
+    document another writer made is at the copy's address. The copy carries the three
+    tags that mark it as its source's (`source-kind:design_doc`, `source:<name>`,
+    `source-id:<id>`) and after them the upload's `tags`."""
 
     model_config = _PRIVATE
 
@@ -301,7 +318,14 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         "",
         max_length=40,
         description="When the host last changed the document, ISO 8601 with an offset; "
-        "'' for unknown.",
+        "'' for unknown, and not stored when before 1970 or from 2100 on.",
+    )
+    tags: list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]] = Field(
+        default_factory=list,
+        max_length=MAX_TAGS,
+        description=f"The reader's tags, at most {MAX_TAGS} of 1-{MAX_TAG_CHARS} characters "
+        "each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as "
+        "invalid input.",
     )
     payload: str = Field(
         ...,

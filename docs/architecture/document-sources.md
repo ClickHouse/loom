@@ -305,20 +305,26 @@ error code.
 **What a turn uploads.** `put` carries one document: its `document_id` and `revision`
 on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
 `text/markdown`), an optional `modified_at` (when the host last changed the document,
-ISO 8601 with an offset), the text as `payload` and the text's `text_sha256`. A payload
+ISO 8601 with an offset), optional `tags` (at most 32, each 1 to 64 characters), the
+text as `payload` and the text's `text_sha256`. A payload
 is the text itself or, with `payload_encoding: gzip`, the base64 of one gzip stream, at
 most 8,000,000 characters; a longer payload is refused as invalid input. Loom inflates
 at most one byte past the 4,000,000 byte bound and answers `status: too_large` for a
 text over it. A stream that is cut short or followed by more data, a text that is not
-UTF-8, a hash that is not the text's, a `modified_at` that is not such a time, and a
-link that is not an `https` address are refused with 422, and no refusal repeats the
-payload. The title loses its control characters and is cut at 512 characters.
+UTF-8, a hash that is not the text's, a `modified_at` that is not such a time, a link
+that is not an `https` address, and a tag that starts with `source:`, `source-id:` or
+`source-kind:` in any case are refused with 422, and no refusal repeats the payload or
+a tag. The title loses its control characters and is cut at 512 characters. A
+`modified_at` before 1970 or from 2100 on is not stored, and the document is.
 
 The copy is written at `source-doc:<source id>:<sha256 of the document id>` by one
 upsert on the knowledge write path, as `source_class` `imported`, with the tags
-`source:<name>` and `source-id:<source id>`, and with the host's id, revision and link
-in its metadata, and `modified_at` as `source_modified_at`. The answer's `status` says
-what happened:
+`source-kind:design_doc`, `source:<name>` and `source-id:<source id>` and after them
+the upload's `tags`, and with the host's id, revision and link in its metadata, and
+`modified_at` in UTC as `source_modified_at`. The upload's tags are plain document
+tags: `knowledge.list` and `knowledge.search` filter by them as by any tag. A copy
+keeps the tags of the upload that wrote it, so an upload answered `unchanged` changes
+none. The answer's `status` says what happened:
 
 | `status`      | Meaning                                                                                        |
 | ------------- | ---------------------------------------------------------------------------------------------- |
@@ -348,9 +354,28 @@ source is removed is retired by the queue, which waits out a turn's bound
 order: each copy's `document_id`, `revision`, `content_sha256` and whether it is
 `searchable`, never its text, title or link. A page holds at most 500 items and
 1,000,000 bytes; `next` is the cursor of the following page, empty at the end. A page
-reads its addresses first and then the chunks of that address range alone. The
-worker compares the pages with its listing to find what to upload and what to report
-removed.
+reads its addresses first and then the chunks of that address range alone.
+
+With `document_ids`, at most 500 host ids, `stored` answers the source's copies of those
+documents and no other. Each id is one address, built from the turn's own source id,
+so an id names a copy of this source or nothing. One statement reads the documents and
+their chunks with `source_uri IN` the addresses inside `(org, namespace)`. In
+`loom.documents` each address is a point of the sort key, so the documents read follow
+the ids a call names. `loom.chunks` sorts by embedding model before address, in
+granules of up to 8,192 rows, so each address selects the whole granules its chunks lie
+in: the chunks read are those granules, which is the source's whole chunk range once the
+addresses of a call reach every granule of it. The answer keeps the page bounds, and a
+`next` continues it among the same ids.
+
+The worker asks for the ids of each listing page before it decides what to upload and
+what to report removed, so a turn's `stored` calls follow what it lists: over a first
+import of N documents, 40 a turn, about N / 40 calls. It pages every copy once, in the
+turn that ends a full listing of a `listed` source, to find the copies the listing no
+longer names. That read stops 30 seconds before the claim ends: the turn then ends
+`partial` and reports no copy absent, so its last commit lands inside the claim. An
+answer that holds a copy the call did not name came from a build that does not read
+`document_ids`: the worker then pages every copy once and keeps the list for the rest of
+the turn.
 
 **What a reader is told of the range.** `knowledge.source.list` and `inspect` answer the
 start of the source's addresses, `source-doc:<source id>:`, as its `uri_prefix`, to
@@ -603,8 +628,10 @@ Three bounds decide how an org with thousands of assigned sources behaves:
 - **A first import is paced by the org's write bucket.** A turn of a source that lists D
   documents on one page sends D `put`s and two `commit`s, so N sources send N × (D + 2)
   requests of `source.worker.write`: 200 at once and 20 a second for the org at the
-  defaults, however many workers send them. A turn's polls, one `claim` and its `stored`
-  pages of up to 500 copies, draw `source.worker.poll`: 200 at once and 40 a second. A
+  defaults, however many workers send them. A turn's polls, one `claim` and one `stored`
+  for each listing page of up to 500 documents, and in the turn that ends a full
+  listing of a `listed` source one more for each 500 copies it holds, draw
+  `source.worker.poll`: 200 at once and 40 a second. A
   fleet that sends under those rates is never refused by the org. Every read of an
   agent's `claim` names its caller's home namespace; it still reads the whole index
   granule those rows are in, which the org's other sources share. The `claim` of a
@@ -2501,6 +2528,11 @@ Each implementing pull request lists its own; these pin the model:
   writer.
 - Unit: `tests/unit/test_sync_write_hints.py`: a worker's `put` and the sync's own write
   run neither duplicate hint, and a caller's `knowledge.upsert` runs both.
+- Unit: `tests/unit/test_source_worker_put_fields.py`: a `put`'s tags are stored after
+  the copy's own three; a tag with a reserved prefix, a 33rd tag and a tag over 64
+  characters are refused and write nothing; a source date outside 1970 to 2100 is left
+  out and the copy is written; eight uploads of one document sent at once leave one
+  live version whose tags are one upload's.
 
 ## Related
 

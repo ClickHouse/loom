@@ -411,6 +411,8 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `namespaces` | `list[str]` | *(computed)* | Also list the documents of these namespaces (or `@me`), each read-checked (403 for the first refused), with a `next_cursor` that holds only for the same namespaces; empty = `namespace` alone. |
 | `tags` | `list[str]` | *(computed)* | Documents carrying any one of these tags, in any case. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
+| `since` | `AwareDatetime \| None` | `None` | Documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
+| `until` | `AwareDatetime \| None` | `None` | Documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |
 | `include_superseded` | `bool` | `False` | Also list soft-deleted and superseded documents (their `superseded` is True). |
 | `limit` | `int` | `50` | At most this many rows per page (1-500); `next_cursor` fetches the next page. |
@@ -724,8 +726,11 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `query` | `str` | required | Natural-language query; it is embedded for the vector leg and tokenized for BM25. |
-| `tags` | `list[str]` | *(computed)* | Keep only chunks carrying at least one of these tags; empty = no tag filter. |
-| `since_seconds` | `int \| None` | `None` | optional recency filter |
+| `tags` | `list[str]` | *(computed)* | Keep only chunks carrying at least one of these tags, exact case; empty = no tag filter. |
+| `tags_every` | `bool` | `False` | Require every one of `tags` on the chunk's document instead of any one; default off. |
+| `since_seconds` | `int \| None` | `None` | Keep only chunks Loom wrote in the last this many seconds: the write time, whatever the source's date. |
+| `since` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
+| `until` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `top_k` | `int` | `5` | At most this many hits are returned (1-100). |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "this" → input.namespace only; "all_mine" → also the caller's own namespaces, up to `knowledge_search_max_namespaces`. |
 | `namespaces` | `list[str]` | *(computed)* | Search `namespace` and exactly these (an agent's collection, `@me`) instead of a fan-out; each must be one the caller may read, else the call is refused (403). |
@@ -1137,7 +1142,8 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `title` | `str` | required | The document's title; stored without control characters, cut at 512 characters. |
 | `source_link` | `str` | `''` | An https link to the document at the host, with no user name; '' for none. |
 | `mime_type` | `str` | required | What the text is: text/plain or text/markdown. |
-| `modified_at` | `str` | `''` | When the host last changed the document, ISO 8601 with an offset; '' for unknown. |
+| `modified_at` | `str` | `''` | When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. |
+| `tags` | `list[str]` | *(computed)* | The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. |
 | `payload` | `str` | required | The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. |
 | `payload_encoding` | `Literal['identity', 'gzip']` | `'identity'` | How `payload` carries the text. |
 
@@ -1160,6 +1166,7 @@ Read one page of what a claimed source holds: for each copy the host's document 
 | `claim` | `str` | required | The claim the turn was answered with. |
 | `after` | `str` | `''` | The `next` of the page before; '' for the first page. |
 | `limit` | `int` | `500` | Copies a page holds at most, 1-500; a page also stops at 1,000,000 bytes. |
+| `document_ids` | `list[str]` | *(computed)* | The host's ids of the documents to answer the copies of, at most 500; empty for every copy of the source. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

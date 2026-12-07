@@ -195,17 +195,17 @@ async def _retire_orphans(
 
 
 async def _retire_leftovers(
-    org: str, namespace: str, source_uri: str, *, operation: str
+    org: str, namespace: str, source_uri: str, *, operation: str, below: int | None = None
 ) -> int | None:
     """Retire a deleted document's leftover chunks, under the source's claim, which
     restore holds from its read to its write-back, read again under it (the caller's
     reads are sequentially consistent): one restored or written again meanwhile is live
     then, keeps them, and this answers None. They go up to its version (a write that
-    inserted newer chunks and has not committed keeps them), stamped at its delete as its
-    tombstone retires them: under the Postgres authority that retirement may still be
-    owed, and restore finds the delete by that stamp. Answers how many it retired. A
-    claim another write holds answers a retryable 503. A source with no document row is
-    `_retire_orphans`'s."""
+    inserted newer chunks and has not committed keeps them), or with `below` only the
+    versions older than that one, stamped at its delete as its tombstone retires them:
+    under the Postgres authority that retirement may still be owed, and restore finds
+    the delete by that stamp. Answers how many it retired. A claim another write holds
+    answers a retryable 503. A source with no document row is `_retire_orphans`'s."""
     from server.knowledge.app import ingest_run
     from server.knowledge.store import chunks as knowledge_repo
     from server.knowledge.store import documents as documents_repo
@@ -218,17 +218,45 @@ async def _retire_leftovers(
         doc = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
         if doc is None or doc.superseded_at is None:
             return None  # restored or written since
+        before = doc.version + 1 if below is None else below
         counts = await knowledge_repo.count_active_by_uri(
-            org, namespace, [source_uri], before_version=doc.version + 1
+            org, namespace, [source_uri], before_version=before
         )
         await knowledge_repo.mark_doc_superseded(
-            org,
-            namespace,
-            source_uri,
-            before_version=doc.version + 1,
-            when=doc.superseded_at,
+            org, namespace, source_uri, before_version=before, when=doc.superseded_at
         )
     return counts.get(source_uri, 0)
+
+
+async def _retire_late_chunks(
+    org: str, namespace: str, tombstones: dict[str, int], *, operation: str
+) -> dict[str, int]:
+    """Under the ClickHouse authority, a delete's second look once its rows are in
+    (`tombstones`: the version of each source's): a write that stamped an older version
+    can insert its chunks after the tombstone's retirement ran and read the source
+    before the tombstone's row landed, so neither retires them. One read of the sources'
+    live chunks older than the newest of the tombstones, sequentially consistent as the
+    caller's reads are (the insert may have landed on another replica); a source that
+    holds any has those older than its own tombstone retired under its claim, as a
+    second delete of it retires its leftovers (`_retire_leftovers`). Chunks at a
+    tombstone's own version stay, as its first retirement leaves them: a write that
+    stamped the same version is not the delete's to retire. Answers how many went at
+    each such source. A failure is the delete's: its repeat retires them. Under the
+    Postgres authority that write is refused, and drops its own chunks."""
+    from server.knowledge.store import chunks as knowledge_repo
+
+    if pg.enabled() or not tombstones:
+        return {}
+    late = await knowledge_repo.count_active_by_uri(
+        org, namespace, list(tombstones), before_version=max(tombstones.values())
+    )
+    return {
+        uri: await _retire_leftovers(
+            org, namespace, uri, operation=operation, below=tombstones[uri]
+        )
+        or 0
+        for uri in late
+    }
 
 
 def _live_id(prior: DocumentRow | None) -> str:
@@ -543,6 +571,9 @@ async def handle_knowledge_upsert(
                 )
             )
         raise
+    await _retire_overtaken(
+        input.org, input.namespace, {input.source_uri: version}, now, embedder.model_name
+    )
 
     duplicate_chunk_count = 0
     if duplicate_hints:
@@ -716,6 +747,9 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
                 )
             )
         raise
+    await _retire_overtaken(
+        input.org, input.namespace, {input.source_uri: version}, now, embedder.model_name
+    )
 
     return KnowledgeAddOutput(
         doc_id=doc_id,
@@ -736,8 +770,10 @@ async def handle_knowledge_delete(
     input: KnowledgeDeleteInput,
 ) -> KnowledgeDeleteOutput:
     """Tombstone a live document, chunks or none; its publication retires the older chunk
-    versions. A source with no document row has its chunks older than the orphan age
-    retired (`_retire_orphans`), and answers how many. deleted=False for a source with
+    versions, and once its row is in the ones a write stored after that retirement go
+    too, and are counted (`_retire_late_chunks`). A source with no document row has its
+    chunks older than the orphan age retired (`_retire_orphans`), and answers how many.
+    deleted=False for a source with
     nothing, one with no document row whose chunks are all younger than the orphan age,
     one already deleted with no active chunks, or none up to its tombstone (a newer write's
     still to commit; only its leftover datasets go), or one restored or written again
@@ -795,11 +831,10 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
     if doc.superseded_at is None:
         # The tombstone retires the chunks once it is the source's head, so a delete
         # that loses the head to another write leaves that write's chunks alone.
+        tombstone = documents_repo.version_past(doc.version)
         try:
             await documents_repo.insert_one(
-                documents_repo.build_document_row(
-                    doc, version=documents_repo.version_past(doc.version), superseded_at=now
-                ),
+                documents_repo.build_document_row(doc, version=tombstone, superseded_at=now),
                 over=doc.version,
                 retire_older=True,
             )
@@ -808,6 +843,10 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
                 input.org, input.namespace, {input.source_uri: doc.version}
             )
             raise
+        late = await _retire_late_chunks(
+            input.org, input.namespace, {input.source_uri: tombstone}, operation="knowledge.delete"
+        )
+        active += late.get(input.source_uri, 0)
     elif active > 0:
         # Counted by what went: a newer write's chunks, still to commit, stay.
         left = await _retire_leftovers(
@@ -1037,23 +1076,33 @@ async def _unchanged(
     return {uri for uri in same if live.get(uri) == {priors[uri].version}}
 
 
-async def _retire_replaced(
-    org: str, namespace: str, own: dict[str, int], now: datetime, embedding_model: str
+async def _retire_overtaken(
+    org: str,
+    namespace: str,
+    own: dict[str, int],
+    now: datetime,
+    embedding_model: str,
+    *,
+    replacing: bool = False,
 ) -> None:
-    """Under the ClickHouse authority, retire a replacing load's chunks (`own`: the
-    version it wrote of each source) at the sources a later write replaced or deleted
-    while it ran. That write retired what loom.chunks held when its row landed, which
-    misses chunks this load inserted after; its row is newer, so this load reads it
-    here, sequentially consistent: the write may have landed on another replica.
+    """Under the ClickHouse authority, retire a write's chunks (`own`: the version it
+    wrote of each source) at the sources where it finds, once its row is in, a tombstone
+    newer than that version and, for a `replacing` load, a newer live row. That delete
+    or write retired what loom.chunks held when it ran, which misses chunks this write
+    inserted after; its row is newer, so this write reads it here, once, sequentially
+    consistent: it may have landed on another replica. Under the Postgres authority the
+    second of two writes of a source is refused, and drops its own chunks.
 
-    A newer live row retires them when it holds chunks of its own version; one that
-    holds none is a metadata edit of this load's document, whose chunks stay. A newer
-    tombstone retires them while they are live: the ones its delete retired stay that
-    delete's alone, which a restore brings back."""
+    A newer tombstone retires them while they are live: the ones its delete retired stay
+    that delete's alone, which a restore brings back. A newer live row retires a
+    replacing load's when it holds chunks of its own version; one that holds none is a
+    metadata edit of the load's document, whose chunks stay."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import chunks as knowledge_repo
     from server.knowledge.store import documents as documents_repo
 
+    if pg.enabled():
+        return
     try:
         with own_write_reads():
             live = await documents_repo.live_versions(org, namespace, list(own))
@@ -1062,16 +1111,16 @@ async def _retire_replaced(
             rest = await documents_repo.get_many_by_uris(
                 org, namespace, [u for u in own if u not in live], include_superseded=True
             )
-            # One written again between the two reads is live by now.
-            live |= {d.source_uri: d.version for d in rest if d.superseded_at is None}
-            newer = {u: v for u, v in live.items() if v > own[u]}
-            deleted = {
+            # The version whose live chunks decide: under a tombstone, this write's own.
+            decides = {
                 d.source_uri: own[d.source_uri]
                 for d in rest
                 if d.superseded_at is not None and d.version > own[d.source_uri]
             }
-            # The version whose live chunks decide: the newer row's, or this load's own.
-            decides = newer | deleted
+            if replacing:
+                # One written again between the two reads is live by now.
+                live |= {d.source_uri: d.version for d in rest if d.superseded_at is None}
+                decides |= {u: v for u, v in live.items() if v > own[u]}  # the newer row's
             chunked = await knowledge_repo.live_versions_by_uri(
                 org, namespace, list(decides), embedding_model=embedding_model
             )
@@ -1230,9 +1279,9 @@ async def handle_knowledge_bulk_add(
                 )
             )
         raise
-    # Under the Postgres authority the second of two writes of a source is refused.
-    if input.replace and own and not pg.enabled():
-        await _retire_replaced(input.org, input.namespace, own, now, embedder.model_name)
+    await _retire_overtaken(
+        input.org, input.namespace, own, now, embedder.model_name, replacing=input.replace
+    )
 
     return KnowledgeBulkAddOutput(
         written=results,
@@ -1252,8 +1301,9 @@ async def handle_knowledge_bulk_delete(
 ) -> KnowledgeBulkDeleteOutput:
     """Delete the listed sources: one tombstone row per live document in a single
     commit, whose publication retires each source's chunks up to its tombstone, as
-    `knowledge.delete` does, chunks or none. First it retires the leftovers of an
-    already-deleted source up to that tombstone, under its claim (`_retire_leftovers`; one
+    `knowledge.delete` does, chunks or none, with its second look once the rows are in
+    (`_retire_late_chunks`). First it retires the leftovers of an already-deleted
+    source up to that tombstone, under its claim (`_retire_leftovers`; one
     restored meanwhile counts 0), and a source with no document row's old enough chunks
     (`_retire_orphans`), as `knowledge.delete` does. Answers per-uri chunk counts, and deletes
     the datasets of the versions the tombstones retire. Every read is sequentially
@@ -1301,13 +1351,13 @@ async def _bulk_delete(input: KnowledgeBulkDeleteInput) -> KnowledgeBulkDeleteOu
             retired.pop(u)
         else:  # counted by what went, as a delete's
             counts[u] = left
-    total = sum(counts.values())
     if existing_docs:
         # Supersede the live document rows: re-INSERT with superseded_at set and bumped
         # versions; each tombstone retires its source's chunks (`documents.publish`).
+        tombstones = {d.source_uri: documents_repo.version_past(d.version) for d in existing_docs}
         doc_rows = [
             documents_repo.build_document_row(
-                d, version=documents_repo.version_past(d.version), superseded_at=now
+                d, version=tombstones[d.source_uri], superseded_at=now
             )
             for d in existing_docs
         ]
@@ -1320,6 +1370,12 @@ async def _bulk_delete(input: KnowledgeBulkDeleteInput) -> KnowledgeBulkDeleteOu
         except PublicationPending:  # committed: their datasets go now, as on success
             await datasets_repo.forget_published(input.org, input.namespace, retired)
             raise
+        late = await _retire_late_chunks(
+            input.org, input.namespace, tombstones, operation="knowledge.bulk_delete"
+        )
+        for u, n in late.items():
+            counts[u] = counts.get(u, 0) + n
+    total = sum(counts.values())
     await datasets_repo.forget_published(input.org, input.namespace, retired)
 
     deleted_results = [

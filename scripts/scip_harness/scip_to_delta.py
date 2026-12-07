@@ -1554,9 +1554,15 @@ def _strip_prefix(path: str, prefix: str) -> str:
 
 
 def _path_list(path: str | None) -> list[str]:
-    if not path:
-        return []
-    return [ln.strip() for ln in Path(path).read_text().splitlines() if ln.strip()]
+    """The paths a list file names, one per line. A name that is not UTF-8 is dropped
+    with a warning: an index document's path is a `string`, so no tier holds a row under
+    such a name, and one of them must not fail the pass."""
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    from utf8_paths import utf8_names
+
+    lines = Path(path).read_bytes().splitlines() if path else []
+    return [name for name in (n.strip() for n in utf8_names(lines)) if name]
 
 
 def _summary(counts: dict) -> str:

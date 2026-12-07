@@ -368,7 +368,15 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "grants.accept_invite": (
+        "sdk_method",
+        "dashboard",
+    ),
     "grants.approve": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "grants.cancel_invite": (
         "sdk_method",
         "dashboard",
     ),
@@ -376,7 +384,15 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "grants.invite": (
+        "sdk_method",
+        "dashboard",
+    ),
     "grants.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "grants.list_invites": (
         "sdk_method",
         "dashboard",
     ),

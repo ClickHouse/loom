@@ -55,6 +55,18 @@ def stored_date(value: str) -> str | None:
     return at.isoformat() if _FIRST <= at < _END else None
 
 
+def dated_at(date: object, written: datetime) -> datetime:
+    """A document's date from what its `metadata` holds under `DATE_KEY` and the time it
+    was written: the source date when `stored_date` accepts it, else `written`. For a
+    row read where the `dated_at` column does not exist: the head of a mirrored copy,
+    whose date a sync stores through `stored_date`, so this is what the column holds
+    for it. The column reads more: a text `stored_date` refuses and ClickHouse can
+    parse, such as a time without an offset (read as UTC), which a `metadata` written
+    whole may hold."""
+    stored = stored_date(date) if isinstance(date, str) and date else None
+    return datetime.fromisoformat(stored) if stored else written
+
+
 def served(link: object, date: object) -> tuple[str | None, str | None]:
     """A document's link and date as a read serves them, from what its `metadata` holds
     under `LINK_KEY` and `DATE_KEY`: the link when `display_link` accepts it and the
@@ -104,6 +116,7 @@ __all__ = [
     "LINK_KEY",
     "MAX_DATE_CHARS",
     "MAX_LINK_CHARS",
+    "dated_at",
     "display_link",
     "fold",
     "served",

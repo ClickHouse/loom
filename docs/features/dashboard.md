@@ -124,9 +124,12 @@ In the Library, the add dialog's **Source link** takes the https address a docum
 from; a link that is not https is refused before anything is sent. A document's preview
 shows the link, which opens in a new tab, and its **Source date**, and its row shows the
 source date in place of the upload time. A document with neither shows no link and no
-source date. **Edit content** fills the link from the document and sends the document's
-source date back with the new content, because a write that leaves either out stores the
-document without it. See [source link and source date](knowledge.md#source-link-and-source-date).
+source date. A passage that **Find a passage** finds is headed by its document's title;
+one whose document has a source date shows it as **Source date**, and one whose document
+has a link has **Source link** beside it, which opens that link in a new tab. **Edit
+content** fills the link from the document and sends the document's source date back
+with the new content, because a write that leaves either out stores the document without
+it. See [source link and source date](knowledge.md#source-link-and-source-date).
 
 In the Library, **Stewardship…** in a document's row menu shows who answers for the
 document: its steward, its review interval and its review's state to every reader, and
@@ -166,15 +169,30 @@ site describes the latest `main`, which can be ahead of the running release.
 
 On Namespaces in your org, a search for the exact name of a namespace the list does not
 show offers **Request access**, which is how a private namespace is asked for by name; a
-repository's or collection's name points to Repositories or the Library instead. **Invite**
-on a namespace you manage opens its members on the add field. The field takes a person's
-login handle, which their account menu shows under **Signed in as** and which may be an
+repository's or collection's name points to Repositories or the Library instead.
+**Invite** on a namespace you manage opens its members on the add field. The field takes
+a person's login handle, which their account menu shows under **Signed in as**, an
 email, or a service account `sa:<name>`. A collection's **Share** also takes a group
-`group:<id>`, an agent `agent:<id>` or `everyone`. An email that is not a login handle reaches its owner only
-once they sign in with it through single sign-on, or an operator links it to their account.
-Until then the grant is kept as typed and reaches nobody. With sign-in on, **Settings** ›
-**Tokens** links to Namespaces in your org for giving a person access: a token is for a tool,
-agent or script.
+`group:<id>`, an agent `agent:<id>` or `everyone`. A login handle that owns no active
+namespace and holds no live grant is refused. An email is granted at once only when it
+is verified for an account; any other email gets an
+[invitation](namespaces-and-sharing.md#membership-and-grants). The add shows its link to
+copy, and each link stays shown through later adds while the members dialog or the
+Access tab stays open, until its invitation is cancelled: Loom keeps only its hash. When
+the server sends mail, it emails only an address an account of the org signs in with:
+the link to a password account's, and a notice to a person granted by a verified email.
+The members dialog and a repository's Access tab list each open invitation under
+**Invited**, with who made it and **Cancel**, until it is accepted, cancelled or
+expired. One whose maker's admin, account or tokens no longer stand behind it admits
+nobody now and is marked stopped while that lasts; it stays listed until it is cancelled
+or expires. Where sign-in is single sign-on only, the email is granted instead and
+reaches that person at their first sign-in. With auth off, any other handle, or an email
+no account has verified, is granted as typed instead. Whoever opens the link signed in
+accepts it on Namespaces in your org, which then switches to the namespace; a collection
+opens in the Library, a repository in Repositories and a tracker namespace on its bug
+board, none of them saved as the namespace a visit starts in. With sign-in on,
+**Settings** › **Tokens** links to Namespaces in your org for giving a person access: a
+token is for a tool, agent or script.
 
 A collection's **Share**, and the members of a namespace or a repository, tell whoever can
 change the members what a change does to the documents imported there, one sentence per
@@ -268,7 +286,11 @@ revision that is served, and no draft. The Library's empty state and a procedura
 drawer link to the page.
 
 The toolbar searches names and descriptions and shows the server's count of the skills that
-match. Its filters are sent with the read: all your namespaces or the header's alone, a
+match: "73 skills", or "50 of 73 skills" while the list shows fewer than match. **Load
+more**, under the rows, reads the next page with the same search and filters and adds its
+rows; a change of the search, a filter or the header's namespace starts again from the
+first page. When a later page cannot be read, the rows stay and **Retry** reads that page
+again. The filters are sent with the read: all your namespaces or the header's alone, a
 state, **Waiting for review**, and **Built into this server**. When the server left some of
 your namespaces out of the read, the toolbar says how many. On a server that runs without
 sign-in, the empty state says that skills saved there stay drafts.
@@ -288,7 +310,10 @@ and code; a link or an image in it shows as written, and nothing is fetched. The
 tab lists every other file with its size, and a file's text is read when the file is
 picked. **Download**, beside `SKILL.md` and beside each file, saves the file as the
 server stores it, under the file's own name and with no lock file. An address that names
-no skill the server holds, or one you may not read, shows one not-found state. A built-in skill is the server's, so its page stays open when the
+no skill the server holds, or one you may not read, shows one not-found state. The
+**Source** row says [where the text of the revision shown lives](skills.md#where-a-skills-text-lives)
+(**Built into this server**, **Repository-backed** with the repository, path and commit its
+save declared, or **Loom-managed**) and how that text changes. A built-in skill is the server's, so its page stays open when the
 header's namespace changes, and is read again under the new one.
 
 A namespace's skill opens at the revision its address names, and at its latest revision

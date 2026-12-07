@@ -773,7 +773,8 @@ def test_nonmodel_principal_command_enrolls_before_acceptance(monkeypatch):
     assert retirement.get_gate().closed and retirement.get_gate().active == 0
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("_request_clock")
 async def test_stream_and_response_background_cleanup_remain_counted(monkeypatch):
     import asyncio
 
@@ -896,32 +897,22 @@ async def test_websocket_lifetime_and_shutdown_refusal_share_the_same_counter():
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def _request_clock(monkeypatch):
+async def _request_clock():
+    """Loop time moves only while every task waits: these tests' waits span several
+    request task steps, and CPU load on the host must not expire them."""
     import asyncio
 
-    from tests.unit.clock_fake import ManualClock
+    from tests.unit.clock_fake import ManualClock, idle_time
 
     before = set(asyncio.all_tasks())
     loop = asyncio.get_running_loop()
-    clock = ManualClock(t=loop.time())
-    selector = loop._selector
-    real_select = selector.select
-
-    def select(timeout=None):
-        if timeout is not None:
-            clock.advance(max(0.0, timeout))
-            timeout = 0
-        return real_select(timeout)
-
-    # This cancellation protocol waits on idle timers, not machine scheduling.
-    monkeypatch.setattr(loop, "time", clock.monotonic)
-    monkeypatch.setattr(selector, "select", select)
-    yield clock
-    leaked = asyncio.all_tasks() - before - {asyncio.current_task()}
-    for task in leaked:
-        task.cancel()
-    await asyncio.gather(*leaked, return_exceptions=True)
-    assert not leaked, "retirement request leaves no task on its private loop"
+    with idle_time(loop, ManualClock(t=loop.time())) as clock:
+        yield clock
+        leaked = asyncio.all_tasks() - before - {asyncio.current_task()}
+        for task in leaked:
+            task.cancel()
+        await asyncio.gather(*leaked, return_exceptions=True)
+        assert not leaked, "retirement request leaves no task on its private loop"
 
 
 @pytest.mark.asyncio(loop_scope="function")

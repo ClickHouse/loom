@@ -1,14 +1,28 @@
 # Loom Go client
 
-The Go client for [ClickHouse Loom](https://loom.clickhouse.com/docs) uses only
-the standard library.
+The Go client for [ClickHouse Loom](https://loom.clickhouse.com/docs) uses
+`github.com/google/uuid` to generate request IDs and idempotency keys.
+
+This README describes the SDK in this source checkout. The module selected by
+`go get` can have fewer methods and retry options.
 
 ```bash
 go get github.com/ClickHouse/loom/sdk/go
 ```
 
+To use the retry options and grouped methods from your local checkout:
+
+```bash
+go mod edit -replace=github.com/ClickHouse/loom/sdk/go=/path/to/loom/sdk/go
+```
+
 The [Go SDK guide](https://loom.clickhouse.com/docs/reference/go-sdk) covers
 configuration, team access, and error handling.
+
+Requests use up to three ordinary attempts by default, with separate
+15-second budgets for backoff and HTTP 429 waiting. Replayable writes reuse
+their idempotency key across attempts. An append whose outcome is unknown
+is not automatically resent. See the guide for retry options and deadlines.
 
 ## Example
 
