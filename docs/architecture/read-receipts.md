@@ -130,7 +130,9 @@ moves the row and its search document to different versions, and the version his
 
 The hash is left empty, and the version still recorded, for:
 
-- a high-sensitivity row: the hash of a short secret names it as well as the value does;
+- a high-sensitivity row, and a version that a read at another time serves of a key
+  labelled high-sensitivity in any version: the hash of a short secret names it as well
+  as the value does;
 - a redacted row: its stored hash is the removed text's;
 - a search hit ranked by a leg that reads no hash (the main fact leg and the
   `anchor_first` and `recent_first` tiers read it; the other legs record the version
@@ -787,7 +789,7 @@ gate holds the rollout for this: a run opened through an older replica is read b
 own id alone. A build without the published reads of a skill writes no receipt for a
 `skill.get` (rule 93).
 
-An older build writes its receipts without `consumer` (rule 119). The column's default
+An older build writes its receipts without `consumer` (rule 120). The column's default
 fills the row, so it reads as naming no consumer, and a look the older build served
 counts as a served read until the receipt expires or is erased. The older build never
 reads the column, no gate holds the rollout, and a rollback leaves the column in place

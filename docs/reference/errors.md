@@ -765,6 +765,10 @@ HTTP 409, raised as `server.core.runtime_overrides.OverrideNotStoredError`. 409 
 
 Raised in `server/auth/login.py`.
 
+#### `PAST_TIME_UNSUPPORTED`
+
+HTTP 422, raised as `server.core.errors.PastTimeUnsupportedError`. 422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or combines one with an argument that only today's state answers. Category `input`, retryable: no.
+
 #### `PERSONAL_NAMESPACE`
 
 Raised in `server/identity/app/namespace.py`, `server/knowledge/app/sources.py`.

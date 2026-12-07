@@ -137,10 +137,13 @@ def note_memory(
 
 
 @_never_fails
-def note_row(row: Any) -> None:
+def note_row(row: Any, *, high: bool = False) -> None:
     """Note a `loom.memory` row a read holds, with its content hash as stored: the hash
     an attestation binds to (`row_content_sha256`), the same from every op and table.
-    `memory.get` serves a hash of the decoded value, which differs for some objects."""
+    `memory.get` serves a hash of the decoded value, which differs for some objects.
+    `high` says the row's key is `high` in another version: a read at another time
+    serves a version labelled lower that can hold the same text, and its hash is left
+    out as a `high` row's is."""
     if _open_notes() is None:
         return
     note_memory(
@@ -148,7 +151,7 @@ def note_row(row: Any) -> None:
         str(row.memory_key),
         version=int(row.version or 0),
         sha256=row_content_sha256(row),
-        high=str(getattr(row, "sensitivity", "") or "") == "high",
+        high=high or str(getattr(row, "sensitivity", "") or "") == "high",
         redacted=getattr(row, "redacted_at", None) is not None,
     )
 
