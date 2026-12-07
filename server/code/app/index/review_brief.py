@@ -80,9 +80,11 @@ logger = logging.getLogger(__name__)
 
 # The version of the rules a brief is built and answered by. Bump it in the change that
 # alters what a build stores (a section, a row field, a cap, a cause) or what
-# `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
-# builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
-# a brief of this version by its own rules, so a new cause ships its reading there first
+# `brief_verdict` answers over a stored brief, unless the previous release serves the change
+# as it is, as it does `DRIFT_PLACED`: a read of a brief stored at a lower version builds it
+# again (`server.code.app.review_brief._rebuild`), and `_outdated` also rebuilds a drifted
+# brief of this version stored without `DRIFT_PLACED`. The previous release answers a brief
+# of this version by its own rules, so a new cause ships its reading there first
 # (rolling-upgrades rule 103).
 PAYLOAD_VERSION = 6
 
@@ -472,13 +474,13 @@ def reversed_diff(diff: str) -> str:
 
 
 def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[str]]:
-    """(`diff` with the old side of each hunk of a file in `since` moved to where its
-    lines are at a later commit, the files of `since` that cannot be placed so). `since`
-    holds a file's `-U0` hunks from the diff's old side to that later commit. A hunk is
-    placed when the later commit changed none of its old lines, context lines included,
-    and inserted no line between two of them; a file with a hunk that is not keeps its
-    line numbers, as does one of `since` the diff names by no header (a path git quotes).
-    Other files pass unchanged."""
+    """(`diff` with the old side of each hunk of a file in `since` moved to where its lines
+    are at a later commit, the files of `since` that cannot be placed so). `since` holds a
+    file's `-U0` hunks from the diff's old side to that later commit. A hunk is placed when
+    the later commit changed none of its old lines, context lines included, and inserted no
+    line between two of them; a file with a hunk that is not keeps its line numbers, as does
+    one of `since` the diff names by no header (a path git quotes). Other files pass
+    unchanged."""
     out: list[str] = []
     moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
     indexed = {p: _Since(h) for p, h in since.items()}
@@ -517,8 +519,8 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
 
 
 class _Since:
-    """A file's `-U0` hunks since the diff's old side, indexed so placing a line finds
-    the hunks around it by binary search instead of walking the hunks above it."""
+    """A file's `-U0` hunks since the diff's old side, indexed so placing a line finds the
+    hunks around it by binary search instead of walking the hunks above it."""
 
     def __init__(self, hunks: list[Hunk]) -> None:
         self.hunks = hunks  # git lists them in order, none overlapping
@@ -527,16 +529,16 @@ class _Since:
         self.shifts = list(accumulate((h.new_len - h.old_len for h in hunks), initial=0))
 
     def line(self, old: int) -> int:
-        """Where old line `old`, which no hunk changed, is at the later commit: moved by
-        the hunks above it, as `lines_since.placed` moves it."""
+        """Where old line `old`, which no hunk changed, is at the later commit: moved by the
+        hunks above it, as `lines_since.placed` moves it."""
         return old + self.shifts[bisect_left(self.starts, old)]
 
 
 def _moved(since: _Since, start: int, count: int) -> int | None:
     """Where old line `start` of a hunk of `count` old lines is at the later commit; None
-    when a hunk of `since` changed one of those lines or inserted lines between two of
-    them. A hunk of no old lines inserts between line `start` and the next one, so both
-    of those are its lines: the definition holding them is where it lands."""
+    when a hunk of `since` changed one of those lines or inserted lines between two of them.
+    A hunk of no old lines inserts between line `start` and the next one, so both of those
+    are its lines: the definition holding them is where it lands."""
     end = start + count - 1 if count else start + 1
     # only the last hunk starting above `start` can reach into it
     first = max(bisect_left(since.starts, start) - 1, 0)
@@ -555,9 +557,9 @@ def _moved(since: _Since, start: int, count: int) -> int | None:
 def placed_runs(
     runs: dict[str, list[tuple[int, int]]], since: dict[str, list[Hunk]]
 ) -> dict[str, list[tuple[int, int]]]:
-    """`DiffFacts.added` with the runs of each file in `since` moved as
-    `placed_old_side` moves its hunks: a run lies inside a placed hunk, so both its ends
-    move by the same lines."""
+    """`DiffFacts.added` with the runs of each file in `since` moved as `placed_old_side`
+    moves its hunks. `since` holds only the files `placed_old_side` placed: a run lies
+    inside a placed hunk, so both its ends move by the same lines."""
     out = dict(runs)
     for p, hunks in since.items():
         if p in runs:
@@ -794,7 +796,9 @@ NOT_READ = "not_read"
 # an index error, whose symbol rows are an older commit's or none (`index_error:<n>`)
 DRIFTED = "drifted"
 # A merged brief's payload key, set by every merged build that places drifted lines
-# (`placed_old_side`); a drifted brief of this version without it is built again on read.
+# (`placed_old_side`); a drifted brief of this version without it is built again on read
+# (`_outdated`). Every build of payload version 6 writes it; the change that raises
+# `PAYLOAD_VERSION` deletes it and `_outdated`'s drift clause.
 DRIFT_PLACED = "drift_placed"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"

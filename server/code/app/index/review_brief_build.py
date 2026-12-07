@@ -1486,11 +1486,11 @@ async def _drift(
     git_dir: str, side: str, rows_at: str, paths: list[str], prefixes: tuple[str, ...]
 ) -> tuple[tuple[str, ...], str]:
     """(the PR's changed paths inside the indexed `prefixes`, tests aside, that differ
-    between `side`, the commit its diff's old side is, and `rows_at`, the one the index
-    rows are at, by the mirror's `git diff --name-only`; the read's failure,
-    `failure_cause`). A line of such a file lands on a row of other code, so the symbols
-    section reads a source file among them as unread, unless a merged PR's lines are
-    placed there (`_hunks_since`)."""
+    between `side`, the commit its diff's old side is, and `rows_at`, the one the index rows
+    are at, by the mirror's `git diff --name-only`; the read's failure, `failure_cause`). A
+    line of such a file lands on a row of other code, so the symbols section reads a source
+    file among them as unread, unless a merged PR's lines are placed there
+    (`_hunks_since`)."""
     from server.code.app.index import gitrepo
 
     src = _drift_paths(paths, prefixes)
@@ -1531,10 +1531,10 @@ async def _hunks_since(
 ) -> tuple[dict[str, list[lines_since.Hunk]], str]:
     """The `-U0` hunks from `side` to `rows_at` of each of the first `_SINCE_FILES` source
     files of `paths` (`is_graphed_path`: only their lines are placed on rows), by path. A
-    path either commit holds no file at (deleted, renamed or added back since), or one
-    whose change has more than `_SINCE_HUNKS` hunks, is left out: its lines are not
-    placed, and it stays drifted. A read that fails places no file and is named, as
-    `_drift`'s is (`failure_cause`): the brief is not stored."""
+    path either commit holds no file at (deleted, renamed or added back since), or one whose
+    change has more than `_SINCE_HUNKS` hunks, is left out: its lines are not placed, and it
+    stays drifted. A read that fails places no file and is named, as `_drift`'s is
+    (`failure_cause`): the brief is not stored."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.verdicts import is_graphed_path
 

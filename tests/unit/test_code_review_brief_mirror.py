@@ -740,8 +740,8 @@ async def test_a_failed_rebuild_of_an_unplaced_drifted_brief_is_marked_at_its_ve
 ) -> None:
     """The rebuild of a drifted brief built before placement that is not stored marks the
     row with the version that tried, as for a brief of an older version: the next read
-    serves it stale without building. An open PR's brief read as merged is not rebuilt for
-    its drift."""
+    serves it stale without building. An open PR's brief read as merged, and a drifted
+    brief of a newer payload version, are not rebuilt for their drift."""
     repo = demo["repo"]
     row = await _stale_row(demo)
     payload = json.loads(row["payload"])
