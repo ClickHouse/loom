@@ -4882,6 +4882,11 @@ export interface KnowledgeRestoreOutput {
   original?: "kept" | "gone" | "none";
 }
 
+export interface LiveSourceRef {
+  namespace: string;
+  name: string;
+}
+
 export interface KnowledgeSearchInput {
   org: string;
   namespace: string;
@@ -4904,6 +4909,8 @@ export interface KnowledgeSearchInput {
   formats?: string[];
   block_types?: string[];
   rerank?: string;
+  /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
+  live_sources?: LiveSourceRef[];
 }
 
 export interface SearchHit {
@@ -4948,12 +4955,36 @@ export interface SyncedFrom {
   uploaded_by?: string;
 }
 
+export interface KnowledgeLiveResults {
+  results?: KnowledgeLiveHit[];
+  sources?: LiveSourceOutcome[];
+  reason?: "" | "not_declared" | "not_served";
+}
+
+export interface KnowledgeLiveHit {
+  id: string;
+  title: string;
+  url: string;
+  provider: "gdrive" | "notion" | "linear";
+  content?: string;
+  source: LiveSourceRef;
+}
+
+export interface LiveSourceOutcome {
+  namespace: string;
+  name: string;
+  status: "searched" | "skipped" | "unavailable" | "cut_off" | "not_found";
+  hits?: number;
+  reason?: "" | "kind" | "owner" | "inactive" | "limit" | "hits" | "time";
+}
+
 export interface KnowledgeSearchOutput {
   results: SearchHit[];
   reranked_by?: string;
   embedding_model: string;
   namespaces_skipped?: string[];
   stale_dropped?: number;
+  live?: KnowledgeLiveResults | null;
 }
 
 export interface KnowledgeSourceCrawlOptions {

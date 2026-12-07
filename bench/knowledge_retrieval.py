@@ -163,12 +163,16 @@ FIXED_FIELDS = (
     "namespace_scope",
     "query",
     "tags",
+    "tags_every",
     "uri_prefix",
     "since_seconds",
+    "since",
+    "until",
     "session_ids",
     "source_classes",
     "formats",
     "block_types",
+    "live_sources",
 )
 # The ranking knobs an arm may set. An allow-list: a field added to knowledge.search later
 # is refused until it is named here, and the unit test fails until it is in one list.

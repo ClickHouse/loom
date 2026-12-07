@@ -34,7 +34,7 @@ export interface NavItem {
   // Tone steers the dot's color so a warning (over-cap) reads
   // differently from a neutral count (review queue). Number >= 999
   // collapses to a dot rather than a numeric label.
-  badgeTone?: "default" | "warn" | "accent";
+  badgeTone?: "default" | "warn";
 }
 
 // The phone's More dialog uses the same destinations so route labels stay in sync.
@@ -227,8 +227,7 @@ export function adminItems(
       .filter((item) => memory || item.id !== "admin:suites")
       .map((item): NavItem => {
         if (item.id === "admin:usage" && badges?.overCap) return { ...item, badge: 999, badgeTone: "warn" };
-        if (item.id === "admin:agents" && badges?.newAgents)
-          return { ...item, badge: badges.newAgents, badgeTone: "accent" };
+        if (item.id === "admin:agents" && badges?.newAgents) return { ...item, badge: badges.newAgents };
         return item;
       })
   );
@@ -641,15 +640,7 @@ function collapsedName(item: NavItem | NavLink): string {
 }
 
 /** A nav entry's count (Click UI's small solid badge), or a dot at 999+ for "attention". */
-export function NavBadge({
-  count,
-  tone,
-  collapsed,
-}: {
-  count: number;
-  tone: "default" | "warn" | "accent";
-  collapsed: boolean;
-}) {
+export function NavBadge({ count, tone, collapsed }: { count: number; tone: "default" | "warn"; collapsed: boolean }) {
   const pin = collapsed ? "absolute -top-0.5 -right-0.5" : "";
   if (count >= 999) {
     return (

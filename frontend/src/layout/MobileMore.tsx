@@ -136,9 +136,10 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
                     onClose();
                   }}
                   aria-current={active ? "page" : undefined}
-                  className={`${TILE} ${active ? `${ACTIVE} font-medium` : TILE_REST}`}
+                  className={`${TILE} ${active ? ACTIVE : TILE_REST}`}
                 >
-                  <Icon name={m.icon} size="md" aria-hidden="true" />
+                  {/* The accent icon marks the current tile, as the accent bar marks the rail's row: hover lifts a tile's fill too. */}
+                  <Icon name={m.icon} size="md" color={active ? "var(--color-accent)" : undefined} aria-hidden="true" />
                   <span className="min-w-0 text-xs font-medium">{m.label}</span>
                   {!!m.badge && <NavBadge count={m.badge} tone={m.badgeTone ?? "default"} collapsed={false} />}
                 </a>
