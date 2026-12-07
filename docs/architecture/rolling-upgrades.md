@@ -1550,6 +1550,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `spend_usd` on `last_pass`; a client reads each as not computed. No gate holds the
     rollout. A rollback leaves the stored mode and the pass rows: N-1 serves a row's
     metadata, opinions included, as it serves any run's, and sends nothing to a model.
+    A pass of N in this mode also drafts answers
+    ([the draft step](curator.md#the-draft-step)): it sends the model the questions
+    people keep asking that no search answered and the passages of the namespace's
+    shared documents that answer them, and adds `shown` and the step's codes to the
+    `questions` of its row. N-1 sends neither, and its `curator.status` leaves a code
+    it does not know out of `last_pass.questions`. The sending starts at the first
+    pass a replica at this build runs once every live replica has migration 139,
+    which is during the rollout when the previous build already has that migration;
+    an operator who wants no question or passage sent sets the namespace to
+    `findings`, or the org's model switch off, before the first replica is upgraded.
+    The step reads the switch before every call from the process's copy of it, which
+    is at most `LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS` old, so a switch turned off
+    through another replica stops the calls within that time. The step makes no call
+    and writes no `curator_draft` candidate until every live replica has migration 139
+    (rule 104). A rollback with drafts written follows rule 104.
+    `tests/unit/test_curator_drafts.py` checks that no draft step runs before the fleet
+    is ready.
     `tests/unit/test_curator_worker.py` and `tests/unit/test_namespace_curator_mode.py`
     check how a build treats a mode it does not know, and the mixed-version gate does
     not check this rule.
@@ -1765,6 +1782,32 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      first. `tests/unit/test_conflicts_resolve_scope.py` checks the gate and the constant
      against the migration's file name, `tests/unit/test_definition_disputes.py` the read
      of a pair without hashes, and the mixed-version gate does not check this rule.
+
+106. **A document's source link and source date** (`source_link` and
+     `source_modified_at` on `knowledge.add`, `knowledge.upsert`, a `knowledge.bulk_add`
+     entry and `knowledge.ingest`; migration `142_document_source_columns.sql`): N
+     stores the two fields in the document's `metadata` under the same two names and
+     refuses a link or a date it cannot store. N-1 does not know the fields and writes
+     the document without them. On `knowledge.add`, `knowledge.upsert` and
+     `knowledge.ingest` it names them in `ignored_args`; in a `knowledge.bulk_add`
+     entry it drops them without naming them, because `ignored_args` covers top-level
+     keys only. So a write holds its link and its date only once every replica runs N.
+     A client that needs them during a rollout writes with `knowledge.add` or
+     `knowledge.upsert` and reads `ignored_args`, or reads the document's `metadata`
+     back with `knowledge.get`. A `metadata` that names the two keys is
+     stored as it is by both builds. The migration adds three `MATERIALIZED` columns,
+     `loom.chunks.dated_at`, `loom.documents.source_link` and
+     `loom.documents.dated_at`, computed from the metadata and the row's write time.
+     Neither build names them in an insert, so ClickHouse computes them for N-1's rows
+     as for N's, the carry of rule 2 leaves them out, and a move's `SELECT *` does not
+     read them. A part written before the migration computes the columns on read until
+     a merge writes them. An operator of a large deployment may write them once, with
+     `ALTER TABLE loom.chunks MATERIALIZE COLUMN dated_at` and
+     `ALTER TABLE loom.documents MATERIALIZE COLUMN source_link, MATERIALIZE COLUMN dated_at`:
+     each is a mutation that rewrites the column in every part, and nothing requires
+     it. After a rollback N-1 keeps the columns and the stored keys and reads neither.
+     `tests/unit/test_document_dated_at.py` runs the migration's statements over rows
+     written before and after them; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -95,16 +95,22 @@ async def test_queue_roundtrip_cursor_tenant_isolation_and_erasure() -> None:
             detail={"error": "Private turn error", "changed": 47},
         )
         assert await queue.pending(first)
-        page = [row for row in await queue.page(("", "")) if row["org"] in {first.org, other.org}]
+
+        # The queue is shared with every other test of the run: read this test's rows only.
+        def ours(rows: list[dict]) -> list[dict]:
+            return [row for row in rows if row["org"] in {first.org, other.org}]
+
+        # Both rows carry this test's source id, so a page from just before its key holds
+        # them whatever other tests left in the queue.
+        page = ours(await queue.page((first.key, "")))
 
         def org_cursor(item: queue.Retirement) -> str:
             return hashlib.sha256(item.org.encode()).hexdigest().upper()
 
         ordered = sorted((first, other), key=org_cursor)
         assert [queue.from_row(row) for row in page] == ordered
-        assert [
-            queue.from_row(row) for row in await queue.page((first.key, org_cursor(ordered[0])))
-        ] == [ordered[1]]
+        after = ours(await queue.page((first.key, org_cursor(ordered[0]))))
+        assert [queue.from_row(row) for row in after] == [ordered[1]]
         raw = await ch.query_one(
             "SELECT org, namespace, state_key, state_value, detail FROM loom.code_index_state FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}",

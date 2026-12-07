@@ -3756,6 +3756,8 @@ export interface KnowledgeAddInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   original_bytes_b64?: string | null;
   original_filename?: string;
   blob_content_type?: string;
@@ -3780,6 +3782,8 @@ export interface KnowledgeBulkEntry {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
 }
 
 export interface KnowledgeBulkAddInput {
@@ -4087,6 +4091,8 @@ export interface KnowledgeIngestInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   expected_revision?: number | null;
   allow_partial?: boolean;
   options?: KnowledgeIngestOptions;
@@ -5934,6 +5940,8 @@ export interface KnowledgeUpsertInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   original_bytes_b64?: string | null;
   original_filename?: string;
   blob_content_type?: string;
@@ -13355,7 +13363,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.coverage.unwatch", group: "code", method: "coverageUnwatch", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: false },
   { name: "code.coverage.watch", group: "code", method: "coverageWatch", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "code.coverage_claim", group: "code", method: "coverageClaim", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1200, audit: false, readOnly: true },
-  { name: "code.edit_context", group: "code", method: "editContext", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
+  { name: "code.edit_context", group: "code", method: "editContext", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "code.enclosing", group: "code", method: "enclosing", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.examples", group: "code", method: "examples", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "code.files", group: "code", method: "files", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },

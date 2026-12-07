@@ -83,6 +83,34 @@ document quotation spans to `memory.evidence`.
 A fixed window can cut a procedure in half and embed the second half without its heading. Chunking on headings keeps
 a section the unit of retrieval, and the breadcrumb tells a hit where it came from. Chunk sizes are uneven as a result.
 
+### Source link and source date
+
+`knowledge.add`, `knowledge.upsert`, each `knowledge.bulk_add` entry and
+`knowledge.ingest` take two optional fields that say where a document came from:
+
+| Field                | Value                                                                                   | Stored as                             |
+| -------------------- | --------------------------------------------------------------------------------------- | ------------------------------------- |
+| `source_link`        | An https link with a host and no user name, at most 2,048 characters                    | `metadata.source_link`                |
+| `source_modified_at` | When the source last changed: ISO 8601 with an offset, from 1970-01-01 up to 2100-01-01 | `metadata.source_modified_at`, in UTC |
+
+Loom stores the link and never fetches it. Both values are kept in the document's
+`metadata`, which `knowledge.get` returns, and on each of its chunks. A link that is not
+https, a time with no offset or outside the range, or a `metadata` that names either key
+with another value than its field is refused (422) and nothing is written.
+
+A write replaces a document's metadata whole, so an upsert that omits a field stores a
+document without it: send the link and the date with every upsert of a document that
+has them. `knowledge.update_metadata` has no field for either and keeps both, as do its
+`reindex=true`, `loom rechunk`, `knowledge.move` and `knowledge.restore`.
+
+A document a [source](#document-sources) syncs carries the same two keys: the item's
+link at the store, when the store reports one a reader may open, and the time the item
+last changed. They are `source_*` keys, so on a synced document they stay the sync's
+(`SOURCE_METADATA_LOCKED`).
+
+[The `dated_at` column](../architecture/clickhouse.md#the-final-write-rule) holds a
+document's date: its `source_modified_at`, or its write time when it has none.
+
 ## Operations
 
 All operations are in the [knowledge group](../reference/operations.md#knowledge) of

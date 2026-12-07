@@ -34,6 +34,7 @@ from server.code.app.symbol.diff import (
     DEFINITION_KINDS,
     NewSide,
     _parse_unified_diff_full,
+    new_side_paths,
     paired_extents,
     touched_by_diff,
 )
@@ -71,7 +72,6 @@ from server.code.domain.index.verdicts import (
     impact_reason,
     impact_verdict,
     is_abstain,
-    is_graphed_path,
     verdict_is_exact,
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
@@ -360,13 +360,7 @@ async def _new_side(
     its lines on itself. Neither: None, and no line the diff adds is placed."""
     if overlay is None and not sha:
         return None, [], False
-    wanted = [
-        p
-        for p, hunks in changes.items()
-        if is_graphed_path(p)
-        and not is_test_path(p)
-        and any(b.added for h in hunks for b in h.blocks)
-    ][:50]
+    wanted = new_side_paths(changes)[:50]
     functions: dict[str, list[tuple[int, int, str, str]]] = {}
     failed = False
     if overlay is not None:

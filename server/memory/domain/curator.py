@@ -3,9 +3,9 @@ caller may ask for, the code of each finding with its `title`, the code a sectio
 answers when it cannot be computed, the thresholds of the pin findings and the startup
 budgets the primer is measured against. A surface prints the title it is sent, so every
 surface says the same words. The modes, the bounds and outcomes of the scheduled pass,
-the codes and bounds of its model step and of its question walk, and the state that says
-whether the curator runs in a namespace follow, then what the curator needs before it
-runs."""
+the codes and bounds of its model step, of its question walk and of its draft step, and
+the state that says whether the curator runs in a namespace follow, then what the curator
+needs before it runs."""
 
 from __future__ import annotations
 
@@ -114,7 +114,8 @@ def over_budget(used_pins: Sequence[tuple[str, int, int]]) -> list[str]:
 # A namespace's curator mode (`loom.namespaces.curator_mode`): whether a scheduled pass
 # reads the namespace. `findings` reports what `curator.status` reports and calls no model.
 # `assist` does the same, then asks the deployment's model whether each pending proposal
-# fits the namespace's guide.
+# fits the namespace's guide, and to draft an answer to a repeated question from a shared
+# document that answers it.
 # The modes this build accepts on a write; a read serves the stored word as it is, so a
 # mode a newer build stored is neither refused nor rewritten.
 Mode = Literal["off", "findings", "assist"]
@@ -126,10 +127,12 @@ MODE_OFF = "off"
 MODEL_SCOPE = (
     "In this mode the curator sends content of this namespace to the deployment's model provider"
 )
-# What `assist` sends.
+# What `assist` sends: what the model's opinions read, then what a drafted answer reads.
 ASSIST_SENDS = (
-    "the namespace's guide and the text of each pending proposal of its shared scope "
-    "that is not marked `high`, cut to 2,000 characters"
+    "the namespace's guide, the text of each pending proposal of its shared scope "
+    "that is not marked `high`, cut to 2,000 characters, the questions people keep "
+    "asking that no search answered, and the passages of its shared documents that "
+    "answer them"
 )
 
 # The number of the migration that adds the column, which a fleet gate compares with
@@ -243,6 +246,32 @@ QUESTION_ALREADY_DRAFTED = "already_drafted"
 QUESTION_DRAFTED_OTHER_WORDING = "drafted_other_wording"
 QUESTION_NO_EVIDENCE = "no_evidence"
 QUESTION_SENSITIVE_PASSAGE = "sensitive_passage"
+# What the draft step found of a `draftable` question it took up
+# (`server/memory/app/curator_drafts.py`); a question it did not take up stays
+# `draftable`. A code of the first group ends the question for the material it was
+# decided on: the pass row keeps a keyed hash of that material, and a later pass that
+# would show a model the same material answers `unchanged` and makes no call.
+QUESTION_DRAFTED = "drafted"
+QUESTION_UNCHANGED = "unchanged"
+QUESTION_ANSWER_NONE = "answer_none"
+QUESTION_INVALID_OUTPUT = "invalid_output"
+QUESTION_SENSITIVE_VALUE = "sensitive_value"
+QUESTION_UNQUOTED_LINK = "unquoted_link"
+QUESTION_QUOTE_NOT_FOUND = "quote_not_found"
+QUESTION_DUPLICATE_OF_FACT = "duplicate_of_fact"
+QUESTION_BLACKLISTED = "blacklisted"
+QUESTION_KEY_HOLDS_FACT = "key_holds_fact"
+QUESTION_PINNED_CONFLICT = "pinned_conflict"
+QUESTION_WRITE_REFUSED = "write_refused"
+# A code of the second group says why the step did not finish with the question in this
+# pass. No hash is kept with one, so the next pass takes the question up again.
+# `erasure` and `gap_ineligible` are of this group when the draft step records them.
+QUESTION_MODEL_ERROR = "model_error"
+QUESTION_TIMEOUT = "timeout"
+QUESTION_OVER_CAP = "over_cap"
+QUESTION_TIME_BOUND = "time_bound"
+QUESTION_STORE_BUSY = "store_busy"
+QUESTION_DRAFT_CAP = "draft_cap"
 
 QUESTION_TITLES: dict[str, str] = {
     QUESTION_DRAFTABLE: "A shared document could answer it",
@@ -256,7 +285,44 @@ QUESTION_TITLES: dict[str, str] = {
     QUESTION_DRAFTED_OTHER_WORDING: "Drafted before under another wording",
     QUESTION_NO_EVIDENCE: "No shared document answers it",
     QUESTION_SENSITIVE_PASSAGE: "Every passage that answers it reads as sensitive",
+    QUESTION_DRAFTED: "An answer was drafted for review",
+    QUESTION_UNCHANGED: "Decided before on the same passages",
+    QUESTION_ANSWER_NONE: "The model found no answer in the passages",
+    QUESTION_INVALID_OUTPUT: "The model's answer was not in the required form",
+    QUESTION_SENSITIVE_VALUE: "The drafted answer reads as sensitive",
+    QUESTION_UNQUOTED_LINK: "The drafted answer holds a link no quote holds",
+    QUESTION_QUOTE_NOT_FOUND: "A quote is not in the cited document",
+    QUESTION_DUPLICATE_OF_FACT: "A stored fact already says it",
+    QUESTION_BLACKLISTED: "The blacklist refuses the drafted answer",
+    QUESTION_KEY_HOLDS_FACT: "A fact is stored under the draft's key",
+    QUESTION_PINNED_CONFLICT: "The drafted answer conflicts with a pinned fact",
+    QUESTION_WRITE_REFUSED: "The write path refuses the drafted answer",
+    QUESTION_MODEL_ERROR: "The model call failed",
+    QUESTION_TIMEOUT: "The model call ran out of time",
+    QUESTION_OVER_CAP: "The curator's share of the daily cost cap is spent",
+    QUESTION_TIME_BOUND: "The pass ran out of time before it",
+    QUESTION_STORE_BUSY: "The store was busy or did not answer",
+    QUESTION_DRAFT_CAP: "The most drafted answers a namespace may hold wait for review",
 }
+# The codes the draft step records with a hash of the material the question was decided
+# on. Any other code it records is not remembered.
+DRAFT_DECIDED: frozenset[str] = frozenset(
+    {
+        QUESTION_DRAFTED,
+        QUESTION_UNCHANGED,
+        QUESTION_ANSWER_NONE,
+        QUESTION_INVALID_OUTPUT,
+        QUESTION_SENSITIVE_VALUE,
+        QUESTION_UNQUOTED_LINK,
+        QUESTION_QUOTE_NOT_FOUND,
+        QUESTION_DUPLICATE_OF_FACT,
+        QUESTION_BLACKLISTED,
+        QUESTION_KEY_HOLDS_FACT,
+        QUESTION_PINNED_CONFLICT,
+        QUESTION_WRITE_REFUSED,
+        QUESTION_ALREADY_DRAFTED,
+    }
+)
 
 # The bounds of the walk, the same for every namespace.
 # not a setting: with PASS_METADATA_MAX it bounds the row; a test checks the largest
@@ -266,6 +332,37 @@ PASSAGES_A_QUESTION = 4
 # A gap's draft key: this prefix, then a keyed hash of the gap's id
 # (`curator_questions.draft_key`).
 DRAFT_KEY_PREFIX = "curator/gap/"
+
+
+# ---- the draft step of an `assist` pass (`server/memory/app/curator_drafts.py`) --------
+
+# The bounds of the draft step, the same for every namespace.
+# not a setting: with DRAFT_CALL_SECONDS it bounds what one pass sends and spends
+DRAFT_CALLS_A_PASS = 5
+# The drafted answers a namespace may have waiting for review. A decided one is not
+# counted, so a reviewer who rejects drafts never stops the drafting.
+# not a setting: the prerequisite's title and the docs state it
+DRAFT_OPEN_MAX = 20
+# not a setting: with DRAFT_START_SECONDS it keeps a call inside PASS_SECONDS
+DRAFT_CALL_SECONDS = 30
+# No call starts with less than DRAFT_CALL_SECONDS of the pass left.
+# not a setting: derived from PASS_SECONDS and DRAFT_CALL_SECONDS
+DRAFT_START_SECONDS = PASS_SECONDS - DRAFT_CALL_SECONDS
+# How long the write waits for the review queue's writer fence, which an erasure of the
+# org holds while it runs.
+# not a setting: a wait inside the pass's time bound; a busy fence is tried next pass
+DRAFT_FENCE_WAIT_SECONDS = 2.0
+# The pass rows a question's earlier outcomes are read back from.
+# not a setting: bounds one read of the ledger, about 180 KB at PASS_METADATA_MAX a row
+DRAFT_LOOKBACK_ROWS = 30
+# The shape of a drafted answer: the quotes it rests on, the characters of each and the
+# characters of its value.
+DRAFT_QUOTES_MAX = 5  # not a setting: the prompt and the docs state it
+DRAFT_QUOTE_MIN_CHARS = 20  # not a setting: the prompt and the docs state it
+DRAFT_QUOTE_MAX_CHARS = 300  # not a setting: the prompt and the docs state it
+DRAFT_VALUE_MAX_CHARS = 600  # not a setting: the prompt and the docs state it
+# What a reviewer reads beside a draft: the same sentence on every one.
+DRAFT_RATIONALE = "Drafted from a shared document; requires admin review."
 
 
 def question_facts(metadata: Mapping[str, object]) -> dict[str, int]:
@@ -422,6 +519,12 @@ SETUP: tuple[Prerequisite, ...] = (
     Prerequisite(
         "no_mirrored_source",
         "The namespace mirrors no document source",
+        NEEDED_DRAFTS,
+        BY_NAMESPACE_ADMIN,
+    ),
+    Prerequisite(
+        "under_draft_cap",
+        f"Fewer than {DRAFT_OPEN_MAX} drafted answers wait for review in the namespace",
         NEEDED_DRAFTS,
         BY_NAMESPACE_ADMIN,
     ),

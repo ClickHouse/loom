@@ -237,6 +237,11 @@ BENCH_N=3 make bench-matrix                     # smoke: 3 items per config
 `bench/matrix_runs/`. Neither is gitignored; keep them out of a commit. Pass the
 calibration JSON to any gated bench with `--judge-calibration`.
 
+A paired comparison checks [run health](./methodology.md#run-health) first and prints it
+with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
+has an item with no result or more broken runs than `--gate-failure-limit` allows.
+`--gate` adds the statistical verdict block.
+
 ### Document search
 
 `knowledge_retrieval.py` scores `knowledge.search` on the committed fixture
@@ -306,6 +311,15 @@ update rewrites one key). The audit runs after the asks, on namespaces the run e
 it ends, so `pi_llm.py --audit-out` checks `OPENAI_API_KEY` and the ClickHouse connection
 before its first write and exits 2 without either.
 
+`pi_llm.py` runs `--concurrency` episodes at once (4 by default), and an episode sends
+one request at a time: its `namespace.register`, then its writes, then its asks. The run
+has no more requests in flight than that limit, registration included. An episode whose
+registration is not confirmed sends no write, because the server registers a namespace on
+its first write with its own defaults and not the settings the run registers. Each of its
+questions is a broken run: the question's line in `pi_llm.jsonl` carries
+`"error": {"_err": "namespace_not_registered"}`, the gate counts it under that reason, and
+the namespace is still erased when the run ends.
+
 `pi_llm.py` asks four kinds of question on one ingest: the project's module today
 (`current`); the module of "the project owned by team …" (`current_2hop`), which never
 names the project and so needs the ownership fact and the latest update; and both again
@@ -313,9 +327,13 @@ as of the day of a middle update (`asof`, `asof_2hop`, sent with `as_of`). An an
 scored by token match, and an item keeps the majority of its repeats' labels, so an
 abstention is wrong. The gate pairs each one-fact question with the two-fact question of
 the same episode, depth and time and resamples whole episodes
-([the verdict](./methodology.md#the-verdict)). It reads `pass` when the lower bound of
-two-fact minus one-fact accuracy is above -4 points, `fail` when the upper bound is below
-it, and `unresolved` otherwise; an unresolved run needs more episodes, not more repeats.
+([the verdict](./methodology.md#the-verdict)). A question whose requests failed, or whose
+episode's namespace was not registered, is a broken run of its arm and leaves the pair.
+The gate reads `withheld`, with no accuracy or delta, when a planned question has no row
+or an arm's share of broken runs is above `--gate-failure-limit`. Otherwise it reads
+`pass` when the lower bound of two-fact minus one-fact accuracy is above -4 points, `fail`
+when the upper bound is below it, and `unresolved` when the interval straddles it; an
+unresolved run needs more episodes, not more repeats.
 
 Each repeat keeps the reply's `entity_followed`, `superseded_dropped` and
 `stale_sentences_masked`, which show whether the second hop and the supersession filter
