@@ -45,7 +45,11 @@ from server.memory.app.edge_links import (
 )
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.projection_errors import ProjectionScope
-from server.memory.app.set_entities import declared_entities, revision_entities
+from server.memory.app.set_entities import (
+    declared_entities,
+    revision_entities,
+    stored_entities,
+)
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import copied_trace
@@ -463,19 +467,12 @@ def _check_update_precondition(input: Any, existing: MemoryRow) -> None:
 
 
 def _revision_entities(
-    sent: Sequence[str] | None, existing: MemoryRow, new_value: Any, new_sha: str
+    sent: Sequence[str] | None, existing: MemoryRow, new_value: Any, new_sha: str, high: bool
 ) -> list[str] | None:
-    """`revision_entities` for a revision of `existing` that sent the entities `sent`."""
+    """`revision_entities` for a revision of `existing` that sent the entities `sent`
+    and leaves the row 'high' or not."""
     changed = new_sha != existing.content_sha256
-    return revision_entities(sent, existing.entities, new_value if changed else None)
-
-
-def _entities_column(
-    sent: Sequence[str] | None, existing: MemoryRow, new_value: Any, new_sha: str
-) -> dict[str, list[str]]:
-    """The `entities` of the new version, when they are not the replaced one's."""
-    entities = _revision_entities(sent, existing, new_value, new_sha)
-    return {} if entities is None else {"entities": entities}
+    return revision_entities(sent, existing.entities, new_value if changed else None, high=high)
 
 
 async def _revised_edges(
@@ -484,20 +481,22 @@ async def _revised_edges(
     new_value: Any,
     new_sha: str,
     sensitivity: str,
-    sent: Sequence[str] | None,
+    entities: Sequence[str] | None,
+    declared: bool,
     *,
     op: str,
     ch: Any,
 ) -> None:
-    """The edges of a revision's new value: the pairs of its entities (`sent`, or the
-    row's that the value still names), else of the names mined from it. A 'high' row
-    keeps only its declared entities' edges, so what any value's text gave the graph
-    goes, after the response; so do the links of an unchanged value to the pairs the
-    entities sent for it do not make."""
+    """The edges of a revision's new value: the pairs of its `entities` (the list it
+    `declared`, or the row's that the value still names) and, unless it declared them,
+    of the names mined from the value. A 'high' row keeps only its declared entities'
+    edges, so what any value's text gave the graph goes, after the response; so do the
+    links of an unchanged value to the pairs the entities declared for it do not make."""
     revalued = new_sha != existing.content_sha256
-    entities = _revision_entities(sent, existing, new_value, new_sha)
     if revalued or entities is not None:
-        await project_revised_edges(memory_row, new_value, op=op, ch=ch, entities=entities)
+        await project_revised_edges(
+            memory_row, new_value, op=op, ch=ch, entities=entities, declared=declared
+        )
     scope = ProjectionScope(
         org=existing.org,
         namespace=existing.namespace,
@@ -508,7 +507,7 @@ async def _revised_edges(
     if sensitivity == "high":
         if owes_undeclared_drop(existing, declared_entities(memory_row.get("entities"))):
             await drop_undeclared_edges_beside(scope, {memory_id: version}, op=op)
-    elif sent is not None and not revalued:
+    elif declared and not revalued:
         drop_redeclared_edges_beside(scope, memory_id, new_sha, version, op=op)
 
 
@@ -1056,6 +1055,11 @@ async def _write_revision(
     # The new value is labelled as memory.set labels one, never below the row's own
     # label: a value that now holds a high shape is 'high' and is not embedded.
     sensitivity, new_tags = await _update_sensitivity(existing, serialized_value, new_tags)
+    # The list the revision declares, or the row's entities its new value still names.
+    declared = input.entities is not None
+    entities = _revision_entities(
+        input.entities, existing, new_value, new_sha, sensitivity == "high"
+    )
     searchable = is_embedded(existing.memory_type, sensitivity)
     embedder = get_embedder() if searchable else None
     if embedder is not None:
@@ -1108,7 +1112,7 @@ async def _write_revision(
         tags=new_tags,
         concepts=new_concepts,
         sensitivity=sensitivity,
-        **_entities_column(input.entities, existing, new_value, new_sha),
+        **({} if entities is None else {"entities": stored_entities(entities, declared=declared)}),
         **({"expires_at": None} if input.revive else {}),
         **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
@@ -1184,7 +1188,7 @@ async def _write_revision(
                 input.org, existing, serialized_value, ch, (await cfg_task).policy, follows
             )
         await _revised_edges(
-            existing, memory_row, new_value, new_sha, sensitivity, input.entities, op=op, ch=ch
+            existing, memory_row, new_value, new_sha, sensitivity, entities, declared, op=op, ch=ch
         )
         await project_stated_relations(
             memory_row, new_value, input.relations, revised=True, op=op, ch=ch

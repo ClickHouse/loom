@@ -1137,6 +1137,9 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
               WHERE org = {{org:String}} AND namespace = {{ns:String}}
                 AND (memory_id, content_sha256) IN {{skip_versions:Array(Tuple(UUID, String))}}
                 AND sensitivity = 'high')
+          -- Nor do the values whose links to the pairs asked about a drop is deleting.
+          AND (memory_id, toString(content_sha256))
+              NOT IN {{dropped_versions:Array(Tuple(UUID, String))}}
     ),
     keyed AS (
         SELECT memory_key, entity_a, entity_b, max(seen_at) AS seen_at
@@ -1235,11 +1238,14 @@ async def end_edges(
     ends: list[tuple[str, str, datetime]],
     open_only: bool = False,
     skip_versions: Sequence[tuple[str, str]] = (),
+    dropped_versions: Sequence[tuple[str, str]] = (),
 ) -> list[str]:
     """End each edge (entity_a, entity_b, end) still valid after its `end` (only open ones
     with `open_only`) unless a live row still names both entities (`_HELD_PAIRS_CTES`);
-    the values `skip_versions` hold nothing while their row is 'high'. The UPDATE stamps
-    what it ends with the close's id, and the ids come back for `reopen_closed_by`."""
+    the values `skip_versions` hold nothing while their row is 'high', and the values
+    `dropped_versions` hold none of these pairs: the caller deletes their links to them
+    next. The UPDATE stamps what it ends with the close's id, and the ids come back for
+    `reopen_closed_by`."""
     close_ids = []
     for part in chunks(ends):
         close_id = await _end_edges_slice(
@@ -1249,6 +1255,7 @@ async def end_edges(
             ends=part,
             open_only=open_only,
             skip_versions=skip_versions,
+            dropped_versions=dropped_versions,
         )
         if close_id:
             close_ids.append(close_id)
@@ -1263,6 +1270,7 @@ async def _end_edges_slice(
     ends: list[tuple[str, str, datetime]],
     open_only: bool,
     skip_versions: Sequence[tuple[str, str]],
+    dropped_versions: Sequence[tuple[str, str]],
 ) -> str:
     """`end_edges` for edges whose pairs bind as one parameter; the id it stamped on the
     open edges it ended, or "" when it ended none."""
@@ -1271,6 +1279,7 @@ async def _end_edges_slice(
         "org": org,
         "ns": namespace,
         "skip_versions": sorted(skip_versions),
+        "dropped_versions": sorted(dropped_versions),
         "pairs": [(a, b) for a, b, _end in ends],
         "ends": [end.replace(microsecond=0) for _a, _b, end in ends],
         "edge_links": EDGE_ROW_LINKS_MIGRATION,

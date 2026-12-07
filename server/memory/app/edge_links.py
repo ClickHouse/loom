@@ -392,50 +392,53 @@ async def drop_undeclared_edges_beside(input: Any, versions: Mapping[str, int], 
     after_write.schedule(drop(), name=f"{op}.drop-undeclared", scope=(input.org, input.namespace))
 
 
-async def _redeclared(scope: Any, memory_id: str, sha: str, *, ch: Any) -> set[str] | None:
-    """The entities of the row `memory_id` while it holds the value `sha` and is not
-    'high'; None otherwise (a later value's links are its own, and a 'high' row's drop
-    is `drop_undeclared_links`)."""
-    stored = await edge_row_links.holder_entities(
-        ch, org=scope.org, namespace=scope.namespace, memory_id=memory_id, content_sha256=sha
-    )
-    if stored is None:
-        return None
-    return set(set_entities.declared_entities(public_entities(stored)))
-
-
 async def drop_redeclared_links(
     scope: Any, memory_id: str, sha: str, version: int, *, ch: Any
 ) -> None:
-    """A write declared the entities of the row `memory_id` for the value `sha` it
+    """A revision declared the entities of the row `memory_id` for the value `sha` it
     already held: the row's links at that value to a pair its entities do not make go,
     and those pairs' edges end when that write (`version`) landed unless another row
     names them. The row is read as it is now, after its links: a link a later write
     made is read with that write's entities, so of two such writes the links kept are
-    the head's. The links go first: a link at the row's current value holds its edge
-    open (`end_edges`)."""
+    the head's. A row that holds another value now, or is 'high', is left alone: a later
+    value's links are its own, and a 'high' row's drop is `drop_undeclared_links`. The
+    edges end before their links go, the value read as holding none of those pairs
+    (`dropped_versions`), so a failure between the two leaves the links for the next
+    such write to find the edges by."""
     org, namespace = scope.org, scope.namespace
     linked = await edge_row_links.pairs_at(
         ch, org=org, namespace=namespace, memory_id=memory_id, content_sha256=sha
     )
-    keep = await _redeclared(scope, memory_id, sha, ch=ch) if linked else None
-    if keep is None:
+    if not linked:
         return
+    holders = await graph_holders.edge_holders(org, namespace, [(memory_id, sha)], ch=ch)
+    holder = holders.get((memory_id, sha))
+    if holder is None or holder[0] == "high":
+        return
+    keep = set(set_entities.declared_entities(public_entities(sorted(holder[1]))))
     drop = [pair for pair in linked if not set(pair) <= keep]
-    await edge_row_links.delete_links(
-        ch, org=org, namespace=namespace, links=[(memory_id, sha, a, b) for a, b in drop]
-    )
+    if not drop:
+        return
     at = version_time(version)
     await projections.end_edges(
-        ch, org=org, namespace=namespace, ends=[(a, b, at) for a, b in drop], open_only=True
+        ch,
+        org=org,
+        namespace=namespace,
+        ends=[(a, b, at) for a, b in drop],
+        open_only=True,
+        dropped_versions=[(memory_id, sha)],
+    )
+    await edge_row_links.delete_links(
+        ch, org=org, namespace=namespace, links=[(memory_id, sha, a, b) for a, b in drop]
     )
 
 
 def drop_redeclared_edges_beside(
     scope: Any, memory_id: str, sha: str, version: int, *, op: str
 ) -> None:
-    """`drop_redeclared_links` after the response. A failure is the task's warning: the
-    next write that declares the row's entities for that value drops them."""
+    """`drop_redeclared_links` after the response. A failure is the task's warning: it
+    leaves the links, so the next revision that declares the row's entities for that
+    value drops them."""
     from server.memory.app import after_write
 
     after_write.schedule(
@@ -452,21 +455,25 @@ async def project_revised_edges(
     op: str,
     ch: Any,
     entities: Sequence[str] | None = None,
+    declared: bool = False,
 ) -> None:
     """The co-occurrence edges a revision's new `value` names, linked to its `row` (the
     `loom.memory` row holding it), as `memory.set` projects them: the pairs of
-    `entities` (the revision's own, or the row's that the value still names), and with
-    None the names mined from the value. Written before the close of what the revision
-    dropped, so an edge its new value still names stays open. A row that may not hold
-    graph facts (`holds_graph_facts`: retired, 'high', ...) projects none. Fail-open: a
-    failed write is recorded for the projection repair to replay."""
-    if not graph_holders.holds_graph_facts(row):
+    `entities` (the revision's own when it `declared` them, else the row's that the
+    value still names) and, unless declared, of the names mined from the value. Written
+    before the close of what the revision dropped, so an edge its new value still names
+    stays open. A row that holds no edge (`holds_edges`: retired, ended, ...) projects
+    none. A 'high' row's value is never mined: it projects the pairs of the list it has,
+    fenced as `memory.set` fences them (`edge_holder_sql`). Fail-open: a failed write
+    is recorded for the projection repair to replay, but for a 'high' row, whose content
+    no failure payload names."""
+    high = row.get("sensitivity") == "high"
+    if not graph_holders.holds_edges(row) or (high and entities is None):
         return
-    if entities is None:
-        scope = SimpleNamespace(tags=row.get("tags"), source_trace=row.get("source_trace", ""))
-        ents = set_entities.set_entities_for_projection(scope, value)
-    else:
-        ents = set_entities.declared_entities(entities)
+    scope = SimpleNamespace(tags=row.get("tags"), source_trace=row.get("source_trace", ""))
+    ents = set_entities.revision_entities_for_projection(
+        scope, value, entities, declared=declared or high
+    )
     if len(ents) < 2:
         return
     write, results = projections.as_bulk_write(row, value, [])
@@ -475,6 +482,9 @@ async def project_revised_edges(
     try:
         await projections.write_entity_edges(write, results, ch=ch, wait_visible=True)
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
+        if high:
+            log.warning("%s: edges projection of a high row failed (non-fatal): %s", op, e)
+            return
         log.warning("%s: edges projection failed (recorded for repair): %s", op, e)
         await record_input_projection_failure(
             write,
@@ -487,4 +497,11 @@ async def project_revised_edges(
         )
         return
     version = (results[0].memory_id, entry.memory_key, projections.value_sha256(entry))
-    await end_overtaken_edges(write, [version], op=op, ch=ch, entities=ents)
+    await end_overtaken_edges(
+        write,
+        [version],
+        op=op,
+        ch=ch,
+        entities=ents,
+        high={(version[0], version[2])} if high else set(),
+    )

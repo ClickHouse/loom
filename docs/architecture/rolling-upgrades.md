@@ -193,7 +193,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     them) do not hold on an N-1 replica, which restores a deleted row or one retired
     behind another memory, and the `relations` of `memory.set`, `memory.update` and
     `memory.update_by_id` are dropped there, so that write graphs none of the facts it
-    names. `memory.get_by_id`'s `omit_high_value` does not hold there either: N-1 answers
+    names. The `entities` of `memory.update` and `memory.update_by_id` are dropped there
+    too: that revision copies the replaced value's list, pairs the names it mines from
+    the new text, and removes no link of an unchanged value. `memory.get_by_id`'s `omit_high_value` does not hold there either: N-1 answers
     a `high` row with its value and hash, and audits that read as a sensitive one.
     `memory.verify`'s `if_match_sha256` does not hold on an N-1 replica, which attests or
     revokes the row it reads. N's
