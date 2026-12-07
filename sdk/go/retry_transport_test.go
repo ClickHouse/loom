@@ -237,6 +237,7 @@ func TestRetryTLSResetUsesTimeoutPolicy(t *testing.T) {
 						p.RetryTimeouts = mode
 						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 						defer cancel()
+						ctx = WithIdempotencyKey(ctx, "tls-reset-recovery")
 						var out any
 						err = New(Config{BaseURL: target, HTTPClient: &http.Client{Transport: tr}, Retry: p}).call(ctx, op, struct{}{}, &out)
 						want := int32(1)

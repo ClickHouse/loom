@@ -3832,56 +3832,56 @@ type Client struct {
 	Webhook          WebhookService
 	WorkingMemory    WorkingMemoryService
 
-	clientTransport
+	*clientTransport
 }
 
 func (c *Client) initServices() {
-	c.Admin = AdminService{client: &c.clientTransport}
-	c.Agents = AgentsService{client: &c.clientTransport}
-	c.Assistant = AssistantService{client: &c.clientTransport}
-	c.Audit = AuditService{client: &c.clientTransport}
-	c.Blacklist = BlacklistService{client: &c.clientTransport}
-	c.Calibration = CalibrationService{client: &c.clientTransport}
-	c.Code = CodeService{client: &c.clientTransport}
-	c.Collection = CollectionService{client: &c.clientTransport}
-	c.Conflicts = ConflictsService{client: &c.clientTransport}
-	c.Connection = ConnectionService{client: &c.clientTransport}
-	c.Consolidations = ConsolidationsService{client: &c.clientTransport}
-	c.Context = ContextService{client: &c.clientTransport}
-	c.Conversation = ConversationService{client: &c.clientTransport}
-	c.Cost = CostService{client: &c.clientTransport}
-	c.Curator = CuratorService{client: &c.clientTransport}
-	c.Decision = DecisionService{client: &c.clientTransport}
-	c.Erasure = ErasureService{client: &c.clientTransport}
-	c.ExtractionPolicy = ExtractionPolicyService{client: &c.clientTransport}
-	c.Facts = FactsService{client: &c.clientTransport}
-	c.Grants = GrantsService{client: &c.clientTransport}
-	c.Help = HelpService{client: &c.clientTransport}
-	c.Inbox = InboxService{client: &c.clientTransport}
-	c.Insights = InsightsService{client: &c.clientTransport}
-	c.Knowledge = KnowledgeService{client: &c.clientTransport}
-	c.Learnings = LearningsService{client: &c.clientTransport}
-	c.LoomSearch = LoomSearchService{client: &c.clientTransport}
-	c.Memory = MemoryService{client: &c.clientTransport}
-	c.MemorySchema = MemorySchemaService{client: &c.clientTransport}
-	c.Mentor = MentorService{client: &c.clientTransport}
-	c.Namespace = NamespaceService{client: &c.clientTransport}
-	c.Observe = ObserveService{client: &c.clientTransport}
-	c.Ops = OpsService{client: &c.clientTransport}
-	c.Org = OrgService{client: &c.clientTransport}
-	c.Policy = PolicyService{client: &c.clientTransport}
-	c.Procedure = ProcedureService{client: &c.clientTransport}
-	c.Profile = ProfileService{client: &c.clientTransport}
-	c.ProfileSchema = ProfileSchemaService{client: &c.clientTransport}
-	c.Run = RunService{client: &c.clientTransport}
-	c.Session = SessionService{client: &c.clientTransport}
-	c.Skill = SkillService{client: &c.clientTransport}
-	c.Stewardship = StewardshipService{client: &c.clientTransport}
-	c.Task = TaskService{client: &c.clientTransport}
-	c.Tracker = TrackerService{client: &c.clientTransport}
-	c.UI = UIService{client: &c.clientTransport}
-	c.Webhook = WebhookService{client: &c.clientTransport}
-	c.WorkingMemory = WorkingMemoryService{client: &c.clientTransport}
+	c.Admin = AdminService{client: c.clientTransport}
+	c.Agents = AgentsService{client: c.clientTransport}
+	c.Assistant = AssistantService{client: c.clientTransport}
+	c.Audit = AuditService{client: c.clientTransport}
+	c.Blacklist = BlacklistService{client: c.clientTransport}
+	c.Calibration = CalibrationService{client: c.clientTransport}
+	c.Code = CodeService{client: c.clientTransport}
+	c.Collection = CollectionService{client: c.clientTransport}
+	c.Conflicts = ConflictsService{client: c.clientTransport}
+	c.Connection = ConnectionService{client: c.clientTransport}
+	c.Consolidations = ConsolidationsService{client: c.clientTransport}
+	c.Context = ContextService{client: c.clientTransport}
+	c.Conversation = ConversationService{client: c.clientTransport}
+	c.Cost = CostService{client: c.clientTransport}
+	c.Curator = CuratorService{client: c.clientTransport}
+	c.Decision = DecisionService{client: c.clientTransport}
+	c.Erasure = ErasureService{client: c.clientTransport}
+	c.ExtractionPolicy = ExtractionPolicyService{client: c.clientTransport}
+	c.Facts = FactsService{client: c.clientTransport}
+	c.Grants = GrantsService{client: c.clientTransport}
+	c.Help = HelpService{client: c.clientTransport}
+	c.Inbox = InboxService{client: c.clientTransport}
+	c.Insights = InsightsService{client: c.clientTransport}
+	c.Knowledge = KnowledgeService{client: c.clientTransport}
+	c.Learnings = LearningsService{client: c.clientTransport}
+	c.LoomSearch = LoomSearchService{client: c.clientTransport}
+	c.Memory = MemoryService{client: c.clientTransport}
+	c.MemorySchema = MemorySchemaService{client: c.clientTransport}
+	c.Mentor = MentorService{client: c.clientTransport}
+	c.Namespace = NamespaceService{client: c.clientTransport}
+	c.Observe = ObserveService{client: c.clientTransport}
+	c.Ops = OpsService{client: c.clientTransport}
+	c.Org = OrgService{client: c.clientTransport}
+	c.Policy = PolicyService{client: c.clientTransport}
+	c.Procedure = ProcedureService{client: c.clientTransport}
+	c.Profile = ProfileService{client: c.clientTransport}
+	c.ProfileSchema = ProfileSchemaService{client: c.clientTransport}
+	c.Run = RunService{client: c.clientTransport}
+	c.Session = SessionService{client: c.clientTransport}
+	c.Skill = SkillService{client: c.clientTransport}
+	c.Stewardship = StewardshipService{client: c.clientTransport}
+	c.Task = TaskService{client: c.clientTransport}
+	c.Tracker = TrackerService{client: c.clientTransport}
+	c.UI = UIService{client: c.clientTransport}
+	c.Webhook = WebhookService{client: c.clientTransport}
+	c.WorkingMemory = WorkingMemoryService{client: c.clientTransport}
 }
 
 // AdminService provides the operations on Client.Admin.

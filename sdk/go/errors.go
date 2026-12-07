@@ -34,8 +34,9 @@ type Error struct {
 	// Code is the server's detail.code, like "RESOURCE_NOT_FOUND" or "RATE_LIMITED".
 	Code    string
 	Message string
-	// Category and Retryable come from detail, else from a known permanent code or HTTP status.
-	Category  Category
+	// Category comes from detail, else from a known permanent code or HTTP status.
+	Category Category
+	// Retryable is false for uncertain writes whose automatic key cannot be reused by the caller.
 	Retryable bool
 	// RetryAfter is how long to wait before resending; zero when the server named no wait.
 	RetryAfter time.Duration

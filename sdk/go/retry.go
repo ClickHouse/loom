@@ -110,7 +110,7 @@ func (p RetryPolicy) delay(attempt int, slept time.Duration, hint *time.Duration
 	}
 	base := math.Min(float64(p.BackoffMax), math.Ldexp(float64(p.Backoff), min(attempt-1, 1024)))
 	// Clamp before converting: float64(MaxInt64) rounds beyond time.Duration.
-	delay := boundedDuration(base * (1 - p.BackoffJitter/2 + rand.Float64()*p.BackoffJitter))
+	delay := min(p.BackoffMax, boundedDuration(base*(1-p.BackoffJitter/2+rand.Float64()*p.BackoffJitter)))
 	if p.RespectRetryAfter && hint != nil && *hint <= p.MaxRetryAfter {
 		delay = *hint
 	}
@@ -151,6 +151,14 @@ func (p RetryPolicy) retryStatus(e *Error, op operationPolicy) bool {
 		selected = slices.Contains(p.RetryStatuses, e.Status)
 	}
 	return selected && (op.idempotent || e.Status == 408 || e.Code == "AUTH_UNAVAILABLE")
+}
+
+func requestMayHaveRun(e *Error) bool {
+	if e.Status == 0 {
+		return !failedDial(e.cause) && ambiguousNetwork(e.cause)
+	}
+	return e.Status >= 200 && e.Status <= 299 ||
+		e.Status >= 500 && e.Status <= 599 && e.Code != "AUTH_UNAVAILABLE"
 }
 
 func failedDial(err error) bool {

@@ -435,10 +435,10 @@ def _client_source(
     parts.append(
         "// Client calls Loom operations as one org, namespace and agent.\n"
         "// Construct it with New. It is safe for concurrent use.\n"
-        f"type Client struct {{\n{fields}\n\nclientTransport\n}}"
+        f"type Client struct {{\n{fields}\n\n*clientTransport\n}}"
     )
     initializers = "\n".join(
-        f"c.{group} = {group}Service{{client: &c.clientTransport}}" for group in groups
+        f"c.{group} = {group}Service{{client: c.clientTransport}}" for group in groups
     )
     parts.append(f"func (c *Client) initServices() {{\n{initializers}\n}}")
     for group in groups:

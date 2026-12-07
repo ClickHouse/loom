@@ -101,7 +101,7 @@ func New(cfg Config) *Client {
 		retry = cfg.Retry.clone()
 	}
 	c := &Client{
-		clientTransport: clientTransport{
+		clientTransport: &clientTransport{
 			baseURL:       strings.TrimRight(baseURL, "/"),
 			apiKey:        firstNonBlank(cfg.APIKey, os.Getenv("LOOM_API_KEY")),
 			identity:      identity{Org: cfg.Org, Namespace: cfg.Namespace, Agent: cfg.Agent},
@@ -163,7 +163,15 @@ func newRequestID() (string, error) {
 
 func (c *clientTransport) callWithRetry(
 	ctx context.Context, op string, body []byte, out any, policy operationPolicy, retry RetryPolicy, requestID, key string,
-) error {
+) (result error) {
+	_, callerKey := ctx.Value(idempotencyKeyContextKey{}).(string)
+	mayHaveRun := false
+	defer func() {
+		// A new call generates a new key, so it cannot replay an uncertain write.
+		if e, ok := result.(*Error); ok && policy.replayable() && !callerKey && mayHaveRun {
+			e.Retryable = false
+		}
+	}()
 	var slept, rateSlept time.Duration
 	attempt := 1
 	for sent := 0; ; sent++ {
@@ -181,6 +189,7 @@ func (c *clientTransport) callWithRetry(
 		if !ok {
 			return err
 		}
+		mayHaveRun = mayHaveRun || requestMayHaveRun(e)
 		if e.Status == 429 {
 			if c.disablePacing {
 				return err
@@ -197,7 +206,7 @@ func (c *clientTransport) callWithRetry(
 			continue
 		}
 		allowed := retry.retryStatus(e, policy)
-		if e.cause != nil {
+		if e.Status == 0 && e.cause != nil {
 			allowed = retry.retryNetwork(e.cause, policy)
 			e.Retryable = failedDial(e.cause) ||
 				(policy.replayable() || retry.RetryTimeouts == RetryTimeoutAlways) && ambiguousNetwork(e.cause)
@@ -248,8 +257,8 @@ func (c *clientTransport) postOnce(
 	rate := c.recordRate(op, resp.Header)
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		// A received admission refusal remains safe to retry without its body.
-		if resp.StatusCode == http.StatusTooManyRequests {
+		// The HTTP status still decides retries when its error body is cut off.
+		if resp.StatusCode < 200 || resp.StatusCode > 299 {
 			e := errorFromResponse(op, resp.StatusCode, raw, requestID, resp.Header.Get("Retry-After"))
 			e.cause = err
 			return e
