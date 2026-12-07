@@ -254,6 +254,7 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 # a line a backslash continues, and a comment line
                 "while kill -0 $PID 2>/dev/null; do sleep 5; done && \\\n  tail -5 /tmp/t.out",
                 "# wait for the run\nuntil grep -q passed /tmp/t.out; do sleep 5; done\ntail /tmp/t.out",
+                "# wait for pytest\nuntil grep -q passed /tmp/t.out; do sleep 5; done\ntail /tmp/t.out",
                 "if pgrep -f a >/dev/null; then wait; elif pgrep -f b; then wait; fi; tail /tmp/t.out",
                 # a handed script that starts on the line after the call
                 "timeout 120 bash -c '\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n'; tail -4 /tmp/t.out",
@@ -1467,6 +1468,9 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
         "git stash && git pull --rebase && git stash pop && pytest -q tests",
         # the word after an option of `git` is its command, and this one stashes nothing
         "git --no-pager show stash@{0} | head -3; pytest -q tests",
+        # nor is the value of an option the command
+        "git -c stash.showStat=false log -1; pytest -q tests",
+        "git -C stash status; pytest -q tests",
         *(f"git stash {word}; pytest -q tests | tail -2" for word in _BROUGHT_BACK_OR_KEPT),
         # a runner inside a substitution is run by a command that shows its output
         'echo "$(pytest -q tests 2>&1 | tail -3)"',
@@ -1484,10 +1488,11 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
     lines = _run(_PASS, "git stash\ngit stash apply\npytest -q tests")
     activity = fix_record.session_activity([_edit(), lines])
     assert activity is not None and activity.commands == ("pytest -q tests",)
-    # a comment line that names a stash is no stash command
-    noted = _run(_PASS, "# on the change again, the git stash run failed\npytest -q tests")
-    activity = fix_record.session_activity([_edit(), noted])
-    assert activity is not None and activity.commands == ("pytest -q tests",)
+    # a comment line that names a stash or a runner is no stash command and is not listed
+    for note in ("# on the change again, the git stash run failed", "# run pytest again"):
+        noted = _run(_PASS, f"{note}\npytest -q tests")
+        activity = fix_record.session_activity([_edit(), noted])
+        assert activity is not None and activity.commands == ("pytest -q tests",), note
 
 
 def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -> None:

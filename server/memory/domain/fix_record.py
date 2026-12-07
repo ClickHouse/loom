@@ -70,6 +70,8 @@ _ARGUMENT = re.compile(r'\s*,?\s*"((?:[^"\\]|\\.)*)"?')
 _SHELL = re.compile(r"(?:^|/)(?:ba|z|da)?sh$")
 # Where a line opens a here-document, and the word that ends it.
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?(\w+)")
+# A comment line of a command: it runs nothing, names no runner and is not listed.
+_COMMENT = re.compile(r"^[ \t]*#.*\n?", re.M)
 _INPUT = re.compile(r"\ninput: (.*?)(?=\n(?:error|output): |\Z)", re.S)
 _ERROR = re.compile(r"\nerror: (.*?)(?=\noutput: |\Z)", re.S)
 _OUTPUT = re.compile(r"\noutput: (.*)\Z", re.S)
@@ -115,8 +117,9 @@ _SHOWS = re.compile(
 )
 # A `git stash` command with the word after it on its line, where it has one. Options of
 # `git` may stand before `stash`, `-C` and `-c` with their value (`git -C repo stash`),
-# eight at most, which bounds the work of a match.
-_STASH = re.compile(r"\bgit[ \t]+(?:(?:-[Cc][ \t]+\S+|-\S+)[ \t]+){0,8}stash\b(?:[ \t]+([a-z]+))?")
+# eight at most. An option is read whole, so the value of `-c` is never the command
+# (`git -c stash.showStat=false log`).
+_STASH = re.compile(r"\bgit[ \t]+(?:(?>-[Cc][ \t]+\S+|-\S+)[ \t]+){0,8}stash\b(?:[ \t]+([a-z]+))?")
 # The stash commands that bring a change back, and the ones that leave the tree as it is.
 # Any other (`git stash`, `push`, `save`, `-u`) is read as putting the session's change
 # away, one that stashes a part of it (`--keep-index`, a path) too.
@@ -278,20 +281,19 @@ def _printed(narrative: str, failed: bool) -> str:
 
 
 def _handed(command: str) -> str:
-    """The script `command` runs: its lines (`_script`) but for comment lines, with each
-    script a shell is handed (`_HANDED`) in the place of the call, a double-quoted one
-    without its escapes. A handed script loses the space it opens with, so its first
-    command follows the words before the call (`timeout 60 bash -c '...'`)."""
-    lines = [line for line in _script(command) if not line.lstrip().startswith("#")]
-    script = "\n".join(lines)
+    """The script `command` runs: its lines (`_script`), with each script a shell is
+    handed (`_HANDED`) in the place of the call, a double-quoted one without its escapes.
+    A handed script loses the space it opens with, so its first command follows the
+    words before the call (`timeout 60 bash -c '...'`)."""
+    script = "\n".join(_script(command))
     return _HANDED.sub(lambda m: (m[1] or re.sub(r"\\(.)", r"\1", m[2] or "")).lstrip(), script)
 
 
 def _shows_only(command: str) -> bool:
     """Whether `command` ran nothing: each part of it only shows text or waits (`tail -3
     /tmp/t.log`, `cd repo && git diff`), the parts of a script a shell is handed among
-    them. Its lines are the ones the shell runs (`_handed`): a comment line is no part,
-    nor is the text of a here-document."""
+    them. Its lines are the ones the shell runs (`_handed`): the text of a here-document
+    is no part."""
     parts = _PART.split(_QUOTED.sub("''", _handed(command)))
     return all(_SHOWS.match(part) for part in parts if part.strip())
 
@@ -367,7 +369,7 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
         return None
     # A client sends the tool's input as JSON or as the command line itself.
     stated = _command(asked[1])
-    command = stated or asked[1]
+    command = _COMMENT.sub("", stated or asked[1])
     polled = not stated and command.startswith(('{"', "{}"))
     named = bool(_TEST_RUNNER.search(" ".join(command.split())))
     failed = kind == "error" or bool(step.get("error"))
