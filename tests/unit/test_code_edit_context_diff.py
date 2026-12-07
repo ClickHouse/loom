@@ -83,6 +83,22 @@ def test_a_run_of_decorators_names_the_definition_it_decorates() -> None:
     assert changed_line_names(top) == ["m.py:1"]
 
 
+def test_a_changed_decorator_names_the_definition_below_it() -> None:
+    # rewritten on old line 10, `def test_a(x):` on line 11 where the parser's extent starts
+    rewritten = (
+        "--- a/m.py\n+++ b/m.py\n@@ -10,2 +10,2 @@\n"
+        '-@pytest.mark.parametrize("x", [1])\n+@pytest.mark.parametrize("x", [1, 2])\n'
+        " def test_a(x):\n"
+    )
+    assert changed_line_names(rewritten) == ["m.py:11"]
+    # added above an existing decorator on line 10, its `def` on line 11
+    above = (
+        "--- a/m.py\n+++ b/m.py\n@@ -9,2 +9,3 @@\n x = 1\n+@pytest.mark.slow\n"
+        ' @pytest.mark.parametrize("x", [1])\n def test_a(x):\n'
+    )
+    assert changed_line_names(above) == ["m.py:11"]
+
+
 def test_a_file_the_diff_adds_names_no_line() -> None:
     added = "--- /dev/null\n+++ b/new.py\n@@ -0,0 +1,2 @@\n+a\n+b\n"
     assert changed_line_names(added + "--- a/y.py\n+++ b/y.py\n@@ -3 +3 @@\n-a\n+b\n") == ["y.py:3"]
