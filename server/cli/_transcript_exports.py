@@ -25,8 +25,9 @@ _TOKEN_SHAPES_RE = re.compile(
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?a:\b)([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
     r"""|access[_-]?key|private[_-]?key)[\w.-]{0,32}(?a:\b)["']?(?:[^\S\r\n]|\ufeff)*[=:](?:[^\S\r\n]|\ufeff)*"""
-    # A quoted value may start on the next line, as pretty-printed JSON puts it.
-    r"""(?:\r?\n(?:[^\S\r\n]|\ufeff)*(?=["']))?)"""
+    # A quoted value may start on a later line, past blank lines and any line
+    # break (CRLF, LF or a lone CR), as valid JSON allows.
+    r"""(?:(?:(?:\r\n|[\r\n])(?:[^\S\r\n]|\ufeff)*)+(?=["']))?)"""
     # An unfinished quoted value may end in a lone backslash.
     r"""("(?:\\[^\r\n]|[^"\\\r\n])*\\?(?:"|(?=\r|\n|$))"""
     r"""|'(?:\\[^\r\n]|[^'\\\r\n])*\\?(?:'|(?=\r|\n|$))"""
@@ -84,7 +85,8 @@ def _has_closing_unescaped_quote(val: str, q: str) -> bool:
 
 def _multiline_quote_close(s: str, newline_pos: int, q: str) -> int | None:
     """If an unclosed quoted secret continues onto the immediately following non-blank
-    line and closes cleanly with `q` before a delimiter/EOL, return the end index.
+    line and closes cleanly with `q` before a delimiter/EOL, or ends inside an
+    escape there, return the end index.
 
     Only that one line is taken: a value over three or more lines keeps its later
     lines, so an unclosed quote never swallows the rest of a turn. The continuation
@@ -116,6 +118,12 @@ def _multiline_quote_close(s: str, newline_pos: int, q: str) -> int | None:
                 return None
             return line_start + idx + 1
         idx += 1
+    # No close: a one-token line that ends inside an escape (a lone backslash, or
+    # an escaped quote) is the value cut there, so the whole line is the value.
+    token = line.strip()
+    cut = idx > len(line) or token.endswith("\\" + q)
+    if token and cut and not any(c.isspace() for c in token):
+        return line_start + len(line.rstrip())
     return None
 
 
