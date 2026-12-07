@@ -211,6 +211,18 @@ REPORT_REASON_BY = "has({spellings:Array(String)}, lowerUTF8(reason_by))"
 REPORT_WRITER = "has({spellings:Array(String)}, lowerUTF8(written_by))"
 REPORT_MAINTAINED = f"({REPORT_TAKEN} OR {REPORT_REASON_BY} OR {REPORT_WRITER})"
 REPORT_PERSON = f"({REPORT_FILED} OR {REPORT_MAINTAINED})"
+# A correction that rests on the user: one of the folded persons in `people` (the opener's
+# person, a report's filer, the user of a memory row among its inputs) or the row's own
+# user, under any of the user's spellings, compared as MISS_ASKER compares them.
+CORRECTION_PEOPLE = (
+    "(arrayExists(p -> has({spellings:Array(String)}, lowerUTF8(p)), people)"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
+)
+# A correction the user decided: cancelled, accepted or rejected. `decided_by` holds that
+# person folded as `people` holds persons, never an `actor`, which names a service account
+# and not the person behind it. The correction stays its opener's.
+CORRECTION_DECIDED = "has({spellings:Array(String)}, lowerUTF8(decided_by))"
+CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 # A receipt of a read the user made: as the end user the read ran as, or as the token's
 # subject, under any of the user's spellings (`spellings`, as for `MISS_ASKER`). Both
 # columns keep the case the token gave them, so both are lower-cased here.

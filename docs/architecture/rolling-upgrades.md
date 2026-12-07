@@ -2039,6 +2039,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and a rollback leaves nothing behind. `tests/unit/test_knowledge_reports.py` checks
      N's side; the mixed-version gate does not check this rule.
 
+119. **Corrections** (`loom.corrections`, migration `147_corrections.sql`): N-1 has no
+     op, no reader and no erasure step for the table. So while any live replica, in every
+     deployment sharing the database, has a schema version below 147, or no heartbeat has
+     been read, `knowledge.corrections.open` answers 503, as knowledge reports do under
+     rule 101; N-1 serves no `knowledge.corrections.*` op. Before a rollback, delete the
+     table's rows, then delete again after the first N-1 replica serves, or accept no
+     erasure request until N serves again: an erasure N-1 completes leaves the table
+     ([corrections](corrections.md#rolling-upgrades)). `tests/unit/test_corrections.py`
+     checks the refusal; the mixed-version gate does not.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

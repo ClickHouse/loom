@@ -331,6 +331,9 @@ class _Seed:
         # Canaries in the conversation, run, working-memory and policy planes.
         self.thread_id = ""
         self.run_id = ""
+        # A correction opened on a run whose id holds a nonce, and that run.
+        self.correction_run = ""
+        self.correction_id = ""
         # The memory the canary run read: its key holds a nonce.
         self.read_key = ""
         self.policy_id = ""
@@ -425,6 +428,9 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         # Point the conversation / run / working-memory / policy reads at tenant A's canaries
         "thread_id": seed.thread_id or "canary-thread",
         "run_id": seed.run_id or "run-canary",
+        # The canary correction and the run it was opened on.
+        "inputs": [f"run:{seed.correction_run or 'run-canary'}"],
+        "correction_id": seed.correction_id or f"cor-{'0' * 20}-01",
         "policy_id": seed.policy_id or "canary-policy",
         "block_key": "scratchpad",
         "block_keys": ["scratchpad"],
@@ -817,6 +823,27 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     )
     assert r.status_code == 200, r.text
     s.run_id = str(r.json().get("run_id") or "")
+    # A correction opened on a run whose id holds a nonce, with that run as its run:
+    # knowledge.corrections.get and a repeated open as B must not show either.
+    n_cor = _canary()
+    s.nonces.append(n_cor)
+    s.correction_run = f"canary-run-{n_cor}"
+    scope = {"org": org, "namespace": s.ns_a, "agent": "a"}
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "run.begin",
+        {**scope, "run_id": s.correction_run, "goal": "check a doubtful fact"},
+    )
+    assert r.status_code == 200, r.text
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.corrections.open",
+        {**scope, "inputs": [f"run:{s.correction_run}"], "run_id": s.correction_run},
+    )
+    assert r.status_code == 200 and r.json()["correction"]["run_id"] == s.correction_run, r.text
+    s.correction_id = str(r.json()["correction"]["correction_id"])
     # One read under the run, left open, so run.reliance lists an item that holds a nonce.
     n_read = _canary()
     s.nonces.append(n_read)

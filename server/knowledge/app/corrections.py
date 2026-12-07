@@ -1,0 +1,271 @@
+"""`knowledge.corrections.*`: the record of one investigation of doubtful shared knowledge.
+
+A host opens a correction on reports, memories, documents, knowledge gaps, runs or
+reflections. Each input is read under the caller's own token and kept as a reference
+with the revision and content hash read, never its text. The same opener opening the
+same inputs again gets the stored correction back, so a host that stopped resumes it.
+The opener and the namespace's admins read a correction; anyone else is answered as
+for an id that does not exist. A correction changes no memory. Rules live in
+`server.knowledge.domain.corrections`, statements in `server.knowledge.store.corrections`
+(docs/architecture/corrections.md).
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, NamedTuple
+
+from server.auth import machines
+from server.core import ch
+from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.knowledge.api.models_corrections import (
+    Correction,
+    CorrectionInput,
+    CorrectionLimits,
+    KnowledgeCorrectionsGetInput,
+    KnowledgeCorrectionsGetOutput,
+    KnowledgeCorrectionsOpenInput,
+    KnowledgeCorrectionsOpenOutput,
+)
+from server.knowledge.app import record_writes, report_refs
+from server.knowledge.domain import corrections as rules
+from server.knowledge.store import corrections as corrections_store
+from server.memory.app.provenance import writer_actor
+
+
+class Caller(NamedTuple):
+    """Who opens or reads a correction. `opener` is the token's principal as
+    `writer_actor()` names it, or the pipeline actor of a server job, '' when no token
+    names a caller. `person` is the person the token stands for, folded onto one spelling:
+    '' when none stands behind it, None when the directory could not name one, which
+    matches no report's filer. `admin` is whether the caller administers the namespace."""
+
+    opener: str
+    person: str | None
+    admin: bool
+
+
+async def every_replica_stores_corrections() -> bool:
+    """Whether every live replica of every deployment kind runs a build whose erasure
+    knows loom.corrections. An unread fleet counts as no."""
+    return await machines.fleet_at(ch.get_client(), rules.CORRECTIONS_MIGRATION)
+
+
+def _served(row: dict[str, Any], inputs: list[dict[str, Any]]) -> Correction:
+    """A stored version as the wire serves it, with `inputs` as this reader may see them."""
+    limits = json.loads(row["limits"])
+    offered, refused = rules.actions(row)
+    updated_at = to_naive_utc(row["updated_at"])
+    return Correction(
+        correction_id=row["correction_id"],
+        version=int(row["version"]),
+        namespace=row["namespace"],
+        agent=row["agent"],
+        user_id=row["user_id"],
+        session_id=row["session_id"],
+        opened_by=row["opened_by"],
+        attempt=int(row["attempt"]),
+        run_id=row["run_id"],
+        state=row["state"],
+        result=row["result"],
+        reason=row["reason"],
+        cost_usd=float(row["cost_usd"]),
+        limits=CorrectionLimits(**limits, max_idle_s=int(row["max_idle_s"])),
+        inputs=[CorrectionInput(**i) for i in inputs],
+        interrupted=rules.interrupted(
+            row["state"], updated_at, int(row["max_idle_s"]), naive_utc_now()
+        ),
+        actions=offered,
+        action_reasons=refused,
+        opened_at=row["opened_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _first_version(
+    input: KnowledgeCorrectionsOpenInput,
+    caller: Caller,
+    correction_id: str,
+    attempt: int,
+    reads: list[report_refs.RefRead],
+) -> dict[str, Any]:
+    """Version 1 of an open correction under the body's identity tuple. `people` holds the
+    folded persons the row rests on: the caller's, each input's (`RefRead.person`) and
+    the row's own user, whom a user erasure matches."""
+    # To the millisecond, as the column holds it: the open answers what a get reads back.
+    now = naive_utc_now()
+    now = now.replace(microsecond=now.microsecond // 1000 * 1000)
+    kinds = [rules.split_ref(ref) for ref in input.inputs]
+    people = {caller.person or "", *(r.person for r in reads), input.user_id}
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "agent": input.agent,
+        "user_id": input.user_id,
+        "session_id": input.session_id,
+        "correction_id": correction_id,
+        "version": 1,
+        "attempt": attempt,
+        "opened_by": caller.opener,
+        "people": sorted(p for p in people if p and p != "-"),
+        "report_ids": [ident for kind, ident in kinds if kind == "report"],
+        "run_id": input.run_id,
+        "inputs": json.dumps(
+            [
+                {"ref": ref, "kind": kind, "revision": read.revision, "sha256": read.sha256}
+                for ref, (kind, _), read in zip(input.inputs, kinds, reads, strict=True)
+            ]
+        ),
+        "limits": json.dumps(input.limits.model_dump(exclude={"max_idle_s"})),
+        "max_idle_s": input.limits.max_idle_s,
+        "state": "open",
+        "result": "",
+        "reason": "",
+        "stages": "[]",
+        "cost_usd": 0.0,
+        "plan": "",
+        "plan_sha256": "",
+        "plan_state": "",
+        "plan_items": 0,
+        "applied_items": 0,
+        "outcomes": "[]",
+        "decided_by": "",
+        "decision_reason": "",
+        "opened_at": now,
+        "updated_at": now,
+    }
+
+
+async def _read_inputs(
+    input: KnowledgeCorrectionsOpenInput, caller: Caller
+) -> list[report_refs.RefRead]:
+    """Each input as the caller reads it now. One that is absent and one the caller may
+    not read refuse the open with the same answer."""
+    scope = input.model_dump(include={"org", "namespace", "agent", "user_id", "session_id"})
+    reads = await report_refs.read_each(
+        scope, input.inputs, admin=caller.admin, person=caller.person
+    )
+    for index, read in enumerate(reads):
+        if read is None:
+            raise ValidationError(
+                f"input {index} was not found", reason="input_not_found", index=index
+            )
+    return [r for r in reads if r is not None]
+
+
+async def _admit(input: KnowledgeCorrectionsOpenInput) -> None:
+    """What an open passes before its caller is named: the fleet, then the body."""
+    await record_writes.require_rollout(every_replica_stores_corrections, "corrections")
+    try:
+        rules.check_inputs(input.inputs)
+    except rules.CorrectionRefused as e:
+        raise ValidationError(str(e)) from e
+
+
+async def open_correction(
+    input: KnowledgeCorrectionsOpenInput, caller: Caller
+) -> KnowledgeCorrectionsOpenOutput:
+    """Open a correction on the inputs, or return the one `caller` already has open on
+    them, as it is stored. A repeat reads no input again and ignores its own limits and
+    `run_id`: they are not part of the id."""
+    await _admit(input)
+    return await _open(input, caller)
+
+
+async def _open(
+    input: KnowledgeCorrectionsOpenInput, caller: Caller
+) -> KnowledgeCorrectionsOpenOutput:
+    started_s = int(time.time())
+    if not caller.opener:
+        raise ValidationError("a correction is opened by a signed-in caller", reason="signed_out")
+    org, namespace = input.org, input.namespace
+    base = rules.base_id(org, namespace, caller.opener, input.inputs)
+    async with record_writes.claim(rules.claim_name(org, namespace, base)) as held:
+        if not held:
+            raise OverloadedError("another open of these inputs is running; retry", retry_after_s=1)
+        newest = await corrections_store.newest_attempt(org, namespace, *rules.attempt_range(base))
+        if newest is not None and rules.resumable(newest):
+            # The opener wrote the references and reads them as stored.
+            return KnowledgeCorrectionsOpenOutput(
+                correction=_served(newest, json.loads(newest["inputs"])), resumed=True
+            )
+        try:
+            attempt = rules.next_attempt(newest)
+        except rules.CorrectionRefused as e:
+            raise PreconditionFailedError(str(e), reason=e.reason) from e
+        reads = await _read_inputs(input, caller)
+        row = _first_version(input, caller, rules.correction_id(base, attempt), attempt, reads)
+        row = record_writes.stamped(row, caller.opener)
+        await record_writes.fenced_insert(
+            row,
+            started_s,
+            set(row["people"]),
+            lease=rules.writer_lease_name(org),
+            insert=corrections_store.insert_version,
+        )
+    return KnowledgeCorrectionsOpenOutput(
+        correction=_served(row, json.loads(row["inputs"])), resumed=False
+    )
+
+
+async def read_correction(
+    org: str, namespace: str, correction_id: str, caller: Caller
+) -> KnowledgeCorrectionsGetOutput:
+    """One correction for its opener or an admin of the namespace; anyone else is answered
+    as for an id that does not exist. The opener reads each input as stored. Any other
+    reader has each input read again under their own token, and one they cannot read now
+    is served with its kind alone."""
+    row = await corrections_store.latest(org, namespace, correction_id)
+    if row is None:
+        return KnowledgeCorrectionsGetOutput(found=False)
+    mine = bool(caller.opener) and row["opened_by"] == caller.opener
+    if not (mine or caller.admin):
+        return KnowledgeCorrectionsGetOutput(found=False)
+    inputs: list[dict[str, Any]] = json.loads(row["inputs"])
+    if not mine:
+        reads = await report_refs.read_each(
+            row, [i["ref"] for i in inputs], admin=caller.admin, person=caller.person
+        )
+        inputs = [
+            i if read is not None else {"ref": "", "kind": i["kind"], "revision": 0, "sha256": ""}
+            for i, read in zip(inputs, reads, strict=True)
+        ]
+    return KnowledgeCorrectionsGetOutput(found=True, correction=_served(row, inputs))
+
+
+async def _caller(org: str, namespace: str, *, reads: bool) -> Caller:
+    """The caller from the token. A read by an admin whose person cannot be resolved goes
+    on without one: an admin reads any correction, so only a filer match is lost."""
+    admin = await record_writes.maintainer(org, namespace)
+    person: str | None
+    try:
+        person = await record_writes.person(org)
+    except (AuthInsufficientError, BackendUnavailableError):
+        if not (reads and admin):
+            raise
+        person = None
+    return Caller(writer_actor(), person, admin)
+
+
+async def handle_knowledge_corrections_open(
+    input: KnowledgeCorrectionsOpenInput,
+) -> KnowledgeCorrectionsOpenOutput:
+    # The fleet and the body are checked before the directory names the caller's person.
+    await _admit(input)
+    return await _open(input, await _caller(input.org, input.namespace, reads=False))
+
+
+async def handle_knowledge_corrections_get(
+    input: KnowledgeCorrectionsGetInput,
+) -> KnowledgeCorrectionsGetOutput:
+    # The caller is resolved before the read, so a refusal never says whether the id exists.
+    caller = await _caller(input.org, input.namespace, reads=True)
+    return await read_correction(input.org, input.namespace, input.correction_id, caller)

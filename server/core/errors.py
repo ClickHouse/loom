@@ -113,7 +113,9 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 
     Domain callers handle authorization failures as ``PermissionError``
-    while the transport receives the stable structured error code.
+    while the transport receives the stable structured error code. A knowledge report
+    or a correction answers it when the directory ties the token to two accounts: the
+    record needs one person.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -174,7 +176,9 @@ class PreconditionFailedError(LoomServerError):
     and approve that, never resend the returned hash unseen. An allow of two definitions
     (`conflicts.resolve`) returns the second one's live hash as `peer_current_sha256`. A
     copy rule's refusal carries no hash: delete the rule and save another, or delete a
-    rule first."""
+    rule first. `knowledge.corrections.open` answers it with `reason:
+    "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
+    correction on another set of inputs."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -185,8 +189,9 @@ class PreconditionFailedError(LoomServerError):
         *,
         current_sha256: str = "",
         peer_current_sha256: str | None = None,
+        **extra: Any,
     ) -> None:
-        super().__init__(message, current_sha256=current_sha256)
+        super().__init__(message, current_sha256=current_sha256, **extra)
         if peer_current_sha256 is not None:
             self.extra["peer_current_sha256"] = peer_current_sha256
 
@@ -339,7 +344,10 @@ class ClaimLostError(LoomServerError):
 class ErasureRunningError(LoomServerError):
     """409 — an erasure that will still run covers the namespace: a document source added
     or updated now would outlast it, since its first step may already have read the
-    namespace's sources. Retry once the erasure finishes (`erasure.status`)."""
+    namespace's sources. Retry once the erasure finishes (`erasure.status`). A knowledge
+    report or a correction is refused the same way while an erasure that reaches the row,
+    its namespace's or one of the people it names, is unfinished or finished after the
+    request began."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -394,7 +402,9 @@ class OverloadedError(LoomServerError):
     kept landing; insights.query while its replica's probe has no answer from
     ClickHouse; a document source a build without items cannot read, while such a build
     may still serve; a source another write changed during an update's or a rotate's
-    probe. Safe to resend on an idempotent op, or when it came before the handler ran;
+    probe; `knowledge.corrections.open` while a live replica lacks the corrections table
+    (`retry_after_s` 30) or while another open of the same inputs by the same opener
+    holds their claim. Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
@@ -473,7 +483,9 @@ class BackendUnavailableError(LoomServerError):
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
     60 s either way), or a credit retraction's mutation check or a session-protection
-    proof that was not read asks for 5 s.
+    proof that was not read asks for 5 s. A knowledge report or a correction answers it
+    when the directory that names the token's person could not be read, or when its
+    write fence stayed contended: resend the same call.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

@@ -132,6 +132,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory_schema.propose",
             "mentor.guide",
             "namespace.search_categories",
+            "knowledge.corrections.open",
             "namespace.validate",
             "procedure.add",
             "procedure.evolve",
@@ -254,6 +255,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "insights.query": (
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
+        ),
+        "knowledge.corrections.get": (
+            "hosts and reviewers read a correction through the API, the SDKs and the CLI; no "
+            "dashboard page calls it until the Review queue shows corrections"
         ),
         "knowledge.reports.evidence": (
             "the reporter, an agent or client, adds evidence to its own report when a "

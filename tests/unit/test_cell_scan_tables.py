@@ -68,6 +68,7 @@ _DATA_TABLES = frozenset(
         "loom.conversation_embeddings",
         "loom.conversation_threads",
         "loom.conversations",
+        "loom.corrections",
         "loom.dataset_rows",
         "loom.datasets",
         "loom.delete_version_checks",

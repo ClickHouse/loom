@@ -43,7 +43,7 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsSubmitInput,
     KnowledgeReportsUpdateInput,
 )
-from server.knowledge.app import document_reads, source_access, source_documents
+from server.knowledge.app import document_reads, record_writes, source_access, source_documents
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import reports as rules
@@ -134,14 +134,14 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def holding(name: str, **_: Any) -> AsyncIterator[bool]:
         yield True
 
-    monkeypatch.setattr(reports_app.leases, "holding", holding)
+    monkeypatch.setattr(record_writes.leases, "holding", holding)
 
     @asynccontextmanager
     async def fenced(names: list[str], **_: Any) -> AsyncIterator[Any]:
         s.fences.append(names)
         yield s.marks.append
 
-    monkeypatch.setattr(reports_app.lease_writes, "fenced_many", fenced)
+    monkeypatch.setattr(record_writes.lease_writes, "fenced_many", fenced)
 
     async def readable(row: dict[str, Any], refs: list[str], *, admin: bool) -> list[str]:
         return [r for r in refs if r not in s.missing and (admin or not r.startswith("gap:"))]
@@ -151,7 +151,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def same(org: str, subject: str) -> str:
         return subject
 
-    monkeypatch.setattr(reports_app, "folded_person", same)
+    monkeypatch.setattr(record_writes, "folded_person", same)
 
     async def no_grant(org: str, namespace: str, subject: str) -> None:
         """The namespace holds no grant row, so a token's claim decides its role: with no
@@ -1364,7 +1364,7 @@ def test_a_service_account_s_version_names_the_person_behind_it(
     )
     monkeypatch.setattr("server.auth.context.current_auth", lambda: bot)
     # The bot links alice's report as a maintainer; its live grant is the gate's to check.
-    monkeypatch.setattr(reports_app, "_maintainer", AsyncMock(return_value=True))
+    monkeypatch.setattr(record_writes, "maintainer", AsyncMock(return_value=True))
     # A link names maria nowhere else: the version's writer is what a user erasure matches.
     _update(report_id=rid, related=[linked])
     row = store.rows[rid]
@@ -1822,7 +1822,7 @@ def test_a_second_writer_is_told_to_retry(store: _Store, monkeypatch: pytest.Mon
         assert name == f"knowledge-report:{ORG}:{NS}:{rid}"
         yield False
 
-    monkeypatch.setattr(reports_app.leases, "holding", held_elsewhere)
+    monkeypatch.setattr(record_writes.leases, "holding", held_elsewhere)
     _as(monkeypatch, "maria", Role.ADMIN)
     with pytest.raises(OverloadedError):
         _update(report_id=rid, action="take")
@@ -1866,7 +1866,7 @@ def test_evidence_on_a_busy_report_says_nothing_to_another_caller(
     async def held_elsewhere(name: str, **_: Any) -> AsyncIterator[bool]:
         yield False
 
-    monkeypatch.setattr(reports_app.leases, "holding", held_elsewhere)
+    monkeypatch.setattr(record_writes.leases, "holding", held_elsewhere)
     # A report another writer holds answers carol as a missing one does, never 503.
     _as(monkeypatch, "carol")
     for report_id in (rid, "f" * 32):
@@ -2028,13 +2028,13 @@ def test_a_reporter_the_directory_cannot_fold_is_refused(
     async def folded(org: str, subject: str) -> str:
         return subject.lower()
 
-    monkeypatch.setattr(reports_app, "folded_person", folded)
+    monkeypatch.setattr(record_writes, "folded_person", folded)
     rid = _submit().report_id
 
     async def unfolded(org: str, subject: str) -> str:
         raise failure
 
-    monkeypatch.setattr(reports_app, "folded_person", unfolded)
+    monkeypatch.setattr(record_writes, "folded_person", unfolded)
     # Never filed or matched under the token's raw spelling.
     with pytest.raises(refusal):
         _submit(problem="Another problem.")
@@ -2055,7 +2055,7 @@ def test_a_reporter_the_directory_cannot_fold_is_refused(
     _as(monkeypatch, "maria", Role.ADMIN)
     assert _get(rid).found and _get("0" * 32).found is False
     _as(monkeypatch, "Alice@Example.test")
-    monkeypatch.setattr(reports_app, "folded_person", folded)
+    monkeypatch.setattr(record_writes, "folded_person", folded)
     out = _get(rid)
     assert out.found and out.report.reporter == "alice@example.test"
     assert _submit().report_id == rid and len(store.inserts) == 1
@@ -2070,7 +2070,7 @@ def test_a_service_account_registry_that_cannot_be_read_files_nothing(
     async def same(org: str, subject: str) -> str:
         return subject
 
-    monkeypatch.setattr(reports_app, "folded_person", people.folded_person)
+    monkeypatch.setattr(record_writes, "folded_person", people.folded_person)
     monkeypatch.setattr("server.auth.aliases.login_handle", same)
     monkeypatch.setattr(service_accounts, "_creators", {})
     owners = {"sa:bot": ("alice", "service_account"), "sa:agent-x": ("agent-x", "agent")}
