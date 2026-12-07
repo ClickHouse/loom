@@ -147,52 +147,6 @@ test("a fork with no upstream remote resolves through the server's fork_of row",
   );
 });
 
-test("a checkout whose origin ends in a slash is matched to its index entry", async () => {
-  // git keeps the address as written; a remote read as no repository leaves the checkout without a candidate.
-  const lookup = async (url, rows) => {
-    const dir = checkout([["origin", url]]);
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-slash-"));
-    const { calls, post } = server(rows);
-    const { entry, remotes } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp });
-    return { entry, remotes, sent: calls[0]?.[1].repos };
-  };
-  for (const url of ["https://github.com/ClickHouse/ClickHouse/", "https://github.com/ClickHouse/ClickHouse.git/"]) {
-    const { entry, remotes, sent } = await lookup(url, [{ ...CH, repo_key: "github.com/clickhouse/clickhouse" }]);
-    assert.deepEqual(
-      remotes,
-      [
-        {
-          slug: "clickhouse/clickhouse",
-          stated: "github.com/clickhouse/clickhouse",
-          via: "origin",
-          // the display name keeps the remote's own spelling
-          name: "ClickHouse/ClickHouse",
-          at: "github.com/clickhouse/clickhouse",
-        },
-      ],
-      url,
-    );
-    assert.deepEqual(sent, ["github.com/clickhouse/clickhouse"], url);
-    assert.deepEqual(
-      [entry.indexed, entry.namespace, entry.matchedVia, entry.own],
-      [true, "code-clickhouse", "origin", true],
-      url,
-    );
-  }
-  // Another host's remote is still named to the server by owner and name alone,
-  // and takes the index of its own host and no namesake's.
-  const internal = await lookup("https://git.example.com/Team/App/", [INTERNAL]);
-  assert.deepEqual(internal.sent, ["team/app"]);
-  assert.equal(internal.remotes[0].name, "Team/App");
-  assert.equal(internal.entry.namespace, "code-app");
-  const elsewhere = await lookup("https://git.example.org/team/app/", [INTERNAL]);
-  assert.equal(elsewhere.entry.indexed, false);
-  assert.equal(notIndexedLine(elsewhere.remotes), "# Loom code index: team/app is not in this Loom's code index.\n\n");
-  // An address of slashes alone is no candidate.
-  const none = await lookup("file:///", [CH]);
-  assert.deepEqual([none.remotes, none.sent, none.entry.indexed], [[], undefined, false]);
-});
-
 test("the lookup names a remote on github.com with its host and any other by owner and name alone", () => {
   const onGitHub = [
     "https://github.com/someone/a0.git",
@@ -552,6 +506,52 @@ test("a host-qualified index matches its own host's remote in every form, and no
     repoLookupOutcome({ repos: [CH] }, "clickhouse/clickhouse", "", "github.com/clickhouse/clickhouse").hit.namespace,
     "code-clickhouse",
   );
+});
+
+test("a checkout whose origin ends in a slash is matched to its index entry", async () => {
+  // git keeps the address as written; a remote read as no repository leaves the checkout without a candidate.
+  const lookup = async (url, rows) => {
+    const dir = checkout([["origin", url]]);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-slash-"));
+    const { calls, post } = server(rows);
+    const { entry, remotes } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp });
+    return { entry, remotes, sent: calls[0]?.[1].repos };
+  };
+  for (const url of ["https://github.com/ClickHouse/ClickHouse/", "https://github.com/ClickHouse/ClickHouse.git/"]) {
+    const { entry, remotes, sent } = await lookup(url, [{ ...CH, repo_key: "github.com/clickhouse/clickhouse" }]);
+    assert.deepEqual(
+      remotes,
+      [
+        {
+          slug: "clickhouse/clickhouse",
+          stated: "github.com/clickhouse/clickhouse",
+          via: "origin",
+          // the display name keeps the remote's own spelling
+          name: "ClickHouse/ClickHouse",
+          at: "github.com/clickhouse/clickhouse",
+        },
+      ],
+      url,
+    );
+    assert.deepEqual(sent, ["github.com/clickhouse/clickhouse"], url);
+    assert.deepEqual(
+      [entry.indexed, entry.namespace, entry.matchedVia, entry.own],
+      [true, "code-clickhouse", "origin", true],
+      url,
+    );
+  }
+  // Another host's remote is still named to the server by owner and name alone,
+  // and takes the index of its own host and no namesake's.
+  const internal = await lookup("https://git.example.com/Team/App/", [INTERNAL]);
+  assert.deepEqual(internal.sent, ["team/app"]);
+  assert.equal(internal.remotes[0].name, "Team/App");
+  assert.equal(internal.entry.namespace, "code-app");
+  const elsewhere = await lookup("https://git.example.org/team/app/", [INTERNAL]);
+  assert.equal(elsewhere.entry.indexed, false);
+  assert.equal(notIndexedLine(elsewhere.remotes), "# Loom code index: team/app is not in this Loom's code index.\n\n");
+  // An address of slashes alone is no candidate.
+  const none = await lookup("file:///", [CH]);
+  assert.deepEqual([none.remotes, none.sent, none.entry.indexed], [[], undefined, false]);
 });
 
 test("where an index of the remote's own host and its namesake without a host are both listed, the own one is picked", () => {
