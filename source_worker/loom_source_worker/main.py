@@ -36,6 +36,7 @@ from starlette.applications import Starlette
 
 from ._startup import StartupError, Strict, read_file, read_token, tls_roots, unique_pairs
 from ._syntax import https_origin, visible_ascii
+from .authorization import AuthorizationService
 from .credential_store import VaultCredentialStore
 from .direct_backend import ApprovedProfile, Authorization, DirectBackend
 from .enrollment import ENROLLMENT_CONCURRENT, EnrollmentService
@@ -230,7 +231,7 @@ def _application(settings: _Settings) -> Starlette:
     if signer is not None and signer.public_key().public_bytes_raw() == verifier.public_bytes_raw():
         raise StartupError("the enrollment key must not be the grant key")
     # Before the store: a worker whose block lacks its key or client secret serves nothing.
-    _authorization_secrets(settings)
+    secrets = _authorization_secrets(settings)
     store = VaultCredentialStore(
         origin=settings.vault.origin,
         mount=settings.vault.mount,
@@ -258,13 +259,31 @@ def _application(settings: _Settings) -> Starlette:
         if signer is not None
         else None
     )
-    app = create_app(service, enrollment)
+    # A block needs enrollment, so a worker with one has the slots its routes share.
+    authorization = (
+        AuthorizationService(
+            worker_id=settings.worker_id,
+            issuer=settings.issuer,
+            verifier=verifier,
+            profiles=settings.profiles,
+            store=store,
+            state_key=secrets.state_key,
+            key_id=secrets.key_id,
+            client_secrets=secrets.client_secrets,
+            slot=enrollment.slot,
+        )
+        if secrets is not None and enrollment is not None
+        else None
+    )
+    app = create_app(service, enrollment, authorization)
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         try:
             yield
         finally:
+            if authorization is not None:
+                await authorization.aclose()
             await store.aclose()
 
     app.router.lifespan_context = lifespan
