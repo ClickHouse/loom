@@ -248,6 +248,10 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "if pgrep -f runner >/dev/null; then wait; else ps; fi; : ; tail /tmp/t.out",
                 "timeout 110 bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
                 'timeout 110 bash -c "until grep -q \\"passed\\|failed\\" /tmp/t.out; do sleep 3; done"; cat /tmp/t.out',
+                # the shell named by its path
+                "timeout 110 /bin/bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
+                "/bin/sh -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
+                "if pgrep -f a >/dev/null; then wait; elif pgrep -f b; then wait; fi; tail /tmp/t.out",
                 # written over several lines
                 "until grep -q passed /tmp/t.out; do\n  sleep 5\ndone\ntail -8 /tmp/t.out",
                 "if pgrep -f runner >/dev/null; then\n  wait\nelse\n  ps\nfi\ntail /tmp/t.out",
@@ -255,7 +259,6 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "while kill -0 $PID 2>/dev/null; do sleep 5; done && \\\n  tail -5 /tmp/t.out",
                 "# wait for the run\nuntil grep -q passed /tmp/t.out; do sleep 5; done\ntail /tmp/t.out",
                 "# wait for pytest\nuntil grep -q passed /tmp/t.out; do sleep 5; done\ntail /tmp/t.out",
-                "if pgrep -f a >/dev/null; then wait; elif pgrep -f b; then wait; fi; tail /tmp/t.out",
                 # a handed script that starts on the line after the call
                 "timeout 120 bash -c '\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n'; tail -4 /tmp/t.out",
                 'timeout 120 bash -c "\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n"; cat /tmp/t.out',
@@ -1483,7 +1486,8 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
     for command in (
         # the loop runs the tests
         "while read t; do pytest $t -q; done < tests.txt",
-        # a loop or a condition word before a command that is no wait is no wait either
+        # a loop or a condition word, or a time limit, before a command that is no wait
+        # is no wait either
         "for t in core solvers; do bin/test $t; done",
         "if [ -f run.sh ]; then ./run.sh; fi",
         "if [ -f a.log ]; then cat a.log; else ./run.sh; fi",
@@ -1492,24 +1496,35 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
         # as it is has the change in the tree the run is on
         "pytest -q tests | tail -2; git stash -q",
         "git stash && git pull --rebase && git stash pop && pytest -q tests",
+        *(f"git stash {word}; pytest -q tests | tail -2" for word in _BROUGHT_BACK_OR_KEPT),
         # the word after an option of `git` is its command, and this one stashes nothing
         "git --no-pager show stash@{0} | head -3; pytest -q tests",
         # nor is the value of an option the command
         "git -c stash.showStat=false log -1; pytest -q tests",
         "git -C stash status; pytest -q tests",
-        *(f"git stash {word}; pytest -q tests | tail -2" for word in _BROUGHT_BACK_OR_KEPT),
         # a runner inside a substitution is run by a command that shows its output
         'echo "$(pytest -q tests 2>&1 | tail -3)"',
     ):
         activity = fix_record.session_activity([_edit(), _run(_PASS, command)])
         assert activity is not None and activity.commands == (command,), command
-    # a part that only waits is no second run of a command, named or not
+    # a part that only waits, or a comment line, is no second run of a command, named or
+    # not
     for command in (
         "[ -f .env ]; bin/test core",
         "if [ -x ./runtests.py ]; then ./runtests.py; fi",
+        "# core tests\nbin/test core",
+        "# run pytest again\npytest -q tests",
+        # nor is a part that shows text in a script handed to a shell named by its path
+        "/bin/sh -c 'cat t.log; ./run.sh'",
     ):
         waited = _ended(_SECOND_PASSED, command)
         assert fix_record.session_activity([_edit(), waited]) is not None, command
+    # nor is a runner named in the quoted text of a script a shell is handed, whose
+    # escaped quotes are the script's own
+    handed = _ended(
+        _SECOND_PASSED, 'bash -c "echo \\"next: pytest -q a.py; pytest -q b.py\\"; pytest -q tests"'
+    )
+    assert fix_record.session_activity([_edit(), handed]) is not None
     # a stash brought back on the next line: the run's own line is listed
     lines = _run(_PASS, "git stash\ngit stash apply\npytest -q tests")
     activity = fix_record.session_activity([_edit(), lines])

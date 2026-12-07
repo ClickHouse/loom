@@ -130,9 +130,11 @@ _PIPELINE_END = re.compile(r"&&|\|\||[;\n]")
 # A line end after `&&`, `||` or `|`, where the shell reads on: it joins nothing itself.
 _READS_ON = re.compile(r"(?:(?<=&&)|(?<=\|))[ \t]*\n\s*")
 # The script a shell is handed in quotes (`bash -lc "pytest a; pytest b"`), whose parts are
-# parts of the command.
+# parts of the command. The shell may be named by its path (`/bin/sh -c '...'`).
+_HANDED = re.compile(
+    r"(?<![\w./-])(?:[\w./-]*/)?(?:ba|z|da)?sh\s+-l?c\s+(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")"
+)
 _ESCAPED = re.compile(r"\\(.)")  # an escaped character of a double-quoted script
-_HANDED = re.compile(r"(?<![\w.-])(?:ba|z|da)?sh\s+-l?c\s+(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")")
 # A part that opens a loop, whose body runs once for each of its items, with the group
 # it may open in (`{ for t in a b; do pytest $t; done; } 2>&1 | tail -5`).
 _LOOP = re.compile(r"\s*(?:[{(]\s*)*(?:for|while|until)\s")
@@ -338,9 +340,8 @@ def _runs_again(command: str, named: bool) -> bool:
     command that names no runner outside quoted text (one known by its summary alone,
     `python -c "import pytest; ..."`), a run is every pipeline with a stage that does
     more than show text, since any of them may be the run. Quoted text is no part of the
-    command, but for the script a shell is handed (`_HANDED`)."""
-    script = _HANDED.sub(lambda m: m[1] or m[2] or "", "\n".join(_script(command)))
-    script = _READS_ON.sub(" ", _QUOTED.sub("''", script))
+    command, but for the script a shell is handed (`_handed`)."""
+    script = _READS_ON.sub(" ", _QUOTED.sub("''", _handed(command)))
     named = named and bool(_TEST_RUNNER.search(script))
     joints = _PIPELINE_END.findall(script)
     stages = [_PART.split(pipeline) for pipeline in _PIPELINE_END.split(script)]

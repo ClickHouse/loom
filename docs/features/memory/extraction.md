@@ -269,9 +269,9 @@ A part that waits for a background run to end is read like one that shows text: 
 starts with `pgrep`, `ps`, `kill -0`, `test`, `[`, `true`, `:` or `break`. The words of a
 loop or a condition may stand around it: `until`, `while`, `for ... in`, `do`, `done`,
 `if`, `then`, `else`, `elif`, `fi` and `!`. So may a time limit (`timeout 60`) and the
-shell such a script is handed to (`bash -c '...'`).
-`until grep -q ok t.log; do sleep 5; done` and `while kill -0 $PID; do sleep 5; done` run
-no test.
+shell such a script is handed to, named by its path or not (`bash -c '...'`,
+`/bin/sh -c '...'`). `until grep -q ok t.log; do sleep 5; done` and
+`while kill -0 $PID; do sleep 5; done` run no test.
 
 A summary shown any other way (`python -c`, a script that prints a log, a loop built of
 other commands) is read as a run, and the record then lists a pass that may have been seen
@@ -282,15 +282,18 @@ with: `echo "$(pytest -q)"` runs the tests, and a loop that waits on the runner'
 A run made with the change stashed is not a run of it: between `git stash` and
 `git stash pop` the tests run on the tree without the change. The last `git stash` command
 before a runner decides. It is read in a script handed to a shell as well, and in quoted
-text that holds the run (`echo "$(git stash; pytest -q; git stash pop)"`). `pop`, `apply`
-and `branch` bring the change back, and `list`, `show`, `drop`, `clear`, `create` and
-`store` leave the tree as it is. Any other is read as putting the change away, including a
-stash of a part of it (`--keep-index`, a path). A command whose every runner follows a
-stash that put the change away lists no command and is no run. One with a runner on the
-change and another off it (`pytest -q; git stash; pytest -q`, or a runner on each side of
-a `git stash pop`) has no verdict, like a run whose result was not seen. A command that
-names no runner may have run its tests before or after any of its stash commands, so it
-has no verdict where one of them puts the change away.
+text that holds the run, where the command names no runner outside it
+(`echo "$(git stash; pytest -q; git stash pop)"`). `pop`, `apply` and `branch` bring the
+change back, and `list`, `show`, `drop`, `clear`, `create` and `store` leave the tree as
+it is. Any other is read as putting the change away, including a stash of a part of it
+(`--keep-index`, a path).
+
+A command whose every runner follows a stash that put the change away lists no command and
+is no run. One with a runner on the change and another off it
+(`pytest -q; git stash; pytest -q`, or a runner on each side of a `git stash pop`) has no
+verdict, like a run whose result was not seen. A command that names no runner may have run
+its tests before or after any of its stash commands, so it has no verdict where one of
+them puts the change away.
 
 Where the client reports the changed files, `git stash pop` writes them again: a pass seen
 before that command is then before the last change, and only a run after the pop bears a
