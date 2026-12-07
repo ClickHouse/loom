@@ -259,10 +259,15 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 # a handed script that starts on the line after the call
                 "timeout 120 bash -c '\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n'; tail -4 /tmp/t.out",
                 'timeout 120 bash -c "\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n"; cat /tmp/t.out',
-                # the text of a here-document is no part
-                "cat > notes.md <<'EOF'\n2 passed in 0.03s\nEOF\ncat notes.md",
             )
         ),
+        # Nor did a command that shows a file it wrote from a here-document: that text is
+        # no part of the command.
+        [
+            _run("", "pytest -q"),
+            _edit(),
+            _run(_PASS, "cat > notes.md <<'EOF'\n2 passed in 0.03s\nEOF\ncat notes.md"),
+        ],
         # A run made with the change stashed is not listed: named, known by its summary
         # (no verdict: it may have run after either stash command), in a script a shell
         # is handed, with options of `git` before the word, and stashed on a line before.
@@ -281,6 +286,9 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 'echo "$(git stash -q; pytest -q tests 2>&1 | tail -3; git stash pop -q)"',
                 # a word on the next line is no word of the stash command
                 "git stash\nclear\npytest -q tests\ngit stash pop",
+                # a stash of a part of the change
+                "git stash --keep-index -q; pytest -q tests; git stash pop",
+                "git stash push -q -- src/a.py; pytest -q tests; git stash pop",
                 # a comment line names no stash command
                 "git stash -q\n# git stash pop comes after the run\npytest -q tests | tail -2\ngit stash pop -q",
             )
@@ -483,6 +491,18 @@ _NOTE = "/work/SOLUTION_SUMMARY.md"
         # the file that holds the patch, written a second time
         ([_write(_PATCH_FILE), _write(_PATCH_FILE, created=False)], (_PATCH_FILE,)),
         ([_write(_NOTE)], (_NOTE,)),
+        # a wait loop or a stashed run after the file is no test run that loaded it
+        (
+            [
+                _write(_NOTE),
+                _run(_PASS, "until grep -q passed /tmp/t.out; do sleep 5; done; tail /tmp/t.out"),
+            ],
+            (_NOTE,),
+        ),
+        (
+            [_write(_NOTE), _run(_PASS, "git stash -q; pytest -q tests | tail -2; git stash pop")],
+            (_NOTE,),
+        ),
     ],
 )
 def test_files_created_after_the_last_test_run_do_not_end_the_tested_change(
@@ -1431,6 +1451,11 @@ def test_a_script_that_prints_no_runner_summary_is_no_test_run() -> None:
     # Nor does the log of a failed run that a later command only shows.
     shown = _run(_FAIL, "cat /tmp/earlier.log")
     assert fix_record.session_activity([_edit(), _run(_PASS), shown]) == _ACTIVITY
+    # Nor does a loop that waits for a background run and shows its log, passed or failed.
+    for said in (_PASS, _FAIL):
+        loop = "until grep -q passed /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out"
+        waited = _run(said, loop)
+        assert fix_record.session_activity([_edit(), _run(_PASS), waited]) == _ACTIVITY, said
     # Nor does a run made with the change stashed, which fails where the change is the fix.
     # A comment line that names the runner is no run on the change.
     for stashed in (
@@ -1456,14 +1481,15 @@ _BROUGHT_BACK_OR_KEPT = (
 
 def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> None:
     for command in (
-        # the loop runs the tests, and a stash after the run, one brought back before it
-        # or one that leaves the tree as it is has the change in the tree the run is on
+        # the loop runs the tests
         "while read t; do pytest $t -q; done < tests.txt",
         # a loop or a condition word before a command that is no wait is no wait either
         "for t in core solvers; do bin/test $t; done",
         "if [ -f run.sh ]; then ./run.sh; fi",
         "if [ -f a.log ]; then cat a.log; else ./run.sh; fi",
         "timeout 600 bin/test core",
+        # a stash after the run, one brought back before it or one that leaves the tree
+        # as it is has the change in the tree the run is on
         "pytest -q tests | tail -2; git stash -q",
         "git stash && git pull --rebase && git stash pop && pytest -q tests",
         # the word after an option of `git` is its command, and this one stashes nothing

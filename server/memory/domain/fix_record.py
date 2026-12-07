@@ -131,6 +131,7 @@ _PIPELINE_END = re.compile(r"&&|\|\||[;\n]")
 _READS_ON = re.compile(r"(?:(?<=&&)|(?<=\|))[ \t]*\n\s*")
 # The script a shell is handed in quotes (`bash -lc "pytest a; pytest b"`), whose parts are
 # parts of the command.
+_ESCAPED = re.compile(r"\\(.)")  # an escaped character of a double-quoted script
 _HANDED = re.compile(r"(?<![\w.-])(?:ba|z|da)?sh\s+-l?c\s+(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")")
 # A part that opens a loop, whose body runs once for each of its items, with the group
 # it may open in (`{ for t in a b; do pytest $t; done; } 2>&1 | tail -5`).
@@ -285,8 +286,11 @@ def _handed(command: str) -> str:
     handed (`_HANDED`) in the place of the call, a double-quoted one without its escapes.
     A handed script loses the space it opens with, so its first command follows the
     words before the call (`timeout 60 bash -c '...'`)."""
-    script = "\n".join(_script(command))
-    return _HANDED.sub(lambda m: (m[1] or re.sub(r"\\(.)", r"\1", m[2] or "")).lstrip(), script)
+
+    def script(call: re.Match[str]) -> str:
+        return (call[1] or _ESCAPED.sub(r"\1", call[2] or "")).lstrip()
+
+    return _HANDED.sub(script, "\n".join(_script(command)))
 
 
 def _shows_only(command: str) -> bool:
@@ -360,8 +364,8 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     A command is a test run when it names a runner, or when what it printed closes with
     a runner's summary (`_SUMMARY`) and it does more than show text (`_shows_only`). A
     tool input that is JSON and names no command ran none: a poll of a background
-    command's output. Nor is a command whose every run was made with the change stashed
-    (`_stashed`); one with a run on each side has no verdict."""
+    command's output. A command whose every run was made with the change stashed
+    (`_stashed`) is no test run either; one with a run on each side has no verdict."""
     kind = str(step.get("kind") or "")
     narrative = str(step.get("narrative") or "")
     asked = _INPUT.search(narrative)

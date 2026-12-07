@@ -290,13 +290,14 @@ stash that put the change away lists no command and is no run. One with a runner
 change and another off it (`pytest -q; git stash; pytest -q`, or a runner on each side of
 a `git stash pop`) has no verdict, like a run whose result was not seen. A command that
 names no runner may have run its tests before or after any of its stash commands, so it
-has no verdict where one of them puts the change away. Where the client reports the
-changed files, `git stash pop` writes them again: a pass seen before that command is then
-before the last change, and only a run after the pop bears a record out. Only the command
-that runs the tests is read, without its comment lines and the text of a here-document: a
-stash made by an earlier tool call is not followed, and neither is a `git checkout`,
-`git restore` or `git reset` that takes the change out of the tree, so a run after one is
-listed.
+has no verdict where one of them puts the change away.
+
+Where the client reports the changed files, `git stash pop` writes them again: a pass seen
+before that command is then before the last change, and only a run after the pop bears a
+record out. Only the command that runs the tests is read, without its comment lines and
+the text of a here-document. A stash made by an earlier tool call is not followed. Neither
+is a `git checkout`, `git restore` or `git reset` that takes the change out of the tree,
+so a run after one is listed.
 
 The last run must show the summary a runner closes a clean run with: `2 passed`,
 unittest's `OK`, `# fail 0`, `Tests: 2 passed`, `3 examples, 0 failures`, or counts with a
