@@ -119,6 +119,8 @@ _CALLERS = {
     "server/memory/store/pg_publish.py": "live decision writers are read durably",
     "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "
     "served version and hash, never content, and may name a revision a failover loses; "
+    "the heads read for use guidance filter what a search, a file lookup and a stack "
+    "serve and feed the guidance on the answer, and send nothing; "
     "the pending heads of a proposal decision feed a write, which commits over the "
     "versions read",
     "server/memory/store/records.py": "a retirement reads its writers durably; "

@@ -61,7 +61,10 @@ def reader_instructions() -> str:
 def render_reader_block(hits: list[Any], question: str = "", *, label_namespace: str = "") -> str:
     """One paragraph per hit: `[date] [memory_key] (type) excerpt`, in the
     order `memory.ask` would read them for this question (chronological for
-    temporal questions, rank order otherwise). A hit from `label_namespace`
+    temporal questions, rank order otherwise). A hit with use guidance names its next
+    step after its key (`[use: <step>]`): the excerpt follows the type and the code note,
+    and nothing but a restatement note follows the excerpt, so a row served short ends
+    with its cut mark (`cut_mark.marked`). A hit from `label_namespace`
     names it beside its type: `(decision, code-acme)`. A hit that names code says
     before its excerpt which state its code is in, the commit its link was anchored
     at and the day it was written, and one whose code is now at another name or path
@@ -83,8 +86,13 @@ def render_reader_block(hits: list[Any], question: str = "", *, label_namespace:
         if label_namespace and _get(h, "namespace") == label_namespace:
             mtype = f"{mtype}, {label_namespace}"
         text = str(_get(h, "content_excerpt") or "")[:READER_EXCERPT_CHARS]
+        guidance = _get(h, "use_guidance")
+        step = _get(guidance, "next_step") if guidance else ""
+        use = f" [use: {step}]" if step else ""
         code = code_change.hit_note(h)
-        parts.append(f"[{_date_of(h)}] [{key}] ({mtype}){code} {text}{_restatement_note(h, keys)}")
+        parts.append(
+            f"[{_date_of(h)}] [{key}]{use} ({mtype}){code} {text}{_restatement_note(h, keys)}"
+        )
     compared = code_change.compared(str(_get(h, "code_state") or "") for h in ordered)
     return "\n\n".join([compared, *parts] if compared else parts)
 
