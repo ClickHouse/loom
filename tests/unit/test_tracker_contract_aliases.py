@@ -394,6 +394,27 @@ async def test_the_pr_file_reads_run_on_a_tracker_without_the_bisect_columns(mon
     assert change is not None and change["files"] == [] and change["hunk_contexts"] == []
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_pr_facts_read_runs_on_a_tracker_without_ci_result(monkeypatch) -> None:
+    """The PR facts read names `ci_result`: run on ClickHouse against a `github_prs` without
+    it, it answers with the PR and an empty CI result."""
+    from tests.unit.test_tracker_sources import ORG, PUB, REPO
+
+    described = _live_prs(_full_schema())
+    del described["github_prs"]["ci_result"]
+    s = _source_on_clickhouse(
+        monkeypatch,
+        described,
+        [
+            f"INSERT INTO {DB}.github_prs (source_id, pr_number, number, title, is_private,"
+            f" is_merged, created_at) VALUES ('{REPO}#5', 5, 5, 'a fix', 0, 1, now64(3))"
+        ],
+    )
+    facts = await s.prs_facts(ORG, PUB, [5])
+    assert facts[5]["ci_result"] == "" and facts[5]["is_merged"] == 1
+
+
 def test_a_tracker_without_merged_at_reads_a_merged_prs_close() -> None:
     described = _full_schema()
     del described["github_prs"]["merged_at"]
