@@ -501,6 +501,7 @@ class _Sites:
         self.clauses: dict[int, int] = {}  # rescue scope: its line; only its variable is its own
         self.after: dict[int, dict[str, int]] = {}  # the line a rescue variable binds from
         self.skip: set[int] = set()  # nodes that are a definition, not a read
+        self.outer: dict[int, int] = {}  # a class header's node: the scope the class stands in
 
     def run(self, root: Any) -> list[Site]:
         stack: list[tuple[Any, str, int, str]] = [(root, "", root.id, "")]
@@ -508,7 +509,7 @@ class _Sites:
             node, parent_type, scope, owner = stack.pop()
             scope, owner = self._visit(node, parent_type, scope, owner)
             for child in reversed(node.named_children):
-                stack.append((child, node.type, scope, owner))
+                stack.append((child, node.type, self.outer.get(child.id, scope), owner))
         return [
             (line, name, kind)
             for line, name, kind, scope in self.found
@@ -564,6 +565,10 @@ class _Sites:
             self._collect(node.child_by_field_name("pattern"), scope)
         elif t in ("class", "module"):
             self._namespace(node, scope)
+            for field in ("name", "superclass"):
+                header = node.child_by_field_name(field)
+                if header is not None:
+                    self.outer[header.id] = scope  # read where the class stands, not in its body
             name = node.child_by_field_name("name")
             parts = _const_parts(name, self.source)[0] if name is not None else []
             return node.id, parts[-1] if t == "class" and parts else ""

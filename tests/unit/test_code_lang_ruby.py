@@ -766,6 +766,21 @@ def test_a_site_on_the_line_of_a_one_line_class_binds_from_the_class() -> None:
     assert (edge.from_qualified_name, edge.to_qualified_name) == ("root.one::One", "root.one::Base")
 
 
+def test_a_superclass_word_reads_the_locals_around_the_class_not_its_body() -> None:
+    src = b"""base = make
+class Foo < base
+  helper = 1
+end
+class Bar < helper
+  helper = 1
+end
+"""
+    assert reference_sites(parse_ruby("a.rb", src)) == [
+        (1, "make", "bare"),
+        (5, "helper", "bare"),
+    ]
+
+
 def test_bare_calls_in_loops_patterns_and_lists_are_sites() -> None:
     src = b"""def run(v)
   while busy?
