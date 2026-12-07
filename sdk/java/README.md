@@ -68,6 +68,43 @@ a `LoomException` with `code()` `LOGGING_DISABLED` or `DELETED`.
 above: the log stays append-only and a window pointer in the thread's metadata says which
 turns the memory holds.
 
+## Runs
+
+`loom.withRun(runId)` returns a client that sends the `X-Loom-Run-Id` header on every call
+it makes, so Loom lists what the run read. The header adds nothing to a call's body and
+filters no read. The returned client shares the original's `HttpClient` and settings; the
+original stays unlabelled.
+
+The client has no run methods: the application opens the run with `POST /v1/run.begin`,
+which answers the `run_id`, and closes it with `POST /v1/run.complete`
+([run operations](../../docs/reference/operations/run.md)).
+
+```java
+HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+HttpRequest begin = HttpRequest.newBuilder(URI.create("http://localhost:7777/v1/run.begin"))
+    .header("Content-Type", "application/json")
+    .POST(HttpRequest.BodyPublishers.ofString(
+        "{\"org\":\"dev\",\"namespace\":\"local\",\"agent\":\"java-demo\",\"goal\":\"book a flight\"}"))
+    .build();
+String runId = new ObjectMapper()
+    .readTree(http.send(begin, HttpResponse.BodyHandlers.ofString()).body())
+    .get("run_id").asText();
+
+LoomClient labelled = loom.withRun(runId);
+labelled.search("which seat should I book?", 5);   // listed under the run
+
+HttpRequest complete = HttpRequest.newBuilder(URI.create("http://localhost:7777/v1/run.complete"))
+    .header("Content-Type", "application/json")
+    .POST(HttpRequest.BodyPublishers.ofString(
+        "{\"org\":\"dev\",\"namespace\":\"local\",\"run_id\":\"" + runId + "\",\"status\":\"completed\"}"))
+    .build();
+http.send(complete, HttpResponse.BodyHandlers.ofString());
+```
+
+The id is trimmed with `String.strip()`. An id that is then empty, or that holds a character
+outside printable ASCII, sends no header: the calls run unlabelled, and none fails because
+of the label.
+
 ## Errors
 
 A non-2xx answer throws `LoomException`. Match on `code()` (`NOT_FOUND`,

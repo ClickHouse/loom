@@ -271,6 +271,80 @@ public class LoomClientTests
         Assert.Throws<ArgumentException>(() => new LoomClient(
             new LoomClientOptions { BaseUrl = "http://loom.test", Org = "o", Namespace = "n", Agent = " " }));
     }
+
+    private const string RunHeader = "X-Loom-Run-Id";
+
+    [Theory]
+    [InlineData(" run-1 ", "run-1")]
+    [InlineData("\trun-1\r\n", "run-1")]
+    [InlineData("run 1 ~ {a=b}", "run 1 ~ {a=b}")]
+    public async Task WithRun_SendsTheRunHeader(string id, string label)
+    {
+        _stub.Answer(200, """{"results":[]}""");
+        await Client().WithRun(id).SearchAsync("which seat?", 5);
+
+        var s = _stub.Seen.Single();
+        Assert.Equal(label, s.Header(RunHeader));
+        // The label is a header only: a body run_id would filter the search.
+        Assert.False(s.Body.TryGetProperty("run_id", out _));
+        Assert.Equal("which seat?", s.Body.GetProperty("query").GetString());
+    }
+
+    [Fact]
+    public async Task WithRun_LeavesTheParentUnlabelled()
+    {
+        _stub.Answer(200, """{"found":false}""");
+        var parent = Client("tok");
+        var bound = parent.WithRun("run-1");
+
+        await bound.GetAsync("k");
+        Assert.Equal("run-1", _stub.Seen[^1].Header(RunHeader));
+        // The bound client keeps the parent's server, token and identity.
+        Assert.Equal("http://loom.test/v1/memory.get", _stub.Seen[^1].Url);
+        Assert.Equal("Bearer tok", _stub.Seen[^1].Header("Authorization"));
+        Assert.Equal("dotnet-test", _stub.Seen[^1].Body.GetProperty("agent").GetString());
+
+        await parent.GetAsync("k");
+        Assert.Null(_stub.Seen[^1].Header(RunHeader));
+        Assert.Equal(2, _stub.Seen.Count);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("rün")]
+    [InlineData("a\nb")]
+    [InlineData("a\tb")]
+    [InlineData("a\u007fb")]
+    [InlineData(null)]
+    public async Task AnUnsendableRunId_SendsNoHeader(string? id)
+    {
+        _stub.Answer(200, """{"found":false}""");
+        // From a labelled client: the id given replaces its label.
+        var r = await Client().WithRun("run-1").WithRun(id).GetAsync("k");
+
+        Assert.False(r.Found);
+        Assert.Null(_stub.Seen.Single().Header(RunHeader));
+    }
+
+    [Fact]
+    public async Task DisposingTheBoundClient_LeavesTheParentUsable()
+    {
+        using var server = new RawServer("HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"found\":false}");
+        // No HttpClient passed in: the parent makes and owns the one both clients send through.
+        using var parent = new LoomClient(
+            new LoomClientOptions { BaseUrl = server.Url, Token = "", Org = "dev", Namespace = "local", Agent = "dotnet-test" });
+
+        using (var bound = parent.WithRun("run-1"))
+        {
+            Assert.False((await bound.GetAsync("k")).Found);
+        }
+        Assert.False((await parent.GetAsync("k")).Found);
+
+        Assert.Equal(2, server.Requests.Count);
+        Assert.Contains("\r\nX-Loom-Run-Id: run-1\r\n", server.Requests[0]);
+        Assert.DoesNotContain("X-Loom-Run-Id", server.Requests[1]);
+    }
 }
 
 /// <summary>Reads LOOM_BASE_URL and LOOM_API_KEY, so it runs alone: environment variables are process-wide.</summary>

@@ -589,8 +589,15 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # whom a job's call over a session is for: its newest live version's writer
     await M.session_writers([(ORG, NS, AGENT, "-", "s1")], ch=ch)
+    # the orphan scan: the full anti-join on the identity, and the windowed one against
+    # the served slot's rows by content hash
     await M.find_memories_without_embedding_rows(
-        batch_size=10, org_filter=org, namespace_filter=ns, since_seconds=since, ch=ch
+        batch_size=10,
+        embedding_model=MODEL,
+        org_filter=org,
+        namespace_filter=ns,
+        since_seconds=since,
+        ch=ch,
     )
     # memory.reindex's read, with and without the missing-model filter
     await M.find_memories_to_reindex(

@@ -449,4 +449,57 @@ class LoomClientTest {
         IllegalArgumentException.class,
         () -> LoomClient.builder().baseUrl(url()).org("o").namespace("n").agent(" ").build());
   }
+
+  private static final String RUN_HEADER = "X-Loom-Run-Id";
+
+  private Seen last() {
+    return seen.get(seen.size() - 1);
+  }
+
+  @Test
+  void withRunSendsTheRunHeader() {
+    answer(200, "{\"results\":[]}");
+    Map<String, String> labels =
+        Map.of(" run-1 ", "run-1", "\trun-1\r\n", "run-1", "run 1 ~ {a=b}", "run 1 ~ {a=b}");
+    labels.forEach(
+        (id, label) -> {
+          client(null).withRun(id).search("which seat?", 5);
+          assertEquals(label, last().header(RUN_HEADER), "id <" + id + ">");
+          // The label is a header only: a body run_id would filter the search.
+          assertTrue(last().body().path("run_id").isMissingNode());
+          assertEquals("which seat?", last().body().get("query").asText());
+        });
+    assertEquals(labels.size(), seen.size());
+  }
+
+  @Test
+  void withRunLeavesTheParentUnlabelled() {
+    answer(200, "{\"found\":false}");
+    LoomClient parent = client("tok");
+    LoomClient bound = parent.withRun("run-1");
+
+    bound.get("k");
+    assertEquals("run-1", last().header(RUN_HEADER));
+    // The bound client keeps the parent's server, token and identity.
+    assertEquals("Bearer tok", last().header("Authorization"));
+    assertEquals("java-test", last().body().get("agent").asText());
+
+    parent.get("k");
+    assertNull(last().header(RUN_HEADER));
+    assertEquals(2, seen.size());
+  }
+
+  @Test
+  void anUnsendableRunIdSendsNoHeader() {
+    answer(200, "{\"found\":false}");
+    List<String> ids = new ArrayList<>(List.of("", "   ", "rün", "a\nb", "a\tb", "a\u007fb"));
+    ids.add(null);
+    for (String id : ids) {
+      // From a labelled client: the id given replaces its label.
+      GetResult r = client(null).withRun("run-1").withRun(id).get("k");
+      assertFalse(r.found());
+      assertNull(last().header(RUN_HEADER), "id <" + id + ">");
+    }
+    assertEquals(ids.size(), seen.size());
+  }
 }
