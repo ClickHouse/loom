@@ -229,7 +229,11 @@ async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearc
 
 def _check_live_request(input: KnowledgeSearchInput) -> None:
     """Refuse what the live search cannot honour beside `live_sources`: a query over
-    1,000 characters, or a filter on stored chunks."""
+    1,000 characters, a filter on stored chunks, or one source named twice, as `@me`
+    and by its personal collection's name."""
+    from server.auth.context import current_auth
+    from server.auth.gateway import personal_namespace
+
     if len(input.query) > 1000:
         raise ValidationError("live_sources takes a query of at most 1,000 characters")
     for name in _STORED_CHUNK_FILTERS:
@@ -237,6 +241,19 @@ def _check_live_request(input: KnowledgeSearchInput) -> None:
             raise ValidationError(
                 f"live_sources cannot be combined with {name}: a live source is not filtered by it"
             )
+    auth = current_auth()
+    named: set[tuple[str, str]] = set()
+    for ref in input.live_sources:
+        try:
+            namespace = personal_namespace(auth, input.org, ref.namespace)
+        except ValueError:
+            namespace = ref.namespace  # `@me` from no end user names no collection
+        if (namespace, ref.name) in named:
+            raise ValidationError(
+                "live_sources names a source more than once: `@me` is the caller's "
+                "personal collection"
+            )
+        named.add((namespace, ref.name))
 
 
 async def _search_with_live_sources(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:

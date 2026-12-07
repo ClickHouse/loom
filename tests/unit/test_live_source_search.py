@@ -6,6 +6,7 @@ import asyncio
 import json
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -627,6 +628,8 @@ async def test_one_failing_provider_is_unavailable_and_the_next_source_is_search
         ({"org": "other"}, "not_served"),
         ({"query": "q" * 1001}, "not_served"),
         ({"anonymous": True}, "not_served"),
+        ({"answer_token": True}, "not_served"),
+        ({"answer_token": True, "protected": False}, "not_served"),
     ],
 )
 async def test_refused_gates_answer_unavailable_with_the_request_reason_and_read_no_store(
@@ -639,6 +642,10 @@ async def test_refused_gates_answer_unavailable_with_the_request_reason_and_read
     if "setting" in refused:
         monkeypatch.setattr(live_search.settings, refused["setting"], False)
     auth = None if refused.get("anonymous") else named.auth
+    if refused.get("answer_token"):
+        # An assistant answer token that does not mirror.
+        auth = replace(named.auth, token_id="assistant-answer-1", answer_mirrors=False)
+        assert live_search.is_answer_token(auth)
     async with _request(
         auth,
         bag=refused.get("bag", True),

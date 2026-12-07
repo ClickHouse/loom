@@ -10,13 +10,23 @@ from types import SimpleNamespace
 import pydantic
 import pytest
 
+from server.core import instances, request_work
 from server.core.errors import ValidationError
-from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+from server.core.principals import personal_name
+from server.knowledge.api.models_knowledge import (
+    KnowledgeSearchInput,
+    KnowledgeSearchOutput,
+    _SearchHit,
+)
 from server.knowledge.app import knowledge_search, live_search
 from server.knowledge.app.live_provider_search import LiveProviderHit
 from server.knowledge.app.live_search import Contribution, LiveResult, Outcome
+from server.knowledge.app.read_receipts import receipted_knowledge_search
+from server.memory.app import read_receipts
 from server.memory.app.read_receipts import knowledge_items
+from server.memory.store import read_receipts as receipt_store
 from server.transport.lean_results import lean_result
+from tests.unit.principals import acting_as, principal
 
 _SOURCES = [{"namespace": "team", "name": "drive"}, {"namespace": "home", "name": "notes"}]
 # One value away from the default for every filter on stored chunks.
@@ -57,6 +67,7 @@ def search(monkeypatch):
         closed=asyncio.Event(),
         block=False,
         indexed=None,
+        marks=False,
     )
 
     async def readable(org, namespace, names):
@@ -74,6 +85,8 @@ def search(monkeypatch):
 
     async def leg(org, namespaces, query, *, top_k, selection=None):
         state.leg.append((org, namespaces, query, top_k, selection))
+        if state.marks:
+            assert request_work.mark_mirrored()
         state.started.set()
         try:
             if state.block:
@@ -182,6 +195,33 @@ def test_duplicates_and_a_fourth_name_are_refused():
     assert len(_input(live_sources=twins).live_sources) == 2
 
 
+async def test_a_source_named_as_me_and_by_its_namespace_is_refused(search):
+    """Fails when `@me` and the personal collection's own name pass as two sources: the
+    leg would ask the one source twice and serve its hits twice."""
+    mine = personal_name("org", "user:alice")
+    twice = [{"namespace": "@me", "name": "drive"}, {"namespace": mine, "name": "drive"}]
+    with acting_as(principal("viewer", org="org", subject="user:alice", service_account=False)):
+        with pytest.raises(ValidationError, match="live_sources names a source more than once"):
+            await knowledge_search.handle_knowledge_search(
+                _input(namespaces=["@me"], live_sources=twice)
+            )
+        # Refused before any read, and before the leg starts.
+        assert search.read == search.prepared == search.leg == []
+        # Another name in the same collection is another source.
+        search.result = _result(Outcome("@me", "drive", "not_found"))
+        other = [twice[0], {"namespace": mine, "name": "notes"}]
+        await knowledge_search.handle_knowledge_search(
+            _input(namespaces=["@me"], live_sources=other)
+        )
+        assert [call[4] for call in search.leg] == [[("@me", "drive"), (mine, "notes")]]
+    # `@me` from a caller that is no end user names no collection: it repeats nothing.
+    with acting_as(principal("viewer", org="org")):
+        await knowledge_search.handle_knowledge_search(
+            _input(namespaces=[mine], live_sources=twice)
+        )
+    assert len(search.leg) == 2
+
+
 def test_a_selection_whose_every_source_is_cut_off_records_no_miss(monkeypatch):
     """Fails when an empty answer beside a live selection is stored as an unanswered
     query: what the sources would have answered is not known."""
@@ -200,10 +240,51 @@ async def test_a_live_hit_writes_no_read_receipt(search):
     output = await knowledge_search.handle_knowledge_search(request)
     assert len(output.live.results) == 1
     assert knowledge_items(request, output) == []
-    # A stored hit beside it is still receipted.
+    # Only `results` holds the items an answer is receipted for: `live` adds none.
     stored = SimpleNamespace(source_uri="doc://a", chunk_idx=0, namespace="home", revision=3)
     receipted = SimpleNamespace(results=[stored], live=output.live)
     assert len(knowledge_items(request, receipted)) == 1
+
+
+@pytest.mark.parametrize("served", [True, False])
+async def test_a_served_selection_writes_no_read_receipt_for_its_stored_hits(
+    search, monkeypatch, served
+):
+    """A selection that passes the gates marks the request, and a marked request records
+    no receipt, for a stored hit either. A refused gate marks nothing: the stored hit is
+    receipted as it is without a selection."""
+    queued = []
+    monkeypatch.setattr(read_receipts.settings, "read_receipts_enabled", True)
+    monkeypatch.setattr(
+        instances, "live_rows", lambda: [{"schema_version": receipt_store.MIGRATION}]
+    )
+    monkeypatch.setattr(read_receipts, "_enqueue", queued.extend)
+    stored = _SearchHit(
+        source_uri="doc://a",
+        chunk_idx=0,
+        content="text",
+        tags=[],
+        distance=0.1,
+        similarity=0.9,
+        revision=3,
+    )
+
+    async def indexed():
+        output = KnowledgeSearchOutput(results=[stored], embedding_model="model")
+        return SimpleNamespace(output=output, proofs=None)
+
+    search.indexed = indexed
+    search.marks = served
+    search.result = _result(Outcome("team", "drive", "searched" if served else "unavailable"))
+    with request_work.bind(request_work.RequestWork()):
+        output = await receipted_knowledge_search(
+            _input(namespaces=["team"], live_sources=_SOURCES[:1])
+        )
+        assert request_work.mirror_marked() is served
+    assert len(output.results) == 1 and output.live is not None
+    assert [(row["item_key"], row["version"]) for row in queued] == (
+        [] if served else [("doc://a", 3)]
+    )
 
 
 async def test_no_live_section_without_a_selection(search, monkeypatch):

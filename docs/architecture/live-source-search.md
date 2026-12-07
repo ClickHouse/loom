@@ -69,7 +69,7 @@ named once. It searches those connected sources, in the order given, beside its 
 search. The answer's `live` section holds `results`, each hit with the `source` the
 request named, and `sources`, one outcome per entry in the request's order. A request
 that names no source runs no live search, and its answer has no `live` key.
-`search.query` and its `live` flag are unchanged: both operations run the same leg, with
+`search.query`'s `live` flag takes no selection; both operations run the same leg, with
 the same gates, deadline, hit budget and publication checks.
 
 A named source's namespace is one the request reads: the addressed namespace, an entry
@@ -78,7 +78,8 @@ collection, and an outcome repeats the namespace as the request wrote it. The re
 refused with 422 `VALIDATION_FAILED` when its query is over 1,000 characters, or when it
 sets a filter on stored chunks (`tags`, `since_seconds`, `since`, `until`, `uri_prefix`,
 `session_ids`, `source_classes`, `formats`, `block_types`): a live source honours
-neither.
+neither. It is refused the same way when it names one source twice, an end user's `@me`
+and the personal collection's own name included.
 
 Each outcome has a `status`, a count of `hits` and a `reason`:
 
@@ -106,8 +107,8 @@ The section's `reason` is set when a gate refuses the whole request. Every outco
 reads `unavailable`, no store is read and the request is not marked:
 
 - `not_served`: the deployment, the token or the request cannot carry a live search.
-  Authentication or mirrored sources are off, an answer token does not mirror, the
-  request has no required tail or work bag, or the query is too long.
+  Authentication or mirrored sources are off, an answer token does not mirror, or the
+  request has no required tail or work bag.
 - `not_declared`: only the client's session protection declaration is missing. While
   mirrored sources are on, both transports refuse an undeclared `knowledge.search` with
   409 `SESSION_PROTECTION_REQUIRED` before the handler runs, so a served client does not
@@ -125,7 +126,10 @@ reason.
 
 A request that names live sources records no unanswered-query row, and a live hit
 writes no read receipt: it is in `live.results`, not in `results`, and it is not a
-stored document. A build that does not know the field ignores it, names `live_sources`
+stored document. A request whose selection passes the gates is marked as a whole, so it
+records no read receipt for the stored hits in `results` either, whatever its outcomes;
+a request a gate refuses is not marked and records them as a request without a selection
+does. A build that does not know the field ignores it, names `live_sources`
 in `ignored_args` and answers no `live` section, as
 [rolling upgrades](rolling-upgrades.md) describes for a request field a newer build
 adds.
@@ -133,9 +137,11 @@ adds.
 ## Content boundary
 
 The separate `live` section contains bounded identifiers, titles, URLs, provider
-names and optional excerpts, with `live=true` on the section and each hit.
-`bodies=none` omits excerpts. HTTP, SDK and MCP responses retain the existing
-server-owned mirrored classification and protected-client handling.
+names and optional excerpts. On `search.query` the section and each hit carry
+`live=true`, and `bodies=none` omits excerpts. On `knowledge.search` each hit carries
+its `source`, and the section carries `sources` and `reason`. HTTP, SDK and MCP
+responses retain the existing server-owned mirrored classification and
+protected-client handling.
 
 Provider data does not enter indexed rankers, search traces, page tokens, served
 memory keys, gap contributions, learnings, snapshots, offloads or model prompts.
