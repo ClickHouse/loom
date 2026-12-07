@@ -48,6 +48,25 @@ COMMENT_COLUMNS = {
 }
 # Which provider feeds a repository; a repository without a row is a GitHub one.
 PROVIDER_COLUMNS = {**IDENTITY, "repository": "String", "provider": "String"}
+# One issue as one document: its whole body and every comment, composed from the stored rows.
+DOCUMENT_COLUMNS = {
+    **IDENTITY,
+    "repository": "String",
+    "number": "UInt64",
+    "item_id": "String",
+    "title": "String",
+    "body": "String",
+    "link": "String",
+    "labels": "Array(String)",
+    "state": "String",
+    "created_at": "DateTime64(3, 'UTC')",
+    "updated_at": "DateTime64(3, 'UTC')",
+    "content_sha256": "String",
+    "comments_omitted": "UInt32",
+    "is_private": "UInt8",
+    "visibility_checked_at": "DateTime('UTC')",
+    "deleted": "UInt8",
+}
 TABLES = (
     "feed_owner",
     "feed_repositories",
@@ -55,8 +74,9 @@ TABLES = (
     "feed_prs",
     "feed_comments",
     "feed_providers",
+    "feed_documents",
 )
-VIEWS = ("github_issues", "github_prs", "edges")
+VIEWS = ("github_issues", "github_prs", "edges", "documents")
 
 
 def owner_tag(org: str, owner_uuid: str) -> str:
@@ -138,6 +158,24 @@ LEFT JOIN (
 WHERE r.available = 1 AND r.visible_until > now64(3)"""
 
 
+def document_view() -> str:
+    """The issue documents as a document source reads them. `changed_at` is the row's
+    version, the key a reader lists by; `fresh_until` is the repository's `visible_until`,
+    after which the reader takes the view for stale. Privacy is the most restrictive of
+    the repository's and the row's."""
+    return """CREATE VIEW IF NOT EXISTS documents DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT d.item_id AS item_id, d.repository AS repository, d.title AS title, d.body AS body,
+       d.link AS link,
+       arrayConcat(d.labels, if(d.state = '', [], [concat('state:', d.state)])) AS tags,
+       d.created_at AS created_at, d.updated_at AS updated_at, d.version AS changed_at,
+       d.content_sha256 AS content_sha256,
+       greatest(r.is_private, d.is_private) AS is_private, d.deleted AS deleted,
+       r.visible_until AS fresh_until
+FROM feed_documents AS d FINAL
+INNER JOIN feed_repositories AS r FINAL ON d.org = r.org AND d.repository = r.repository
+INNER JOIN feed_owner AS o FINAL ON d.org = o.org AND r.owner_uuid = o.owner_uuid"""
+
+
 def statements() -> list[str]:
     return [
         create_table("feed_owner", OWNER_COLUMNS, "org"),
@@ -146,12 +184,14 @@ def statements() -> list[str]:
         create_table("feed_prs", item_columns("github_prs"), "org, repository, number"),
         create_table("feed_comments", COMMENT_COLUMNS, "org, repository, review, comment_id"),
         create_table("feed_providers", PROVIDER_COLUMNS, "org, repository"),
+        create_table("feed_documents", DOCUMENT_COLUMNS, "org, repository, number"),
         item_view("github_issues"),
         item_view("github_prs"),
         """CREATE VIEW IF NOT EXISTS edges DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT toUUID('00000000-0000-0000-0000-000000000000') AS from_id,
        '' AS from_type, from_id AS to_id, '' AS to_type, '' AS rel_type,
        toDateTime(0) AS created_at WHERE 0""",
+        document_view(),
     ]
 
 
@@ -286,3 +326,108 @@ FROM (
     await ch.insert(
         table, [row | identity | {"repository": repo, "version": version} for row in rows]
     )
+
+
+async def issue_numbers(ch: _CHClient, org: str, repo: str, after: int, limit: int) -> list[int]:
+    """Up to `limit` stored issue numbers of the repository above `after`, ascending."""
+    rows = await ch.query_all(
+        "SELECT number FROM feed_issues FINAL "
+        "WHERE org = {org:String} AND repository = {repo:String} AND number > {after:UInt64} "
+        "ORDER BY number LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+        {"org": org, "repo": repo, "after": after, "limit": limit},
+    )
+    return [int(row["number"]) for row in rows]
+
+
+async def document_sources(
+    ch: _CHClient, org: str, repo: str, numbers: Sequence[int]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The stored issues among `numbers` and every comment on them: what their documents
+    are composed from. A pull request's number names no issue row."""
+    if not numbers:
+        return [], []
+    params = {"org": org, "repo": repo, "numbers": list(numbers), "limit": len(numbers)}
+    issues = await ch.query_all(
+        "SELECT number, source_id, url, title, body, author, labels, created_at, updated_at, "
+        "closed_at, state_reason, is_private FROM feed_issues FINAL "
+        "WHERE org = {org:String} AND repository = {repo:String} "
+        "AND number IN {numbers:Array(UInt64)} "
+        "ORDER BY number LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+        params,
+    )
+    # No row limit: a document holds every comment, and its composer bounds the text.
+    comments = await ch.query_all(
+        "SELECT comment_id, item_number, body, author, created_at, updated_at, is_private "
+        "FROM feed_comments FINAL "
+        "WHERE org = {org:String} AND repository = {repo:String} AND review = 0 "
+        "AND item_number IN {numbers:Array(UInt64)} "
+        "SETTINGS select_sequential_consistency = 1",
+        params,
+    )
+    return issues, comments
+
+
+async def _document_version(ch: _CHClient, org: str) -> int:
+    """The next document version in milliseconds: the later of the record clock and one
+    millisecond beyond every stored document of the organization."""
+    clock_row = await ch.query_one(
+        """SELECT toUnixTimestamp64Milli(now64(3)) AS now_ms,
+       toUnixTimestamp64Milli(max(version)) AS prior_ms
+FROM feed_documents WHERE org = {org:String}
+LIMIT 1 SETTINGS select_sequential_consistency = 1""",
+        {"org": org},
+    )
+    if not clock_row:
+        raise ValueError("document publication clock is unavailable")
+    return max(int(clock_row["now_ms"]), int(clock_row["prior_ms"]) + 1)
+
+
+async def put_documents(
+    ch: _CHClient, rows: list[dict[str, Any]], identity: dict[str, str], repo: str
+) -> None:
+    """Publish composed documents under the record writer's lease."""
+    if not rows:
+        return
+    published_ms = await _document_version(ch, identity["org"])
+    version = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=published_ms)
+    await ch.insert(
+        "feed_documents",
+        [row | identity | {"repository": repo, "version": version} for row in rows],
+    )
+
+
+async def mark_documents_private(ch: _CHClient, org: str, repo: str, observed: datetime) -> None:
+    """Write the repository's public documents again as private, observed at `observed`,
+    under the record writer's lease. The new version moves `changed_at`, so a reader that
+    lists by it reads the change."""
+    values = {
+        "is_private": "1",
+        "visibility_checked_at": "toDateTime({observed:UInt32}, 'UTC')",
+    }
+    columns = ", ".join(f"`{column}`" for column in DOCUMENT_COLUMNS)
+    selected = ", ".join(values.get(column, f"`{column}`") for column in DOCUMENT_COLUMNS)
+    # The filter sits in the inner query: an outer one would read the written value.
+    await ch.execute(
+        f"INSERT INTO feed_documents ({columns}, version) "
+        f"SELECT {selected}, fromUnixTimestamp64Milli({{version:Int64}}, 'UTC') FROM ("
+        "SELECT * FROM feed_documents FINAL "
+        "WHERE org = {org:String} AND repository = {repo:String} AND is_private = 0 "
+        "SETTINGS select_sequential_consistency = 1)",
+        {
+            "org": org,
+            "repo": repo,
+            "observed": int(observed.timestamp()),
+            "version": await _document_version(ch, org),
+        },
+    )
+
+
+async def document_count(ch: _CHClient, org: str, repo: str) -> int:
+    """How many documents of the repository are not deleted."""
+    row = await ch.query_one(
+        "SELECT count() AS documents FROM feed_documents FINAL "
+        "WHERE org = {org:String} AND repository = {repo:String} AND deleted = 0 "
+        "LIMIT 1 SETTINGS select_sequential_consistency = 1",
+        {"org": org, "repo": repo},
+    )
+    return int(row["documents"]) if row else 0

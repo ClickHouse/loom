@@ -274,6 +274,28 @@ treated as absent.
 `core_incidents`, `support_cases` and `slack_threads` are read only through a restricted
 namespace.
 
+### Issue documents of a feed record
+
+A record the [tracker feed](github-feed.md#issue-documents) maintains also has a
+`documents` view: one row per issue with its whole body and every comment. It is not
+part of the contract. No tracker op reads it, the contract check ignores it, and a
+source without it is complete. Its shape is that of a table of documents:
+
+| Column | Type | Holds |
+| --- | --- | --- |
+| `item_id` | `String` | the document's address within the table, `<repository>#<number>` |
+| `repository` | `String` | the repository, as the source's allowlist spells it |
+| `title`, `body`, `link` | `String` | the title, the whole text and the issue's page |
+| `tags` | `Array(String)` | the labels and `state:<state>` |
+| `created_at`, `updated_at` | `DateTime64(3, 'UTC')` | upstream times |
+| `changed_at` | `DateTime64(3, 'UTC')` | when the row was last written; rows are listed by it |
+| `content_sha256` | `String` | the hash of `body` |
+| `is_private` | `UInt8` | 1 for a row that only a restricted audience may read |
+| `deleted` | `UInt8` | 1 for a row that is gone upstream |
+| `fresh_until` | `DateTime64(3, 'UTC')` | after this time the rows are stale |
+
+Grant a reader `SELECT` on the view alone, never on `feed_documents`.
+
 ### Feature columns
 
 Optional columns on required tables, reported present or absent. A feature column the

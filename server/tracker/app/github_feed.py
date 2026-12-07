@@ -25,7 +25,11 @@ VISIBILITY_TTL_S = 900  # not a setting: fixed freshness ceiling for stored acce
 TURN_TIMEOUT_S = 120  # not a setting: execution ceiling for one operator CLI turn
 # Version 2 adds feed_providers; a version-1 record holds only GitHub repositories.
 # Version 3 allows a repository with no sealed token, which an application key syncs.
-SCHEMA_VERSION = 3
+# Version 4 adds feed_documents and the documents view.
+SCHEMA_VERSION = 4
+_DOCUMENTS_VERSION = 4
+# not a setting: the issues one read and one insert compose; the rebuild cursor moves by it.
+DOCUMENT_BATCH = 500
 _GITHUB_ACTOR = "process:tracker-github-feed"
 
 
@@ -348,6 +352,34 @@ _PROVIDERS = {
 }
 
 
+async def _compose(
+    ch: _CHClient,
+    spec: _Provider,
+    row: dict[str, Any],
+    numbers: list[int],
+    *,
+    private: bool,
+    observed: datetime,
+) -> None:
+    """Write the documents of the issues among `numbers` again from the stored rows, under
+    the record writer's lease. A number that names a pull request writes nothing."""
+    numbers = sorted(set(numbers))
+    for start in range(0, len(numbers), DOCUMENT_BATCH):
+        issues, comments = await store.document_sources(
+            ch, row["org"], row["repository"], numbers[start : start + DOCUMENT_BATCH]
+        )
+        by_issue: dict[int, list[dict[str, Any]]] = {}
+        for comment in comments:
+            by_issue.setdefault(comment["item_number"], []).append(comment)
+        rows = [
+            domain.document_row(
+                issue, by_issue.get(issue["number"], []), private=private, observed=observed
+            )
+            for issue in issues
+        ]
+        await store.put_documents(ch, rows, identity(row["org"], spec.actor), row["repository"])
+
+
 async def _publish(
     ch: _CHClient,
     spec: _Provider,
@@ -361,7 +393,7 @@ async def _publish(
     """Publish one stream's records and then its cursor; a None cursor keeps the stored one."""
     cursor = scan.cursor
     async with fenced(_key(target)) as uncertain:
-        await require_owner(ch, row["org"], owner_uuid)
+        version = await require_owner(ch, row["org"], owner_uuid)
         current = await store.repository(ch, row["org"], row["repository"])
         if not current:
             return False
@@ -395,6 +427,22 @@ async def _publish(
             await store.put_items(
                 ch, table, stamped, identity(row["org"], spec.actor), row["repository"]
             )
+        if version >= _DOCUMENTS_VERSION:
+            if proof.private:
+                # Every private turn, so one cut after the repository row is finished by
+                # the next; with no public document left it writes nothing.
+                await store.mark_documents_private(
+                    ch, row["org"], row["repository"], proof.observed
+                )
+            # The issues this turn wrote and the issues whose comments it wrote, before
+            # the cursor: a cut turn replays them.
+            changed = [item["number"] for item in tables.get("feed_issues", [])]
+            changed += [
+                item["item_number"]
+                for item in tables.get("feed_comments", [])
+                if not item["review"]
+            ]
+            await _compose(ch, spec, row, changed, private=proof.private, observed=proof.observed)
         cursors = json.loads(current["cursors"])
         if cursor is not None:
             cursors[stream] = cursor
@@ -512,3 +560,79 @@ async def sync(
                 raise domain.FeedInputError("feed changed while fetching; retry the turn")
             counts[stream] = scan.rows_read
     return counts
+
+
+async def _rebuild(
+    ch: _CHClient, spec: _Provider, org: str, repo: str, owner_uuid: str, target: str
+) -> None:
+    """Compose every document of the repository again from its stored rows, one batch
+    under each lease. The cursor follows each batch, so a cut run resumes after the last
+    batch it wrote; it leaves the row with the last batch."""
+    last = False
+    while not last:
+        async with fenced(_key(target)) as uncertain:
+            await require_owner(ch, org, owner_uuid)
+            current = await store.repository(ch, org, repo)
+            if not current:
+                raise domain.FeedInputError("repository feed is not configured")
+            cursors = json.loads(current["cursors"])
+            numbers = await store.issue_numbers(
+                ch, org, repo, int(cursors.get("documents") or 0), DOCUMENT_BATCH
+            )
+            if not numbers and "documents" not in cursors:
+                return
+            # No request is made: the privacy and its time are the stored observation's.
+            observed = max(
+                domain.EPOCH,
+                domain.utc(current["visible_until"]) - timedelta(seconds=VISIBILITY_TTL_S),
+            )
+            uncertain(True)
+            await _compose(
+                ch, spec, current, numbers, private=bool(current["is_private"]), observed=observed
+            )
+            last = len(numbers) < DOCUMENT_BATCH
+            if last:
+                cursors.pop("documents", None)
+            else:
+                cursors["documents"] = numbers[-1]
+            await _put(ch, current | {"cursors": json.dumps(cursors, sort_keys=True)}, spec.purpose)
+            uncertain(False)
+
+
+async def documents(
+    ch: _CHClient,
+    *,
+    org: str,
+    owner_uuid: str,
+    repo: str | None,
+    allowed_repos: set[str],
+    rebuild: bool = False,
+) -> dict[str, Any]:
+    """The document count and the rebuild cursor of `repo`, or of every configured
+    repository of the allowlist, with the record's schema version; `rebuild` composes
+    their documents again first."""
+    if repo is not None and repo.lower() not in {name.lower() for name in allowed_repos}:
+        raise domain.FeedInputError("repository is outside the registered source allowlist")
+    version = await require_owner(ch, org, owner_uuid)
+    if version < _DOCUMENTS_VERSION:
+        raise domain.FeedInputError("record predates issue documents; rerun init")
+    target = await store.database_uuid(ch)
+    report: dict[str, dict[str, Any]] = {}
+    for name in [repo] if repo is not None else sorted(allowed_repos):
+        row = await store.repository(ch, org, name)
+        if not row:
+            continue
+        name = row["repository"]
+        if rebuild:
+            spec = _PROVIDERS.get(await _stored_provider(ch, org, name, version, True) or "")
+            if spec is None:
+                raise domain.FeedInputError("repository names an unknown feed provider")
+            await _rebuild(ch, spec, org, name, owner_uuid, target)
+            row = await store.repository(ch, org, name) or row
+        report[name] = dict(
+            documents=await store.document_count(ch, org, name),
+            rebuild_cursor=json.loads(row["cursors"]).get("documents"),
+        )
+    if repo is not None and not report:
+        raise domain.FeedInputError("repository feed is not configured")
+    return {"repositories": report, "schema_version": version}

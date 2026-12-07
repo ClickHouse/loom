@@ -419,6 +419,7 @@ def test_tracker_feed_help_describes_every_command_and_argument():
         "init",
         "configure",
         "sync",
+        "documents",
     ]
     for name, command in feed_commands.choices.items():
         for action in command._actions:

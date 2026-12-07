@@ -184,7 +184,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     if not settings.tracker_org or args.org != settings.tracker_org:
         raise FeedInputError("feed organization must match the configured tracker organization")
     # Before any connection: a missing id or key file reads and writes nothing.
-    application = None if args.feed_command == "init" else _application(args)
+    application = _application(args) if args.feed_command in ("configure", "sync") else None
     set_query_tag(f"cli.tracker-feed.{args.feed_command}")
     deployment = get_client()
     record = None
@@ -223,6 +223,15 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                         application=application,
                     )
                     result = {"configured": True}
+                elif args.feed_command == "documents":
+                    result = await feed.documents(
+                        record,
+                        org=args.org,
+                        owner_uuid=owner,
+                        repo=args.repo,
+                        allowed_repos=allowed,
+                        rebuild=args.rebuild,
+                    )
                 else:
                     result = await feed.sync(
                         record,
@@ -294,8 +303,12 @@ def register_tracker_feed(sub: Any) -> None:
             "Import issues, pull requests and comments from an allowlisted repository "
             "into the tracker record"
         ),
+        "documents": (
+            "Show the issue documents of the feed; --rebuild composes them again from the "
+            "stored rows."
+        ),
     }
-    for name in ("init", "configure", "sync"):
+    for name in ("init", "configure", "sync", "documents"):
         command = commands.add_parser(name, help=helps[name])
         command.add_argument(
             "--org",
@@ -327,6 +340,23 @@ def register_tracker_feed(sub: Any) -> None:
             )
             command.add_argument(
                 "--insecure", action="store_true", help="Use HTTP for a private development record"
+            )
+        elif name == "documents":
+            command.add_argument("--source", required=True, help="Name of the tracker source")
+            command.add_argument(
+                "--repo",
+                help=(
+                    "One repository in the source's allowlist; without it, every configured "
+                    "repository of the source"
+                ),
+            )
+            command.add_argument(
+                "--rebuild",
+                action="store_true",
+                help=(
+                    "Compose every document again from the stored rows, 500 issues at a "
+                    "time; a cut run resumes from its cursor"
+                ),
             )
         else:
             command.add_argument("--source", required=True, help="Name of the tracker source")
