@@ -313,14 +313,22 @@ PY
 `paired_gate` returns one of four verdicts. For a pair that passes run health it runs
 the bootstrap over the arms' majority labels:
 
-| Verdict      | Condition                                                                                                                                                        |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `withheld`   | run health fails: an unfinished item, a broken share above `--gate-failure-limit`, or no usable item. No interval is computed                                    |
-| `pass`       | the 95% lower bound clears `--gate-min-delta` (0 by default; a negative value is a non-inferiority gate)                                                         |
-| `fail`       | the 95% upper bound is below the threshold                                                                                                                       |
-| `unresolved` | the interval straddles it. Inside the null band (`--gate-band`, default `DEFAULT_BAND_PP` = 4.0 pp) that is the noise floor; outside it the run is under-powered |
+| Verdict      | Condition                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `withheld`   | run health fails: an unfinished item, a broken share above `--gate-failure-limit`, or no usable item. No interval is computed       |
+| `pass`       | the 95% lower bound clears `--gate-min-delta` (0 by default; a negative value is a non-inferiority gate)                            |
+| `fail`       | the 95% upper bound is below the threshold                                                                                          |
+| `unresolved` | the interval straddles it. Inside a measured null band (`--gate-band`) that is the noise floor; outside it the run is under-powered |
 
 Items unstable within either arm's repeats are also reported as a stable-only pair.
+
+Pass and fail read the interval alone. The reason of an unresolved verdict states the
+delta and its distance from the threshold, `|delta − threshold|`, which is the number the
+band is compared with: a delta of −2.5 against a threshold of −4 is 1.5 points from it.
+Under a band passed as `--gate-band` the reason says whether that distance is inside or
+outside the measured band. Under the default (`DEFAULT_BAND_PP` = 4.0 pp) it says the null
+band was not measured for this run and sorts the distance as neither: the run needs
+more items, or a measured band. A passed band equal to the default reads as the default.
 
 **Measure your own band.** The default came from one harness and one reader. Run the same
 configuration as arms A and B with `--repeats 3 --gate`, and pass the result's wider side
