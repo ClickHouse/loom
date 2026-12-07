@@ -991,9 +991,9 @@ whether or not the prose is searched.
   `DB::Quota`). Any function whose owner is the type's name alone has that last
   spelling, a Python function named after its top-level module (`Quota` in `Quota.py`)
   among them, and loses its place where a type of the name is indexed under no owner or
-  behind `::`: a class nested in a Java class, which is joined to it with a dot, takes
-  no such function with it. A function that shares its file and its qualified name with
-  a struct, as C allows (`struct stat`, `stat()`), loses its place with the struct. C++
+  behind `::`: a class nested in a Java class, which is joined to it with a dot, drops
+  no such function. A function that shares its file and its qualified name with a
+  struct, as C allows (`struct stat`, `stat()`), loses its place with the struct. C++
   constructors written any other way keep their place, among them one written through a
   namespace alias, one written without an inner namespace only (`DB::Quota::Quota` of
   `DB::Access::Quota`), one written from the global namespace (`::DB::Quota::Quota`),
