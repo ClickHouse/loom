@@ -494,6 +494,21 @@ async def test_a_report_is_resolved_only_after_its_correction_is_promoted(
     assert (row["state"], row["resolution_revision"]) == ("resolved", head)
 
 
+def _record_versions(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Each report version whose insert returns from now on, including one whose resolve
+    then answers 503; an insert cut off mid-send is not recorded. Not a row count: merges
+    fold a report's versions into one."""
+    stored: list[dict[str, Any]] = []
+    insert = reports_store.insert_version
+
+    async def recorded(row: dict[str, Any]) -> None:
+        await insert(row)
+        stored.append(row)
+
+    monkeypatch.setattr(reports_store, "insert_version", recorded)
+    return stored
+
+
 async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -509,17 +524,7 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     upd = {"org": org, "namespace": NS, "report_id": report_id, "action": "resolve"}
     written: set[str] = set()
     lost: list[str] = []
-    # The resolution_revision of each version whose insert returned after the filing, including
-    # one whose resolve then answered 503; an insert cut off mid-send is not recorded. Not a row
-    # count: merges fold the report's versions into one.
-    stored: list[str] = []
-    insert = reports_store.insert_version
-
-    async def recorded(row: dict[str, Any], **kwargs: Any) -> None:
-        await insert(row, **kwargs)
-        stored.append(row["resolution_revision"])
-
-    monkeypatch.setattr(reports_store, "insert_version", recorded)
+    stored = _record_versions(monkeypatch)
 
     async def write() -> None:
         try:
@@ -561,7 +566,7 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     assert row is not None
     assert (row["state"], row["version"]) == ("resolved", 2)
     assert row["resolution_revision"] in written
-    assert stored == [row["resolution_revision"]]
+    assert [v["resolution_revision"] for v in stored] == [row["resolution_revision"]]
 
 
 async def _missing_report(org: str, problem: str) -> dict[str, str]:
@@ -727,6 +732,7 @@ async def test_concurrent_references_store_one_whole_reference(
         key = {"org": org, "namespace": NS, "agent": agent, "memory_key": memory_key}
         await handle_memory_set(MemorySetInput(**key, value=f"{uuid.uuid4().hex} is its code."))
     lost: list[str] = []
+    stored = _record_versions(monkeypatch)
 
     async def resolve(memory_key: str, agent: str) -> int:
         try:
@@ -754,6 +760,10 @@ async def test_concurrent_references_store_one_whole_reference(
     row = await reports_store.latest(org, NS, upd["report_id"])
     assert row is not None
     assert (row["state"], row["version"], row["resolution_kind"]) == ("resolved", 2, "memory")
+    # One resolve stored, though one whose insert returned can still answer 503 as "busy".
+    assert [[v[c] for c in reports_app._RESOLUTION] for v in stored] == [
+        [row[c] for c in reports_app._RESOLUTION]
+    ]
     # Kind, key, agent and revision are one caller's: the revision is a version of the
     # row at the stored key and agent, and of no other fact. A later write to a similar
     # fact can give a row a new version, so the history is asked, not the head.
