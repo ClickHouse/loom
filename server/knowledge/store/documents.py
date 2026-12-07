@@ -524,6 +524,10 @@ class DocumentListRow(TypedDict):
     blob_content_type: str
     original_filename: str
     content_preview: str
+    # What the document's `metadata` holds under `source_link` and `source_modified_at`,
+    # '' for none: unchecked, so a read serves them through `source_fields.served`.
+    source_link: str
+    source_modified_at: str
     chunk_count: int
 
 
@@ -583,7 +587,8 @@ async def list_with_chunk_counts(
         SELECT namespace, source_uri, title, description, tags, ingested_at,
                superseded_at, blob_path, blob_size,
                toString(blob_content_type) AS blob_content_type,
-               original_filename, content_preview
+               original_filename, content_preview, source_link,
+               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at
         FROM loom.documents FINAL
         WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
               {extra_where}

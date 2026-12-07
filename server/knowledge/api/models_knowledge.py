@@ -588,6 +588,12 @@ class KnowledgeGetOutput(BaseModel):
     # stewardship.review and compare it with no other hash. None on a row stored
     # without one.
     content_sha256: str | None = None
+    # The https link to where the document came from, as its `metadata` holds it under
+    # `source_link`; None when it holds none, or one that is not such a link.
+    source_link: str | None = None
+    # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
+    # it under `source_modified_at`; None when it holds none, or no such time.
+    source_modified_at: str | None = None
 
 
 class KnowledgeListInput(BaseModel):
@@ -614,7 +620,8 @@ class KnowledgeListInput(BaseModel):
     cursor: str | None = None  # opaque keyset cursor
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
-    # every field. `namespace` and `source_uri` always ride. The Library page names the
+    # every field. `namespace` and `source_uri` always ride, and so do the
+    # `source_link` and `source_modified_at` a document has. The Library page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = None
 
@@ -638,6 +645,11 @@ class _KnowledgeListEntry(ProjectedRow):
     original_filename: str = ""
     # First ~200 chars of extracted text, for list snippets.
     content_preview: str = ""
+    # The https link to where the document came from; None when it has none.
+    source_link: str | None = None
+    # When the document's source last changed, ISO 8601 in UTC; None when it has no
+    # source date.
+    source_modified_at: str | None = None
 
 
 class KnowledgeListOutput(BaseModel):

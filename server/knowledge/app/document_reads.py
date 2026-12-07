@@ -38,6 +38,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.app.source_listing import Position
+from server.knowledge.domain import source_fields
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.document_access import public_tags
@@ -49,6 +50,10 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
+# A link or a date the document has comes with its list row whatever `fields` names: a
+# reader that asked for one by name would get a 422 from a replica still on a build
+# without it. A projected row of a document without one carries no key for it.
+_LIST_WHEN_SET = ("source_link", "source_modified_at")
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
@@ -249,6 +254,7 @@ def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> Knowl
     has_more = len(raw_rows) > input.limit
     page = raw_rows[: input.limit]
 
+    served = [source_fields.served(r.get("source_link"), r.get("source_modified_at")) for r in page]
     rows = [
         _KnowledgeListEntry(
             namespace=r["namespace"],
@@ -264,8 +270,10 @@ def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> Knowl
             blob_content_type=r.get("blob_content_type") or "",
             original_filename=r.get("original_filename") or "",
             content_preview=(r.get("content_preview") or "").strip(),
+            source_link=link,
+            source_modified_at=date,
         )
-        for r in page
+        for r, (link, date) in zip(page, served, strict=True)
     ]
     next_cursor = (
         _list_cursor(page[-1], input.org, list(request.namespaces)) if rows and has_more else None
@@ -274,7 +282,7 @@ def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> Knowl
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
-            e._projection = keep
+            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) is not None}
     return KnowledgeListOutput(rows=rows, next_cursor=next_cursor)
 
 
@@ -512,6 +520,10 @@ def _get_output(
         metadata = json.loads(row.metadata) if row.metadata else {}
     except json.JSONDecodeError:
         metadata = {}
+    held = metadata if isinstance(metadata, dict) else {}
+    link, date = source_fields.served(
+        held.get(source_fields.LINK_KEY), held.get(source_fields.DATE_KEY)
+    )
     return KnowledgeGetOutput(
         found=True,
         source_uri=source_uri,
@@ -527,6 +539,8 @@ def _get_output(
         parser=row.parser or None,
         coverage=json.loads(row.coverage) if row.coverage else None,
         content_sha256=row.content_sha256 or None,
+        source_link=link,
+        source_modified_at=date,
     )
 
 
