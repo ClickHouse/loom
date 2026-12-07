@@ -449,17 +449,18 @@ A namespace's directory row (`namespace.register`) says who may join it:
 
 `inherit` resolves to `open` for a public namespace that does not require approval, and to
 `approval` otherwise. `namespace.join` takes a `role` (default `writer`; ask for `viewer` to
-be admitted at once on an open namespace) and decides as below. A restricted namespace
-admits nobody at once: unless its rule is `closed`, a join for more than a caller holds
-there waits for an admin, as on `approval`, and to a caller with no grant or request there
-it answers as for an absent name, except a repository whose rule is `approval`, which
-takes their request:
+be admitted at once on an open namespace) and decides as below:
 
 | Policy     | `viewer` join  | `writer` / `admin` join |
 | ---------- | -------------- | ----------------------- |
 | `open`     | active at once | pending                 |
 | `approval` | pending        | pending                 |
 | `closed`   | refused        | refused                 |
+
+A restricted namespace admits nobody at once: unless its rule is `closed`, a join for more
+than a caller holds there waits for an admin, as on `approval`, and to a caller with no
+grant or request there it answers as for an absent name, except a repository whose rule
+resolves to `approval`, which takes their request.
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.

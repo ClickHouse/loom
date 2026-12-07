@@ -205,61 +205,8 @@ async def test_a_restricted_namespace_answers_a_stranger_as_an_absent_one(
     assert out.status == "pending" and ch.inserted[0]["status"] == "pending"
 
 
-def _restricted_entry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The repository's entry says restricted, before an ingest pass writes it to the row."""
-    import server.code.domain.index.repos as repos
-
-    class _Entry:
-        classification = "restricted"
-
-    monkeypatch.setattr(repos, "config_entry", lambda org, namespace: _Entry())
-
-
-@pytest.mark.asyncio
-async def test_a_repository_restricted_by_its_entry_alone_grants_a_stranger_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Its row still reads standard: on `open`, the join answers as for an absent name
-    meanwhile; on `approval`, it takes the stranger's request, as for a restricted row."""
-    import server.identity.app.namespace_membership as ns
-    from server.core.errors import NotFoundError
-
-    _restricted_entry(monkeypatch)
-    ch = _wire(monkeypatch, _row(kind="code", join_policy="open", classification="standard"))
-    with pytest.raises(NotFoundError):
-        await ns.handle_namespace_join(_join("viewer"))
-    assert ch.inserted == []
-
-    ch = _wire(monkeypatch, _row(kind="code", join_policy="approval", classification="standard"))
-    out = await ns.handle_namespace_join(_join("viewer"))
-    assert out.status == "pending" and ch.inserted[0]["status"] == "pending"
-
-
-@pytest.mark.asyncio
-async def test_a_repository_restricted_by_its_entry_alone_holds_a_request_for_an_admin(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A caller whose request for maintainer waits there asks for reader on its `open`
-    row: that waits for an admin too."""
-    import server.identity.app.namespace_membership as ns
-    from server.identity.store import grants as grants_repo
-
-    _restricted_entry(monkeypatch)
-    ch = _wire(monkeypatch, _row(kind="code", join_policy="open", classification="standard"))
-
-    async def _pending_admin(*_: Any, **__: Any) -> GrantState:
-        return GrantState.from_row({"role": "admin", "status": "pending", "granted_by": "alice"})
-
-    monkeypatch.setattr(grants_repo, "find_any_grant", _pending_admin)
-    out = await ns.handle_namespace_join(_join("viewer"))
-    assert (out.joined, out.status, out.requested_role) == (False, "pending", "viewer")
-    (row,) = ch.inserted
-    assert (row["status"], row["role"]) == ("pending", "viewer")
-
-
-# (namespace, kind, visibility, join_policy, requires_approval, classification): eleven
-# restricted shapes, by the row or, for the `code-e-*` rows, by a repository's entry, and
-# two that are not.
+# (namespace, kind, visibility, join_policy, requires_approval, classification): seven
+# restricted shapes and two that are not.
 _SHAPES = [
     ("mem-r", "memory", "public", "approval", 0, "restricted"),
     ("code-r-approval", "code", "private", "approval", 0, "restricted"),
@@ -268,14 +215,9 @@ _SHAPES = [
     ("code-r-public-inherit", "code", "public", "inherit", 0, "restricted"),
     ("code-r-public-asks", "code", "public", "inherit", 1, "restricted"),
     ("code-r-closed", "code", "private", "closed", 0, "restricted"),
-    ("code-e-approval", "code", "private", "approval", 0, "standard"),
-    ("code-e-inherit", "code", "private", "inherit", 0, "standard"),
-    ("code-e-open", "code", "private", "open", 0, "standard"),
-    ("code-e-closed", "code", "private", "closed", 0, "standard"),
     ("code-plain", "code", "private", "open", 0, "standard"),
     ("mem-public", "memory", "public", "inherit", 0, "standard"),
 ]
-_ENTRIES = {"code-e-approval", "code-e-inherit", "code-e-open", "code-e-closed"}
 
 
 def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stranger(
@@ -285,7 +227,6 @@ def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stra
     shape it lists the row exactly where `listed_when_restricted` holds over the resolved
     rule, and a page as long as the listed rows holds every one of them."""
     import asyncio
-    from types import SimpleNamespace
 
     from server.identity.api.models import NamespaceBrowseInput
     from server.identity.app import namespace as ns_app
@@ -313,17 +254,13 @@ def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stra
 
     for target in ("server.core.ch", "server.identity.app.namespace"):
         monkeypatch.setattr(f"{target}.get_client", lambda: ch)
-    # The repository entries every reader of a classification reads.
-    entries = [SimpleNamespace(org="o", namespace=n, classification="restricted") for n in _ENTRIES]
-    monkeypatch.setattr("server.code.domain.index.repos.config_entries", lambda: entries)
     monkeypatch.setattr(ns_app, "_restricted_names", _none)
     monkeypatch.setattr(namespace_guides, "summaries", _no_guides)
     monkeypatch.setattr(ns_app, "resolve_subject", lambda _: None)
 
     def joinable(name: str, kind: str, vis: str, policy: str, asks: int, cls: str) -> bool:
         row = {"visibility": vis, "join_policy": policy, "requires_approval": bool(asks)}
-        restricted = cls == "restricted" or name in _ENTRIES
-        return not restricted or jp.listed_when_restricted(kind, jp.effective_join_policy(row))
+        return cls != "restricted" or jp.listed_when_restricted(kind, jp.effective_join_policy(row))
 
     listed = sorted(s[0] for s in _SHAPES if joinable(*s))
     # A restricted `closed` repository is hidden with `include_closed` too.

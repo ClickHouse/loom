@@ -105,14 +105,10 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
     decision = _jp.join_gate(policy=policy, role=input.role)
     kind = str(row.get("kind") or "memory")
     # A restricted row is kept out of the directory (its existence is part of what is kept),
-    # except a restricted repository whose rule is approval, which a person may find and
-    # ask for; to a caller with no grant or request there, any other one answers as an
-    # absent name does. A repository's entry can say restricted before an ingest pass writes
-    # it to the row, so either one makes it so.
-    restricted = (
-        str(row.get("classification") or "") == RESTRICTED
-        or config_classification(input.org, input.namespace) == RESTRICTED
-    )
+    # except a restricted repository whose rule resolves to approval, which a person may find
+    # and ask for; to a caller with no grant or request there, any other one answers as an
+    # absent name does.
+    restricted = str(row.get("classification") or "") == RESTRICTED
     hidden = restricted and not _jp.listed_when_restricted(kind, policy)
     if (decision == "closed" or hidden) and existing is None:
         # A closed namespace is joined by an admin's grant only; to a caller with no grant or
