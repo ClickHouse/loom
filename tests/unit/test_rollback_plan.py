@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 import pytest
 
 from server.core.errors import ValidationError
-from server.memory.domain.rollback import plan_rollback, version_at
+from server.core.past_time import record_bound_ns
+from server.memory.domain.rollback import plan_rollback
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
@@ -25,10 +26,44 @@ def _r(key: str, now: int, at: int, tomb: int = 0) -> dict:
     }
 
 
-def test_version_at_is_epoch_ns_and_naive_means_utc() -> None:
+def test_the_rollback_bound_is_the_last_ns_of_the_microsecond_and_naive_means_utc() -> None:
     t = datetime(2026, 9, 12, 6, 45, tzinfo=UTC)
-    assert version_at(t) == int(t.timestamp()) * 1_000_000_000
-    assert version_at(t.replace(tzinfo=None)) == version_at(t)
+    assert record_bound_ns(t) == int(t.timestamp()) * 1_000_000_000 + 999
+    assert record_bound_ns(t.replace(tzinfo=None)) == record_bound_ns(t)
+
+
+async def test_the_plan_reads_versions_up_to_the_end_of_the_microsecond_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A version stamped inside `as_of`'s microsecond is at or below the threshold the
+    plan reads with: a floored threshold drops it and reinstates the version before."""
+    from server.identity.api.models import NamespaceRollbackInput
+    from server.identity.app import namespace_rollback as handler
+    from server.memory.app import namespace_rollback as memory_rollback
+
+    as_of = datetime(2026, 3, 4, 10, 0, 0, 123456, tzinfo=UTC)
+    stamped = int(as_of.timestamp()) * 1_000_000_000 + 123_456_789  # inside that microsecond
+    thresholds: list[int] = []
+
+    async def _earliest(*_a: object, **_k: object) -> int:
+        return 1
+
+    async def _rows(org: str, namespace: str, version_at: int, **_k: object) -> list:
+        thresholds.append(version_at)
+        return []
+
+    async def _published(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(handler, "get_client", lambda: object())
+    monkeypatch.setattr(memory_rollback, "wait_published", _published)
+    monkeypatch.setattr(memory_rollback, "earliest_version", _earliest)
+    monkeypatch.setattr(memory_rollback, "change_rows", _rows)
+    out = await handler.handle_namespace_rollback(
+        NamespaceRollbackInput(org="o", namespace="n", as_of=as_of)
+    )
+    assert thresholds == [out.version_at]
+    assert stamped <= out.version_at < stamped + 1_000
 
 
 def test_reinstate_when_head_moved_after_t() -> None:

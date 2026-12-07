@@ -3759,6 +3759,8 @@ export interface KnowledgeAddInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   original_bytes_b64?: string | null;
   original_filename?: string;
   blob_content_type?: string;
@@ -3783,6 +3785,8 @@ export interface KnowledgeBulkEntry {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
 }
 
 export interface KnowledgeBulkAddInput {
@@ -4090,6 +4094,8 @@ export interface KnowledgeIngestInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   expected_revision?: number | null;
   allow_partial?: boolean;
   options?: KnowledgeIngestOptions;
@@ -5937,6 +5943,8 @@ export interface KnowledgeUpsertInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   original_bytes_b64?: string | null;
   original_filename?: string;
   blob_content_type?: string;

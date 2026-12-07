@@ -8,9 +8,16 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.core import request_work
-from server.core.ch import current_query_tag, query_tag, statement_settings
+from server.core.ch import (
+    CoordinationSessionLost,
+    current_query_tag,
+    query_tag,
+    statement_settings,
+)
+from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.knowledge.store import mirror_latch as store
 from tests.unit.clock_fake import ManualClock
 from tests.unit.mirror_latch_fake import A, B, KeeperWorld
@@ -143,7 +150,8 @@ async def test_timeout_warning_records_phase_elapsed_and_actual_outer_expiry(
             return await super().query_one(sql, params)
 
     world = TimedWorld()
-    with caplog.at_level("WARNING", logger=store.__name__), pytest.raises(store.LatchUnavailable):
+    # A `TimeoutError` a statement raised and the proof's own deadline are the same class.
+    with caplog.at_level("WARNING", logger=store.__name__), pytest.raises(store.LatchUnreadable):
         await store.enabled(ch=world)
 
     records = [record for record in caplog.records if record.name == store.__name__]
@@ -179,7 +187,8 @@ async def test_positive_latch_close_timeout_has_its_own_phase(caplog, monkeypatc
             return await super().query_one(sql, params)
 
     world = ClosingWorld(enabled=True, visible=True)
-    with caplog.at_level("WARNING", logger=store.__name__), pytest.raises(store.LatchUnavailable):
+    # A timeout closing the session is unreadable even after the latch was read as set.
+    with caplog.at_level("WARNING", logger=store.__name__), pytest.raises(store.LatchUnreadable):
         await store.enabled(ch=world)
 
     records = [record for record in caplog.records if record.name == store.__name__]
@@ -208,6 +217,80 @@ async def test_diagnostic_logger_failure_cannot_replace_the_privacy_refusal(monk
     ):
         await store.enabled(ch=world)
     assert not world.leases
+
+
+@pytest.mark.parametrize("operation", [store.enabled, store.ensure])
+async def test_a_proof_that_timed_out_or_found_no_slot_is_unreadable(operation, monkeypatch):
+    """Fails when a proof that read nothing is classed with a refusal of what was read,
+    or when distrusted evidence, a connection failure, the client's statement deadline or
+    a lost coordination session stops being that constant refusal."""
+    for error in (
+        TimeoutError("private timeout"),
+        OverloadedError("every ClickHouse connection of this process is busy; retry shortly"),
+    ):
+        world = KeeperWorld()
+        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=error))
+        with pytest.raises(
+            store.LatchUnreadable, match="^Session protection state could not be confirmed$"
+        ):
+            await operation(ch=world)
+        assert not world.enabled and not world.leases
+
+    distrusted = KeeperWorld()
+    distrusted.fault = "wrong_engine"
+    worlds = [distrusted]
+    for error in (
+        ConnectionError("private peer"),
+        OperationalError("Network Error: private peer"),
+        BackendUnavailableError("private reconnect"),
+        # The client's own statement deadline, which is not a `TimeoutError`.
+        BackendTimeoutError("private statement", statement_class="read", timeout_s=2),
+        CoordinationSessionLost(),
+    ):
+        world = KeeperWorld()
+        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=error))
+        worlds.append(world)
+    for world in worlds:
+        with pytest.raises(store.LatchUnavailable) as refused:
+            await operation(ch=world)
+        assert type(refused.value) is store.LatchUnavailable
+        assert not world.enabled and not world.leases
+
+
+@pytest.mark.parametrize("operation", [store.enabled, store.ensure])
+async def test_a_statement_clickhouse_was_too_busy_to_run_is_unreadable(operation, monkeypatch):
+    """Fails when ClickHouse short of shared memory, or at its limit of queries, answers
+    as a set latch because the statement ran inside a coordination session, where the
+    error stays the driver's; or when the statement's own memory limit, or a state of the
+    latch's own store, turns retryable."""
+    for busy in (
+        "Code: 241. DB::Exception: (total) memory limit exceeded: private detail",
+        "Code: 241. DB::Exception: Memory limit (for user) exceeded: private detail",
+        "Code: 241. DB::Exception: User memory limit exceeded: private detail",
+        "Code: 202. DB::Exception: Too many simultaneous queries. Maximum: 100",
+    ):
+        world = KeeperWorld()
+        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=DatabaseError(busy)))
+        with pytest.raises(
+            store.LatchUnreadable, match="^Session protection state could not be confirmed$"
+        ):
+            await operation(ch=world)
+        assert not world.enabled and not world.leases
+
+    for own in (
+        "Code: 241. DB::Exception: Query memory limit exceeded: private detail",
+        "Code: 241. DB::Exception: Memory limit (for query) exceeded: private detail",
+        "Code: 225. DB::Exception: Cannot use any of provided ZooKeeper nodes",
+        "Code: 999. DB::Exception: Session expired",
+        "Code: 242. DB::Exception: Table is in readonly mode",
+        "Code: 319. DB::Exception: Unknown status, client must retry",
+    ):
+        world = KeeperWorld()
+        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=DatabaseError(own)))
+        with pytest.raises(store.LatchUnavailable) as refused:
+            await operation(ch=world)
+        assert type(refused.value) is store.LatchUnavailable
+        assert not world.enabled and not world.leases
 
 
 async def test_an_absent_latch_is_never_a_cached_negative_decision():

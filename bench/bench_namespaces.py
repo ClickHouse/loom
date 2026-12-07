@@ -103,9 +103,10 @@ async def register_bench_namespace(
     extra: dict[str, Any] | None = None,
 ) -> bool:
     """Register the namespace through the harness's own POST helper
-    (`post(path, body)`); True on success. A failure is logged and the
-    harness continues with a bare first write: a bench must never fail on
-    its own bookkeeping."""
+    (`post(path, body)`); True on success. A failure is logged and answers
+    False, never raised: a bench must never fail on its own bookkeeping. The
+    caller decides what an unconfirmed registration means; one that does not
+    read the answer continues with a bare first write."""
     body = register_body(
         org,
         namespace,
