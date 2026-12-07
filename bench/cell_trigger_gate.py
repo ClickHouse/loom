@@ -873,7 +873,7 @@ def _statistics(samples: Sequence[Samples]) -> dict[str, Any]:
         _require(a.on is not b.on, "paired arm order")
         paired.append((_quantile(a.api_ms, 0.99) - _quantile(b.api_ms, 0.99)) * (1 if a.on else -1))
     # Pair 0 runs on the empty namespace, where latency climbs fastest, with triggers on first;
-    # pairs 1-4 alternate the leading arm.
+    # pairs 1-4 lead with each arm twice.
     rise = paired_bootstrap(paired[1:])
     return {
         "on": arms[True],
