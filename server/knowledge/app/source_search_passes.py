@@ -9,9 +9,9 @@ from server.core.diagnostics import private_work
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_ranking import RankedHit, ordinary_families, rank
-from server.knowledge.app.source_search import Hydrated, _chunk_key, discover, hydrate, recheck
+from server.knowledge.app.source_search import Hydrated, discover, hydrate, recheck
 from server.knowledge.app.source_search_proofs import SearchProofs
-from server.knowledge.store.source_candidates import ChunkKey, Leg
+from server.knowledge.store.source_candidates import ChunkKey, Leg, chunk_key
 
 
 @dataclass
@@ -29,12 +29,12 @@ class _Pass:
                 replace(
                     item,
                     admitted=replace(
-                        checked[_chunk_key(item.admitted.candidate)],
+                        checked[chunk_key(item.admitted.candidate)],
                         candidate=item.admitted.candidate,
                     ),
                 )
                 for item in pool
-                if _chunk_key(item.admitted.candidate) in checked
+                if chunk_key(item.admitted.candidate) in checked
             ]
             for leg, pool in self.mirrored.items()
         }
@@ -110,7 +110,7 @@ class SearchPasses:
                         retained.setdefault(leg, []).extend(item.admitted for item in pool)
                 refreshed = await recheck(self.plan, retained)
                 checked = {
-                    _chunk_key(item.candidate): item for pool in refreshed.values() for item in pool
+                    chunk_key(item.candidate): item for pool in refreshed.values() for item in pool
                 }
                 if self.plan.failed or self.plan.unread:
                     checked = {}

@@ -1,6 +1,7 @@
 """knowledge.search's legs over `loom.chunks`: the vector leg, the BM25 lexical leg
 and the exact-key leg, each under the same filters (tags, recency, the document's
 date, URI prefix, session, class, format, block type), and their reciprocal-rank fusion.
+A search ordered by date runs the lexical leg alone, newest document first.
 """
 
 from __future__ import annotations
@@ -11,11 +12,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypedDict
 
 from server.core import bm25
+from server.core.datetimes import parse_iso_dt
 from server.core.repo_base import _default_client
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.store import source_candidates
 
 
 class _CHClient(Protocol):
@@ -58,6 +61,9 @@ class HybridSearchQuery:
     tokens: list[str] = field(default_factory=list)
     idfs: list[float] = field(default_factory=list)
     avgdl: float = 0.0
+    # The lexical leg orders by the document's date, newest first, one row per document
+    # version, in place of BM25 (`order: "recent"`): it reads no statistics and no vector.
+    recent: bool = False
     # Only chunks of documents written for no one user (`user_id` is '-'). Set in
     # process, by a read made for the namespace and not for a caller; no operation
     # carries it.
@@ -103,6 +109,8 @@ class ChunkHit:
     # A mirrored chunk's stored document, `(mirror, source_uri)`, kept when the hit is
     # renamed to its original namespace and address; None for any other chunk.
     stored_at: tuple[str, str] | None = None
+    # The document's date (`dated_at`), on a hit of a search ordered by date; else None.
+    dated_at: datetime | None = None
 
     @property
     def section(self) -> str:
@@ -317,7 +325,10 @@ async def lexical_search(
     least one token, top-K by BM25 descending.
     Each hit also carries its cosine distance so fusion has both legs for every
     candidate. Returns [] when the query has no tokens or the corpus statistics are
-    cold (no avgdl yet)."""
+    cold (no avgdl yet). With `q.recent` the leg orders by date instead
+    (`_recent_search`)."""
+    if q.recent:
+        return await _recent_search(q, ch=ch)
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return []
     ch = ch or _default_client()
@@ -384,6 +395,50 @@ async def lexical_search(
             **_provenance(r),
         )
         for r in rows
+    ]
+
+
+async def _recent_search(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> list[ChunkHit]:
+    """The lexical leg of a search ordered by date: the chunks that hold a query word,
+    newest document first, one per document version, `q.top_k` of them. ClickHouse
+    orders, cuts and limits the page over the narrow columns
+    (`source_candidates.recent_statement`); the hit columns are then read at the page's
+    exact keys (`source_candidates.chunks`, 64 a batch), so a row retired between the
+    two reads drops out and no other version stands in. No vector is read and no hit
+    is scored: its distance is 1 and its score 0. [] without tokens."""
+    if not q.tokens:
+        return []
+    ch = ch or _default_client()
+    where, params = _common_where(q)
+    sql, params = source_candidates.recent_statement(
+        where, {**params, "toks": q.tokens}, page_k=q.top_k
+    )
+    page = await ch.query_all(sql, params=params)
+    keys = [source_candidates.chunk_key(r) for r in page]
+    columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
+    for start in range(0, len(keys), 64):
+        batch = keys[start : start + 64]
+        for read in await source_candidates.chunks(
+            q.org, q.embedding_model, batch, ch=ch, mirrored=False
+        ):
+            columns.setdefault(source_candidates.chunk_key(read), read)
+    return [
+        ChunkHit(
+            namespace=key[0],
+            source_uri=key[1],
+            chunk_idx=key[2],
+            doc_version=key[3],
+            content=columns[key]["content"],
+            context=columns[key]["context"],
+            tags=list(columns[key]["tags"] or []),
+            distance=1.0,
+            **_structure(columns[key].get("chunk_metadata")),
+            ingested_at=columns[key].get("ingested_at"),
+            dated_at=parse_iso_dt(ordered["dated_at"]),
+            **_provenance(columns[key]),
+        )
+        for ordered, key in zip(page, keys, strict=True)
+        if key in columns
     ]
 
 
