@@ -661,9 +661,9 @@ revision in the publish gets its document from a claim of the same publish (a
 `memory.set` and a pin of it, a restored row under a `memory.set`) is not queued: the
 stub would land at that document's version. Between a publish's memory insert and its
 document insert the row has no search document, whatever the age of its version:
-`embedding_worker`'s orphan scan asks Postgres, in one read for its batch, which of the
-keys it found a delivery that is not parked still owes a search document, and queues no
-stub for them, so the document lands with its conflict mark. Claims are published a
+`embedding_worker`'s orphan scan reads from Postgres, in one statement for its batch, the
+keys whose search document a delivery that is not parked still owes, and queues no stub
+for them, so the document lands with its conflict mark. Claims are published a
 namespace at a time, and one by one when a namespace's batch fails, so a revision ClickHouse keeps refusing holds back
 only itself. At `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes (a refused row, a
 refused Postgres statement, a lease that ran out during the publish) a delivery owing
