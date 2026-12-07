@@ -67,9 +67,10 @@ grant. [The second route](#add-from-the-dashboard-instead) is at the end of the 
 - An org-readable index is read by every authenticated principal whose token carries the
   entry's `org`, with no grant and no join. A token of another org is refused, and so is
   an end user a service acts for.
-- An index that is not org-readable is read by a member who holds a grant on its
+- A standard index that is not org-readable is read by a member who holds a grant on its
   namespace, or a token whose claim covers it: one that names the namespace, or carries
-  `*`. Any other member's read answers `AUTH_INSUFFICIENT`.
+  `*`. A restricted index needs both a grant and a token that names the namespace; `*`
+  does not cover it. Any other member's read answers `AUTH_INSUFFICIENT`.
 - `org_readable` widens reads only. `code.refresh` (writer) and the `code.repo.*` admin
   operations need a grant on the namespace.
 
