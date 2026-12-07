@@ -47,13 +47,13 @@ import { readSessionState, removeFile, sessionStatePath, writeSessionState } fro
 const MIN_WHOLE_SECONDS = 60;
 // A file of one case has no -k selection smaller than itself.
 const MIN_WHOLE_TESTS = 2;
-// The default timeout of one shell call under Claude Code, and the longest
-// a call can ask for by default.
+// The default timeout of one shell call under Claude Code, and the longest a
+// call can ask for by default.
 const CALL_TIMEOUT_SECONDS = 120;
 const MAX_CALL_TIMEOUT_SECONDS = 600;
 // The timeout a whole run needs is its measured seconds times this, rounded
-// up to ten seconds: pytest's clock leaves out the interpreter's start, and a
-// busy machine runs slower.
+// up to a multiple of ten seconds: pytest's clock leaves out the
+// interpreter's start, and a busy machine runs slower.
 const TIMEOUT_FACTOR = 1.5;
 // A run that skipped a larger share of its cases did not run them.
 // The report counts an expected failure (xfail) as skipped, the summary line
@@ -303,13 +303,13 @@ export function parseClaim(repo, value) {
  *  the stored text, so a row written by another hand adds no sentence. */
 export function renderCost({ path: file, tests, seconds, filtered }) {
   const timeoutSeconds = Math.ceil((seconds * TIMEOUT_FACTOR) / 10) * 10;
-  const over =
+  const limit =
     timeoutSeconds <= MAX_CALL_TIMEOUT_SECONDS
       ? `the default ${CALL_TIMEOUT_SECONDS * 1000} ms`
       : `the longest a call can ask for, ${MAX_CALL_TIMEOUT_SECONDS * 1000} ms`;
   const closing =
     timeoutSeconds > CALL_TIMEOUT_SECONDS
-      ? ` A whole run needs a shell call timeout of about ${timeoutSeconds * 1000} ms, over ${over}.`
+      ? ` A whole run needs a shell call timeout of about ${timeoutSeconds * 1000} ms, more than ${limit}.`
       : "";
   return (
     `Test cost in this repository (measured in earlier sessions): a whole run of ${file} collects about ${tests} ` +

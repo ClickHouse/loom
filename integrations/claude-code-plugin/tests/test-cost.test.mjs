@@ -517,7 +517,7 @@ test("the stored claim and the prompt's line, byte for byte", () => {
 
   const lead = `Test cost in this repository (measured in earlier sessions): a whole run of ${FILE} collects about `;
   const check = " Check a change with -k selections of the cases it affects.";
-  const needs = (ms, over) => ` A whole run needs a shell call timeout of about ${ms} ms, over ${over}.`;
+  const needs = (ms, limit) => ` A whole run needs a shell call timeout of about ${ms} ms, more than ${limit}.`;
   const byDefault = needs(210000, "the default 120000 ms");
   const line = (seconds, closing) => `${lead}8000 cases and takes about ${seconds} s.${check}${closing}`;
   // The timeout a whole run needs closes the line, after the -k sentences, with and
