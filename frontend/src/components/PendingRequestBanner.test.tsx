@@ -93,7 +93,15 @@ describe("PendingRequestBanner", () => {
       "The request itself gives no access until an admin approves it.",
       "The admins stop seeing it. You can ask again any time.",
     ],
-  ])("%s", async (_, entry, said, onWithdraw) => {
+    [
+      "a request beside the token's claim says withdrawing does not give the token's access back",
+      { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
+      "The request itself gives no access until an admin approves it.",
+      "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
+      ["alerts"],
+    ],
+  ])("%s", async (_, entry, said, onWithdraw, named: string[] = []) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", namespaces: named } });
     vi.mocked(listMine).mockResolvedValue([entry]);
     vi.mocked(confirmAction).mockResolvedValue(false);
     const user = userEvent.setup();

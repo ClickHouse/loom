@@ -18,7 +18,14 @@ import { pendingKey } from "../lib/pendingKey";
 import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { GuideDialog } from "../flows/GuideDialog";
-import { COLLECTION_PREFIX, NAMESPACE_NAME, isCollectionName, isPersonalCollection } from "../lib/namespace";
+import {
+  COLLECTION_PREFIX,
+  NAMESPACE_NAME,
+  isCollectionName,
+  isPersonalCollection,
+  withdrawWords,
+} from "../lib/namespace";
+import { RANK } from "../lib/canCall";
 import { canEditGuide, roleOnNamespace } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { CreateNamespaceDialog } from "../flows/CreateNamespaceDialog";
@@ -195,6 +202,7 @@ export function Browse() {
     try {
       const r = await joinNamespace(identity.org, ns, { role });
       invalidateShared("mine:");
+      load();
       const isPending = r.status === "pending";
       if (isPending) {
         const admins = (r.pending_admins || []).slice(0, 3).join(", ") || "an admin";
@@ -351,7 +359,8 @@ export function Browse() {
     if (
       !(await confirmAction({
         title: `Withdraw your request on ${ns}?`,
-        message: "You'll keep any current access; the request just leaves the admin queue.",
+        // The role map holds roles held only, so a row whose request is all the caller has is absent.
+        message: withdrawWords(ns in myRole, !!whoami?.namespaces?.includes(ns)),
         confirmLabel: "Withdraw",
       }))
     )
@@ -839,7 +848,7 @@ const SpaceRow = memo(function SpaceRow({
         content={
           role === "jwt"
             ? "Your token gives you access here — join or request a role"
-            : `You're a ${role} — request writer or admin`
+            : `You're a ${role} — request ${role === "writer" ? "admin" : "writer or admin"}`
         }
       >
         <Button type="secondary" htmlType="button" onClick={join}>
@@ -1008,8 +1017,6 @@ function JoinDialog({
   onCancel: () => void;
   onConfirm: (role: JoinRole) => void;
 }) {
-  // A grant keeps its role beside a request; a token's claim alone (jwt) is no grant, so the
-  // server decides its join as a newcomer's.
   const keepsAccess = currentRole === "viewer" || currentRole === "writer";
   const defaultRole: JoinRole = currentRole === "writer" ? "admin" : "writer";
   const [role, setRole] = useState<JoinRole>(defaultRole);
@@ -1017,19 +1024,13 @@ function JoinDialog({
   useEffect(() => {
     if (target) setRole(defaultRole);
   }, [target?.ns, defaultRole]);
-  // Role ranking — mirrors the server's _ROLE_RANK. It is used to (a) hide options at or
-  // below the caller's current role in upgrade mode (no point showing "request viewer" to
-  // someone already viewer), and (b) decide whether a given option is an actual elevation
-  // for the willPend logic below.
-  const roleRank: Record<string, number> = { jwt: 0, viewer: 1, writer: 2, admin: 3 };
-  const visibleRoles = keepsAccess
-    ? JOIN_ROLES.filter((opt) => roleRank[opt.value] > roleRank[currentRole])
-    : JOIN_ROLES;
+  // Only the roles above the one held: asking for one held changes nothing.
+  const visibleRoles = keepsAccess ? JOIN_ROLES.filter((opt) => RANK[opt.value] > RANK[currentRole]) : JOIN_ROLES;
   if (!target) return null;
   const willPend = (r: JoinRole) => {
     // An elevation needs an admin's approval only above the role held; asking for a role
     // held changes nothing.
-    if (keepsAccess && roleRank[r] > roleRank[currentRole]) return true;
+    if (keepsAccess && RANK[r] > RANK[currentRole]) return true;
     const pending = JOIN_ROLES.find((x) => x.value === r)?.pending;
     return pending === "always" || (pending === "if-required" && requiresApproval);
   };

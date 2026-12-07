@@ -1,10 +1,11 @@
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowseEntry, MyNamespaceEntry } from "../api";
 import { useStore } from "../lib/state";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { toast } from "../components/Toast";
+import { confirmAction } from "../components/ConfirmDialog";
 import { Browse } from "./Browse";
 
 // The page reads the caller's memberships through the shared list_mine read, which other
@@ -250,5 +251,64 @@ describe("Namespaces in your org: a join beside a request names the request on f
     await user.click(await screen.findByRole("button", { name: "Actions for alpha" }));
     const menu = await screen.findByRole("menu");
     expect(within(menu).queryByRole("menuitem", { name: "Guide" })).toBeNull();
+  });
+});
+
+describe("Namespaces in your org: a row shows the standing a change leaves", () => {
+  it("shows a join granted at once as the role it gave", async () => {
+    listMine
+      .mockResolvedValueOnce([{ ...entry("active"), role: "jwt" } as unknown as MyNamespaceEntry])
+      .mockResolvedValue([entry("active")]);
+    joinNamespace.mockResolvedValueOnce({ joined: true, role: "viewer", status: "active" });
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    await user.click(await screen.findByRole("radio", { name: "Viewer" }));
+    await user.click(screen.getByRole("button", { name: "Join as viewer" }));
+    // A viewer grant now stands, which a claim is not: the row offers more, and a Leave.
+    await waitFor(() => expect(within(row()).getByRole("button", { name: "Request upgrade" })).toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "Actions for alpha" }));
+    expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Leave" })).toBeInTheDocument();
+  });
+
+  it("offers a writer only admin", async () => {
+    listMine.mockResolvedValue([{ ...entry("active"), role: "writer" }]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    const upgrade = await screen.findByRole("button", { name: "Request upgrade" });
+    await user.hover(upgrade);
+    // Past the tooltip's open delay.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 400));
+    });
+    expect(upgrade).toHaveAccessibleDescription("You're a writer — request admin");
+  });
+
+  it.each([
+    [
+      "a member",
+      [{ ...entry("active"), pending_role: "writer" }],
+      [],
+      "Keeps your current access; the request just leaves the admin queue.",
+    ],
+    [
+      "a caller whose request is all they have",
+      [entry("pending")],
+      [],
+      "The admins stop seeing it. You can ask again any time.",
+    ],
+    [
+      "a caller whose token names the namespace",
+      [entry("pending")],
+      ["alpha"],
+      "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
+    ],
+  ])("tells %s what withdrawing leaves", async (_, rows, named, said) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: named } });
+    listMine.mockResolvedValue(rows as MyNamespaceEntry[]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Withdraw request" }));
+    expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(said);
   });
 });

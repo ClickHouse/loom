@@ -50,6 +50,13 @@ export const repoRoleWord = (role: string) => (role === "viewer" ? "reader" : ro
 /** A role as a namespace of `kind` names it, as the server's `role_word` does. */
 export const roleWord = (kind: string | undefined, role: string) => (kind === "code" ? repoRoleWord(role) : role);
 
+/** What withdrawing a request leaves: a member keeps the role they hold, and anyone else had
+ *  only the request. A token that names the namespace stays capped by the withdrawn row. */
+export const withdrawWords = (held: boolean, claimed: boolean) =>
+  held
+    ? "Keeps your current access; the request just leaves the admin queue."
+    : `The admins stop seeing it.${claimed ? " Your token's access here does not come back: the withdrawn request still caps it." : ""} You can ask again any time.`;
+
 /** A collection's name starts with this (server/core/principals.py COLLECTION_PREFIX). */
 export const COLLECTION_PREFIX = "col-";
 

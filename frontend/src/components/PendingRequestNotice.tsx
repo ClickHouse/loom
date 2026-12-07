@@ -7,7 +7,8 @@ import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { IconButton } from "./IconButton";
 import { relativeTime } from "../lib/format";
-import { roleWord } from "../lib/namespace";
+import { roleWord, withdrawWords } from "../lib/namespace";
+import { useStore } from "../lib/state";
 
 /** The pending request `PendingRequestBanner` found on the namespace in use: who it waits on,
  *  so a refused call isn't mysterious, with Withdraw and Dismiss. */
@@ -22,6 +23,7 @@ export function PendingRequestNotice({
 }) {
   const [dismissed, setDismissed] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const named = useStore((s) => s.whoami?.namespaces);
 
   if (dismissed) return null;
 
@@ -36,9 +38,7 @@ export function PendingRequestNotice({
     if (
       !(await confirmAction({
         title: `Withdraw your ${requested} request on ${entry.namespace}?`,
-        message: held
-          ? "Keeps your current access; the request just leaves the admin queue."
-          : "The admins stop seeing it. You can ask again any time.",
+        message: withdrawWords(held, !!named?.includes(entry.namespace)),
         confirmLabel: "Withdraw",
       }))
     )
