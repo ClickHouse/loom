@@ -66,10 +66,6 @@ _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
 # constant, a macro, an interface, a trait, an enum, a type alias, a module or a Prisma
 # model, are placed like any definition.
 _NOUN_KINDS = frozenset({"class", "struct", "record"})
-# One template argument list with none nested in it. The C++ parser keeps the list in
-# the owner of a member defined outside its class (`Quota<T>::Quota`), and in the
-# qualified name of a class nested in a specialisation (`Outer<int>::Inner`).
-_TEMPLATE_ARGS = re.compile(r"<[^<>]*>")
 # Literals read from one query, and the chunks one read returns for each. A literal
 # with that many chunks is held by more definitions than say where, or by one function
 # that is a table of them.
@@ -197,10 +193,21 @@ def _spellings(qualified_name: str) -> list[str]:
 
 def _untemplated(qualified_name: str) -> str:
     """`qualified_name` without its template argument lists, nested ones included:
-    `Quota<std::vector<T>>::Quota` is the constructor of `Quota`."""
-    while (bare := _TEMPLATE_ARGS.sub("", qualified_name)) != qualified_name:
-        qualified_name = bare
-    return qualified_name
+    `Quota<std::vector<T>>::Quota` is the constructor of `Quota`. The C++ parser keeps
+    the list in the owner of a member defined outside its class (`Quota<T>::Quota`),
+    and in the qualified name of a class nested in a specialisation
+    (`Outer<int>::Inner`). One pass over the name, whatever the nesting: a `>` takes
+    the text back to the `<` it closes, and a `<` or `>` with no partner stays."""
+    kept: list[str] = []
+    opened: list[int] = []  # where each `<` not yet closed stands in `kept`
+    for char in qualified_name:
+        if char == ">" and opened:
+            del kept[opened.pop() :]
+            continue
+        if char == "<":
+            opened.append(len(kept))
+        kept.append(char)
+    return "".join(kept)
 
 
 def _chunked_function(function: str) -> tuple[str, ...]:

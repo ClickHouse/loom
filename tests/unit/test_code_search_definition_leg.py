@@ -1336,12 +1336,9 @@ def _parsed(sources: dict[str, str]) -> _Defined:
             path, text.encode()
         ).symbols
     ]
-    repo = _Defined(
-        *((path, symbol.qualified_name) for path, symbol in symbols),
-        kinds={symbol.qualified_name: symbol.kind for _, symbol in symbols},
-    )
+    repo = _Defined(*((path, symbol.qualified_name) for path, symbol in symbols))
     for row, (_, symbol) in zip(repo.rows, symbols, strict=True):
-        row["name"] = symbol.name
+        row["name"], row["kind"] = symbol.name, symbol.kind
     return repo
 
 
@@ -1393,6 +1390,28 @@ def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> 
     text = "A `Quota` is wrong in limit()."
     assert _framed_leg(repo, text, long_report=True)[0] == ["Quota::limit"]
     assert sorted(_framed_leg(repo, text, long_report=False)[0]) == ["DB::Quota", "Quota::Quota"]
+    # with the outer of two namespaces opened, the owner keeps the inner one
+    inner = _parsed(
+        {
+            "src/Quota.h": "namespace DB { namespace Access {\n"
+            "class Quota { public: Quota(int); int limit(); };\n} }\n",
+            "src/Quota.cpp": '#include "Quota.h"\nusing namespace DB;\n'
+            "Access::Quota::Quota(int) {}\nint Access::Quota::limit() { return 1; }\n",
+        }
+    )
+    assert _framed_leg(inner, text, long_report=True)[0] == ["Access::Quota::limit"]
+
+
+def test_template_argument_lists_are_removed_in_one_pass() -> None:
+    from server.code.app.search.definitions import _untemplated
+
+    assert _untemplated("DB::Quota<std::vector<T>>::Quota") == "DB::Quota::Quota"
+    # a `<` or `>` with no partner is no list
+    assert _untemplated("Quota<T>::operator<") == "Quota::operator<"
+    assert _untemplated("a>b<c") == "a>b<c"
+    # the work grows with the length of the name, not with its square
+    deep = "Q<" * 200_000 + "int" + ">" * 200_000 + "::Quota"
+    assert _untemplated(deep) == "Q::Quota"
 
 
 def test_a_long_report_places_a_function_named_as_a_class_under_no_owner_or_another() -> None:
