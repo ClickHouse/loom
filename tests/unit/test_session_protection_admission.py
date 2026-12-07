@@ -179,7 +179,8 @@ async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, 
     for _ in range(held):
         slots.release()
     assert await first_writes() == [None] * 20
-    assert world.counts["barrier"] == 20 and not world.leases
+    # The twenty waited together: one proof answered them all.
+    assert world.counts["barrier"] == 1 and not world.leases
 
 
 async def test_a_store_short_of_shared_memory_refuses_retryably_and_admits_nothing(
@@ -210,8 +211,10 @@ async def test_a_store_short_of_shared_memory_refuses_retryably_and_admits_nothi
         assert refusal.status_code == 503 and refusal.headers() == {"Retry-After": "5"}
         assert classified(refusal.to_detail(), refusal.status_code) == UNREADABLE
         assert refusal.__cause__ is None and refusal.__suppress_context__
-        # The proof stopped at the latch read: no barrier was written and nothing is kept.
-        assert world.calls == ["engines", "latch"] and not world.enabled and not world.leases
+        # The proof stopped at the latch read, and so did the one more the request was
+        # due: no barrier was written and nothing is kept.
+        assert world.calls == ["engines", "latch"] * 2
+        assert not world.enabled and not world.leases
 
         short = False
         assert await gates.session_content(op, None) is None
@@ -238,7 +241,8 @@ async def test_a_connection_lost_mid_proof_keeps_the_constant_refusal(
         calls = [gates.session_content(op, None) for _ in range(20)]
         refused = await asyncio.gather(*calls, return_exceptions=True)
     assert [type(answer) for answer in refused] == [SessionProtectionRequiredError] * 20
-    assert world.counts["barrier"] == 20 and not world.leases
+    # One proof for the twenty, and the one more each was due, which they shared too.
+    assert world.counts["barrier"] == 2 and not world.leases
 
 
 async def test_an_ordinary_op_never_reads_or_repairs_privacy_state(monkeypatch):
@@ -425,7 +429,8 @@ async def test_unit_store_unreadability_refuses_before_http_body(monkeypatch, mi
     assert refused.value.status_code == 409
     assert refused.value.detail["code"] == "SESSION_PROTECTION_REQUIRED"
     body.assert_not_awaited()
-    assert world.calls == ["engines"]
+    # The proof that distrusted the engines, and the one more the request was due.
+    assert world.calls == ["engines", "engines"]
 
 
 async def test_an_unreadable_proof_answers_503_before_the_http_body(
