@@ -64,7 +64,7 @@ function readGraph(value: unknown) {
     outgoing.set(src, transitions);
   }
   const flow = [...nodes.values()].filter(({ incoming }) => incoming === 0);
-  const starts = new Set(flow.map(({ id }) => id));
+  const starts = new Set(flow.filter(({ deadEnd }) => !deadEnd).map(({ id }) => id));
   for (const node of flow) {
     for (const { destination } of outgoing.get(node.id) ?? []) {
       destination.incoming -= 1;
@@ -76,7 +76,12 @@ function readGraph(value: unknown) {
   for (const node of nodes.values()) {
     if (!ordered.has(node)) flow.push(node);
   }
-  return { flow, outgoing, starts, showIds: labels.size < nodes.size };
+  return {
+    flow: [...flow.filter(({ deadEnd }) => !deadEnd), ...flow.filter(({ deadEnd }) => deadEnd)],
+    outgoing,
+    starts,
+    showIds: labels.size < nodes.size,
+  };
 }
 
 interface Transition {
@@ -190,6 +195,9 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
       {showFlow && (
         <div className="space-y-2">
           <SectionHeading label="Workflow" level={4} />
+          {starts.size === 0 && flow.some(({ deadEnd }) => !deadEnd) && (
+            <p className="text-text-muted">This workflow has no designated starting step.</p>
+          )}
           <ul className="space-y-3 rounded-lg border border-border bg-surface-2 p-3">
             {flow.map(({ id, label, tool, deadEnd }) => {
               const transitions = outgoing.get(id);
@@ -197,7 +205,7 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
                 <li key={id} className="whitespace-pre-wrap">
                   <p className="font-medium">
                     {deadEnd && <span className="text-xs text-text-muted">Inactive </span>}
-                    {!deadEnd && starts.has(id) && <span className="text-xs text-text-muted">Start </span>}
+                    {starts.has(id) && <span className="text-xs text-text-muted">Start </span>}
                     {tool === label ? <code>{tool}</code> : label}
                   </p>
                   {showIds && <StepId id={id} />}

@@ -153,6 +153,7 @@ describe("MemoryInspector reads what is open", () => {
     ).toBeVisible();
     expect(screen.getByText("Read the old runbook", { selector: "p" }).closest("li")).toHaveTextContent("Inactive");
     expect(screen.queryByText("Start")).not.toBeInTheDocument();
+    expect(screen.getByText("This workflow has no designated starting step.")).toBeVisible();
     expect(screen.getByText("Old contact is listed").closest("li")).toHaveTextContent(
       "Inactive step Message the old contact",
     );
@@ -171,6 +172,29 @@ describe("MemoryInspector reads what is open", () => {
     expect(stored).not.toBeVisible();
     fireEvent.click(screen.getByText("Stored value"));
     expect(stored).toBeVisible();
+  });
+
+  it("lists the active start before an inactive root", async () => {
+    vi.mocked(getMemory).mockResolvedValueOnce({
+      ...(await getMemory(identity, "k1")),
+      memory_type: "procedural",
+      value: {
+        steps: ["Begin", "Finish"],
+        graph: {
+          nodes: [
+            { id: "old", text: "Use the old process", dead_end: true },
+            { id: "begin", text: "Begin" },
+            { id: "finish", text: "Finish" },
+          ],
+          edges: [{ src: "begin", dst: "finish" }],
+        },
+      },
+    });
+    open();
+    expect(await screen.findByRole("heading", { name: "Workflow" })).toBeVisible();
+    const inactive = screen.getByText("Use the old process", { selector: "p" }).closest("li");
+    expect(inactive?.parentElement?.firstElementChild).toHaveTextContent("Start Begin");
+    expect(inactive).toBe(inactive?.parentElement?.lastElementChild);
   });
 
   it("shows a linear procedure in workflow order even when the stored nodes are reversed", async () => {
