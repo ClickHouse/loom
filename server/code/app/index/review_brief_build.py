@@ -1394,9 +1394,10 @@ async def build_for_merge(
             [*(changed_paths or []), *parse_diff(diff).paths],
             path_prefixes,
         )
-        since = await _hunks_since(git_dir, merge_sha, rows_at or head, drifted)
-        since = _placeable(reversed_diff(diff), since)
+        since, since_failed = await _hunks_since(git_dir, merge_sha, rows_at or head, drifted)
+        since = _placeable(diff, since)
         drifted = tuple(p for p in drifted if p not in since)
+        drift_failed = drift_failed or since_failed
         inp = BriefInputs(
             org=org,
             ns=ns,
@@ -1512,19 +1513,19 @@ _SINCE_HUNKS = 10_000
 
 async def _hunks_since(
     git_dir: str, side: str, rows_at: str, paths: tuple[str, ...]
-) -> dict[str, list[lines_since.Hunk]]:
+) -> tuple[dict[str, list[lines_since.Hunk]], str]:
     """The `-U0` hunks from `side` to `rows_at` of each of the first `_SINCE_FILES` source
     files of `paths` (`is_graphed_path`: only their lines are placed on rows), by path. A
     path either commit holds no file at (deleted, renamed or added back since), or one
     whose change has more than `_SINCE_HUNKS` hunks, is left out: its lines are not
-    placed, and it stays drifted. A read that fails places no file and keeps the brief
-    unstored, as a later build may read it."""
+    placed, and it stays drifted. A read that fails places no file and is named, as
+    `_drift`'s is (`failure_cause`): the brief is not stored."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.verdicts import is_graphed_path
 
     wanted = [p for p in paths if is_graphed_path(p)][:_SINCE_FILES]
     if not wanted:
-        return {}
+        return {}, ""
     gate = asyncio.Semaphore(_SINCE_READS)
 
     async def read(path: str) -> list[lines_since.Hunk] | None:
@@ -1544,18 +1545,21 @@ async def _hunks_since(
     except* (gitrepo.GitError, OSError) as e:
         failed = list(e.exceptions)
     if failed:
-        degradations.partial("git_mirror", "drift_unread", failed[0])
+        degradations.partial("git_mirror", "since_unread", failed[0])
         logger.info("review_brief: lines since %s not read: %s", side[:12], failed[0])
-        return {}
-    return {p: h for p, r in zip(present, reads, strict=True) if (h := r.result()) is not None}
+        return {}, failure_cause("git_diff_since", failed[0])
+    since = {p: h for p, r in zip(present, reads, strict=True) if (h := r.result()) is not None}
+    return since, ""
 
 
 def _placeable(
-    mapped: str, since: dict[str, list[lines_since.Hunk]]
+    diff: str, since: dict[str, list[lines_since.Hunk]]
 ) -> dict[str, list[lines_since.Hunk]]:
-    """The files of `since` whose hunks of `mapped`, the diff impact reads, can all be
-    placed at the later commit (`placed_old_side`)."""
-    unplaced = placed_old_side(mapped, since)[1]
+    """The files of `since` whose hunks of a merged PR's `diff`, reversed as impact reads
+    it, can all be placed at the later commit (`placed_old_side`)."""
+    if not since:
+        return {}
+    unplaced = placed_old_side(reversed_diff(diff), since)[1]
     return {p: h for p, h in since.items() if p not in unplaced}
 
 

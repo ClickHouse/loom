@@ -515,7 +515,9 @@ def _moved(since: list[Hunk], start: int, count: int) -> int | None:
     them. A hunk of no old lines inserts between line `start` and the next one, so both
     of those are its lines: the definition holding them is where it lands."""
     end = start + count - 1 if count else start + 1
-    for h in since:
+    for h in since:  # git lists them in order
+        if h.old_start > end:
+            break
         if h.old_len == 0:
             if start <= h.old_start < end:
                 return None

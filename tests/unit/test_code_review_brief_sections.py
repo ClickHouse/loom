@@ -2680,8 +2680,8 @@ async def test_a_failed_read_of_the_lines_since_the_merge_keeps_the_brief_unstor
     monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
     """A read of a drifted file's change since the merge that fails (a timeout, a mirror
-    git cannot read) places nothing and may succeed later: the file stays drifted and the
-    brief is served unstored, so a later read builds it again."""
+    git cannot read) places nothing and may succeed later: the file stays drifted, the
+    symbols section names the failed read, and the brief is served unstored."""
     from server.code.app.index import gitrepo
 
     run, _ = _mirror(_SHIFT_DIFF, [_SHIFT])
@@ -2712,6 +2712,7 @@ async def test_a_failed_read_of_the_lines_since_the_merge_keeps_the_brief_unstor
         )
     verdict = rb.brief_verdict({**payload["sections"], "rationale": {"verdict": "none"}})
     assert "symbols:drifted:1" in verdict[1] and payload["stored"] is False
+    assert "symbols:git_diff_since:GitError" in verdict[1]
 
 
 @pytest.mark.parametrize("held_at", ["merge", "head", "both"])
