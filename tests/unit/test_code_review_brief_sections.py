@@ -849,28 +849,25 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     # Settings::dump is uncovered
     first = secs["tests"]["rows"][0]
     assert first["kind"] == "run_first" and "cut" not in first
-    # the integration test's config is under its test: four tests, the six cut leads are
-    # left out
-    assert [t["test_path"] for t in first["tests"]] == [
-        "tests/integration/test_parts/test.py",
-        "tests/unit/test_a.py",
-        "tests/unit/test_b.py",
-        "tests/unit/test_c.py",
-    ]
+    # the integration test's config is under its test, the one tied to the change; the three
+    # leads it names and the six it cut are left out
+    assert [t["test_path"] for t in first["tests"]] == ["tests/integration/test_parts/test.py"]
     assert first["tests"][0] == {
         "test_path": "tests/integration/test_parts/test.py",
         "run": "pytest tests/integration/test_parts",
         "run_unknown": False,
         "why": "static_call",
         "evidence": "test_load reaches the change in 1 hop(s)",
-        "must_run": True,
         "test_paths": [
             "tests/integration/test_parts/test.py",
             "tests/integration/test_parts/configs/parts.xml",
         ],
         "test_paths_total": 2,
     }
-    assert first["left_out"] == 6 and first["must_run_left_out"] == 0
+    assert (first["must_run_left_out"], first["others_left_out"]) == (0, 9)
+    assert first["note"] == (
+        "1 test(s) tied to the change; 9 other test file(s) left out: code.test_gate lists or counts them"
+    )
     gate_body = next(b for op, b in calls.calls if op == "code.test_gate")
     # read from the merge commit, which the index holds, as impact reads it
     assert (
@@ -1260,12 +1257,16 @@ async def test_a_test_file_the_pr_deletes_is_neither_listed_nor_counted() -> Non
     for deletion in (_DELETING, bare, renamed):
         row = await _run_first_of(with_deleted, dataclasses.replace(_OPEN, diff=deletion))
         assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
-        assert row["left_out"] == 6 and row["must_run_left_out"] == 0
+        assert (row["must_run_left_out"], row["others_left_out"]) == (0, 9)
     only_deleted = _answering(
         tests=[_DELETED_ROW], tests_total=4, must_run_total=2, tests_unnamed=0
     )
     row = await _run_first_of(only_deleted, dataclasses.replace(_OPEN, diff=_DELETING))
-    assert row["tests"] == [] and row["left_out"] == 3 and row["must_run_left_out"] == 1
+    assert row["tests"] == [] and (row["must_run_left_out"], row["others_left_out"]) == (1, 2)
+    assert row["note"] == (
+        "1 tied file(s) left out, none listed; 2 other test file(s) left out: code.test_gate"
+        " lists or counts them"
+    )
 
 
 @pytest.mark.asyncio
@@ -1280,7 +1281,7 @@ async def test_a_merged_prs_deleted_tests_are_read_off_its_own_diff() -> None:
         diff=rb.reversed_diff(_DELETING),
     )
     assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
-    assert row["left_out"] == 6 and row["must_run_left_out"] == 0
+    assert (row["must_run_left_out"], row["others_left_out"]) == (0, 9)
 
 
 @pytest.mark.asyncio
@@ -1288,7 +1289,8 @@ async def test_a_gate_that_names_no_test_but_counts_cut_leads_gives_a_row_of_the
     row = await _run_first_of(
         _answering(tests=[], tests_total=0, must_run_total=0, tests_unnamed=7)
     )
-    assert row["tests"] == [] and row["left_out"] == 7
+    assert row["tests"] == [] and row["others_left_out"] == 7
+    assert row["note"].startswith("no test is tied to the change itself; 7 other test file(s)")
 
 
 @pytest.mark.asyncio

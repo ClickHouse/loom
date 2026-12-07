@@ -27,7 +27,10 @@
 // repository's test cost row, where the session's runs of a test file say
 // something the row its prompts read last does not, in that row's checkout
 // (lib/test-cost.mjs; LOOM_TEST_REPORT=off stops it).
-// The session's cost state is removed there, whatever is handed off.
+// The session's cost state is removed there, whatever is handed off. So it is
+// with the repository's command conventions row: one memory.set of the counts
+// of the flags the session added to commands it had already run
+// (lib/command-flags.mjs), under the same switches.
 //
 // Off-switch: LOOM_SESSION_MEMORY=off. LOOM_SESSION_MEMORY_EVERY_TURNS (40)
 // and LOOM_SESSION_MEMORY_IDLE_MINUTES (30) set when a Stop hands off; 0 turns
@@ -46,6 +49,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { endFlags, flagsPost } from "../lib/command-flags.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
 import {
   changeCommit,
@@ -149,11 +153,13 @@ async function main() {
   const stores = planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken();
   // Read for a session that stores, and removed for every session.
   const cost = ends && stores && testReportOn() ? costPost(sid, payload.cwd) : null;
+  const flags = ends && stores && testReportOn() ? flagsPost(sid) : null;
   if (ends) endCost(sid);
+  if (ends) endFlags(sid);
   if (stores) {
     const window = await handOff(event, payload, from, handedOffAt, recalledKeys);
     if (ends) {
-      const posts = [window && window.post, cost].filter(Boolean);
+      const posts = [window && window.post, cost, flags].filter(Boolean);
       // Spawn failure: nothing is lost that the next session cannot say again.
       if (posts.length) dispatchFlush({ posts });
     } else if (window) {

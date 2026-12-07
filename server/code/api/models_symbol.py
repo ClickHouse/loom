@@ -686,10 +686,10 @@ class CodeImpactOutput(_LessonsOut):
     # `callees` by `why`). A `coverage` or `static_call` row is about a seed definition; a
     # test-map row of a seed or impacted path is `why: "test_map"` ({src_path, confidence});
     # a `file_neighbor` row says nothing about a seed. At most four leads (`static_call`
-    # rows whose test uses no touched definition, itself or through a test helper,
-    # `test_map` and `file_neighbor` rows; the file named after an edited module is never
-    # one) are listed beside the other rows; code.test_gate's `tests_unnamed` says how many
-    # more there are.
+    # rows whose test uses a touched definition only through another definition, `test_map`
+    # and `file_neighbor` rows; the file named after an edited module is never one) are
+    # listed beside the other rows; code.test_gate's `tests_unnamed` says how many more
+    # there are.
     impacted_tests: list[dict[str, Any]]
     # Files changed in the same merged PRs as the seed paths, most often first
     # ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape.
@@ -744,10 +744,9 @@ class CodeImpactOutput(_LessonsOut):
     # adds with no new side read or in a function the index holds no row of),
     # new_side_unread (diff shape: the new side of a changed source file was asked for
     # and not read), new_side_failed (with new_side_sha: a read of it failed, and a later
-    # call may read it), placement_pending (with unmapped_changes: no line was placed
-    # because the namespace's rows may not be the running parser's, as its recorded
-    # symbol stamp is not the running one, a re-extraction is under way or its state was
-    # not read; a later call may place them)}.
+    # call may read it), placement_pending (with unmapped_changes: a file the request
+    # reads was held, as the re-extraction has not healed it or the namespace's state was
+    # not read; a later call may place the lines)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)

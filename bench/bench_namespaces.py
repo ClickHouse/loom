@@ -22,11 +22,12 @@ Registration. A harness registers each namespace before its first write with
 `namespace.register` needs only the viewer role, so any bench token can call it.
 
 Erasure. Harnesses record the namespaces they mint (`remember_bench_namespace`)
-and erase them with one list-scoped, purging erasure per batch. Run the work
-inside `erase_on_exit` (async) or `erase_on_exit_sync` so the erasure also runs
-when the run fails or is interrupted; `keep=True` (`--keep-namespaces`) skips it
-for namespaces a later run reuses. Erasure needs an org-admin token; a refusal
-is logged with the `loom namespaces-gc` command that finishes the job.
+and erase them with one list-scoped, purging erasure per batch of 50 names
+(`ERASURE_BATCH`). Run the work inside `erase_on_exit` (async) or
+`erase_on_exit_sync` so the erasure also runs when the run fails or is
+interrupted; `keep=True` (`--keep-namespaces`) skips it for namespaces a later
+run reuses. Erasure needs an org-admin token; a refusal is logged with the
+`loom namespaces-gc` command that finishes the job.
 """
 
 from __future__ import annotations
@@ -146,6 +147,13 @@ def register_bench_namespace_sync(
 # ---------------------------------------------------------------------------
 # Erasure
 
+# The names one `erasure.request` carries. The request answers after its saga
+# has run, which takes longer the more names it carries, and a harness sends it
+# with its own POST helper's timeout (60 s in `bench/_http.py`). A request that
+# outlives that timeout is logged as a failed cleanup, with a command for
+# namespaces the server may go on to erase.
+ERASURE_BATCH = 50
+
 _MINTED: list[tuple[str, str]] = []
 
 
@@ -164,7 +172,7 @@ def erasure_bodies(
     namespaces: list[str],
     *,
     purge: bool = True,
-    batch: int = 200,
+    batch: int = ERASURE_BATCH,
     requester: str = BENCH_OWNER_EMAIL,
 ) -> list[dict[str, Any]]:
     """The `erasure.request` bodies that erase `namespaces`, `batch` per request.
@@ -217,7 +225,7 @@ async def erase_bench_namespaces(
     org: str,
     namespaces: list[str] | None = None,
     purge: bool = True,
-    batch: int = 200,
+    batch: int = ERASURE_BATCH,
     requester: str = BENCH_OWNER_EMAIL,
 ) -> int:
     """Erase this run's namespaces (or `namespaces`) through the harness's own
@@ -245,7 +253,7 @@ def erase_bench_namespaces_sync(
     org: str,
     namespaces: list[str] | None = None,
     purge: bool = True,
-    batch: int = 200,
+    batch: int = ERASURE_BATCH,
     requester: str = BENCH_OWNER_EMAIL,
 ) -> int:
     """`erase_bench_namespaces` for a harness with a synchronous POST helper."""

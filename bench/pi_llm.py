@@ -55,6 +55,16 @@ registered as bench and erased when the run ends (`--keep-namespaces` keeps them
 registration first, so the run has no more requests in flight than that. An
 episode whose registration is not confirmed sends no write: each of its
 questions is a broken run with the receipt `namespace_not_registered`.
+
+Requests follow `bench/_http.py`'s policy. `memory.set_from_messages` is not
+idempotent and is not resent after a 5xx or a transport error;
+`namespace.register`, `memory.ask` and `erasure.request` are sent up to four
+times on a 5xx; a 429 on any call waits out `Retry-After`. A refused write
+ends its episode and a refused ask is a failed repeat. The `error` each leaves
+is `{"status", "code", "retryable"}`, read from the response's JSON detail, or
+`{"status": 0, "code": "NETWORK"}` for a transport error, which no call
+resends. A broken run's receipt is that code, or `request_error` when the
+answer carried none.
 Exit 1 when every episode of the run errored.
 
 Usage:
@@ -88,6 +98,7 @@ try:
         majority_label,
         measurement_fields,
     )
+    from bench._http import apost
     from bench.bench_namespaces import (
         erase_on_exit,
         register_bench_namespace,
@@ -103,6 +114,7 @@ except ModuleNotFoundError:  # `python bench/pi_llm.py` puts bench/ itself on sy
         majority_label,
         measurement_fields,
     )
+    from _http import apost  # type: ignore[no-redef]
     from bench_namespaces import (  # type: ignore[no-redef]
         erase_on_exit,
         register_bench_namespace,
@@ -110,8 +122,9 @@ except ModuleNotFoundError:  # `python bench/pi_llm.py` puts bench/ itself on sy
     )
     from quality import run_metadata  # type: ignore[no-redef]
 
-# One request to the server: `post(path, body)` answers the decoded reply, or
-# `{"_err": ...}` for a call that failed.
+# One call to the server: `post(path, body)` answers the decoded reply, or
+# `{"_err": <error>}` for a call that failed, where the error is what the
+# question's row keeps as `error`.
 Post = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 _ENTITIES = [
@@ -319,21 +332,48 @@ def score_answer(answer: str, q: Question) -> dict[str, bool]:
     }
 
 
-async def _post(cl: httpx.AsyncClient, base: str, path: str, body: dict, tok: str) -> dict:
-    for _ in range(5):
-        try:
-            r = await cl.post(
-                base + path, json=body, headers={"Authorization": f"Bearer {tok}"}, timeout=180
-            )
-            if r.status_code == 200:
-                return r.json()
-            if r.status_code in (429, 500, 502, 503):
-                await asyncio.sleep(3)
-                continue
-            return {"_err": r.status_code, "_body": r.text[:160]}
-        except (httpx.HTTPError, ValueError):
-            await asyncio.sleep(3)
-    return {"_err": "retries"}
+# Requests sent before a 5xx is the call's answer, by op. Only a call that is
+# safe to repeat is listed; any other is sent once. `memory.set_from_messages`
+# runs extraction and writes versions on every call, and a 5xx may follow the
+# write, so a second request would store the session twice.
+ATTEMPTS = {"namespace.register": 4, "memory.ask": 4, "erasure.request": 4}
+
+
+def _refusal(r: httpx.Response) -> dict[str, Any]:
+    """A response that is no reply, as a row's `error`: its status, and the
+    `code` and `retryable` of its JSON detail ("" and None when it has none)."""
+    try:
+        detail = r.json().get("detail")
+    except (ValueError, AttributeError):  # not JSON, or JSON that is no object
+        detail = None
+    if not isinstance(detail, dict):
+        detail = {}
+    return {
+        "status": r.status_code,
+        "code": str(detail.get("code") or ""),
+        "retryable": detail.get("retryable"),
+    }
+
+
+async def _send(
+    cl: httpx.AsyncClient, base: str, path: str, body: dict[str, Any], tok: str
+) -> dict[str, Any]:
+    """One call under `bench/_http.py`'s policy: a 429 waits out `Retry-After`,
+    a 5xx is resent only for an op of `ATTEMPTS`, and any other refusal is the
+    answer. A transport error is the answer too: the shared helper propagates
+    it, and a write that timed out may have landed."""
+    attempts = ATTEMPTS.get(path.rsplit("/", 1)[-1], 1)
+    try:
+        r = await apost(cl, base + path, body, token=tok, timeout_s=180.0, attempts=attempts)
+    except httpx.HTTPStatusError as e:
+        return {"_err": _refusal(e.response)}
+    except httpx.RequestError:
+        return {"_err": {"status": 0, "code": "NETWORK"}}
+    try:
+        reply: dict[str, Any] = r.json()
+    except ValueError:
+        return {"_err": _refusal(r)}
+    return reply
 
 
 async def run_episode(
@@ -370,7 +410,7 @@ async def run_episode(
         }
         res = await post("/v1/memory.set_from_messages", body)
         if res.get("_err"):
-            return _unasked(ns, ep, depth, asked, res)
+            return _unasked(ns, ep, depth, asked, res["_err"])
     rows = []
     for q in asked:
         ask = {
@@ -394,7 +434,7 @@ def _repeat(ans: dict[str, Any], q: Question) -> dict[str, Any]:
     """One ask of one question: the full answer, its score and label, and the
     reply's `REPLY_FIELDS`."""
     if ans.get("_err"):
-        return {"label": "ERROR", "error": ans}
+        return {"label": "ERROR", "error": ans["_err"]}
     answer = str(ans.get("answer") or "")
     score = score_answer(answer, q)
     return {
@@ -434,7 +474,7 @@ def _item(
 
 
 # The receipt of a question whose episode's namespace registration was not
-# confirmed, and the `_err` of its row's `error`.
+# confirmed, and the `code` of its row's `error`.
 NOT_REGISTERED = "namespace_not_registered"
 
 
@@ -493,17 +533,18 @@ def gate_receipts(
     rows: Iterable[dict[str, Any]], planned: Iterable[PairKey]
 ) -> tuple[dict[Any, str], dict[Any, str]]:
     """The failure receipts of arm A and arm B: each `planned` item whose row
-    carries `error`. `namespace_not_registered` when its episode's namespace
-    registration was not confirmed, else `request_error`: a write of its
-    episode or every ask of its question failed."""
+    carries `error`, because a write of its episode or every ask of its
+    question failed. The receipt is the error's `code`: `namespace_not_registered`
+    when its episode's namespace registration was not confirmed, else the
+    server's error code or `NETWORK`. A refusal that carried no code is
+    `request_error`."""
     items = set(planned)
     broken_a: dict[Any, str] = {}
     broken_b: dict[Any, str] = {}
     for r in rows:
         key = _pair_key(r)
         if r.get("error") and key in items:
-            unregistered = r["error"] == {"_err": NOT_REGISTERED}
-            receipt = NOT_REGISTERED if unregistered else "request_error"
+            receipt = r["error"].get("code") or "request_error"
             (broken_b if r["kind"].endswith("_2hop") else broken_a)[key] = receipt
     return broken_a, broken_b
 
@@ -769,7 +810,7 @@ async def main(argv: list[str] | None = None) -> int:
         instrument = run_metadata(health.json())
 
         async def send(path: str, body: dict[str, Any]) -> dict[str, Any]:
-            return await _post(cl, args.base_url, path, body, tok)
+            return await _send(cl, args.base_url, path, body, tok)
 
         async def post(path: str, body: dict) -> dict:
             out = await send(path, body)
@@ -800,7 +841,7 @@ async def main(argv: list[str] | None = None) -> int:
                     # A first write would make the server register the namespace
                     # with its own defaults, not the settings this run measures.
                     asked = questions(ep, depth, args.kinds)
-                    return _unasked(ns, ep, depth, asked, {"_err": NOT_REGISTERED})
+                    return _unasked(ns, ep, depth, asked, {"status": 0, "code": NOT_REGISTERED})
                 return await run_episode(
                     send, ns, args.org, ep, depth, 1, args.credit, args.kinds, args.repeats
                 )
