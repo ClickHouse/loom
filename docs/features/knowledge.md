@@ -1569,16 +1569,17 @@ The order is one statement over the lexical leg's two lower-case text columns, t
 keys and `dated_at`: ClickHouse orders the matching chunks, keeps one row per document
 version and cuts the page at three times `top_k`. Each live version of a document
 takes a row of that page, so where documents hold several live versions an answer can
-hold fewer than `top_k` documents while more match; write with `replace: true` or
-`upsert` to keep one live version per document. The statement reads no vector and not
-the `content` column, and the search embeds nothing and reads no BM25 statistics. Like
-the BM25 leg it reads the two text columns of every live chunk of the namespaces it
-searches, so its cost grows with their size. The page's text, tags and provenance are
-then read at its exact chunk keys. Under the Postgres memory authority the head check
-drops the versions a document's head does not serve before one hit per document is
-kept, so a document being rewritten answers with the version its head serves. A
-namespace fan-out is one pass over every namespace, and the pass over a
-[mirrored source's](#who-reads-a-sources-copies) copies orders the same way.
+hold fewer than `top_k` documents while more match; write with `knowledge.upsert`, or
+with `knowledge.bulk_add` and `replace: true`, to keep one live version per document.
+The statement reads no vector and not the `content` column, and the search embeds
+nothing and reads no BM25 statistics. Like the BM25 leg it reads the two text columns
+of every live chunk of the namespaces it searches, so its cost grows with their size.
+The page's text, tags and provenance are then read at its exact chunk keys. Under the
+Postgres memory authority the head check drops the versions a document's head does not
+serve before one hit per document is kept, so a document being rewritten answers with
+the version its head serves. A namespace fan-out is one pass over every namespace, and
+the pass over a [mirrored source's](#who-reads-a-sources-copies) copies orders the
+same way.
 
 Three requests are refused with 422, each message naming what to send:
 
