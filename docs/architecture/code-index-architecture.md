@@ -972,7 +972,8 @@ pastes a block (a fenced block, a `{{{ }}}` block, a `<details>` block or an HTM
 comment, opened at the start of a line) beside a query past the cap, a class, a
 struct or a Java record the text writes without an owner, in its prose or in a pasted
 call, takes no definition place. A struct is also what the schema parsers index as
-one: a proto message, a Thrift struct, a GraphQL object type, a FlatBuffers table. A
+one: a proto message, a Thrift struct, union or exception, a GraphQL object or input
+type, a FlatBuffers table. A
 member function that has the name of its type takes no place either, in any language:
 the constructor of a C++ or Java class (`Quota::Quota`), and a Go method named after
 its struct (`func (l *Limiter) Limiter()`). This holds under every kind prior, `flat`

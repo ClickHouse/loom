@@ -58,8 +58,9 @@ _MAX_FRAMES = 64  # not a setting: a bound on one query's reads
 _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
 # The symbol kinds a long report names as nouns (`a Dataset with a variable of type
 # ...`): measured on Python classes, and a struct is the class of a language that has
-# one, as a Java record is a class of fields. The schema parsers write a proto message,
-# a Thrift struct, a GraphQL object type and a FlatBuffers table as a struct too. The
+# one, as a Java record is a class of fields. The schema parsers write their record
+# types as a struct too: a proto message, a Thrift struct, union or exception, a GraphQL
+# object or input type, a FlatBuffers table. The
 # other kinds chunked as a skeleton (a constant, a macro, an interface, a trait, an
 # enum, a type alias, a module, a Prisma model) are placed like any definition.
 _NOUN_KINDS = frozenset({"class", "struct", "record"})
