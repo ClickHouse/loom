@@ -113,9 +113,10 @@ shows in one of two ways:
 
 Raise the tracker budget whose value a log line shows until no such lines appear:
 `LOOM_TRACKER_LIVE_BUDGET_MS` (300), `LOOM_TRACKER_LIVE_TEXT_BUDGET_MS` (900),
-`LOOM_TRACKER_LIVE_BISECT_BUDGET_MS` (6000) or `LOOM_TRACKER_LIVE_CHECKS_BUDGET_MS` (8000).
-A read that sends its own budget uses it as its remote limit; a read that names no budget
-sends none, and its limit is `LOOM_TRACKER_LIVE_TIMEOUT_S`: keep that at or above
+`LOOM_TRACKER_LIVE_BISECT_BUDGET_MS` (6000), `LOOM_TRACKER_LIVE_CHECKS_BUDGET_MS` (8000) or,
+for the test-daily worker's roll-up, `LOOM_TRACKER_TEST_DAILY_BUDGET_MS` (60000). A read
+that sends its own budget uses it as its remote limit; a read that names no budget sends
+none, and its limit is `LOOM_TRACKER_LIVE_TIMEOUT_S`: keep that at or above
 `LOOM_TRACKER_LIVE_BUDGET_MS`. So a WARNING line with `TIMEOUT_EXCEEDED` is fixed the same
 way: raise the read's budget, or `LOOM_TRACKER_LIVE_TIMEOUT_S` for a read that names none. A
 `tracker_unavailable` with neither line has another cause, which raising a budget does not
