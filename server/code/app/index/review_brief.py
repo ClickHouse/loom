@@ -71,7 +71,7 @@ from server.code.domain.anchor import bare_name, mentions
 from server.code.domain.index.coverage_claim import COVERED_BY, PR_COOCCURRENCE
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
 from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
-from server.code.domain.lines_since import Hunk, HunkIndex, moved_start
+from server.code.domain.lines_since import Hunk, HunkIndex
 from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
@@ -499,7 +499,7 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
             path = _side_path(line, "b/") or _side_path(old, "a/")
             seen.add(path)
         elif m and path in since and path not in unplaced:
-            start = moved_start(indexed[path], int(m.group(1)), int(m.group(2) or 1))
+            start = indexed[path].moved_start(int(m.group(1)), int(m.group(2) or 1))
             if start is None:
                 unplaced.add(path)
                 continue

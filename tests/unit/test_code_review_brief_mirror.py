@@ -696,6 +696,20 @@ async def test_a_brief_stored_at_an_older_version_is_rebuilt_once_and_stored_in_
     assert (again.verdict, again.verdict_causes) == (out.verdict, out.verdict_causes)
 
 
+async def _unplaced_drifted(
+    demo: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """(the stored row, its payload at this version without `drift_placed`, the payload's
+    symbols section, that section with a drifted file's cause added)."""
+    row = await _stale_row(demo)
+    payload = json.loads(row["payload"])
+    payload["v"] = rb.PAYLOAD_VERSION
+    payload.pop(rb.DRIFT_PLACED, None)
+    symbols = payload["sections"]["symbols"]
+    drifted = {**symbols, "causes": [*symbols.get("causes", []), f"{rb.DRIFTED}:1"]}
+    return row, payload, symbols, drifted
+
+
 @pytest.mark.asyncio
 async def test_a_drifted_merged_brief_with_no_placement_mark_is_rebuilt_once(
     demo: dict[str, Any],
@@ -705,12 +719,7 @@ async def test_a_drifted_merged_brief_with_no_placement_mark_is_rebuilt_once(
     and the build marks itself, so the next read serves it. A marked drifted brief, or a
     settled one, is served as stored."""
     repo = demo["repo"]
-    row = await _stale_row(demo)
-    payload = json.loads(row["payload"])
-    payload["v"] = rb.PAYLOAD_VERSION
-    payload.pop(rb.DRIFT_PLACED, None)
-    symbols = payload["sections"]["symbols"]
-    drifted = {**symbols, "causes": [*symbols.get("causes", []), f"{rb.DRIFTED}:1"]}
+    row, payload, symbols, drifted = await _unplaced_drifted(demo)
     for marked, sym in ((True, drifted), (False, symbols)):
         repo.stored = {
             **row,
@@ -743,12 +752,7 @@ async def test_a_failed_rebuild_of_an_unplaced_drifted_brief_is_marked_at_its_ve
     serves it stale without building. An open PR's brief read as merged, and a drifted brief
     of a newer payload version, are not rebuilt for their drift."""
     repo = demo["repo"]
-    row = await _stale_row(demo)
-    payload = json.loads(row["payload"])
-    payload["v"] = rb.PAYLOAD_VERSION
-    payload.pop(rb.DRIFT_PLACED, None)
-    symbols = payload["sections"]["symbols"]
-    drifted = {**symbols, "causes": [*symbols.get("causes", []), f"{rb.DRIFTED}:1"]}
+    row, payload, symbols, drifted = await _unplaced_drifted(demo)
     unplaced = {**payload, "sections": {**payload["sections"], "symbols": drifted}}
     repo.stored = {**row, "payload": json.dumps({**unplaced, "overlay": True})}
     out, notes = await _read()

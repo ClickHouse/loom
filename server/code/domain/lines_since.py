@@ -72,24 +72,23 @@ class HunkIndex:
         answer for it, moved by the hunks above it."""
         return old + self.shifts[bisect_left(self.starts, old)]
 
-
-def moved_start(index: HunkIndex, start: int, count: int) -> int | None:
-    """Where old line `start` of a diff hunk of `count` old lines is in the later file; None
-    when a hunk of `index` changed one of those lines or inserted lines between two of them.
-    A hunk of no old lines inserts between line `start` and the next one, so both of those
-    are its lines; a hunk starting at line 1 may insert above it, so an insertion at the top
-    of the file is between its lines too."""
-    end = start + count - 1 if count else start + 1
-    low = 0 if start == 1 else start
-    # only the last hunk starting above `start` can reach into it
-    first = max(bisect_left(index.starts, start) - 1, 0)
-    for i in range(first, len(index.hunks)):
-        h = index.hunks[i]
-        if h.old_start > end:
-            break
-        if h.old_len == 0:
-            if low <= h.old_start < end:
+    def moved_start(self, start: int, count: int) -> int | None:
+        """Where old line `start` of a diff hunk of `count` old lines is in the later file;
+        None when a hunk of the index changed one of those lines or inserted lines between
+        two of them. A hunk of no old lines inserts between line `start` and the next one,
+        so both of those are its lines; a hunk starting at line 1 may insert above it, so an
+        insertion at the top of the file is between its lines too."""
+        end = start + count - 1 if count else start + 1
+        low = 0 if start == 1 else start
+        # only the last hunk starting above `start` can reach into it
+        first = max(bisect_left(self.starts, start) - 1, 0)
+        for i in range(first, len(self.hunks)):
+            h = self.hunks[i]
+            if h.old_start > end:
+                break
+            if h.old_len == 0:
+                if low <= h.old_start < end:
+                    return None
+            elif h.old_start <= end and start < h.old_start + h.old_len:
                 return None
-        elif h.old_start <= end and start < h.old_start + h.old_len:
-            return None
-    return index.line(start)
+        return self.line(start)

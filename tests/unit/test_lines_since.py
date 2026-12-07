@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 
-from server.code.domain.lines_since import Hunk, HunkIndex, moved_start, placed
+from server.code.domain.lines_since import Hunk, HunkIndex, placed
 
 
 def test_the_index_moves_each_line_no_hunk_changed_as_placed_does() -> None:
@@ -32,7 +32,7 @@ def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:
     moves it up."""
 
     def moved(hunks: list[Hunk], start: int, count: int) -> int | None:
-        return moved_start(HunkIndex(hunks), start, count)
+        return HunkIndex(hunks).moved_start(start, count)
 
     assert moved([Hunk(9, 0, 10, 2)], 10, 3) == 12
     assert moved([Hunk(12, 0, 13, 2)], 10, 3) == 10
