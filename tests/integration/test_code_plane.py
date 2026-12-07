@@ -729,6 +729,32 @@ async def test_edit_context_batch_places_a_method_two_classes_define(code_env, m
         assert all(not target.candidates for target in every.edit_targets)
 
 
+async def test_edit_context_reads_the_source_lines_a_diff_changes(code_env, monkeypatch) -> None:
+    """A diff's changed lines are read where the index recorded a source language; a
+    docs file the diff also changes takes no read."""
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    reader = b"class Reader:\n    def load(self):\n        return 'reader'\n"
+    await _ingest(repo, org, ns, source=reader, path="pkg/io/reader.py")
+    diff = (
+        "--- a/pkg/io/reader.py\n+++ b/pkg/io/reader.py\n@@ -3 +3 @@\n"
+        "-        return 'reader'\n+        return 'cache'\n"
+        "--- a/docs/guide.md\n+++ b/docs/guide.md\n@@ -1 +1 @@\n-old\n+new\n"
+    )
+    out = await handle_code_edit_context(
+        CodeEditContextInput(org=org, namespace=ns, diff=diff, include_lessons=False)
+    )
+    assert [unit.symbol for unit in out.definitions] == ["pkg.io.reader::Reader::load"]
+    assert [target.name for target in out.edit_targets] == ["pkg/io/reader.py:3"]
+    assert "names_not_read" not in out.model_dump()
+
+
 async def test_edit_context_batch_returns_shared_member_source_at_its_revision(
     code_env, monkeypatch
 ) -> None:
@@ -2025,7 +2051,7 @@ _SETTING_FN_CHANGES = (
     ("    FunctionAccessCheck access_check;\n\n", ""),
 )
 # the include, the two comment moves and the member: lines in no function the PR changes;
-# the include and the member keep the brief open
+# the include keeps the brief open, and the member is placed on the class
 _SETTING_FN_OUTSIDE = tuple(_SETTING_FN_CHANGES[i] for i in (0, 1, 3, -1))
 _ROW_POLICY_TEST = """#!/usr/bin/env bash
 # Tags: no-parallel
@@ -2061,17 +2087,18 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
 ) -> None:
     """The brief lists the functions the PR changed at the merge commit, not the ones
     its base's line numbers land on there, and places a line the reversed diff adds on
-    the functions of the merge's parent in the mirror. The include and the member the PR
-    adds are lines in no function that change the program, so with them the brief cannot
-    settle. On a base that already holds them, its verdict is the claims':
-    `covered_no_gaps` with the PR's test, which names the function's SQL name, and
-    `gaps` without it."""
+    the functions of the merge's parent in the mirror. The member the PR adds is a line
+    of the class body, so the brief lists and claims the class too; the include is a line
+    in no definition that changes the program, so with it the brief cannot settle. On a
+    base that already holds them, its verdict is the claims': `covered_no_gaps` with the
+    PR's test, which names the function's SQL name, and `gaps` without it."""
     import subprocess
 
     from server.code.api.models_review import CodeReviewBriefInput
     from server.code.app import coverage, memory_links
     from server.code.app.index import mirrors
     from server.code.app.index import review_brief as rb
+    from server.code.app.index.bootstrap import record_backfill_stamps
     from server.code.app.index.review_brief_build import brief_row, build_brief
     from server.code.app.review_brief import call_code_op, handle_code_review_brief
     from server.code.domain.index import repos
@@ -2138,6 +2165,9 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         diff += _unified_diff(test, "", _ROW_POLICY_TEST)
     for path, text in files.items():
         await _ingest(repo, org, ns, source=text.encode(), sha=merge, path=path)
+    # the stage stamps a finished ingest records: code.impact places a line outside every
+    # function only in a namespace whose recorded symbol stage is the running one
+    await record_backfill_stamps(repo, org, ns)
     facts = rb.parse_diff(diff)
     inp = rb.BriefInputs(
         org=org,
@@ -2162,6 +2192,9 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         "DB::FunctionGetMergeTreeSetting::FunctionGetMergeTreeSetting",
         "DB::FunctionGetMergeTreeSetting::checkAccessOnBuild",
     }
+    if changes_outside:
+        # the member is a line of the class body, placed on the class
+        changed.add("DB::FunctionGetMergeTreeSetting")
     assert {r["qualified_name"] for r in sym["rows"]} == changed, sym
     # a file only the parser reads is noted, not unread
     unmapped = ["unmapped_changes"] if changes_outside else []

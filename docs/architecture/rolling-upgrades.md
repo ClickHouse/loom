@@ -116,7 +116,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    position in N, after the org hash in its second string. N-1 reads that string whole
    as the queue's position, where it sorts as the hash does, so its page is the same; it
    writes the cursor back without the scan's position, and N's scan starts over
-   (rule 81).
+   (rule 81). The re-extraction's progress record (the `extractor_stamp` row's detail in
+   `code_index_state`) names in N the last path healed (`through`) and the language families
+   healed (`languages`). N writes both at once, an exception to this rule that is safe
+   because N-1 ignores `through` and reads `languages` as the families it would compute
+   itself, the families whose stamps moved. N places a file's lines during its re-extraction
+   only by a record N wrote; one N-1 writes names neither field: N holds every file and
+   starts the heal again at the first path, so the path it records covers no file N-1's
+   index skipped. When N-1 and N run the same extractor stamp, N-1 continues N's heal at the
+   index N records; when they do not, each build restarts the heal onto its own stamp, and
+   until N-1 records its restart (and for up to the five minutes N keeps a state read) N
+   places lines on the rows N-1 rewrote in files N's record covers, the same gap as the rows
+   of the commits N-1 ingests.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -1550,6 +1561,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `spend_usd` on `last_pass`; a client reads each as not computed. No gate holds the
     rollout. A rollback leaves the stored mode and the pass rows: N-1 serves a row's
     metadata, opinions included, as it serves any run's, and sends nothing to a model.
+    A pass of N in this mode also drafts answers
+    ([the draft step](curator.md#the-draft-step)): it sends the model the questions
+    people keep asking that no search answered and the passages of the namespace's
+    shared documents that answer them, and adds `shown` and the step's codes to the
+    `questions` of its row. N-1 sends neither, and its `curator.status` leaves a code
+    it does not know out of `last_pass.questions`. The sending starts at the first
+    pass a replica at this build runs once every live replica has migration 139,
+    which is during the rollout when the previous build already has that migration;
+    an operator who wants no question or passage sent sets the namespace to
+    `findings`, or the org's model switch off, before the first replica is upgraded.
+    The step reads the switch before every call from the process's copy of it, which
+    is at most `LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS` old, so a switch turned off
+    through another replica stops the calls within that time. The step makes no call
+    and writes no `curator_draft` candidate until every live replica has migration 139
+    (rule 104). A rollback with drafts written follows rule 104.
+    `tests/unit/test_curator_drafts.py` checks that no draft step runs before the fleet
+    is ready.
     `tests/unit/test_curator_worker.py` and `tests/unit/test_namespace_curator_mode.py`
     check how a build treats a mode it does not know, and the mixed-version gate does
     not check this rule.
@@ -1708,21 +1736,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      a bump that adds a cause N-1 does not know ships N-1's reading of that cause first
      (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief N-1's ingest writes
      while both serve is of N-1's version, and N rebuilds it once. N rebuilds nothing, and
-     marks nothing, while `code.impact` places no line in the namespace
-     (`placement_pending`: the recorded symbol stage stamp is not N's, as while N-1 holds
-     the ingest or N re-extracts after a parser change), and a brief N builds then with a
-     line placed on nothing is not stored; the first read once placement runs builds it. A
-     build that cannot store its brief writes the old one again with `rebuilt_for` set to
-     its version, with the replaced row's `version` column plus one, so any build stored
-     later replaces it, and neither build tries that row again until a higher version
-     serves, whatever made the build fail; a row whose marker could not be written is built
-     again by the next read. A rebuild's `version` is its host's clock: on a host whose
-     clock runs behind the stale row's writer by more than the time since that write, the
-     stored rebuild loses to the row, and reads build again until the clock passes it. Both
-     builds read the same rows, so a rollback leaves rebuilt briefs as newer rows N-1 serves
-     as they are ([PR history](../features/code-index/history-and-prs.md)). No gate holds
-     the rollout. `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the
-     mixed-version gate does not check this rule.
+     marks nothing, while `code.impact` may place no line of the files the brief lists, or
+     of any file when it lists none or may list only part (`placement_pending`: the recorded
+     symbol stage stamp is not N's, as while N-1 holds the ingest, or N re-extracts after a
+     parser change and has not healed those files), and a brief N builds then whose build
+     names `placement_pending` is not stored. On a rebuild, that replica then serves the old
+     brief for five minutes without building it; a later read once placement runs builds it.
+     Which files N holds during its re-extraction is rule 4's. A build that cannot store its
+     brief writes the old one again with `rebuilt_for` set to its version, with the replaced
+     row's `version` column plus one, so any build stored later replaces it, and neither
+     build tries that row again until a higher version serves, whatever made the build fail;
+     a row whose marker could not be written is built again by the next read. A rebuild's
+     `version` is its host's clock: on a host whose clock runs behind the stale row's writer
+     by more than the time since that write, the stored rebuild loses to the row, and reads
+     build again until the clock passes it. Both builds read the same rows, so a rollback
+     leaves rebuilt briefs as newer rows N-1 serves as they are
+     ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
+     gate does not check this rule.
 
 104. **A curator's draft in the review queue** (`evidence` on `loom.learnings_queue`,
      migration `139_curator_draft_evidence.sql`): N keeps a candidate of `source_kind`
@@ -1765,6 +1796,63 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      first. `tests/unit/test_conflicts_resolve_scope.py` checks the gate and the constant
      against the migration's file name, `tests/unit/test_definition_disputes.py` the read
      of a pair without hashes, and the mixed-version gate does not check this rule.
+
+106. **A document's source link and source date** (`source_link` and
+     `source_modified_at` on `knowledge.add`, `knowledge.upsert`, a `knowledge.bulk_add`
+     entry and `knowledge.ingest`; migration `142_document_source_columns.sql`): N
+     stores the two fields in the document's `metadata` under the same two names and
+     refuses a link or a date it cannot store. N-1 does not know the fields and writes
+     the document without them. On `knowledge.add`, `knowledge.upsert` and
+     `knowledge.ingest` it names them in `ignored_args`; in a `knowledge.bulk_add`
+     entry it drops them without naming them, because `ignored_args` covers top-level
+     keys only. So a write holds its link and its date only once every replica runs N.
+     A client that needs them during a rollout writes with `knowledge.add` or
+     `knowledge.upsert` and reads `ignored_args`, or reads the document's `metadata`
+     back with `knowledge.get`. A `metadata` that names the two keys is
+     stored as it is by both builds. The migration adds three `MATERIALIZED` columns,
+     `loom.chunks.dated_at`, `loom.documents.source_link` and
+     `loom.documents.dated_at`, computed from the metadata and the row's write time.
+     Neither build names them in an insert, so ClickHouse computes them for N-1's rows
+     as for N's, the carry of rule 2 leaves them out, and a move's `SELECT *` does not
+     read them. A part written before the migration computes the columns on read until
+     a merge writes them. An operator of a large deployment may write them once, with
+     `ALTER TABLE loom.chunks MATERIALIZE COLUMN dated_at` and
+     `ALTER TABLE loom.documents MATERIALIZE COLUMN source_link, MATERIALIZE COLUMN dated_at`:
+     each is a mutation that rewrites the column in every part, and nothing requires
+     it. After a rollback N-1 keeps the columns and the stored keys and reads neither.
+     `tests/unit/test_document_dated_at.py` runs the migration's statements over rows
+     written before and after them; the mixed-version gate does not check this rule.
+
+107. **A replacing bulk load** (`replace` on `knowledge.bulk_add`, `unchanged` on its
+     answer): with the flag N replaces the document at each entry's address and skips
+     an entry its live document already matches. N-1 does not know the field: it adds
+     every entry as it does without the flag, which under the ClickHouse authority
+     keeps the earlier version searchable beside the new one, embeds every entry again,
+     answers no `unchanged` and names `replace` in `ignored_args`. So a load replaces
+     only once every replica runs N. A script that reloads during a rollout reads
+     `ignored_args` on each answer and sends a batch that names `replace` there again
+     once every replica runs N: N writes those entries once more, because their
+     addresses serve two versions, and that write retires the earlier ones. The change
+     adds no column and no gate holds the rollout. After a rollback N-1 serves what N
+     wrote as any other document. `tests/unit/test_bulk_add_replace.py` checks N's
+     side; the mixed-version gate does not check this rule.
+
+108. **A document's tags, source link and date in the analyst's grants** (no
+     migration): N's allowlist for `insights.query` adds `tags` of `loom.documents`
+     and its `source_link` and `dated_at`, the two columns of rule 106, and the
+     analyst entity version is 8. A build writes the entities only when its version is at least the
+     stored one, so N-1 (version 7) never puts its narrower grants back over N's. The
+     grants are ClickHouse's and every replica runs a statement as the one analyst
+     user: until the first N process has written the entities, a statement that names
+     one of the three columns is refused on every replica (422, ClickHouse's
+     `ACCESS_DENIED`), and after it both builds run it. N-1's `insights.catalog` lists
+     `documents` without the three columns until that replica is upgraded. After a
+     rollback the entities stay at version 8: N-1's probe checks its key canary and
+     leaves the grants to the newer version, a statement that names the columns still
+     runs, and `loom ch-setup` from N-1 refuses to write over them.
+     `tests/unit/test_analysis_boundary.py` pins the version to the digest of the
+     grants, and the mixed-version gate checks that the stored entities are at N's
+     version while both builds answer `insights.query`.
 
 ## What checks them
 

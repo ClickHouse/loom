@@ -29,8 +29,9 @@ Every item below is a precondition attach checks, or one it cannot check and rel
    a change gates every process against `loom.cell_self`.
 5. `LOOM_SERVES_TRAFFIC=false` is set only on pods no load balancer routes to: attach
    exempts them from the router check.
-6. The cell's processes and the attach CLI share one `LOOM_INSTANCE_HEARTBEAT_SECONDS`:
-   attach judges which processes are live by its own value.
+6. The cell's processes and the attach CLI share one `LOOM_INSTANCE_HEARTBEAT_SECONDS`
+   and one `LOOM_TENANCY_MODE_CACHE_S`: attach judges which processes are live, and how
+   long one takes to read `enforced`, by its own values.
 7. `LOOM_PG_DSN` points straight at Postgres, with no pooler of any mode, for the servers
    and for attach: attach refuses a session that moves between backends or loses the
    tenancy marker, and refuses a server whose heartbeat reports `marked` false.
@@ -93,11 +94,23 @@ user directory, object and replica that may write the configured databases with 
 Postgres role besides attach's own that may make an org held with `--pg-allow-role`; each
 list is audited by the router. `--wait` (default 600 s) is the wall time the waits share;
 every lock try runs at least once, with a lock wait of at least 100 ms, so `--wait 0` runs
-one try of each wait with no retry. The final heartbeat checks get at least two heartbeats
-plus the router timeout, with one extension for a process first seen booting; this floor
-is not charged to `--wait`. `--scan-budget` (default 7200 s) bounds each full scan, and
-step 2 must take at most half of it, since step 4 reads the same tables again.
-Each Postgres mode or trigger try reserves cleanup time inside its client deadline.
+one try of each wait with no retry. Each Postgres mode or trigger try reserves cleanup
+time inside its client deadline. `--scan-budget` (default 7200 s) bounds each full scan,
+and step 2 must take at most half of it, since step 4 reads the same tables again.
+
+The final heartbeat checks get at least two heartbeats plus the router timeout, and at
+least one `LOOM_TENANCY_MODE_CACHE_S` plus one heartbeat, with one extension for a process
+first seen booting; this floor is not charged to `--wait`. They wait until every live
+server process of the cell reports `enforced`, since cell administration, SCIM's
+provisioning check and a new org's first request read each process's cached mode. A
+workers child writes no instance row, so attach cannot judge it; it checks connector
+owners against SCIM by its cached mode, on `recording` for deactivation only, not
+provisioning, and rereads that mode within one `LOOM_TENANCY_MODE_CACHE_S` of the mode
+commit while its reads land, or keeps it for up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
+while they fail. A process still reporting `recording` at the end of the floor refuses,
+and the cell stays `enforced` and `attaching`. Check that process's log for
+`cell state: read failed` or `cell heartbeat failed`, its Postgres connection and its
+`LOOM_TENANCY_MODE_CACHE_S`, then rerun attach: it resumes from the durable read of the mode.
 
 With SCIM on, `--scan-budget` also bounds each complete provisioning census. It checks
 active accounts and their contacts, current refresh families with their stored verified

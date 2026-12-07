@@ -24,6 +24,8 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `description` | `str` | `''` | Stored (with the title) in each chunk's context, so both search legs carry doc-level context. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and on every chunk; search and list filter on them. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it. |
+| `source_link` | `str \| None` | `None` | An https link to where the document came from, with a host and no user name, at most 2,048 characters: stored in `metadata` as `source_link` and never fetched. |
+| `source_modified_at` | `str \| None` | `None` | When the document's source last changed: ISO 8601 with an offset, from 1970 up to 2100, stored in UTC in `metadata` as `source_modified_at`. |
 | `original_bytes_b64` | `str \| None` | `None` | Original file bytes (base64), preserved alongside extracted text so users can download exactly what they uploaded. |
 | `original_filename` | `str` | `''` | Name of the uploaded file; empty keeps the prior document's name when its blob carries over. |
 | `blob_content_type` | `str` | `''` | Media type of `original_bytes_b64`; empty keeps the prior blob's type when it carries over. |
@@ -54,10 +56,12 @@ Batched ingestion: many documents in one CH round-trip.
 | `agent` | `str` | `''` | The agent writing the documents, stored on each and on every chunk for provenance; an end-user token's signed `agent` takes its place. |
 | `session_id` | `str` | `''` | The session the documents were written in (a chat, an agent run): stored on each and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
+| `replace` | `bool` | `False` | True replaces the document at each entry's `source_uri`: its earlier versions stop being searched, and an entry whose live document has the same title, description, content, tags and metadata is skipped and named in `unchanged`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry, in input order: its `source_uri`, new `doc_id` and chunk count. |
+| `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry written, in input order: its `source_uri`, new `doc_id` and chunk count. |
+| `unchanged` | `list[str]` | With `replace`: the `source_uri` of each entry skipped because its live document already matches it, in input order. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
 
@@ -294,6 +298,8 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `description` | `str` | `''` | Prepended with the title to each chunk before embedding. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and every chunk. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and every chunk. |
+| `source_link` | `str \| None` | `None` | As `knowledge.add`'s: an https link to where the document came from, stored in `metadata` as `source_link` and never fetched. |
+| `source_modified_at` | `str \| None` | `None` | As `knowledge.add`'s: when the document's source last changed, ISO 8601 with an offset, stored in UTC in `metadata` as `source_modified_at`. |
 | `expected_revision` | `int \| None` | `None` | Publish only if the source's live revision is this one (0: no live document); unset publishes over whatever is live. |
 | `allow_partial` | `bool` | `False` | Publish an extraction that lost part of the source (coverage incomplete), marked `partial`; off fails it instead. |
 | `options` | `KnowledgeIngestOptions` | *(computed)* | Overrides for what the file cannot say about itself. |
@@ -1584,6 +1590,8 @@ Same fields as knowledge.add.
 | `description` | `str` | `''` | Stored (with the title) in each chunk's context, so both search legs carry doc-level context. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and on every chunk; search and list filter on them. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it. |
+| `source_link` | `str \| None` | `None` | An https link to where the document came from, with a host and no user name, at most 2,048 characters: stored in `metadata` as `source_link` and never fetched. |
+| `source_modified_at` | `str \| None` | `None` | When the document's source last changed: ISO 8601 with an offset, from 1970 up to 2100, stored in UTC in `metadata` as `source_modified_at`. |
 | `original_bytes_b64` | `str \| None` | `None` | Original file bytes (base64), preserved alongside extracted text so users can download exactly what they uploaded. |
 | `original_filename` | `str` | `''` | Name of the uploaded file; empty keeps the prior document's name when its blob carries over. |
 | `blob_content_type` | `str` | `''` | Media type of `original_bytes_b64`; empty keeps the prior blob's type when it carries over. |

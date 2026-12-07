@@ -1195,7 +1195,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "experimental",
-        250,
+        1000,
         False,
         True,
     ),
@@ -7101,6 +7101,7 @@ class CodeEditContextInput(TypedDict, total=False):
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
+    diff: NotRequired[str]
 
 
 class CodeEditContextBody(TypedDict, total=False):
@@ -7116,6 +7117,7 @@ class CodeEditContextBody(TypedDict, total=False):
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
+    diff: NotRequired[str]
 
 
 class CodeSymbolOutput(TypedDict, total=False):
@@ -7141,6 +7143,8 @@ class CodeSymbolOutput(TypedDict, total=False):
     summary: NotRequired[dict[str, list[str]]]
     edit_targets: NotRequired[list["CodeEditContextTarget"]]
     at_commit: NotRequired[dict[str, Any]]
+    names_not_read: NotRequired[list[str]]
+    names_not_listed: NotRequired[int]
     read_sources: NotRequired[Optional[list["CodeEditReadSource"]]]
 
 
@@ -11614,6 +11618,8 @@ class KnowledgeAddInput(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     original_bytes_b64: NotRequired[Optional[str]]
     original_filename: NotRequired[str]
     blob_content_type: NotRequired[str]
@@ -11631,6 +11637,8 @@ class KnowledgeAddBody(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     original_bytes_b64: NotRequired[Optional[str]]
     original_filename: NotRequired[str]
     blob_content_type: NotRequired[str]
@@ -11657,6 +11665,7 @@ class KnowledgeBulkAddInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    replace: NotRequired[bool]
 
 
 class KnowledgeBulkEntry(TypedDict, total=False):
@@ -11666,6 +11675,8 @@ class KnowledgeBulkEntry(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
 
 
 class KnowledgeBulkAddBody(TypedDict, total=False):
@@ -11677,10 +11688,12 @@ class KnowledgeBulkAddBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    replace: NotRequired[bool]
 
 
 class KnowledgeBulkAddOutput(TypedDict, total=False):
     written: Required[list["KnowledgeBulkEntryResult"]]
+    unchanged: NotRequired[list[str]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -12076,6 +12089,8 @@ class KnowledgeIngestInput(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
     allow_partial: NotRequired[bool]
     options: NotRequired["KnowledgeIngestOptions"]
@@ -12101,6 +12116,8 @@ class KnowledgeIngestBody(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
     allow_partial: NotRequired[bool]
     options: NotRequired["KnowledgeIngestOptions"]
@@ -14490,6 +14507,8 @@ class KnowledgeUpsertInput(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     original_bytes_b64: NotRequired[Optional[str]]
     original_filename: NotRequired[str]
     blob_content_type: NotRequired[str]
@@ -14509,6 +14528,8 @@ class KnowledgeUpsertBody(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     original_bytes_b64: NotRequired[Optional[str]]
     original_filename: NotRequired[str]
     blob_content_type: NotRequired[str]

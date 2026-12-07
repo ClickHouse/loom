@@ -21,6 +21,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.memory.domain.rerank_names import RerankName
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
@@ -54,6 +55,14 @@ class KnowledgeAddInput(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it.
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # An https link to where the document came from, with a host and no user name, at
+    # most 2,048 characters: stored in `metadata` as `source_link` and never fetched.
+    # A write that omits it stores a document with none.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # When the document's source last changed: ISO 8601 with an offset, from 1970 up
+    # to 2100, stored in UTC in `metadata` as `source_modified_at`. A write that omits
+    # it stores a document with none, dated by its write time.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Original file bytes (base64), preserved alongside extracted text so
     # users can download exactly what they uploaded.
     original_bytes_b64: str | None = None
@@ -327,6 +336,10 @@ class _KnowledgeBulkEntry(BaseModel):
     description: str = ""
     tags: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # As `knowledge.add`'s: an https link to where the document came from.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # As `knowledge.add`'s: when the document's source last changed, with an offset.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
 
 
 class KnowledgeBulkAddInput(BaseModel):
@@ -334,7 +347,9 @@ class KnowledgeBulkAddInput(BaseModel):
 
     Same per-doc behavior as `knowledge.add`: under the ClickHouse authority no
     supersede; under the Postgres authority a source's earlier chunk versions are retired.
-    Chunking still applies per-doc per the configured policy.
+    With `replace` each entry replaces the document at its `source_uri` under both
+    authorities, as `knowledge.upsert` does, and an entry its live document already
+    matches is not written. Chunking still applies per-doc per the configured policy.
     """
 
     org: str
@@ -352,6 +367,11 @@ class KnowledgeBulkAddInput(BaseModel):
     # wrote it from other content), `external` (fetched: a page, a tool's
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
+    # True replaces the document at each entry's `source_uri`: its earlier versions stop
+    # being searched, and an entry whose live document has the same title, description,
+    # content, tags and metadata is skipped and named in `unchanged`. False (the default)
+    # adds each entry as `knowledge.add` does.
+    replace: bool = False
 
 
 class _KnowledgeBulkEntryResult(BaseModel):
@@ -361,8 +381,12 @@ class _KnowledgeBulkEntryResult(BaseModel):
 
 
 class KnowledgeBulkAddOutput(BaseModel):
-    # One result per entry, in input order: its `source_uri`, new `doc_id` and chunk count.
+    # One result per entry written, in input order: its `source_uri`, new `doc_id` and
+    # chunk count.
     written: list[_KnowledgeBulkEntryResult]
+    # With `replace`: the `source_uri` of each entry skipped because its live document
+    # already matches it, in input order. Empty without `replace`.
+    unchanged: list[str] = Field(default_factory=list)
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
@@ -910,6 +934,12 @@ class KnowledgeIngestInput(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # Free-form JSON stored with the document and every chunk.
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # As `knowledge.add`'s: an https link to where the document came from, stored in
+    # `metadata` as `source_link` and never fetched.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # As `knowledge.add`'s: when the document's source last changed, ISO 8601 with an
+    # offset, stored in UTC in `metadata` as `source_modified_at`.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Publish only if the source's live revision is this one (0: no live document);
     # unset publishes over whatever is live.
     expected_revision: int | None = Field(default=None, ge=0)

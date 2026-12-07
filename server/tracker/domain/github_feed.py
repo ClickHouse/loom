@@ -3,6 +3,7 @@ providers."""
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -17,6 +18,8 @@ from server.tracker.domain.columns import COLUMNS_READ
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 SECRET_PURPOSE = "tracker-github-feed"
+# not a setting: a document's text stays under the document upload bound of 4,000,000 bytes.
+DOCUMENT_MAX_BYTES = 3_900_000
 
 
 class Scan(NamedTuple):
@@ -178,4 +181,70 @@ def comment_row(repo: str, data: dict[str, Any], *, review: bool) -> dict[str, A
         author=str((data.get("user") or {}).get("login") or "")[:256],
         created_at=timestamp(data.get("created_at")),
         updated_at=timestamp(data.get("updated_at")),
+    )
+
+
+def utc(value: datetime) -> datetime:
+    """A stored time in UTC; the record's client returns it without a zone."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _omitted(count: int) -> str:
+    return f"{count} earlier comment{' is' if count == 1 else 's are'} not included."
+
+
+def document_row(
+    issue: dict[str, Any], comments: list[dict[str, Any]], *, private: bool, observed: datetime
+) -> dict[str, Any]:
+    """One issue as one document, from its stored row and its stored comments: the title,
+    a line of state and labels, the whole body, then every comment under its author and
+    time, oldest first. Over `DOCUMENT_MAX_BYTES` the earliest comments are left out and
+    one line says how many. An issue whose stored row holds no title, body or author was
+    retracted upstream: its document is empty and marked deleted."""
+    gone = not (issue["title"] or issue["body"] or issue["author"])
+    state = "open" if utc(issue["closed_at"]) == EPOCH else "closed"
+    said = sorted(
+        (comment for comment in comments if comment["body"] or comment["author"]),
+        key=lambda comment: (utc(comment["created_at"]), comment["comment_id"]),
+    )
+    text, omitted = "", 0
+    if not gone:
+        reason = f" ({issue['state_reason']})" if issue["state_reason"] else ""
+        labels = f" Labels: {', '.join(issue['labels'])}." if issue["labels"] else ""
+        head = f"{issue['title']}\nState: {state}{reason}.{labels}"
+        if issue["body"]:
+            head += "\n\n" + issue["body"]
+        blocks = [
+            f"{comment['author'] or 'unknown'} commented at "
+            f"{utc(comment['created_at']).strftime('%Y-%m-%dT%H:%M:%SZ')}:\n{comment['body']}"
+            for comment in said
+        ]
+        # Each part after the head costs its text and the blank line before it. The line
+        # that counts the comments left out is paid for only when one is left out.
+        costs = [len(block.encode()) + 2 for block in blocks]
+        room = DOCUMENT_MAX_BYTES - len(head.encode())
+        if sum(costs) > room:
+            room -= len(_omitted(len(blocks)).encode()) + 2
+            while costs and room >= costs[-1]:
+                room -= costs.pop()
+            omitted = len(costs)
+        text = "\n\n".join([head, *([_omitted(omitted)] if omitted else []), *blocks[omitted:]])
+    return dict(
+        number=issue["number"],
+        item_id=issue["source_id"],
+        title=issue["title"],
+        body=text,
+        link=issue["url"],
+        labels=[] if gone else list(issue["labels"]),
+        state=state,
+        created_at=utc(issue["created_at"]),
+        updated_at=max(utc(row["updated_at"]) for row in (issue, *said)),
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        comments_omitted=omitted,
+        # The most restrictive classification of the observation, the issue and its comments.
+        is_private=int(
+            private or int(issue["is_private"]) or any(int(c["is_private"]) for c in comments)
+        ),
+        visibility_checked_at=observed.replace(microsecond=0),
+        deleted=int(gone),
     )

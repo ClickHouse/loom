@@ -2906,10 +2906,14 @@
           "source_uri",
           "title",
           "tags",
-          "metadata"
+          "metadata",
+          "source_link",
+          "source_modified_at"
         ],
         "bulk_add": [
-          "entries"
+          "entries",
+          "replace",
+          "source_class"
         ],
         "bulk_delete": [
           "source_uris"
@@ -3004,7 +3008,9 @@
           "source_uri",
           "title",
           "tags",
-          "metadata"
+          "metadata",
+          "source_link",
+          "source_modified_at"
         ],
         "wait_for_ingest": [
           "ingestion_id",

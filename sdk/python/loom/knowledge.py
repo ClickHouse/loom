@@ -53,6 +53,12 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
 INGEST_DONE = frozenset({"ready", "partial", "failed", "cancelled"})
 
 
+def _source_fields(source_link: str | None, source_modified_at: str | None) -> dict[str, str]:
+    """The source link and source date of a write, each sent only when given."""
+    given = {"source_link": source_link, "source_modified_at": source_modified_at}
+    return {name: value for name, value in given.items() if value}
+
+
 class KnowledgeClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
@@ -78,7 +84,11 @@ class KnowledgeClient:
         title: str = "",
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        source_link: str | None = None,
+        source_modified_at: str | None = None,
     ) -> dict[str, Any]:
+        """Add a document. `source_link` is an https link to where it came from;
+        `source_modified_at` is when its source last changed, ISO 8601 with an offset."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -89,6 +99,7 @@ class KnowledgeClient:
                 "metadata": metadata or {},
             }
         )
+        payload.update(_source_fields(source_link, source_modified_at))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
 
     async def dedup_list(
@@ -137,9 +148,13 @@ class KnowledgeClient:
         title: str = "",
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        source_link: str | None = None,
+        source_modified_at: str | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
-        soft-superseded; search returns the latest content by default."""
+        soft-superseded; search returns the latest content by default. The title,
+        tags, metadata, `source_link` and `source_modified_at` are replaced whole: an
+        upsert that omits the link or the date stores a document with none."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -150,6 +165,7 @@ class KnowledgeClient:
                 "metadata": metadata or {},
             }
         )
+        payload.update(_source_fields(source_link, source_modified_at))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -171,12 +187,26 @@ class KnowledgeClient:
     async def bulk_add(
         self,
         entries: list[dict[str, Any]],
+        *,
+        replace: bool = False,
+        source_class: str | None = None,
     ) -> dict[str, Any]:
         """Batched ingestion. Each entry is a dict with at least
-        `content` and `source_uri`. Optional: `title`, `tags`, `metadata`.
-        Returns {"written": [{source_uri, doc_id, chunks_created}, ...]}."""
+        `content` and `source_uri`. Optional: `title`, `tags`, `metadata`,
+        `source_link`, `source_modified_at`.
+        `replace=True` reloads a corpus: each entry replaces the document at its
+        `source_uri`, and one its live document already matches is skipped.
+        `source_class` declares content that is not the writer's own (`derived`,
+        `external` or `imported`).
+        Returns {"written": [{source_uri, doc_id, chunks_created}, ...],
+        "unchanged": [source_uri, ...]}. A result whose `ignored_args` names `replace`
+        came from a server that added the entries without replacing."""
         payload = self._scope()
         payload["entries"] = entries
+        if replace:
+            payload["replace"] = True
+        if source_class is not None:
+            payload["source_class"] = source_class
         return await self._agent.transport.post(
             "/v1/knowledge.bulk_add",
             payload,

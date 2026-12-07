@@ -2690,6 +2690,18 @@ pub struct KnowledgeAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub source_link: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_modified_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub original_bytes_b64: Option<Option<String>>,
     #[serde(
         default,
@@ -2733,6 +2745,8 @@ impl KnowledgeAddInput {
             description: None,
             tags: None,
             metadata: None,
+            source_link: None,
+            source_modified_at: None,
             original_bytes_b64: None,
             original_filename: None,
             blob_content_type: None,
@@ -2763,6 +2777,22 @@ impl KnowledgeAddInput {
     }
     pub fn metadata(mut self, metadata: std::collections::HashMap<String, Value>) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+    pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
+        self.source_link = Some(Some(source_link.into()));
+        self
+    }
+    pub fn source_link_null(mut self) -> Self {
+        self.source_link = Some(None);
+        self
+    }
+    pub fn source_modified_at(mut self, source_modified_at: impl Into<String>) -> Self {
+        self.source_modified_at = Some(Some(source_modified_at.into()));
+        self
+    }
+    pub fn source_modified_at_null(mut self) -> Self {
+        self.source_modified_at = Some(None);
         self
     }
     pub fn original_bytes_b64(mut self, original_bytes_b64: impl Into<String>) -> Self {
@@ -9753,6 +9783,10 @@ pub struct CodeSymbolOutput {
     pub edit_targets: Vec<CodeEditContextTarget>,
     #[serde(default = "default_code_symbol_output_at_commit")]
     pub at_commit: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_code_symbol_output_names_not_read")]
+    pub names_not_read: Vec<String>,
+    #[serde(default = "default_code_symbol_output_names_not_listed")]
+    pub names_not_listed: Integer,
     #[serde(default = "default_code_symbol_output_read_sources")]
     pub read_sources: Option<Vec<CodeEditReadSource>>,
 }
@@ -9832,6 +9866,12 @@ pub struct CodeEditContextInput {
         deserialize_with = "present_value"
     )]
     pub at_commit: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub diff: Option<String>,
 }
 impl Default for CodeEditContextInput {
     fn default() -> Self {
@@ -9853,6 +9893,7 @@ impl CodeEditContextInput {
             names: None,
             include_related_source: None,
             at_commit: None,
+            diff: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -9904,6 +9945,10 @@ impl CodeEditContextInput {
     }
     pub fn at_commit(mut self, at_commit: impl Into<String>) -> Self {
         self.at_commit = Some(at_commit.into());
+        self
+    }
+    pub fn diff(mut self, diff: impl Into<String>) -> Self {
+        self.diff = Some(diff.into());
         self
     }
     pub async fn send(
@@ -24622,6 +24667,8 @@ pub struct KnowledgeBulkEntryResult {
 #[non_exhaustive]
 pub struct KnowledgeBulkAddOutput {
     pub written: Vec<KnowledgeBulkEntryResult>,
+    #[serde(default = "default_knowledge_bulk_add_output_unchanged")]
+    pub unchanged: Vec<String>,
     pub embedding_model: String,
     pub embedding_dim: Integer,
 }
@@ -24655,6 +24702,18 @@ pub struct KnowledgeBulkEntry {
         deserialize_with = "present_value"
     )]
     pub metadata: Option<std::collections::HashMap<String, Value>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_link: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_modified_at: Option<Option<String>>,
 }
 impl KnowledgeBulkEntry {
     pub fn new(content: impl Into<String>, source_uri: impl Into<String>) -> Self {
@@ -24665,6 +24724,8 @@ impl KnowledgeBulkEntry {
             description: None,
             tags: None,
             metadata: None,
+            source_link: None,
+            source_modified_at: None,
         }
     }
     pub fn title(mut self, title: impl Into<String>) -> Self {
@@ -24681,6 +24742,22 @@ impl KnowledgeBulkEntry {
     }
     pub fn metadata(mut self, metadata: std::collections::HashMap<String, Value>) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+    pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
+        self.source_link = Some(Some(source_link.into()));
+        self
+    }
+    pub fn source_link_null(mut self) -> Self {
+        self.source_link = Some(None);
+        self
+    }
+    pub fn source_modified_at(mut self, source_modified_at: impl Into<String>) -> Self {
+        self.source_modified_at = Some(Some(source_modified_at.into()));
+        self
+    }
+    pub fn source_modified_at_null(mut self) -> Self {
+        self.source_modified_at = Some(None);
         self
     }
 }
@@ -24719,6 +24796,12 @@ pub struct KnowledgeBulkAddInput {
         deserialize_with = "present_nullable"
     )]
     pub source_class: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub replace: Option<bool>,
 }
 impl KnowledgeBulkAddInput {
     pub fn new(entries: Vec<KnowledgeBulkEntry>) -> Self {
@@ -24729,6 +24812,7 @@ impl KnowledgeBulkAddInput {
             agent: None,
             session_id: None,
             source_class: None,
+            replace: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -24753,6 +24837,10 @@ impl KnowledgeBulkAddInput {
     }
     pub fn source_class_null(mut self) -> Self {
         self.source_class = Some(None);
+        self
+    }
+    pub fn replace(mut self, replace: bool) -> Self {
+        self.replace = Some(replace);
         self
     }
     pub async fn send(
@@ -25741,6 +25829,18 @@ pub struct KnowledgeIngestInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub source_link: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_modified_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub expected_revision: Option<Option<Integer>>,
     #[serde(
         default,
@@ -25784,6 +25884,8 @@ impl KnowledgeIngestInput {
             description: None,
             tags: None,
             metadata: None,
+            source_link: None,
+            source_modified_at: None,
             expected_revision: None,
             allow_partial: None,
             options: None,
@@ -25814,6 +25916,22 @@ impl KnowledgeIngestInput {
     }
     pub fn metadata(mut self, metadata: std::collections::HashMap<String, Value>) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+    pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
+        self.source_link = Some(Some(source_link.into()));
+        self
+    }
+    pub fn source_link_null(mut self) -> Self {
+        self.source_link = Some(None);
+        self
+    }
+    pub fn source_modified_at(mut self, source_modified_at: impl Into<String>) -> Self {
+        self.source_modified_at = Some(Some(source_modified_at.into()));
+        self
+    }
+    pub fn source_modified_at_null(mut self) -> Self {
+        self.source_modified_at = Some(None);
         self
     }
     pub fn expected_revision(mut self, expected_revision: impl Into<Integer>) -> Self {
@@ -32799,6 +32917,18 @@ pub struct KnowledgeUpsertInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub source_link: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_modified_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub original_bytes_b64: Option<Option<String>>,
     #[serde(
         default,
@@ -32842,6 +32972,8 @@ impl KnowledgeUpsertInput {
             description: None,
             tags: None,
             metadata: None,
+            source_link: None,
+            source_modified_at: None,
             original_bytes_b64: None,
             original_filename: None,
             blob_content_type: None,
@@ -32872,6 +33004,22 @@ impl KnowledgeUpsertInput {
     }
     pub fn metadata(mut self, metadata: std::collections::HashMap<String, Value>) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+    pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
+        self.source_link = Some(Some(source_link.into()));
+        self
+    }
+    pub fn source_link_null(mut self) -> Self {
+        self.source_link = Some(None);
+        self
+    }
+    pub fn source_modified_at(mut self, source_modified_at: impl Into<String>) -> Self {
+        self.source_modified_at = Some(Some(source_modified_at.into()));
+        self
+    }
+    pub fn source_modified_at_null(mut self) -> Self {
+        self.source_modified_at = Some(None);
         self
     }
     pub fn original_bytes_b64(mut self, original_bytes_b64: impl Into<String>) -> Self {
@@ -69661,6 +69809,12 @@ fn default_code_symbol_output_edit_targets() -> Vec<CodeEditContextTarget> {
 fn default_code_symbol_output_at_commit() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_code_symbol_output_names_not_read() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_symbol_output_names_not_listed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_code_symbol_output_read_sources() -> Option<Vec<CodeEditReadSource>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -71501,6 +71655,9 @@ fn default_insights_query_output_truncated() -> bool {
 }
 fn default_insights_query_output_sql_digest() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_bulk_add_output_unchanged() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_citation_answer_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
