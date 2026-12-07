@@ -78,7 +78,7 @@ LOCK_RELEASE = (
 )
 # A wave of names one holder takes together: a strict multi-row insert lands every key
 # or none, so the wave is taken only when no key is held.
-LOCK_HOLDERS = f"SELECT name FROM {LOCK_TABLE} WHERE name IN {{names:Array(String)}} LIMIT 1"
+LOCK_ANY_HELD = f"SELECT name FROM {LOCK_TABLE} WHERE name IN {{names:Array(String)}} LIMIT 1"
 LOCK_INSERT_WAVE = (
     f"INSERT INTO {LOCK_TABLE} (name, holder, acquired_at, renewed_at, ttl_s, build_commit) "
     f"{_STRICT}, async_insert = 0 "
@@ -389,7 +389,7 @@ async def take_free(names: list[str], *, ttl_s: float, ch: Any = None) -> list[L
     holder = default_holder()
     wave = [Lease(n, ttl_s=ttl_s, ch=client, holder=holder) for n in names]
     try:
-        if await client.query_one(LOCK_HOLDERS, {"names": names}) is not None:
+        if await client.query_one(LOCK_ANY_HELD, {"names": names}) is not None:
             return None
         sent = time.monotonic()
         for lease in wave:

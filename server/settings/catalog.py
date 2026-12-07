@@ -756,8 +756,9 @@ class ClickHouseSettings(BaseModel):
     # HTTP connection pool size: request concurrency plus 3 x the batched-insert bound
     # (inserts a second x wait / 1000; docs/architecture/clickhouse.md#batched-inserts).
     ch_pool_maxsize: int = 64
-    # Keeper holders a fenced writer acquires or releases at once (1–256), capped by a
-    # bounded HTTP connection pool; a wave none of whose keys is held is one insert.
+    # Keys a fenced writer takes or releases at once (1–256), capped by a bounded HTTP
+    # connection pool; when none is held, they are taken in one insert and released in
+    # one delete.
     ch_write_fence_concurrency: int = Field(default=16, ge=1, le=256)
     # Memory rows per ClickHouse namespace-restore insert (1–1000).
     # Smaller batches leave more lease budget for slow Keeper calls.
