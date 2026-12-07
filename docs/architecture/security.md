@@ -1392,7 +1392,7 @@ no search leg returns it. The other reads that could serve its value follow thre
   own credentials, carries `high` rows into its owner-only bundle, and writes none. The
   same export over the API (`instance.export`) answers only a platform admin's own token,
   never a delegated or impersonating one, on a deployment with auth on; it stores the
-  bundle in ClickHouse for its retention, which only `instance.bundle.get_part` reads,
+  bundle in ClickHouse for its retention, which only `instance.bundle.get_part` serves,
   and writes one `instance.export` audit row for the whole bundle and one
   `instance.bundle.get_part` row, by transfer and part, for each part read. A bundle's
   bytes stay out of every diagnostic and the replay cache. An erasure in any of its orgs

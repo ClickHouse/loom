@@ -97,6 +97,14 @@ describe("Transfers", () => {
     expect(items).toEqual(["Details", "Delete"]);
   });
 
+  it("offers a running transfer's delete, which ends a run cut off", async () => {
+    api.listTransfers.mockResolvedValue([transfer({ status: "running" })]);
+    render(<Transfers />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for export t1" }));
+    const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
+    expect(items).toEqual(["Details", "Delete"]);
+  });
+
   it.each([
     [{ status: "running" }, null],
     [{ status: "failed" }, null],

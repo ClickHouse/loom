@@ -134,8 +134,8 @@ async def _run(transfer_id: str) -> bool:
                 os.close(held)
     except _Held:
         log.info("instance transfer %s waits for every replica to run its tables", transfer_id)
-        # A rollback since this run began undoes its attempt; one cut off before it, which
-        # a delete would refuse as running, goes back to the queue too.
+        # A rollback since this run began undoes its attempt; one cut off before it goes
+        # back to the queue too, so a transfer the rollout holds reads `queued`.
         if row is not claimed or claimed["status"] == "running":
             undone = {"attempts": claimed["attempts"], "error": claimed["error"]}
             await _end(row, {"status": "queued", **undone})

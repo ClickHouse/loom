@@ -1655,6 +1655,11 @@ async def test_every_process_clears_a_dead_runs_scratch_without_running_a_pass(
         task.cancel()
         os.close(live)
     assert [p.name for p in work.iterdir()] == ["loom-transfer-live"]
+    import inspect
+
+    from server import main
+
+    assert "track(boot.start_transfer_scratch_sweep())" in inspect.getsource(main.lifespan)
 
 
 class _Agent:

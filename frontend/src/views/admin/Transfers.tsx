@@ -181,9 +181,9 @@ export function Transfers() {
               { label: "Import", icon: "upload", onSelect: () => setDialog(t) },
             );
           }
-          if (t.status !== "running") {
-            actions.push({ label: "Delete", icon: "trash", danger: true, onSelect: () => void remove(t) });
-          }
+          // A `running` row too: a live run refuses the delete (the toast names it), and a run
+          // cut off, its process dead, ends.
+          actions.push({ label: "Delete", icon: "trash", danger: true, onSelect: () => void remove(t) });
           return {
             id: t.id,
             items: [
