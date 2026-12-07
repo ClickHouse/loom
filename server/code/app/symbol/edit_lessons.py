@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from server.code.api.models_symbol import EDIT_CONTEXT_MAX_NAMES
 from server.code.app import enrich
 from server.code.app.spans import code_span, span_attrs
+from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.domain.lesson import code_lessons
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app.code_plane_reads import fit_symbol_lessons
@@ -76,27 +75,24 @@ async def attach_verified_caller_lessons(
     if not callers or deadline <= time.monotonic():
         return
     seen = {_key(note) for unit in definitions for note in unit.lessons}
-    gate = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)  # a diff's batch has many callers
 
-    async def lessons(path: str, caller: str, revision: str) -> list[dict[str, Any]] | None:
-        async with gate:
-            left = deadline - time.monotonic()  # a queued read gets what time is left
-            if left <= 0:
-                return None  # as `lessons_for_symbol` answers a read its bound cut
-            return await enrich.lessons_for_symbol(
-                org,
-                ns,
-                symbol_name=caller,
-                paths=[path],
-                extra_namespaces=input.lesson_namespaces,
-                fresh_at_commit=revision,
-                seconds=left,
-            )
+    async def lessons(key: tuple[str, str, str]) -> list[dict[str, Any]] | None:
+        path, caller, revision = key
+        left = deadline - time.monotonic()  # a queued read gets what time is left
+        if left <= 0:
+            return None  # as `lessons_for_symbol` answers a read its bound cut
+        return await enrich.lessons_for_symbol(
+            org,
+            ns,
+            symbol_name=caller,
+            paths=[path],
+            extra_namespaces=input.lesson_namespaces,
+            fresh_at_commit=revision,
+            seconds=left,
+        )
 
     with code_span("enrich.indirect_caller_lessons", seeds=len(callers)) as sp:
-        results = await asyncio.gather(
-            *(lessons(path, caller, revision) for path, caller, revision in callers)
-        )
+        results = await gather_edit_reads(list(callers), lessons)  # many in a diff's batch
         attached = 0
         for ((_, caller, _), unit), notes in zip(callers.items(), results, strict=True):
             if notes:

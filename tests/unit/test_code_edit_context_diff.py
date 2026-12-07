@@ -410,6 +410,28 @@ def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -
     assert len(sources) == 1 and [s.line for s in sources[0].sites] == [0, 8, 16]
 
 
+def test_a_round_is_the_next_eight_targets_even_when_they_repeat_a_definition(monkeypatch) -> None:
+    """Rounds follow the targets in order, as calls of eight names would: eight targets of
+    one definition are a round of one, not packed with the next targets' definitions."""
+    from server.code.api.models_symbol import CodeEditContextTarget
+    from server.code.app.symbol import edit_reads
+
+    rounds: list[set[int]] = []
+
+    async def read(org, ns, definitions, resolved):
+        rounds.append(resolved)
+        return []
+
+    monkeypatch.setattr(edit_reads, "read_sources_for_definitions", read)
+    defs = [0] * 8 + list(range(1, 9)) + [0, 1]  # the last two were read in earlier rounds
+    targets = [
+        CodeEditContextTarget(name=f"a.py:{n}", status="resolved", definition_indices=[d])
+        for n, d in enumerate(defs)
+    ]
+    asyncio.run(edit_reads.batch_read_sources("org", "ns", [], targets))
+    assert rounds == [{0}, set(range(1, 9))]
+
+
 def test_targets_of_one_definition_read_its_sources_once(monkeypatch) -> None:
     """Twenty runs in one function resolve to one definition: one round reads its
     sources, not one per eight targets."""

@@ -7272,7 +7272,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # unmeasured. "diff_batch": a `diff`'s runs of changed lines, up to
     # `code_edit_context_diff_names` (64), read eight at a time: priced as eight
     # `named_batch` reads one after another, unmeasured. It prices the 64-name case, so a
-    # diff of few names is priced loose.
+    # diff of nine to a few dozen names is priced loose.
     "code.edit_context": {"diff_batch": 12800, "named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in

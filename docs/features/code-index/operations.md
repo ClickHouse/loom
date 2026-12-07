@@ -266,8 +266,8 @@ read in one call, as one batch of `names`, so names of one definition share a re
 batch reads at most eight names, files, git diffs and caller lessons at a time; the caller
 lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's reads, so a
 batch that reads longer than that serves none. Its read sources are read for each eight
-targets that resolve definitions no earlier one did, one round after another, each with the
-caps and bound one call of eight names has. A batch of more than eight names is priced by
+targets in order, one round after another, each with the caps and bound one call of eight
+names has; a definition an earlier round read is not read again. A batch of more than eight names is priced by
 its `diff_batch` budget (12,800 ms), one of eight or fewer by `named_batch`. The response's
 `names_not_read` lists any past the setting, up to 256, to send as `names`, eight per call,
 with the same `at_commit`; `names_not_listed` counts any past the 256 it lists. As in a

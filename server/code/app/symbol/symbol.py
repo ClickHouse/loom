@@ -1081,8 +1081,10 @@ async def _batched_edit_context(
     await attach_verified_caller_lessons(input, org, ns, definitions, started=started)
     if located:
         shape = "declaration_batch"
-    else:  # more than eight names: only a diff's batch, priced for its 64
-        shape = "diff_batch" if len(names) > EDIT_CONTEXT_MAX_NAMES else "named_batch"
+    elif len(names) > EDIT_CONTEXT_MAX_NAMES:  # only a diff's batch, priced for its 64
+        shape = "diff_batch"
+    else:
+        shape = "named_batch"
     note_budget_shape(shape)
     candidates = located.candidates if located else []
     tokens = (
