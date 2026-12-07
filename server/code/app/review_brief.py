@@ -423,7 +423,9 @@ def _outdated(payload: dict[str, Any]) -> bool:
     if version < rb.PAYLOAD_VERSION:
         return True
     if version > rb.PAYLOAD_VERSION or payload.get("overlay"):
-        return False  # a newer build's brief is never rewritten; an open PR's is not here
+        # a newer build's brief is never rewritten; an open PR's is rebuilt only by a
+        # version bump or a push
+        return False
     sections = payload.get("sections") or {}
     causes = (sections.get("symbols") or {}).get("causes") or []
     drifted = any(str(c).startswith(f"{rb.DRIFTED}:") for c in causes)

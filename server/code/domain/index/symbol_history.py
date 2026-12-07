@@ -5,9 +5,9 @@ from loom's merged-PR record (files, linked issues, reverts, inline review comme
 caused) and the open issues that name the symbol today.
 
 The loom record is file-level: a PR that touched the file is a PR that MAY have touched the
-function. The QA diff text settles it per PR (`touches_symbol` true / false); a PR the
-tracker holds no record of stays `unknown`, or `named` when a review comment falls inside
-the span. Every count is a floor, and the summary says so.
+function. The QA diff text settles it per PR (`touches_symbol` true / false), whatever
+review comments say; a PR the tracker holds no record of stays `unknown`, or `named` when a
+review comment falls inside the span. Every count is a floor, and the summary says so.
 """
 
 from __future__ import annotations
@@ -49,8 +49,8 @@ class PrRow:
     is_backport: bool = False
     linked_issues: list[dict[str, Any]] = field(default_factory=list)
     comments_on_symbol: int = 0
-    # true (QA diff names it) | named (a review comment inside its span) | false (QA diff
-    # does not) | unknown
+    # true (QA diff names it) | named (no QA record; a review comment inside its span) |
+    # false (QA diff does not) | unknown
     touches_symbol: str = "unknown"
     tracker: dict[str, Any] = field(default_factory=dict)
     # the PR's changed files, as the ledger lists them

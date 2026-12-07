@@ -1053,11 +1053,12 @@ def settings_verdict(rows: list[dict[str, Any]]) -> str:
 
 
 def history_verdict(rows: list[dict[str, Any]]) -> str:
-    """`regressions` only on function-level evidence — a fix PR that NAMES the function
-    (the tracker record's diff match, else a review comment in its span), a revert, or an
-    issue traced back to a PR touching it. A fix that merely touched the file, its title
-    naming the function or not, is `file_fixes`: on a hot file nearly every window holds
-    one, so it decides nothing. `clean` when the window holds neither."""
+    """`regressions` on a fix PR that NAMES the function (the tracker record's diff match,
+    else a review comment in its span), a revert of a PR that touched it (its file, without
+    the tracker record), or an issue traced back to a PR touching it. A fix that merely
+    touched the file, its title naming the function or not, is `file_fixes`: on a hot file
+    nearly every window holds one, so it decides nothing. `clean` when the window holds
+    neither."""
     if not rows:
         return "no_symbols"
     if any(
@@ -1316,10 +1317,10 @@ __all__ = [
     "DEFAULT_TIER",
     "DRIFTED",
     "DRIFT_PLACED",
-    "HISTORY_NAMED",
     "EMPTY",
     "FAILED",
     "GATE_ROWS",
+    "HISTORY_NAMED",
     "INDEX_ERROR",
     "NOT_BOUND",
     "NOT_BUILT",

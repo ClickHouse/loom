@@ -752,7 +752,10 @@ async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_on
     built again on read, and the build marks itself, so the next read serves it. A marked
     one, an open PR's, or one of another history verdict is served as stored."""
     repo = demo["repo"]
-    row, payload, _, _ = await _unplaced_drifted(demo)
+    row = await _stale_row(demo)
+    payload = json.loads(row["payload"])
+    payload["v"] = rb.PAYLOAD_VERSION  # placed, as every build of this version is
+    assert payload[rb.DRIFT_PLACED] is True
     payload.pop(rb.HISTORY_NAMED)  # as a build before the mark stored it
     history = payload["sections"]["history"]
     for marked, verdict, overlay in (
