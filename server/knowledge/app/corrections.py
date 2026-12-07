@@ -108,8 +108,10 @@ def _first_version(
     reads: list[report_refs.RefRead],
 ) -> dict[str, Any]:
     """Version 1 of an open correction under the body's identity tuple. `people` holds the
-    folded persons the row rests on: the caller's, each input's (`RefRead.person`) and
-    the row's own user, whom a user erasure matches."""
+    persons the row rests on: the caller's and a report's filer, each folded, and the user
+    of a memory row among the inputs and the row's own user, each as stored. A user
+    erasure matches every one of them under any of the user's spellings, so the stored
+    spelling of a user id needs no folding."""
     # To the millisecond, as the column holds it: the open answers what a get reads back.
     now = naive_utc_now()
     now = now.replace(microsecond=now.microsecond // 1000 * 1000)

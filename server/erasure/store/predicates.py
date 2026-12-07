@@ -212,9 +212,10 @@ REPORT_REASON_BY = "has({spellings:Array(String)}, lowerUTF8(reason_by))"
 REPORT_WRITER = "has({spellings:Array(String)}, lowerUTF8(written_by))"
 REPORT_MAINTAINED = f"({REPORT_TAKEN} OR {REPORT_REASON_BY} OR {REPORT_WRITER})"
 REPORT_PERSON = f"({REPORT_FILED} OR {REPORT_MAINTAINED})"
-# A correction that rests on the user: one of the folded persons in `people` (the opener's
-# person, a report's filer, the user of a memory row among its inputs) or the row's own
-# user, under any of the user's spellings, compared as MISS_ASKER compares them.
+# A correction that rests on the user: one of the persons in `people` (the opener's person
+# and a report's filer, folded; the user of a memory row among its inputs, as stored) or
+# the row's own user, under any of the user's spellings, compared as MISS_ASKER compares
+# them.
 CORRECTION_PEOPLE = (
     "(arrayExists(p -> has({spellings:Array(String)}, lowerUTF8(p)), people)"
     " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
