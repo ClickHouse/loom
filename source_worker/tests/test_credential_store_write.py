@@ -197,6 +197,9 @@ async def test_get_token_is_none_for_a_missing_deleted_or_destroyed_record(
         # The path keeps the version that None hides, so a first write is refused
         # until every version is removed.
         assert await store.put_token(connection, _token(), version=0) is False
+        # A refused first write that lost a race reads the winner's record here; None
+        # is the removed version, the one case a delete is for.
+        assert await store.get_token(connection) is None
         await store.delete_token(connection)
     assert await store.put_token(connection, _token(), version=0) is True
     assert await store.get_token(connection) is not None

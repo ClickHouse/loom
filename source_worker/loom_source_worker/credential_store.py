@@ -283,9 +283,10 @@ class VaultCredentialStore:
 
     async def get_token(self, connection_id: UUID) -> tuple[TokenRecord, int] | None:
         """A connection's token record and its version; None for a missing path and for a
-        deleted or destroyed version. A path whose version is deleted or destroyed keeps
-        that version, so after None a caller writes the first record with `delete_token`
-        and then `put_token(version=0)`."""
+        deleted or destroyed version. None does not tell the two apart, so after None a
+        caller tries `put_token(version=0)`. When that answers False and `get_token` still
+        answers None, the path keeps a deleted or destroyed version: `delete_token`, then
+        `put_token(version=0)` again."""
         found = await self._read(self._record_url(connection_id, token=True), _Reply[TokenRecord])
         if found is None or found[1].destroyed or _deleted(found[1].deletion_time):
             return None
@@ -294,8 +295,8 @@ class VaultCredentialStore:
     async def put_token(self, connection_id: UUID, token: TokenRecord, *, version: int) -> bool:
         """Write a token record over the version the caller read, 0 for the first. False
         when another write came first: the stored record is that one. False for version 0
-        after `get_token` answered None: the path holds a deleted or destroyed version,
-        which `delete_token` removes."""
+        while `get_token` still answers None is a deleted or destroyed version the path
+        keeps; only then does a caller remove it with `delete_token`."""
         if type(version) is not int or version < 0:
             raise ValueError("invalid token record version")
         url = self._record_url(connection_id, token=True)
