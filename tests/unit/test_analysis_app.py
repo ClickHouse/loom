@@ -1168,6 +1168,11 @@ def test_a_newer_boundary_is_trusted_only_after_its_key_canary(
 
 _REFUSED_LOGIN = "Code: 516. DB::Exception: loom_analyst: Authentication failed"
 _REFUSED_READ = "Code: 497. DB::Exception: Not enough privileges"
+_REFUSED_LOGIN_PROBLEM = (
+    "ClickHouse refused loom_analyst's login: the user does not exist, or its password is "
+    "not the one this replica holds; a write never changes an existing user's password, so "
+    "drop the user (`DROP USER IF EXISTS loom_analyst`) and the next write creates it"
+)
 
 
 @pytest.mark.parametrize(
@@ -1177,10 +1182,7 @@ _REFUSED_READ = "Code: 497. DB::Exception: Not enough privileges"
         (
             _REFUSED_LOGIN,
             (
-                "ClickHouse refused loom_analyst's login: the user does not exist, or its "
-                "password is not the one in loom.analysis_secrets; a write never changes an "
-                "existing user's password, so drop the user (`DROP USER IF EXISTS loom_analyst`) "
-                "and the next write creates it",
+                _REFUSED_LOGIN_PROBLEM,
                 True,
                 _REFUSED_LOGIN,
             ),
@@ -1209,6 +1211,18 @@ def test_the_canary_names_why_it_did_not_read(
 
     monkeypatch.setattr(app.store, "run_statement", run)
     assert asyncio.run(app._probe()) == expected
+
+
+def test_a_refused_canary_login_logs_clickhouses_error_line(
+    monkeypatch: pytest.MonkeyPatch, ready: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    # /v1/health shows Loom's own text; ClickHouse's error line goes to the log only.
+    monkeypatch.setattr(app.store, "sealed_secrets", _returns(None))
+    monkeypatch.setattr(app.store, "run_statement", _failing(_REFUSED_LOGIN))
+    monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
+    asyncio.run(app.reprobe())
+    assert app.analysis_state() == (False, _REFUSED_LOGIN_PROBLEM, "")
+    _named_in_the_log_only(caplog, app._problem, "Authentication failed")
 
 
 @pytest.mark.parametrize("reads", [True, False])

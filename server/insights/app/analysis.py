@@ -527,10 +527,9 @@ async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, str]:
         if _no_answer(e):
             raise  # no answer about the key
         if error_code(e) == _AUTHENTICATION_FAILED:
-            # The write is CREATE USER IF NOT EXISTS: it never changes a password.
             return (
                 f"ClickHouse refused {boundary.ANALYST_USER}'s login: the user does not exist, "
-                "or its password is not the one in loom.analysis_secrets; a write never changes "
+                "or its password is not the one this replica holds; a write never changes "
                 "an existing user's password, so drop the user "
                 f"(`DROP USER IF EXISTS {boundary.ANALYST_USER}`) and the next write creates it",
                 error_line(e),
