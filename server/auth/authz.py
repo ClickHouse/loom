@@ -962,6 +962,15 @@ async def _lookup_grant(org: str, namespace: str, subject: str) -> Role | None:
     return role
 
 
+async def subject_grant_role(org: str, namespace: str, subject: str) -> Role | None:
+    """The role `subject` holds on `namespace` through grants alone, no token's claim
+    counted: on a collection as `sharing.roles` reads it, elsewhere `_lookup_grant`.
+    A read that fails raises, or answers None and notes it (`fail_closed.unreadable`)."""
+    if sharing.is_collection(namespace):
+        return await sharing.granted_role(org, subject, namespace)
+    return await _lookup_grant(org, namespace, subject)
+
+
 class CachedGate:
     """`check_authorized` for one token in one org, for the listings and the
     default that must agree with the gate: the gate itself, handed the grant

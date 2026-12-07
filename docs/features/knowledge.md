@@ -2759,6 +2759,13 @@ The reporter, the read checks, the states and their erasure are in
   (`loom rechunk --apply` re-chunks and re-embeds them).
 - **A cold namespace has no lexical leg** until its statistics exist; results are
   vector-only in the meantime.
+- **Search time grows with the namespace.** The vector leg scans every live chunk of the
+  namespaces a search reads, and the lexical leg ranks every chunk a query word matches.
+  In a synthetic run on an 8-core host, one namespace of 300,000 chunks answered a
+  vector search in 620 ms at p95 at one search a second, and did not sustain lexical or
+  hybrid search at that rate ([documents at scale](../benchmarks/results.md#documents-at-scale)).
+  Split a larger corpus over namespaces, or search one source at a time with
+  `uri_prefix`, which reads only that source's chunks.
 - **`bulk_add` supersedes under the ClickHouse authority only with `replace`.** Without
   the flag it behaves like `add` per document, and an `add` again at a source keeps its
   earlier text searchable beside the new one; send `replace: true` to

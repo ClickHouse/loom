@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from server.core.ch import own_write_reads
 from server.core.repo_base import _CHClient, _default_client
 
 
@@ -89,6 +90,54 @@ async def is_active(org: str, namespace: str, *, ch: _CHClient | None = None) ->
         """,
         params={"org": org, "ns": namespace},
     )
+    return row is not None
+
+
+async def active_kind(org: str, namespace: str, *, ch: _CHClient | None = None) -> str | None:
+    """The kind of (org, namespace) when it is registered and active (`memory` for a row
+    whose kind is empty); None otherwise. Read past a namespace another replica just registered."""
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            """
+            SELECT kind FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND active
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
+    return None if row is None else str(row["kind"] or "memory")
+
+
+async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None) -> str | None:
+    """The owner, as stored, of an active row of `org` owned under `subject` in any case
+    (an account's own row, or a namespace registered for that owner); None when none is.
+    Read past a row another replica just made."""
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            """
+            SELECT owner_email FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND active AND lower(owner_email) = lower({sub:String})
+            ORDER BY owner_email
+            LIMIT 1
+            """,
+            params={"org": org, "sub": subject},
+        )
+    return None if row is None else str(row["owner_email"])
+
+
+async def holds_login_email(org: str, email: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether a password account of `org` signs in with `email` (its `contact_email`, one
+    per account in the org), in any case. Read past an account another replica just made."""
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            """
+            SELECT 1 AS held FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND active AND password_hash != ''
+              AND lower(contact_email) = lower({email:String})
+            LIMIT 1
+            """,
+            params={"org": org, "email": email},
+        )
     return row is not None
 
 
