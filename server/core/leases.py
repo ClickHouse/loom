@@ -399,8 +399,8 @@ async def take_free(names: list[str], *, ttl_s: float, ch: Any = None) -> list[L
         except Exception as e:
             if not key_exists(e):
                 raise
-            for lease in wave:  # the insert landed no key
-                lease._sent = False
+            # A retry of an insert that landed reads as taken too: delete what is ours
+            await finish_cleanup(release_wave(wave), name="lease.take_free.release")
             return None
     except BaseException as e:
         # A failed insert may have landed; caller cancellation waits for this release.
