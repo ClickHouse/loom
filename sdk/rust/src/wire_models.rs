@@ -31303,6 +31303,12 @@ pub struct KnowledgeSourceWorkerStoredInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub document_ids: Option<Vec<String>>,
 }
 impl KnowledgeSourceWorkerStoredInput {
     pub fn new(name: impl Into<String>, claim: impl Into<String>) -> Self {
@@ -31313,6 +31319,7 @@ impl KnowledgeSourceWorkerStoredInput {
             claim: claim.into(),
             after: None,
             limit: None,
+            document_ids: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -31329,6 +31336,13 @@ impl KnowledgeSourceWorkerStoredInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn document_ids(
+        mut self,
+        document_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.document_ids = Some(document_ids.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(

@@ -1140,6 +1140,26 @@ async def assigned_copies(
     return [str(r["source_uri"]) for r in rows]
 
 
+# What a turn reads of a copy: its address, the host's document id and revision its
+# metadata names, and its document hash.
+_STORED_COLUMNS = (
+    "source_uri, "
+    "JSONExtractString(metadata, 'source_document_id') AS document_id, "
+    "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+    "content_sha256"
+)
+
+
+def _stored_copy(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "source_uri": str(row["source_uri"]),
+        "document_id": str(row.get("document_id") or ""),
+        "source_revision": str(row.get("source_revision") or ""),
+        "content_sha256": hash_text(row.get("content_sha256")),
+        "searchable": bool(row.get("searchable")),
+    }
+
+
 async def assigned_stored(
     org: str,
     namespace: str,
@@ -1170,10 +1190,7 @@ async def assigned_stored(
         "AND source_uri > {after:String} AND source_uri <= {last:String}"
     )
     rows = await client.query_all(
-        "SELECT source_uri, "
-        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
-        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
-        f"content_sha256, {has_live_chunks} AS searchable "
+        f"SELECT {_STORED_COLUMNS}, {has_live_chunks} AS searchable "
         f"{_ASSIGNED_COPIES} AND source_uri > {{after:String}} "
         "ORDER BY source_uri LIMIT {limit:UInt32}",
         params={
@@ -1186,16 +1203,38 @@ async def assigned_stored(
             "limit": limit,
         },
     )
-    return [
-        {
-            "source_uri": str(r["source_uri"]),
-            "document_id": str(r.get("document_id") or ""),
-            "source_revision": str(r.get("source_revision") or ""),
-            "content_sha256": hash_text(r.get("content_sha256")),
-            "searchable": bool(r.get("searchable")),
-        }
-        for r in rows
-    ]
+    return [_stored_copy(r) for r in rows]
+
+
+async def assigned_stored_at(
+    org: str, namespace: str, source_id: str, uris: list[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """What the assigned source `source_id` holds at `uris`, as `assigned_stored` answers
+    a copy, in address order: an address with no live copy of the source is left out.
+
+    One statement, which reads the documents and their chunks at the addresses alone:
+    each is a point of the sort key inside `(org, namespace)`, so the read follows the
+    addresses asked for and not what the source holds."""
+    wanted = sorted(set(uris))
+    if not wanted:
+        return []
+    has_live_chunks = has_live_chunks_sql(
+        "org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}"
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_STORED_COLUMNS}, {has_live_chunks} AS searchable "
+        f"{_ASSIGNED_COPIES} AND source_uri IN {{uris:Array(String)}} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "uris": wanted,
+            "limit": len(wanted),
+        },
+    )
+    return [_stored_copy(r) for r in rows]
 
 
 async def document_at(
@@ -1313,6 +1352,7 @@ __all__ = [
     "assigned_held",
     "assigned_sources_page",
     "assigned_stored",
+    "assigned_stored_at",
     "copies_at",
     "count_assigned_copies",
     "count_documents",

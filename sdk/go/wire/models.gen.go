@@ -6798,12 +6798,13 @@ type KnowledgeSourceWorkerRegisterOutput = WorkerRegisterOutput
 
 // KnowledgeSourceWorkerStoredInput is the request to knowledge.source.worker.stored.
 type KnowledgeSourceWorkerStoredInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Name      string  `json:"name"`
-	Claim     string  `json:"claim"`
-	After     *string `json:"after,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
+	Org         string    `json:"org"`
+	Namespace   string    `json:"namespace"`
+	Name        string    `json:"name"`
+	Claim       string    `json:"claim"`
+	After       *string   `json:"after,omitempty"`
+	Limit       *int64    `json:"limit,omitempty"`
+	DocumentIds *[]string `json:"document_ids,omitempty"`
 }
 
 // KnowledgeSourceWorkerStoredItem is a model used by Loom operations.
