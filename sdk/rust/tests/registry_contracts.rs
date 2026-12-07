@@ -3790,6 +3790,11 @@ fn knowledge_bulk_add() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["unchanged"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.bulk_add:unchanged"
+    );
 }
 #[test]
 fn knowledge_bulk_delete() {

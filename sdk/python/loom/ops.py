@@ -11665,6 +11665,7 @@ class KnowledgeBulkAddInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    replace: NotRequired[bool]
 
 
 class KnowledgeBulkEntry(TypedDict, total=False):
@@ -11687,10 +11688,12 @@ class KnowledgeBulkAddBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    replace: NotRequired[bool]
 
 
 class KnowledgeBulkAddOutput(TypedDict, total=False):
     written: Required[list["KnowledgeBulkEntryResult"]]
+    unchanged: NotRequired[list[str]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 

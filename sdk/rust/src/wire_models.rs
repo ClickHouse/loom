@@ -24667,6 +24667,8 @@ pub struct KnowledgeBulkEntryResult {
 #[non_exhaustive]
 pub struct KnowledgeBulkAddOutput {
     pub written: Vec<KnowledgeBulkEntryResult>,
+    #[serde(default = "default_knowledge_bulk_add_output_unchanged")]
+    pub unchanged: Vec<String>,
     pub embedding_model: String,
     pub embedding_dim: Integer,
 }
@@ -24794,6 +24796,12 @@ pub struct KnowledgeBulkAddInput {
         deserialize_with = "present_nullable"
     )]
     pub source_class: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub replace: Option<bool>,
 }
 impl KnowledgeBulkAddInput {
     pub fn new(entries: Vec<KnowledgeBulkEntry>) -> Self {
@@ -24804,6 +24812,7 @@ impl KnowledgeBulkAddInput {
             agent: None,
             session_id: None,
             source_class: None,
+            replace: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -24828,6 +24837,10 @@ impl KnowledgeBulkAddInput {
     }
     pub fn source_class_null(mut self) -> Self {
         self.source_class = Some(None);
+        self
+    }
+    pub fn replace(mut self, replace: bool) -> Self {
+        self.replace = Some(replace);
         self
     }
     pub async fn send(
@@ -71642,6 +71655,9 @@ fn default_insights_query_output_truncated() -> bool {
 }
 fn default_insights_query_output_sql_digest() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_bulk_add_output_unchanged() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_citation_answer_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")

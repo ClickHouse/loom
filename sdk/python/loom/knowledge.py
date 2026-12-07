@@ -187,13 +187,26 @@ class KnowledgeClient:
     async def bulk_add(
         self,
         entries: list[dict[str, Any]],
+        *,
+        replace: bool = False,
+        source_class: str | None = None,
     ) -> dict[str, Any]:
         """Batched ingestion. Each entry is a dict with at least
         `content` and `source_uri`. Optional: `title`, `tags`, `metadata`,
         `source_link`, `source_modified_at`.
-        Returns {"written": [{source_uri, doc_id, chunks_created}, ...]}."""
+        `replace=True` reloads a corpus: each entry replaces the document at its
+        `source_uri`, and one its live document already matches is skipped.
+        `source_class` declares content that is not the writer's own (`derived`,
+        `external` or `imported`).
+        Returns {"written": [{source_uri, doc_id, chunks_created}, ...],
+        "unchanged": [source_uri, ...]}. A result whose `ignored_args` names `replace`
+        came from a server that added the entries without replacing."""
         payload = self._scope()
         payload["entries"] = entries
+        if replace:
+            payload["replace"] = True
+        if source_class is not None:
+            payload["source_class"] = source_class
         return await self._agent.transport.post(
             "/v1/knowledge.bulk_add",
             payload,
