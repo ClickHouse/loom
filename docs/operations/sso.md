@@ -53,26 +53,25 @@ lists that and a [platform-admin group](#platform-admins) is set. It needs:
 
 - `email` with `email_verified: true` — the account key. A sign-in without a
   verified email is refused.
-- When the verified ID token has no `email_verified`, or no `groups` while a
-  platform-admin group is set, Loom reads the provider's UserInfo endpoint
-  with the access token issued beside it, and the sign-in waits on that read.
-  The reply counts only when its `sub` is the ID token's, and it fills only
-  what the ID token lacks. It gives `email` and `email_verified` together, so
-  its verification applies only to the address it names, and it gives
-  `groups` where the ID token has none. With a platform-admin group set, a
-  provider that leaves out an empty `groups` claim (Okta's groups filter does,
-  for a non-member) costs that read at every sign-in.
-- A provider with no UserInfo endpoint, or one that refuses the read, leaves
-  the ID token's claims as they are, and Loom logs why. A UserInfo endpoint
-  that cannot be reached, answers 5xx or throttles the read with 429 counts as
-  away: the sign-in page offers to start again, and a refresh answers 503 and
-  is retried.
 - An Okta refresh token (from `offline_access`). Every Loom refresh, at most
   one access-token lifetime apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an
   hour by default), spends it at Okta first. A user deactivated in Okta, or
   signed out with **End all sessions**, therefore loses Loom at their next
   refresh. A provider that issues no refresh token gets no Loom refresh token
   either: its sessions end when the access token does.
+
+When the verified ID token has no `email_verified`, or no `groups` while a
+platform-admin group is set, Loom reads the provider's UserInfo endpoint with
+the access token issued beside it, and the sign-in waits on that read. With
+Okta, whose ID tokens carry no `email_verified`, every sign-in and every
+platform-admin refresh makes it. The reply counts only when its `sub` is the
+ID token's, and it fills only what the ID token lacks. It gives `email` and
+`email_verified` together, so its verification applies only to the address it
+names, and it gives `groups` where the ID token has none. A provider with no
+UserInfo endpoint, or one that refuses the read, leaves the ID token's claims
+as they are, and Loom logs why. A UserInfo endpoint that cannot be reached,
+answers 5xx or throttles the read with 429 counts as away: the sign-in page
+offers to start again, and a refresh answers 503 and is retried.
 
 One group claim can be read: the `groups` entry `LOOM_OIDC_PLATFORM_ADMIN_GROUP`
 names ([platform admins](#platform-admins)). Loom maps no group to a

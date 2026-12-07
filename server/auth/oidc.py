@@ -329,7 +329,7 @@ async def with_userinfo(claims: dict[str, Any], access_token: str) -> dict[str, 
     wanted = "email_verified" not in claims or (
         bool(settings.oidc_platform_admin_group) and "groups" not in claims
     )
-    if not wanted or not access_token:
+    if not wanted:
         return claims
     endpoint = (await _discover()).get("userinfo_endpoint")
     if not endpoint:

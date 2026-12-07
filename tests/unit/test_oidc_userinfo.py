@@ -124,19 +124,18 @@ async def test_a_userinfo_outage_raises_provider_away(monkeypatch, respond) -> N
 
 
 @pytest.mark.parametrize(
-    ("claims", "group", "token"),
+    ("claims", "group"),
     [
-        ({**_THIN, "email_verified": True, "groups": ["admins"]}, "admins", "at-1"),
-        ({**_THIN, "email_verified": True}, "", "at-1"),  # groups are not asked for
-        (_THIN, "admins", ""),  # no access token to read it with
+        ({**_THIN, "email_verified": True, "groups": ["admins"]}, "admins"),
+        ({**_THIN, "email_verified": True}, ""),  # groups are not asked for
     ],
 )
-async def test_nothing_is_read_when_nothing_is_missing_or_no_token_reads_it(
-    monkeypatch, claims: dict[str, Any], group: str, token: str
+async def test_nothing_is_read_when_nothing_is_missing(
+    monkeypatch, claims: dict[str, Any], group: str
 ) -> None:
     seen = _userinfo(monkeypatch, _answer(sub="u1", email_verified=True))
     monkeypatch.setattr(settings, "oidc_platform_admin_group", group)
-    assert await oidc.with_userinfo(dict(claims), token) == claims
+    assert await oidc.with_userinfo(dict(claims), "at-1") == claims
     assert seen == []
 
 
@@ -287,9 +286,8 @@ async def test_a_userinfo_outage_at_refresh_retries_rather_than_ending_the_role(
         await oauth._still_in_admin_group(grant, "t", "at-2")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(("token", "kept"), [("at-2", True), ("", False)])
 async def test_a_refresh_reads_the_group_with_the_access_token_issued_beside_it(
-    monkeypatch, token: str, kept: bool
+    monkeypatch,
 ) -> None:
     seen = _userinfo(
         monkeypatch,
@@ -301,5 +299,5 @@ async def test_a_refresh_reads_the_group_with_the_access_token_issued_beside_it(
 
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", thin)
     grant = {"roles": ["platform_admin"], "verified_email": "ada@example.com"}
-    assert await oauth._still_in_admin_group(grant, "t", token) is kept  # type: ignore[arg-type]
-    assert [r.headers["authorization"] for r in seen] == (["Bearer at-2"] if token else [])
+    assert await oauth._still_in_admin_group(grant, "t", "at-2")  # type: ignore[arg-type]
+    assert [r.headers["authorization"] for r in seen] == ["Bearer at-2"]

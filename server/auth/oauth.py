@@ -758,8 +758,9 @@ async def _finish_oidc_login(request: Request) -> Response:
         return _sign_in_unavailable(_restart_url(pending))
     finally:
         _exchanging.discard(state)
-    # Set here, from the verified ID token's claims, whatever the sealed round trip
-    # carried: an account link finishes from the stored sign-in, without the token.
+    # Set here, from the verified claims (the ID token's, completed from UserInfo),
+    # whatever the sealed round trip carried: an account link finishes from the stored
+    # sign-in, without the token.
     matched = oidc.in_platform_admin_group(id_claims)
     pending["matched_admin_group"] = settings.oidc_platform_admin_group if matched else ""
     upstream = str(tokens.get("refresh_token") or "")
