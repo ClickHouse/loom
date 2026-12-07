@@ -328,28 +328,30 @@ def text_index_bytes(ch: Any) -> int:
 def ensure_loaded(ch: Any, shape: Shape) -> dict[str, Any] | None:
     """Load the corpus of `shape` and merge it, unless this ClickHouse already holds it
     (None then). A partial load, or one of another size, is refused: so is one that holds
-    every chunk row but not its supersession rows or its merged parts."""
+    every chunk row but not its supersession rows, or whose chunk rows are not merged
+    into one part. Parts that hold only rows written through the server after the load
+    (the `backfill` leg, a source worker) are not counted: a later call still runs."""
 
-    def count(table: str, namespaces: list[str]) -> int:
+    def count(table: str, namespaces: list[str], what: str = "count()") -> int:
         return int(
             ch.query(
-                f"SELECT count() FROM loom.{table} WHERE org = {{org:String}} "
+                f"SELECT {what} FROM loom.{table} WHERE org = {{org:String}} "
                 "AND namespace IN {nss:Array(String)}",
                 parameters={"org": ORG, "nss": namespaces},
             ).result_rows[0][0]
         )
 
-    held = count("chunks", [NS_A, NS_B, NS_B0])
+    loaded = [NS_A, NS_B, NS_B0]
+    held = count("chunks", loaded)
     if held == shape.chunk_rows:
         retired = count("chunk_supersessions", [NS_B, NS_C])
-        most = _most_parts(ch)
-        if retired == shape.b_supersessions + shape.c_supersessions and most <= 1:
+        parts = count("chunks", loaded, "uniqExact(_part)")
+        if retired == shape.b_supersessions + shape.c_supersessions and parts == 1:
             return None
         raise SystemExit(
-            f"this ClickHouse holds the chunks of --size {shape.name} with {retired:,} of "
-            f"their {shape.b_supersessions + shape.c_supersessions:,} supersession rows and "
-            f"{most} active parts in one loom.chunks partition, so the load did not finish or "
-            "rows were written after it: start from an empty store"
+            f"this ClickHouse holds the chunks of --size {shape.name} in {parts} active parts "
+            f"with {retired:,} of their {shape.b_supersessions + shape.c_supersessions:,} "
+            "supersession rows, so the load did not finish: start from an empty store"
         )
     if held:
         raise SystemExit(
@@ -608,10 +610,14 @@ def serves_loaded_store(base_url: str) -> None:
         "rerank": "none",
     }
     r = httpx.post(f"{base_url}/v1/{SEARCH}", json=body, timeout=120)
-    if r.status_code != 200 or not r.json().get("results"):
+    if r.status_code != 200:
         raise SystemExit(
-            f"a search in {ORG}/{NS_A} through {base_url} answered {r.status_code} without a "
-            "hit: the server does not read the store this run loaded"
+            f"a search in {ORG}/{NS_A} through {base_url} answered {r.status_code}: {r.text[:200]}"
+        )
+    if not r.json().get("results"):
+        raise SystemExit(
+            f"a search in {ORG}/{NS_A} through {base_url} returned no hit: the server does "
+            "not read the store this run loaded"
         )
 
 

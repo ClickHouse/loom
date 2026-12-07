@@ -23,17 +23,25 @@ class _Result:
 
 
 class _Store:
-    """A ClickHouse client whose every count is `counts[table]` and whose loom.chunks
-    partitions hold `parts` active parts each, recording its writes."""
+    """A ClickHouse client whose every count is `counts[table]`, whose loom.chunks
+    partitions hold `parts` active parts each and whose rows of the namespaces a query
+    names are in `load_parts` of them, recording its writes."""
 
-    def __init__(self, counts: dict[str, int], parts: tuple[int, ...] = (1,)) -> None:
+    def __init__(
+        self, counts: dict[str, int], parts: tuple[int, ...] = (1,), load_parts: int = 1
+    ) -> None:
         self.counts = counts
         self.parts = parts
+        self.load_parts = load_parts
+        self.part_scopes: list[list[str]] = []
         self.commands: list[str] = []
 
     def query(self, sql: str, parameters: dict[str, Any] | None = None) -> _Result:
         if "FROM system.parts" in sql:
             return _Result([(f"2026{i:02}", 1000, n) for i, n in enumerate(self.parts, 1)])
+        if "uniqExact(_part)" in sql:
+            self.part_scopes.append((parameters or {})["nss"])
+            return _Result([(self.load_parts,)])
         table = sql.split("FROM loom.")[1].split()[0]
         return _Result([(self.counts.get(table, 0),)])
 
@@ -41,13 +49,13 @@ class _Store:
         self.commands.append(sql)
 
 
-def _loaded(shape: ds.Shape, parts: tuple[int, ...] = (1,)) -> _Store:
-    """A store that holds the whole merged load of `shape`."""
+def _loaded(shape: ds.Shape, parts: tuple[int, ...] = (1,), load_parts: int = 1) -> _Store:
+    """A store that holds the whole load of `shape`, merged into `load_parts` parts."""
     counts = {
         "chunks": shape.chunk_rows,
         "chunk_supersessions": shape.b_supersessions + shape.c_supersessions,
     }
-    return _Store(counts, parts)
+    return _Store(counts, parts, load_parts)
 
 
 def _run() -> ds.Run:
@@ -86,13 +94,19 @@ def test_a_partial_load_is_refused_and_a_whole_one_is_not_loaded_again() -> None
     with pytest.raises(SystemExit, match="start from an empty store"):
         ds.ensure_loaded(_Store({"chunks": 5}), shape)
     # A load stopped after its last chunk insert holds every chunk row, but not c's
-    # supersession rows or the merged parts the legs measure on.
+    # supersession rows or the one merged part the legs measure on.
     stopped = _loaded(shape)
     stopped.counts["chunk_supersessions"] = shape.b_supersessions
-    for partial in (stopped, _loaded(shape, parts=(1, 10))):
+    for partial in (stopped, _loaded(shape, load_parts=10)):
         with pytest.raises(SystemExit, match="start from an empty store"):
             ds.ensure_loaded(partial, shape)
         assert partial.commands == []
+    # The `backfill` leg and a source worker write through the server into the current
+    # month's partition: its parts hold no row of the load, so a later call still runs.
+    written = _loaded(shape, parts=(1, 10))
+    assert ds.ensure_loaded(written, shape) is None
+    assert written.commands == []
+    assert written.part_scopes == [["a", "b", "b0"]]
 
 
 def test_generated_rows_have_the_columns_the_row_builder_writes() -> None:
@@ -225,6 +239,18 @@ def test_a_server_that_does_not_read_the_loaded_store_is_refused(
 
     answer["results"] = [{"source_uri": "src00/doc0"}]
     ds.serves_loaded_store("http://x")
+
+
+def test_a_refused_tie_in_search_reports_its_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A 401 from a server with auth on says nothing about the store the server reads: the
+    # message names the status and the body, which hold the cause.
+    refused = httpx.Response(401, json={"error": {"code": "UNAUTHENTICATED"}})
+    monkeypatch.setattr(ds.httpx, "post", lambda url, json, timeout: refused)
+    with pytest.raises(SystemExit) as stopped:
+        ds.serves_loaded_store("http://x")
+    message = str(stopped.value)
+    assert "answered 401" in message and "UNAUTHENTICATED" in message
+    assert "does not read the store" not in message
 
 
 def test_a_search_names_no_reranker() -> None:
