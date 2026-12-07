@@ -813,11 +813,12 @@ async def _step_verify_durable(
     config: dict[str, Any],
 ) -> WorkflowState:
     """The durability verifier over a coding capture's remaining facts but a session
-    capture's fix record. Drops a fact every verifier model calls non-durable, folds
-    same-claim paraphrases into the most complete member, and drops a fact a stored
-    memory already states, reinforcing that memory. `state.skipped_unverified` counts
-    the drops, and each is one `loom.memory_drops` row under stage `extract.verify` with
-    the reason `non_durable`, `same_claim` or `already_stored`. Fails open."""
+    capture's fix record. Drops a fact every verifier model calls non-durable, folds a
+    fact into the fact of the capture that says the same more completely or that
+    replaces it, and drops a fact a stored memory already states, reinforcing that
+    memory. `state.skipped_unverified` counts the drops, and each is one
+    `loom.memory_drops` row under stage `extract.verify` with the reason `non_durable`,
+    `same_claim` (either fold) or `already_stored`. Fails open."""
     del config
     from server.memory.domain import fix_record
 

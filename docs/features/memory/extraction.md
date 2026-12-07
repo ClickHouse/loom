@@ -43,7 +43,7 @@ flowchart LR
    | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`). |
    | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                  |
    | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.  |
-   | `loom.verify_durable`             | Coding captures only: a model pass drops non-durable facts and facts already stored. Fails open.   |
+   | `loom.verify_durable`             | Coding captures only: a model pass drops non-durable, folded and already stored facts. Fails open. |
    | `loom.hash_dedup`                 | Drops facts whose canonical content hash is already stored.                                        |
    | `loom.bulk_write`                 | Writes through `memory.bulk_set`, with verdicts and one hash-only audit row per write.             |
 
@@ -982,7 +982,10 @@ Cadences and switches: [workers reference](../../reference/workers.md).
   `pipeline_errors`.
 - **Drops are counted, not returned.** Parse, judge, truncation, verifier and chunk-cap
   losses go to `loom.memory_drops` (kept 30 days); `loom drops --namespace NS [--hours 24]`
-  sums them.
+  sums them. A verifier loss has the stage `extract.verify` and one of three reasons:
+  `non_durable` (every verifier model calls the fact non-durable), `same_claim` (the fact
+  is folded into another fact of the capture, which says the same or replaces it) and
+  `already_stored` (a stored memory already states it).
 - **At most 400 messages and 20 `last_messages` per call.** Split longer imports.
 - **Custom pipelines are global and sequential.** No per-namespace pipeline, branching or
   step retry.
