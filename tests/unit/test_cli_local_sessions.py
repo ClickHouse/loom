@@ -401,16 +401,25 @@ class _FakeServer:
             if self.fail_extract:
                 raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
             self.extracts.append(body)
-            self.queued.append(self.batch(body["agent"], body["session_id"]))
+            self.queued.append(
+                self.batch(body["agent"], body["session_id"], count=len(body["messages"]))
+            )
             return _resp({"deferred": True, "queue_id": "q-1"})
         raise AssertionError(f"unexpected op {op}")
 
-    def batch(self, agent: str, session_id: str, at: str = "") -> dict[str, Any]:
-        """A queue row as memory.extraction_status lists it."""
+    def batch(self, agent: str, session_id: str, at: str = "", *, count: int) -> dict[str, Any]:
+        """A queue row as memory.extraction_status lists it, sending the newest
+        `count` user and assistant turns before `at`."""
         if not at:
             self.clock += 1
             at = f"2026-10-04T00:{self.clock:02d}:00Z"
-        return {"agent": agent, "session_id": session_id, "status": "pending", "enqueued_at": at}
+        return {
+            "agent": agent,
+            "session_id": session_id,
+            "status": "pending",
+            "enqueued_at": at,
+            "message_count": count,
+        }
 
 
 def _resp(payload: dict[str, Any]) -> Any:
@@ -776,13 +785,15 @@ def test_a_session_the_plugin_extracted_without_recording_is_not_extracted_again
     """With recording off the plugin logs no turns but still queues the session's
     extraction under its own agent; a later batch covers the turns gained later."""
     path = _claude_fixture(tmp_path)
-    server.queued = [server.batch("claude-code", "sess-claude-1", "2026-10-02T00:00:00Z")]
+    server.queued = [server.batch("claude-code", "sess-claude-1", "2026-10-02T00:00:00Z", count=2)]
     assert _run(monkeypatch, "--yes") == 0
     assert server.stored == {"ingest-cli": ["u-2", "a-1"]}
     assert server.extracts == []
 
     _append_turns(path, *_LATER)
-    server.queued.append(server.batch("claude-code", "sess-claude-1", "2026-10-03T10:00:00Z"))
+    server.queued.append(
+        server.batch("claude-code", "sess-claude-1", "2026-10-03T10:00:00Z", count=2)
+    )
     assert _run(monkeypatch, "--yes") == 0
     assert server.extracts == []
     assert server.stored["ingest-cli"] == ["u-2", "a-1", "later-0", "later-1"]
@@ -794,7 +805,7 @@ def test_turns_after_another_agents_last_batch_are_extracted_here(
     """A batch the plugin queued at an early Stop covers the turns before it only."""
     path = _claude_fixture(tmp_path)
     _append_turns(path, *_LATER)
-    server.queued = [server.batch("claude-code", "sess-claude-1", "2026-10-02T00:00:00Z")]
+    server.queued = [server.batch("claude-code", "sess-claude-1", "2026-10-02T00:00:00Z", count=2)]
     assert _run(monkeypatch, "--yes") == 0
     [batch] = server.extracts
     assert [m["content"] for m in batch["messages"]] == [t[3] for t in _LATER]
@@ -918,8 +929,7 @@ def test_a_prompt_waiting_for_its_reply_is_extracted_with_it(
     _append_turns(path, _LATER[0])
     assert _run(monkeypatch, "--yes") == 0
     assert len(server.extracts) == 1
-    assert "later-0" in server.stored["ingest-cli"]
-    assert server.metadata["later-0"] == {}
+    assert "later-0" not in server.stored["ingest-cli"]
 
     _append_turns(path, _LATER[1])
     assert _run(monkeypatch, "--yes") == 0
@@ -984,7 +994,7 @@ def test_prompts_left_after_the_last_mark_wait_for_their_reply(
     _append_turns(path, *prompts)
     assert _run(monkeypatch, "--yes") == 0
     assert len(server.extracts) == 1
-    assert server.stored["ingest-cli"][-2:] == ["p-0", "p-1"]
+    assert server.stored["ingest-cli"][-1] == "a-1"
 
     reply = ("r-0", "assistant", "2026-10-03T09:00:02Z", "Encrypted under the KMS key.")
     _append_turns(path, reply)
@@ -993,3 +1003,53 @@ def test_prompts_left_after_the_last_mark_wait_for_their_reply(
         *(t[3] for t in prompts),
         reply[3],
     ]
+
+
+def test_a_reply_the_plugin_stored_marks_the_window_of_the_waiting_prompt(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plugin stored the reply without queueing it: the prompt, unwritten until
+    then, carries the window's mark, so a third run queues nothing."""
+    path = _claude_fixture(tmp_path)
+    _append_turns(path, _LATER[0])
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
+
+    _append_turns(path, _LATER[1])
+    server.stored["claude-code"] = ["later-1"]
+    assert _run(monkeypatch, "--yes") == 0
+    assert [m["content"] for m in server.extracts[1]["messages"]] == [t[3] for t in _LATER]
+    assert server.metadata["later-0"] == {"import_window_end": "later-1"}
+
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 2
+
+
+def test_a_closing_turn_past_retention_is_refused_before_its_window_is_queued(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plugin stored the opening turn, so the closing one is the only turn this
+    import writes: the server's refusal of it comes before anything is queued."""
+    _claude_fixture(tmp_path)
+    server.stored = {"claude-code": ["u-2"]}
+    server.expired = {"a-1"}
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.extracts == []
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.extracts == []
+
+
+def test_turns_older_than_another_agents_trimmed_batch_are_extracted_here(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plugin's batch at session end sent the newest 200 turns of 202: the first
+    two precede it but were never extracted."""
+    _long_session(tmp_path, 202)
+    server.queued = [server.batch("claude-code", "sess-long", "2026-10-02T00:00:00Z", count=200)]
+    assert _run(monkeypatch, "--yes") == 0
+    [batch] = server.extracts
+    assert [m["content"] for m in batch["messages"]] == [
+        f"turn {i} of the long session about caching" for i in range(2)
+    ]
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
