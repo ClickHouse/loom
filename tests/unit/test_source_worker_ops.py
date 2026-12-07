@@ -1390,6 +1390,8 @@ class _Library:
         self.deletes: list[list[str]] = []
         self.audits: list[dict[str, Any]] = []
         self.stored_reads: list[tuple[str, str, int]] = []
+        # Each read of the copies at named addresses: the source's id and the addresses.
+        self.stored_at_reads: list[tuple[str, list[str]]] = []
         self.embedder = _Embedder()
 
     def copies(self, source_id: str) -> list[str]:
@@ -1472,6 +1474,13 @@ class _Library:
         page = await self.assigned_copies(org, namespace, source_id, after, limit)
         return [{"source_uri": uri, **self._shown(uri)} for uri in page]
 
+    async def assigned_stored_at(
+        self, org: str, namespace: str, source_id: str, uris: list[str]
+    ) -> list[dict[str, Any]]:
+        self.stored_at_reads.append((source_id, sorted(uris)))
+        held = [uri for uri in self.copies(source_id) if uri in uris]
+        return [{"source_uri": uri, **self._shown(uri)} for uri in held]
+
     async def document_at(self, org: str, namespace: str, uri: str) -> dict[str, Any] | None:
         row = self.docs.get(uri)
         return None if row is None else {"actor": row["actor"], **self._shown(uri)}
@@ -1503,6 +1512,7 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
         "assigned_copies",
         "assigned_held",
         "assigned_stored",
+        "assigned_stored_at",
         "document_at",
     ):
         setattr(world, name, getattr(fake, name))

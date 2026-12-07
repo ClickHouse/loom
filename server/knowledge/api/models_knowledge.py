@@ -715,9 +715,10 @@ class KnowledgeDeleteOutput(BaseModel):
     deleted: bool
     # The chunks the delete retired; 0 when it had none, or when a deleted source was
     # restored or written again before the delete took its claim. For a live document,
-    # those it held when the delete read it; with no document row, those older than the
-    # orphan age; already deleted, those up to its tombstone. A write committing beside
-    # the delete keeps its own chunks.
+    # those it held when the delete read it and, under the ClickHouse authority, those a
+    # write that stamped an older version stored while the delete ran; with no document
+    # row, those older than the orphan age; already deleted, those up to its tombstone.
+    # A write that stamped a later version keeps its own chunks.
     chunks_tombstoned: int
 
 
@@ -837,9 +838,11 @@ class KnowledgeBulkDeleteInput(BaseModel):
 
     One tombstone per live document, each retiring its source's older chunk versions.
     Symmetric with knowledge.bulk_add. The per-doc result counts the live chunks each
-    uri held when the delete read it (for one with no document row, only those older than
-    the orphan age; for one already deleted, only those up to its tombstone), 0 for one
-    restored or written again before the delete took its claim.
+    uri held when the delete read it and, under the ClickHouse authority, those a write
+    that stamped an older version stored while the delete ran (for one with no document
+    row, only those older than the orphan age; for one already deleted, only those up
+    to its tombstone), 0 for one restored or written again before the delete took its
+    claim. A write that stamped a later version keeps its own chunks.
     """
 
     org: str
