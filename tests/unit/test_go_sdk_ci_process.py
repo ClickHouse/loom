@@ -172,7 +172,11 @@ async def test_go_runner_reaps_descendants(
     child_script = tmp_path / "child.py"
     child_script.write_text(
         "import os, pathlib, signal\n"
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        # Renamed into place, so the file exists only once it holds the pid: the runner may
+        # kill this process between write_text's create and its write.
+        f"pid = pathlib.Path({str(pid_file)!r} + '.tmp')\n"
+        "pid.write_text(str(os.getpid()))\n"
+        f"os.replace(pid, {str(pid_file)!r})\n"
         "while True: signal.pause()\n"
     )
     parent_script = tmp_path / "parent.py"
