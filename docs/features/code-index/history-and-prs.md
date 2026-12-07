@@ -329,11 +329,11 @@ in the payload). A stored brief of the current version is served as it was built
 a brief of an older version builds it again, a merged PR's from its own merge commit and an
 open PR's at the same head, and stores the new brief in its place (`source` names the
 build); a read after that serves it as stored. A merged PR's brief of the current version
-that a build which placed no drifted line stored with a drifted file (its payload has no
-`drift_placed`) is built again the same way. The old brief is served instead, its verdict
-`gaps`, or `unsettled` with `brief:v<n>`, or `symbols:drifted:<n>` for a drifted brief of
-the current version, and `degraded` names `code.review_brief: stale_brief_served` with the
-reason. That happens when:
+stored with a drifted file by a build that does not place drifted lines (its payload has no
+`drift_placed`, which every build that places sets) is built again the same way. The old
+brief is served instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, or
+`symbols:drifted:<n>` for a drifted brief of the current version, and `degraded` names
+`code.review_brief: stale_brief_served` with the reason. That happens when:
 
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository, its mirror does not hold the merge commit
@@ -373,21 +373,21 @@ diff lines placed at the rows' commit, where they land on the definitions holdin
 there. One `git diff -U0` of the file between the merge commit and that commit reads its
 change, and a failed read keeps the brief unstored. Its lines are placed only when that
 change rewrote no line of the diff's hunks (context lines included) and inserted none
-between two of them. At most 50 such files of a brief are read, and a file is not placed
-when either commit holds no file at its path, its change has more than 10,000 hunks, or the
-diff quotes its path (a name holding a quote, a backslash or a control character). Any other
-such file is `drifted`: the brief reads it as unread and places no line. A diff the caller
-sends (`pr_diff`) may name a base the mirror does not hold, so its drift is read off the
-blobs it names: a file is drifted when the old blob its `index` line names is not the file
-at the path its lines are placed on (its new path; its old one for a file the diff deletes)
-at the commit the rows are at (one `git ls-tree`). A file that arrives at its path (one the
-diff adds, or a rename's or a copy's new path) is drifted only when that commit holds
-another file there; with none, no row holds its lines. A file git names with no `index` line
-and no hunk (a rename, a copy or a mode change that changes no line) has no line to place,
-nor does a post-image sent with no diff. A file with hunks and no `index` line, as in a diff
-not made by git, is drifted, as is a file two sections of the diff change (a series of
-patches). A function the PR changes in a test file is not listed: it is no coverage
-obligation.
+between two of them; for lines the PR removed, the lines on either side of where they were.
+At most 50 such files of a brief are read, and a file is not placed when either commit holds
+no file at its path, its change has more than 10,000 hunks, or the diff quotes its path (a
+name holding a quote, a backslash or a control character). Any other such file is `drifted`:
+the brief reads it as unread and places no line. A diff the caller sends (`pr_diff`) may
+name a base the mirror does not hold, so its drift is read off the blobs it names: a file is
+drifted when the old blob its `index` line names is not the file at the path its lines are
+placed on (its new path; its old one for a file the diff deletes) at the commit the rows are
+at (one `git ls-tree`). A file that arrives at its path (one the diff adds, or a rename's or
+a copy's new path) is drifted only when that commit holds another file there; with none, no
+row holds its lines. A file git names with no `index` line and no hunk (a rename, a copy or
+a mode change that changes no line) has no line to place, nor does a post-image sent with no
+diff. A file with hunks and no `index` line, as in a diff not made by git, is drifted, as is
+a file two sections of the diff change (a series of patches). A function the PR changes in a
+test file is not listed: it is no coverage obligation.
 
 A source file is one a lane parser reads for its symbols, by the language its file row
 records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm

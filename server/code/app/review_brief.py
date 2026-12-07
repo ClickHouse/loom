@@ -275,7 +275,7 @@ async def _payload_for(
             if not await _stored_inside_head(repo, org, ns, payload):
                 payload = None  # stored while the head held the merge; it no longer does
 
-    if payload is not None and _outdated(payload, is_open=is_open):
+    if payload is not None and _outdated(payload):
         if not is_open and payload.get("overlay"):
             # an open PR's brief the merged read found by its number: only the open read
             # builds it
@@ -393,7 +393,7 @@ async def _rebuild(
         if row is None:
             return _stale_served(stale, REBUILD_FAILED, notes)  # deleted while the build ran
         latest = json.loads(str(row.get("payload") or "{}"))
-        if not _outdated(latest, is_open=is_open):
+        if not _outdated(latest):
             return latest, "precomputed"  # another replica stored the rebuilt brief
         if int(latest.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION:
             # a build of this or a newer version marked it meanwhile
@@ -414,15 +414,15 @@ async def _rebuild(
     return _stale_served(stale, REBUILD_FAILED, notes)
 
 
-def _outdated(payload: dict[str, Any], *, is_open: bool) -> bool:
+def _outdated(payload: dict[str, Any]) -> bool:
     """Whether a stored brief is built again on read: one of an older payload version, or
-    a merged one with a drifted file whose build placed no line (`rb.DRIFT_PLACED`)."""
+    a merged one (no `overlay`) with a drifted file that a build which does not place
+    drifted lines stored (no `rb.DRIFT_PLACED`)."""
     if int(payload.get("v") or 0) < rb.PAYLOAD_VERSION:
         return True
     causes = ((payload.get("sections") or {}).get("symbols") or {}).get("causes") or []
     return (
-        not is_open
-        and not payload.get("overlay")
+        not payload.get("overlay")
         and not payload.get(rb.DRIFT_PLACED)
         and any(str(c).startswith(f"{rb.DRIFTED}:") for c in causes)
     )

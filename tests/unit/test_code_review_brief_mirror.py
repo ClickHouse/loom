@@ -697,13 +697,13 @@ async def test_a_brief_stored_at_an_older_version_is_rebuilt_once_and_stored_in_
 
 
 @pytest.mark.asyncio
-async def test_a_merged_brief_stored_drifted_before_placement_is_rebuilt_once(
+async def test_a_drifted_merged_brief_with_no_placement_mark_is_rebuilt_once(
     demo: dict[str, Any],
 ) -> None:
-    """A merged brief of this payload version stored with a drifted file by a build that
-    placed no line is built again on read, and the build marks itself, so the next read
-    serves it. A drifted brief a placing build stored, or a settled one, is served as
-    stored."""
+    """A merged brief of this payload version stored with a drifted file and no
+    `drift_placed` (by a build that does not place drifted lines) is built again on read,
+    and the build marks itself, so the next read serves it. A marked drifted brief, or a
+    settled one, is served as stored."""
     repo = demo["repo"]
     row = await _stale_row(demo)
     payload = json.loads(row["payload"])
@@ -754,7 +754,7 @@ async def test_a_failed_rebuild_of_an_unplaced_drifted_brief_is_marked_at_its_ve
     out, notes = await _read()
     assert out.source == "precomputed" and notes == [] and repo.inserted == []
 
-    assert h._outdated(unplaced, is_open=False) and not h._outdated(unplaced, is_open=True)
+    assert h._outdated(unplaced) and not h._outdated({**unplaced, "overlay": True})
     repo.stored = stale = {**row, "payload": json.dumps(unplaced)}
     built = _diff_fails(monkeypatch)
     out, notes = await _read()

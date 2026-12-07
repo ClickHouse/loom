@@ -788,15 +788,16 @@ BRIEF_VERDICTS: tuple[BriefVerdict, ...] = get_args(BriefVerdict)
 NOT_CLAIMED = "not_claimed"
 NOT_READ = "not_read"
 # Symbols causes for lines mapped onto no row at their commit: changed source files that
-# differ between the commit the diff's old side is and the one the index rows are at
-# (`drifted:<n>`), changed source files the index holds no row of (`ungraphed:<n>`), and
-# changed files whose row records an index error, whose symbol rows are an older
-# commit's or none (`index_error:<n>`)
+# differ between the commit the diff's old side is and the one the index rows are at, and
+# whose lines are not placed there (`placed_old_side`) (`drifted:<n>`), changed source
+# files the index holds no row of (`ungraphed:<n>`), and changed files whose row records
+# an index error, whose symbol rows are an older commit's or none (`index_error:<n>`)
 DRIFTED = "drifted"
-# A merged brief's payload key: its build placed the lines of drifted files at the rows'
-# commit (`placed_old_side`). A stored merged brief with a drifted cause and no such key
-# is built again once on read; delete the key and that rebuild at the next
-# PAYLOAD_VERSION raise, which rebuilds every such brief anyway.
+# A merged brief's payload key, set by every merged build: the brief was built by a build
+# that places the lines of drifted files at the rows' commit where it can
+# (`placed_old_side`). A stored merged brief with a drifted cause and no such key is built
+# again once on read; delete the key and that rebuild at the next PAYLOAD_VERSION raise,
+# which rebuilds every such brief anyway.
 DRIFT_PLACED = "drift_placed"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
