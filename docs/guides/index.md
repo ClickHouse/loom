@@ -39,7 +39,7 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 ## Evaluate a workflow
 
-- [Memory tools for coding agents compared (2026)](compare-coding-agent-memory.md).
+- [Memory tools for coding agents compared](compare-coding-agent-memory.md).
   What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
   [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
