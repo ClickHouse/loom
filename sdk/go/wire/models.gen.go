@@ -5323,6 +5323,7 @@ type KnowledgeBulkAddInput struct {
 	Agent       *string              `json:"agent,omitempty"`
 	SessionID   *string              `json:"session_id,omitempty"`
 	SourceClass Optional[string]     `json:"source_class,omitempty"`
+	Replace     *bool                `json:"replace,omitempty"`
 }
 
 // KnowledgeBulkAddOutput is the response from knowledge.bulk_add.
@@ -5332,6 +5333,7 @@ type KnowledgeBulkAddOutput struct {
 	Mirrored       *bool                      `json:"mirrored,omitempty"`
 	Degraded       *[]string                  `json:"degraded,omitempty"`
 	Written        []KnowledgeBulkEntryResult `json:"written"`
+	Unchanged      *[]string                  `json:"unchanged,omitempty"`
 	EmbeddingModel string                     `json:"embedding_model"`
 	EmbeddingDim   int64                      `json:"embedding_dim"`
 }

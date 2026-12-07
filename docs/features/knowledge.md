@@ -2065,7 +2065,7 @@ the source changed. It sends the same batches to `knowledge.bulk_add` with
 
 ```python
 out = await agent.knowledge.bulk_add(entries, replace=True, source_class="imported")
-out["written"]    # the entries stored, each with its new doc_id
+out["written"]  # the entries stored, each with its new doc_id
 out["unchanged"]  # the source_uri of each entry skipped
 ```
 
