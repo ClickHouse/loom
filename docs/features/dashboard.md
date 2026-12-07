@@ -885,8 +885,10 @@ A page's URL names the namespace it shows, first in its query
 shows the same namespace.
 
 - **A link's namespace** opens in that tab when the account can read it: a namespace its
-  token claims, or one it holds an active grant on. It is never saved as the picked
-  namespace.
+  token claims, or one it holds an active grant on. A platform admin's link also opens a
+  namespace it holds nothing on when `namespace.get` finds it, and its pages follow that
+  namespace's kind; one it does not find opens the page below. It is never saved as the
+  picked namespace.
 - **A namespace the account cannot read**, a pending request included, opens a page that
   says so, with the namespace picker in the header and a way to continue in the default
   namespace. Nothing of the link's namespace is read.

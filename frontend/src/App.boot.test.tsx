@@ -327,7 +327,8 @@ describe("boot order", () => {
 describe("a link's namespace", () => {
   const JOINED = { ...MINE[0], namespace: "joined", role: "writer" };
   let calls: { path: string; body: Record<string, unknown> | null }[];
-  function serve(rows: unknown[] | "failing") {
+  // `got`: what namespace.get answers per namespace, for a platform admin's link.
+  function serve(rows: unknown[] | "failing", roles = ["ADMIN"], got: Record<string, unknown> = {}) {
     calls = [];
     vi.stubGlobal(
       "fetch",
@@ -339,9 +340,11 @@ describe("a link's namespace", () => {
           .replace("/v1/", "");
         calls.push({ path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
         if (path === "whoami")
-          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles });
         if (path === "namespace.list_mine")
           return rows === "failing" ? new Response("{}", { status: 500 }) : json({ ...GENERIC, rows });
+        const asked = calls[calls.length - 1].body?.namespace;
+        if (path === "namespace.get" && typeof asked === "string" && asked in got) return json(got[asked]);
         return json(GENERIC);
       }),
     );
@@ -607,6 +610,32 @@ describe("a link's namespace", () => {
     expect(screen.queryByRole("heading", { name: /No access/ })).toBeNull();
     expect(address()).toBe(`/memories?namespace=${NS}`);
     expect(calls.filter((c) => c.path === "memory.list").every((c) => c.body?.namespace === NS)).toBe(true);
+  });
+
+  it("opens a platform admin's link to a namespace it holds nothing on, reading it there", async () => {
+    window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
+    serve(MINE, ["PLATFORM_ADMIN"], { "group-b-shared": { found: true, kind: "memory", visibility: "private" } });
+    render(<App />);
+    await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-b-shared"));
+    expect(useStore.getState()).toMatchObject({ identity: { namespace: "group-b-shared" }, deniedNamespace: null });
+    expect(screen.queryByRole("heading", { name: /No access/ })).toBeNull();
+  });
+
+  it("lands a platform admin's bare link to a repository on Repositories, from namespace.get's kind", async () => {
+    window.history.replaceState(null, "", "/?namespace=code-x");
+    serve(MINE, ["PLATFORM_ADMIN"], { "code-x": { found: true, kind: "code", visibility: "private" } });
+    render(<App />);
+    await until(() => useStore.getState().identity?.namespace === "code-x");
+    expect(useStore.getState()).toMatchObject({ view: "code", deniedNamespace: null });
+  });
+
+  it("says a platform admin has no access to a namespace namespace.get does not find", async () => {
+    window.history.replaceState(null, "", "/memories?namespace=nowhere");
+    serve(MINE, ["PLATFORM_ADMIN"], { nowhere: { found: false } });
+    render(<App />);
+    await until(() => screen.queryByRole("heading", { level: 1, name: "No access to nowhere" }) !== null);
+    expect(useStore.getState()).toMatchObject({ identity: { namespace: NS }, deniedNamespace: "nowhere" });
+    expect(calls.filter((c) => c.body?.namespace === "nowhere").map((c) => c.path)).toEqual(["namespace.get"]);
   });
 
   it("says when the account's request to join it is still waiting", async () => {

@@ -18,9 +18,13 @@ import {
   setPageOwner,
   signedOut,
   storedToken,
+  post,
+  ApiError,
   type MyNamespaceEntry,
+  type Visibility,
   type WhoAmI,
 } from "./api";
+import { hasPlatformAdminClaim } from "./lib/role";
 import {
   canReadNamespace,
   deepLinkNamespace,
@@ -162,6 +166,33 @@ const NamespaceNoAccess = lazy(() =>
 const MemoryScopeMissing = lazy(() =>
   import("./components/MemoryScopeMissing").then((m) => ({ default: m.MemoryScopeMissing })),
 );
+
+/** A platform admin reaches namespaces no claim or grant names (`server/auth/authz.py`'s
+ *  platform reach), and list_mine has no row for them, though every view and the picker
+ *  read a namespace's kind from its row. namespace.get says whether `namespace` exists and
+ *  its kind, kept as a token row, as the picker keeps a claim's. Null when it does not
+ *  exist or the server refuses it; any other failure rejects. */
+async function platformReachRow(org: string, namespace: string): Promise<MyNamespaceEntry | null> {
+  try {
+    const info = await post<{ found: boolean; kind?: MyNamespaceEntry["kind"] | null; visibility?: Visibility }>(
+      "/v1/namespace.get",
+      { org, namespace },
+    );
+    if (!info.found) return null;
+    return {
+      namespace,
+      role: "jwt",
+      kind: info.kind ?? undefined,
+      visibility: info.visibility ?? "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+    };
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 403 || e.status === 404)) return null;
+    throw e;
+  }
+}
 
 export default function App() {
   const authed = useStore((s) => s.authed);
@@ -467,16 +498,29 @@ export default function App() {
         // link opens, behind a page that says so (`ViewSwitch`). Every address the app writes
         // names its namespace, so a reload is a link too: when the membership read failed, the
         // saved pick still opens (the server answers every read), and any other link's page
-        // says its access could not be checked.
+        // says its access could not be checked. A platform admin's link to a namespace it
+        // holds nothing on opens when namespace.get finds it, with its kind as a token row.
         const known = useStore.getState().myNamespaces;
-        const readable = linked !== null && (canReadNamespace(linked, w, known) || (!known && linked === saved));
+        let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
+        if (linked !== null && !readable && known && hasPlatformAdminClaim(w)) {
+          try {
+            const row = await platformReachRow(effectiveOrg, linked);
+            if (row) {
+              mine = [...mine, row];
+              useStore.getState().setMyNamespaces(mine);
+              readable = true;
+            }
+          } catch {
+            readable = true; // fail-quiet: the server answers each read
+          }
+        }
         // A Library link to a collection is the collection's: one its namespace denies the
         // reader still opens, on the reader's own namespace, and the Library reads the
         // collection only if collection.list names it.
         const collectionLink = initial === "knowledge" && isCollectionName(urlParam("collection"));
         const denied = linked !== null && !readable && !collectionLink ? linked : null;
         const pick = readable ? linked : saved;
-        const reach = readable ? [linked] : claims;
+        const reach = readable && linked !== null ? [linked] : claims;
         // URL routing: an explicit path (e.g. /memories) always wins — the landing rule decides a
         // view only for the bare root. A deep link keeps its view; its namespace is the
         // default-namespace chain's answer, else the first reachable namespace of the

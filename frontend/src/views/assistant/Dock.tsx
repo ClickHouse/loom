@@ -280,7 +280,7 @@ export function DockBody() {
   const blocked = blockedBy({ reason, checking, memory, mismatch });
   // A conversation kept in a collection is not reopened: the header never holds one.
   const readable = (ns: string) =>
-    !isCollectionName(ns) && (ns === namespace || canReadNamespace(ns, whoami, mine));
+    !isCollectionName(ns) && (ns === namespace || canReadNamespace(ns, whoami?.namespaces ?? [], mine));
   // Why a starter cannot ask the assistant now: its card still reads.
   const cannotAnswer = reason
     ? SHORT_REASON[reason.kind]
