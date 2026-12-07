@@ -526,6 +526,39 @@ def test_a_request_with_no_named_consumer_stores_an_empty_consumer(
     assert row["consumer"] == ""
 
 
+async def test_a_receipt_written_before_the_consumer_column_exists_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A build ahead of the service's schema (an isolated server, the deployment before
+    # its boot migration) loses the consumer, not the receipt: the row then reads as
+    # naming none and is counted as served.
+    from server.core import ch as ch_mod
+
+    live = {"org": "String", "item_key": "String"}
+    sent: list[dict[str, Any]] = []
+
+    class Driver:
+        async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+            assert sql.startswith("DESCRIBE TABLE ")
+            return SimpleNamespace(column_names=["name", "type"], result_rows=list(live.items()))
+
+        async def insert(self, table: str, data: Any, *, column_names: Any, **_: Any) -> None:
+            assert table == store.TABLE and not set(column_names) - live.keys()
+            sent.extend(dict(zip(column_names, row, strict=True)) for row in data)
+
+    async def table_present(*args: Any, **kwargs: Any) -> None:
+        pass
+
+    monkeypatch.setattr(ch_mod, "_COLUMN_TYPES", {})
+    monkeypatch.setattr(ch_mod, "_PROJECTION_WARNED", set())
+    monkeypatch.setattr(ch_mod, "_INSERT_OBSERVERS", [])
+    monkeypatch.setattr(ch_mod, "guard_pending_schema", table_present)
+    monkeypatch.setattr(ch_mod.CHClient, "client", property(lambda self: Driver()))
+
+    await store.insert([{"org": "o", "item_key": "k", "consumer": "loom-ui"}], ch=ch_mod.CHClient())
+    assert sent == [{"org": "o", "item_key": "k"}]
+
+
 def test_the_served_fragment_names_every_inspecting_consumer() -> None:
     from server.memory.store import receipt_reads
     from server.observability import consumer
