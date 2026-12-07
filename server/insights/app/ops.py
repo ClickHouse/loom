@@ -714,8 +714,8 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
     from server.operations.capabilities import capability_snapshot
 
     snap = capability_snapshot()
-    # as the transport resolved it for this request (token claim, field, subject class),
-    # the consumer every request of the caller is held by
+    # the consumer this request resolves to (token claim, else the body's `consumer`, else
+    # the subject class), as enforcement resolves it for every request
     consumer = current_consumer()
 
     def held(name: str, spec: dict[str, Any]) -> dict[str, Any]:

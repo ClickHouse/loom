@@ -322,14 +322,16 @@ async def test_capabilities_publish_the_budget_the_callers_requests_are_held_to(
     from server.insights.api.models_ops import OpsCapabilitiesInput
     from server.insights.app.ops import handle_ops_capabilities
     from server.observability import budgets
+    from server.operations.registry import OPERATIONS_BY_NAME
 
     b = BudgetOverrides()
     monkeypatch.setattr(budgets, "_overrides", b)
+    monkeypatch.setattr(settings, "latency_budget_overrides", "")
     monkeypatch.setattr(settings, "latency_budget_overrides_by_consumer", "")
     monkeypatch.setattr(settings, "latency_budget_multiplier", 20.0)
     b.set_for_consumer("bench", "*", "2x")
 
-    async def op(consumer: str) -> Any:
+    async def capability_for(consumer: str) -> Any:
         # the handler reads the consumer the transport bound, not the body field
         cons.set_current_consumer(consumer)
         try:
@@ -338,12 +340,10 @@ async def test_capabilities_publish_the_budget_the_callers_requests_are_held_to(
             cons.set_current_consumer("")
         return next(o for o in out.ops if o.name == "code.edit_context")
 
-    from server.operations.registry import OPERATIONS_BY_NAME
-
     declared = OPERATIONS_BY_NAME["code.edit_context"]
     base, shapes = declared.budget_p99_ms, dict(declared.shape_budgets_p99_ms)
     assert shapes  # the op prices a shape apart
-    plain, bench = await op("plugin"), await op("bench")
+    plain, bench = await capability_for("plugin"), await capability_for("bench")
     assert plain.budget_p99_ms == bench.budget_p99_ms == base
     assert plain.shape_budgets_p99_ms == shapes
     assert plain.held_budget_ms == 20 * base and bench.held_budget_ms == 40 * base
